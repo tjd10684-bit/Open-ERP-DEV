@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "expense-tracker"
+version = "0.0.1"
+description = "Actual supplier purchases and shop expenses with categorized spending overviews."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["qms-common", "customer-registry", "openpyxl>=3.1"]
+
+[project.scripts]
+expense-tracker = "expense_tracker.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

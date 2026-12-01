@@ -1,0 +1,469 @@
+"""Registry of every module shown in the master front end's sidebar.
+
+Each entry knows how to build its own content (packed inside a per-module container Frame
+that the shell shows/hides) and, optionally, how to contribute to the shared menu bar when
+it's the active module. Content is built lazily - the first time a module is selected - not at
+shell startup, since some modules (Metrology) need to prompt for a database connection.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import partial
+from tkinter import Menu, Widget, messagebox, ttk
+from typing import Callable, Optional
+
+from .access import FULL_ACCESS, Access
+
+MenuBuilder = Callable[[Menu], None]
+
+
+@dataclass(frozen=True)
+class ModuleEntry:
+    module_id: str
+    label: str
+    # Sidebar section this module belongs to; see ``GROUPS`` for the display order.
+    group: str
+    # Populates ``parent`` in place; returns an optional menu-builder for when this module is active.
+    build: Callable[[Widget], Optional[MenuBuilder]]
+
+
+# Sidebar section headers, in display order. Each module's ``group`` must be one of these.
+GROUPS: list[str] = [
+    "Job Pipeline",
+    "Planning & Reports",
+    "Business Operations",
+    "Quality & Tooling",
+]
+
+# Cross-module navigation (e.g. Master Schedule -> Invoice Builder). The shell registers how
+# to switch to a module; builders record the content frames other modules need to drive.
+_open_module: Callable[[str], bool | None] | None = None
+_content: dict[str, Widget] = {}
+_access = FULL_ACCESS
+
+
+def set_module_opener(open_module: Callable[[str], bool | None] | None, access: Access = FULL_ACCESS) -> None:
+    """Called by the shell so modules can ask it to show (and build, if needed) another module.
+
+    ``open_module`` returns False when the signed-in employee may not use that module.
+    """
+    global _open_module, _access
+    _open_module = open_module
+    _access = access
+    _content.clear()
+
+
+def _jump(module_id: str) -> bool:
+    return _open_module is not None and _open_module(module_id) is not False
+
+
+def _build_placeholder(parent: Widget, title: str, description: str) -> None:
+    frame = ttk.Frame(parent, padding=24)
+    frame.pack(fill="both", expand=True)
+    ttk.Label(frame, text=title, font=("", 18, "bold")).pack(anchor="w")
+    ttk.Label(frame, text="Placeholder - not yet implemented.", style="Hint.TLabel").pack(
+        anchor="w", pady=(4, 16)
+    )
+    ttk.Label(frame, text=description, wraplength=760, justify="left").pack(anchor="w")
+
+
+def _build_inspection_front_end(parent: Widget) -> MenuBuilder:
+    from inspection_front_end.app import add_menu, build_content
+
+    notebook = build_content(parent)
+    _content["inspection_front_end"] = notebook
+    notebook.pack(fill="both", expand=True)
+    return partial(add_menu, dialog_parent=parent)
+
+
+def _build_material_certificates(parent: Widget) -> None:
+    from material_certificates.gui import CertificateRegistryFrame
+
+    CertificateRegistryFrame(parent).pack(fill="both", expand=True)
+
+
+def _build_material_planner(parent: Widget) -> None:
+    from material_planner.gui import MaterialPlannerFrame
+
+    MaterialPlannerFrame(parent, on_open_part=_open_in_part_builder).pack(fill="both", expand=True)
+
+
+def _build_tooling_library(parent: Widget) -> None:
+    from tooling_library.gui import ToolingLibraryFrame
+
+    ToolingLibraryFrame(parent).pack(fill="both", expand=True)
+
+
+def _build_part_builder(parent: Widget) -> MenuBuilder:
+    from part_builder.app import add_menu, build_content
+
+    frame = build_content(parent)
+    frame.pack(fill="both", expand=True)
+    _content["part_builder"] = frame
+    return partial(add_menu, dialog_parent=parent, frame=frame)
+
+
+def _build_quote_builder(parent: Widget) -> MenuBuilder:
+    from quote_builder.app import add_menu, build_content
+
+    frame = build_content(parent)
+    frame.pack(fill="both", expand=True)
+    _content["quote_builder"] = frame
+    return partial(add_menu, dialog_parent=parent)
+
+
+def _build_po_builder(parent: Widget) -> MenuBuilder:
+    from po_builder.app import add_menu, build_content
+
+    frame = build_content(parent)
+    frame.pack(fill="both", expand=True)
+    _content["po_builder"] = frame
+    return partial(add_menu, dialog_parent=parent, frame=frame)
+
+
+def _build_job_traveler(parent: Widget) -> MenuBuilder:
+    from job_traveler.app import add_menu, build_content
+
+    frame = build_content(parent)
+    frame.on_traveler_saved = _sync_traveler_inspection
+    frame.stock_update_allowed = lambda: _access.module_allowed("crystal_ball")
+    frame.pack(fill="both", expand=True)
+    _content["job_traveler"] = frame
+    return partial(add_menu, dialog_parent=parent)
+
+
+def _sync_traveler_inspection(job, traveler):
+    from inspection_front_end.gui.job_info import JobInfoFrame
+    from inspection_front_end.traveler_jobs import sync_traveler_inspection
+    from job_traveler.persistence import JobStore, JobTravelerStore
+
+    def descendants(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from descendants(child)
+
+    notebook = _content.get("inspection_front_end")
+    editor = next((child for child in descendants(notebook) if isinstance(child, JobInfoFrame)), None) \
+        if notebook is not None else None
+    if editor is not None and editor.current_job_path and any(
+        child.has_unsaved_changes() for child in descendants(notebook)
+        if callable(getattr(child, "has_unsaved_changes", None))
+    ):
+        raise ValueError("Save or close the inspection editor's pending changes, then Update Traveler to retry.")
+    pending = [(job, traveler)]
+    results = []
+    visited = set()
+    while pending:
+        current_job, current_traveler = pending.pop()
+        if current_job.entity_id in visited:
+            raise ValueError("The saved job hierarchy contains a cycle. Review it before updating inspections.")
+        visited.add(current_job.entity_id)
+        path, note = sync_traveler_inspection(current_job, current_traveler)
+        results.append((current_job.part_number, path, note))
+        if editor is not None and path is not None and editor.current_job_path == path:
+            if not editor.load_job(path, notify=False):
+                raise RuntimeError("The inspection header was saved, but the open editor could not reload it. "
+                                   "Close and reopen Quality Builder before continuing.")
+        for child in JobStore.children(current_job.entity_id):
+            travelers = JobTravelerStore.list_for_job(child.entity_id)
+            if len(travelers) != 1:
+                raise ValueError(f"{child.part_number} needs exactly one saved component traveler.")
+            pending.append((child, travelers[0]))
+    _, path, note = results[0]
+    if len(results) > 1:
+        ready = sum(path is not None for _, path, _ in results[1:])
+        missing = [part for part, path, _ in results[1:] if path is None]
+        note += f"\nComponent inspections ready: {ready} of {len(results) - 1}."
+        if missing:
+            note += " Setup needed: " + ", ".join(missing) + "."
+    return path, note
+
+
+def _build_invoicing(parent: Widget) -> MenuBuilder:
+    from invoicing.app import add_menu, build_content
+
+    frame = build_content(parent)
+    frame.pack(fill="both", expand=True)
+    _content["invoicing"] = frame
+    return partial(add_menu, dialog_parent=parent)
+
+
+def _build_customer_registry(parent: Widget) -> MenuBuilder:
+    from customer_registry.app import add_menu, build_content
+
+    frame = build_content(parent)
+    frame.pack(fill="both", expand=True)
+    return partial(add_menu, dialog_parent=parent)
+
+
+def _build_employee_registry(parent: Widget) -> None:
+    from employee_registry.gui import EmployeeRegistryFrame
+
+    EmployeeRegistryFrame(parent).pack(fill="both", expand=True)
+
+
+def _build_time_tracker(parent: Widget) -> None:
+    from time_tracker.gui import TimeTrackerFrame
+
+    TimeTrackerFrame(parent, employee_id=_access.own_time_only).pack(fill="both", expand=True)
+
+
+def _build_sales(parent: Widget) -> None:
+    from .sales import SalesFrame
+
+    SalesFrame(parent).pack(fill="both", expand=True)
+
+
+def _build_expense_tracker(parent: Widget) -> MenuBuilder:
+    from expense_tracker.app import add_menu, build_content
+
+    frame = build_content(parent)
+    frame.pack(fill="both", expand=True)
+    _content["expense_tracker"] = frame
+    return partial(add_menu, dialog_parent=parent, frame=frame)
+
+
+def _build_finance(parent: Widget) -> MenuBuilder:
+    from finance.app import add_menu, build_content
+
+    frame = build_content(parent, on_open_source=_open_finance_source)
+    frame.pack(fill="both", expand=True)
+    return partial(add_menu, dialog_parent=parent, frame=frame)
+
+
+def _open_finance_source(source: str, entity_id: str) -> None:
+    if _open_module is None:
+        raise RuntimeError("Finance source navigation is not connected to the shell.")
+    modules = {"Invoice": "invoicing", "Expense": "expense_tracker", "PO": "po_builder"}
+    if source not in modules:
+        raise ValueError(f"Unknown Finance source: {source}.")
+    module = modules[source]
+    if not _jump(module):
+        return
+    frame = _content.get(module)
+    if frame is None:
+        raise RuntimeError(f"The {module} screen did not initialize.")
+    if source == "Invoice":
+        frame.open_invoice_id(entity_id)
+    elif source == "Expense":
+        frame.open_purchase_id(entity_id)
+    else:
+        frame.open_po_id(entity_id)
+
+
+def _build_master_schedule(parent: Widget) -> MenuBuilder:
+    from master_schedule.app import add_menu, build_content
+
+    def allowed(module_id: str, callback):
+        # Leave out links to modules this employee can't open, so their menu entries disappear.
+        return callback if _access.module_allowed(module_id) else None
+
+    frame = build_content(parent, on_deliver=allowed("invoicing", _deliver_in_invoice_builder),
+                          on_open_part=allowed("part_builder", _open_in_part_builder),
+                          on_open_po=allowed("po_builder", _open_in_po_builder),
+                          on_open_invoice=allowed("invoicing", _open_existing_invoice),
+                          on_open_job=allowed("job_traveler", _open_in_job_builder),
+                          on_open_quote=allowed("quote_builder", _open_in_quote_builder),
+                          on_show_crystal_ball=allowed("crystal_ball", _show_crystal_ball_parts),
+                          limited=_access.schedule_limited)
+    frame.pack(fill="both", expand=True)
+    return partial(add_menu, dialog_parent=parent)
+
+
+def _open_in_quote_builder(quote_id: str) -> None:
+    """Master Schedule's Quotes tab: switch to Quote Builder with the saved quote loaded."""
+    if _open_module is None:
+        raise RuntimeError("Quote navigation is not connected to the shell.")
+    if not _jump("quote_builder"):
+        return
+    frame = _content.get("quote_builder")
+    if frame is None:
+        raise RuntimeError("The Quote Builder screen did not initialize.")
+    frame.open_quote_id(quote_id)
+
+
+def open_todo_record(kind: str, record_id: str) -> None:
+    """The To Do window: show a PO, invoice or quote in its builder, if this employee may open it."""
+    opener, module_id, label = {
+        "po": (_open_in_po_builder, "po_builder", "PO Builder"),
+        "invoice": (_open_existing_invoice, "invoicing", "Invoice Builder"),
+        "quote": (_open_in_quote_builder, "quote_builder", "Quote Builder"),
+    }[kind]
+    if not _access.module_allowed(module_id):
+        raise ValueError(f"You don't have access to {label}.")
+    opener(record_id)
+
+
+def _open_existing_invoice(invoice_id: str) -> None:
+    """Master Schedule's "Open Invoice...": switch to Invoice Builder with a saved invoice loaded."""
+    if _open_module is None:
+        raise RuntimeError("Invoice navigation is not connected to the shell.")
+    if not _jump("invoicing"):
+        return
+    frame = _content.get("invoicing")
+    if frame is None:
+        raise RuntimeError("The Invoice Builder screen did not initialize.")
+    frame.open_invoice_id(invoice_id)
+
+
+def _open_in_job_builder(purchase_order_id: str, line_id: str) -> None:
+    if _open_module is None:
+        raise RuntimeError("Job navigation is not connected to the shell.")
+    if not _jump("job_traveler"):
+        return
+    frame = _content.get("job_traveler")
+    if frame is None:
+        raise RuntimeError("Job Builder did not initialize.")
+    frame.open_po_line(purchase_order_id, line_id)
+
+
+def _open_in_po_builder(purchase_order_id: str) -> None:
+    if _open_module is None:
+        raise RuntimeError("PO navigation is not connected to the shell.")
+    if not _jump("po_builder"):
+        return
+    frame = _content.get("po_builder")
+    if frame is None:
+        raise RuntimeError("The PO Builder screen did not initialize.")
+    frame.open_po_id(purchase_order_id)
+
+
+def _open_in_part_builder(customer: str, part_number: str, revision: str, part_build_id: str) -> None:
+    """Open in Part Builder from Master Schedule or Material Planner: show the part's build, or start a new one."""
+    if not _jump("part_builder"):
+        return
+    frame = _content.get("part_builder")
+    if frame is not None:
+        frame.open_part_for(customer, part_number, revision, part_build_id)
+
+
+def _deliver_in_invoice_builder(purchase_order_id: str, line_id: str) -> None:
+    """Master Schedule's "Open in Invoice Builder...": switch to Invoice Builder with the line loaded."""
+    if not _jump("invoicing"):
+        return
+    frame = _content.get("invoicing")
+    if frame is not None:
+        frame.start_invoice_for_po_line(purchase_order_id, line_id)
+
+
+def _build_crystal_ball(parent: Widget) -> MenuBuilder:
+    from crystal_ball.app import add_menu, build_content
+
+    frame = build_content(parent)
+    _content["crystal_ball"] = frame
+    frame.pack(fill="both", expand=True)
+    return partial(add_menu, dialog_parent=parent, frame=frame)
+
+
+def _show_crystal_ball_parts(parts: list[tuple[str, str, str]], source: str) -> None:
+    from crystal_ball.gui import CrystalBallFrame
+
+    if not _jump("crystal_ball"):
+        return
+    frame = _content.get("crystal_ball")
+    if not isinstance(frame, CrystalBallFrame):
+        raise RuntimeError("Crystal Ball did not initialize.")
+    frame.show_schedule_parts(parts, source)
+
+
+def _build_metrology(parent: Widget) -> Optional[MenuBuilder]:
+    from inspection_tools import db
+    from inspection_tools.app import MetrologyApplication
+    from qms_common.database import get_database_path, open_connection
+
+    try:
+        database_path = get_database_path()
+        with open_connection(database_path) as connection:
+            db.initialize_schema(connection)
+            db.has_inventory_schema(connection)
+    except RuntimeError as error:
+        messagebox.showerror("Metrology startup failed", str(error), parent=parent)
+        _build_placeholder(parent, "Metrology Library", "Metrology could not start - see the error dialog above.")
+        return None
+
+    app = MetrologyApplication(
+        parent,
+        database_path,
+        title_window=None,
+        allow_database_switch=False,
+    )
+    return app.build_menu
+
+
+# MODULES is grouped and ordered for sidebar display: within a group, entries appear in the
+# order below. The shell renders a header for each group in GROUPS order, then its modules.
+MODULES: list[ModuleEntry] = [
+    # --- Job Pipeline: the steps that touch every job, in process order ---
+    ModuleEntry(
+        "part_builder",
+        "Part Builder",
+        "Job Pipeline",
+        _build_part_builder,
+    ),
+    ModuleEntry(
+        "quote_builder",
+        "Quote Builder",
+        "Job Pipeline",
+        _build_quote_builder,
+    ),
+    ModuleEntry(
+        "po_builder",
+        "PO Builder",
+        "Job Pipeline",
+        _build_po_builder,
+    ),
+    ModuleEntry(
+        "job_traveler",
+        "Job Builder",
+        "Job Pipeline",
+        _build_job_traveler,
+    ),
+    ModuleEntry("inspection_front_end", "Quality Builder", "Job Pipeline", _build_inspection_front_end),
+    ModuleEntry(
+        "invoicing",
+        "Invoice Builder",
+        "Job Pipeline",
+        _build_invoicing,
+    ),
+    # --- Planning & Reports: interactive views over jobs already in the pipeline ---
+    ModuleEntry(
+        "master_schedule",
+        "Master Schedule",
+        "Planning & Reports",
+        _build_master_schedule,
+    ),
+    ModuleEntry(
+        "crystal_ball",
+        "Crystal Ball",
+        "Planning & Reports",
+        _build_crystal_ball,
+    ),
+    ModuleEntry("material_planner", "Material Planner", "Planning & Reports", _build_material_planner),
+    # --- Business Operations: shared reference data and money, cutting across every job ---
+    ModuleEntry("employee_registry", "Employee Registry", "Business Operations", _build_employee_registry),
+    ModuleEntry("time_tracker", "Time Tracker", "Business Operations", _build_time_tracker),
+    ModuleEntry(
+        "customer_registry",
+        "Contact Registry",
+        "Business Operations",
+        _build_customer_registry,
+    ),
+    ModuleEntry("sales", "Sales", "Business Operations", _build_sales),
+    ModuleEntry(
+        "expense_tracker",
+        "Expense Tracker",
+        "Business Operations",
+        _build_expense_tracker,
+    ),
+    ModuleEntry(
+        "finance",
+        "Finance",
+        "Business Operations",
+        _build_finance,
+    ),
+    # --- Quality & Tooling: standalone compliance/reference systems ---
+    ModuleEntry("metrology_library", "Metrology Library", "Quality & Tooling", _build_metrology),
+    ModuleEntry("material_certificates", "Material Certificates", "Quality & Tooling", _build_material_certificates),
+    ModuleEntry("tooling_library", "Tooling Library", "Quality & Tooling", _build_tooling_library),
+]

@@ -1,0 +1,27 @@
+{
+    "folders": [
+        { "name": "Open_ERP_v001", "path": "." },
+        { "name": "inspection-front-end", "path": "packages/inspection-front-end" },
+        { "name": "metrology-library", "path": "packages/metrology-library" },
+        { "name": "master-front-end", "path": "packages/master-front-end" },
+        { "name": "part-builder", "path": "packages/part-builder" },
+        { "name": "quote-builder", "path": "packages/quote-builder" },
+        { "name": "customer-registry", "path": "packages/customer-registry" },
+        { "name": "employee-registry", "path": "packages/employee-registry" },
+        { "name": "time-tracker", "path": "packages/time-tracker" },
+        { "name": "material-certificates", "path": "packages/material-certificates" },
+        { "name": "material-planner", "path": "packages/material-planner" },
+        { "name": "master-schedule", "path": "packages/master-schedule" },
+        { "name": "po-builder", "path": "packages/po-builder" },
+        { "name": "job-traveler", "path": "packages/job-traveler" },
+        { "name": "invoicing", "path": "packages/invoicing" },
+        { "name": "crystal-ball", "path": "packages/crystal-ball" },
+        { "name": "expense-tracker", "path": "packages/expense-tracker" },
+        { "name": "finance", "path": "packages/finance" },
+        { "name": "tooling-library", "path": "packages/tooling-library" },
+        { "name": "qms_common", "path": "libs/qms_common" }
+    ],
+    "settings": {
+        "python.terminal.activateEnvironment": true
+    }
+}

@@ -1,0 +1,410 @@
+# Master Front End
+
+Single-window shell for the whole Open ERP suite: a vertical sidebar groups every major module
+into four sections, and the rest of the window shows that module's own screens (its horizontal
+tabs, if it has any - like Quality Builder's Inspection Plan/Job Info/In Process/Inspection/
+Results tabs).
+
+Includes a **View -> Dark Mode** toggle. The choice is saved per workstation (in the local user
+config folder), so each location can keep its preferred light/dark setting independently.
+
+**Sidebar groups** (see `GROUPS` in [module_registry.py](./src/master_front_end/module_registry.py)):
+
+- **Job Pipeline** — Part Builder, Quote Builder, PO Builder, Job Traveler, Quality Builder,
+  Invoicing, in process order. The steps that touch every job, start to finish.
+- **Planning & Reports** — Master Schedule, Crystal Ball, Material Planner. Interactive views over jobs already in
+  the pipeline, not where jobs get created or edited.
+- **Business Operations** — Employee Registry, Time Tracker, Contact Registry, Sales, Expense Tracker, Finance. Shared reference data and
+  money, cutting across every job rather than belonging to one.
+- **Quality & Tooling** — Metrology Library, Material Certificates, Tooling Library. Standalone compliance/reference
+  systems.
+
+Launches on **Part Builder** by default.
+
+**Ctrl+S** invokes the current editor's normal Save button, including supported
+settings dialogs, with its existing validation and prompts. It never saves hidden
+modules or the window behind a dialog, and holding the keys does not repeat the
+save. Exports and inspection measurement submission remain separate actions.
+
+Employee Registry stores reusable employee names, cell numbers and email addresses. Quote
+Builder selects a salesperson from it per quote; Company Profile provides the mailing
+address and main phone. Employee records, quote selections and the new-quote default are
+included in recovery exports. Time Tracker adds a Sunday-first monthly calendar for multiple
+manual work sessions per employee/day, with Clock-style time controls, overnight date splitting,
+overlap prevention and daily/weekly/monthly totals. Sessions and unfinished drafts are
+recoverable. Payroll calculations and user permissions remain separate work.
+
+## Sales contact documents
+
+**Business Operations > Sales** lists customers from Contact Registry. Select a customer
+and **Open Customer Folder** (or double-click / press Enter) to open their Sales folder
+in the file manager. Choose any dated/project document there. Opening the folder does not
+create or open a default document. **Save As Copy...** can create a Word document from the bundled
+[customer contact template](./src/master_front_end/assets/customer-contact-template.docx),
+prefilled with the customer name, reference, permanent ID and active contacts when
+`Customer Contact Notes.docx` does not exist. Existing documents are left unchanged.
+
+Default location: `Sales\<Customer Name>\Customer Contact Notes.docx` beside the selected
+database, independent of the configured Document Folder. Hidden folder tags associate notes
+with the customer ID; renaming a customer keeps its existing Sales folder, and duplicate or
+Windows-sanitized names get separate numbered folders. Keep the hidden tags when copying
+or backing up Sales. Customer folders must stay directly under Sales to be found.
+
+**Save As Copy...** saves `Customer Contact Notes.docx`, including saved edits, to a chosen unused `.docx`
+filename and opens it. If no default document exists, it saves a populated template instead.
+It never replaces an existing file or changes the default document location. Save editor
+changes before making a copy. Refresh reloads customers; Show inactive includes former customers.
+
+Files open through the operating system's `.docx` association (for example Word or LibreOffice),
+not automatically in Google Docs. When the database folder is on Google Drive, Sales files
+sync with that folder; shared browser editing uses Google Drive / Docs and its permissions.
+Open ERP performs no upload, authentication or Google API calls. Converting a Word document
+to a native Google Doc creates a separate document; its edits do not flow back into the Word
+file opened here. Avoid maintaining competing copies.
+
+The screen stores no sales notes in SQLite and does not enable simultaneous ERP database use.
+Sales documents, like other external files, need their own backup; database recovery snapshots
+do not include them. `python-docx` is a shell dependency, and the startup self-test exercises
+the bundled template as well as opening the Sales screen.
+
+## Update notifications
+
+On normal startup, Open ERP checks the public
+[downloads repository](https://github.com/tjd10684-bit/Open-ERP-Downloads) in a background
+thread, at most once every 24 hours per Windows user. No GitHub account/token is needed.
+The request sends no shop records, database paths or documents. It contacts GitHub's public
+release API with an application/version User-Agent.
+
+If a newer published stable version contains its completed `OpenERP-Setup-<version>.exe`
+asset, a prompt offers to open its release/download page. Declining leaves Open ERP running.
+Nothing is downloaded or installed automatically; save your work before running Setup.
+Equal/older releases do not trigger a startup prompt. Drafts and prereleases are not offered.
+
+The top toolbar's **Help > Check for Updates...** checks immediately, bypassing the daily
+limit, and reports up-to-date/no-release/network-error results. Automatic network failures
+are logged without interrupting work, and count as that day's attempt. The timestamp is kept
+in local `update-check.json` next to the user's other settings, not in the shop database.
+New-release prompts wait while another modal dialog is active; checks stop polling when
+the app closes or times out. Self-tests do not schedule network checks.
+
+The first public release containing this feature is **0.1.9**. Older installed builds
+need that installer once before they can notify users about later releases.
+
+## Smaller screens and display scaling
+
+Every module in the main Open ERP window has a scrollable content area. When the window
+or monitor scaling leaves too little room, use the right-hand scrollbar or the mouse wheel
+over the form to reach the bottom controls. Screens scroll vertically only: each screen
+fits the window width, and wide tables (such as the Master Schedule) keep their own
+horizontal scrollbars, so there is never a second, competing sideways bar.
+
+Tables, lists, and existing scrollable tabs retain their own scrolling. Moving keyboard
+focus to an offscreen form control scrolls it into view with the minimum necessary movement.
+Focus changes on layout containers or already-visible portions of tables do not move the module
+scrollbar; tables continue to use their own scrollbars. The sidebar and menu ribbon stay
+in place, and switching modules preserves each screen's scroll position.
+
+**Back / Forward navigation:** the menu ribbon's **◀ Back** and **Forward ▶** buttons (or
+**Alt+←** / **Alt+→**) walk a browser-style history of visited modules, including jumps made
+by cross-module actions such as Master Schedule's "Open in Part Builder...". Because module
+screens stay alive when hidden, going back returns to the screen exactly as it was left -
+the same record, scroll position and any unsaved edits - rather than a snapshot. Visiting a
+new module clears the Forward stack, history is capped at 50 entries, and the buttons are
+disabled (and shortcuts ignored) while a modal dialog is open.
+
+## To Do summary
+
+[todo_summary.py](./src/master_front_end/todo_summary.py) (data, settings, PDF) and
+[todo_window.py](./src/master_front_end/todo_window.py) (window and the administrator dialog). The
+shell opens the window 1 second after startup (`MasterShell.show_todo(automatic=True)`), unless "Don't
+show again today" was ticked on this PC, and from the **To Do** button at the right end of the ribbon
+(shown to anyone who can open Master Schedule). It is a plain, non-modal `Toplevel`, so it can be
+moved or left behind the main window; `show_todo` brings an already-open one forward and refreshes it.
+
+- **Sections.** Purchase Orders: lines that are not closed, finished or blanket balances, due within
+  the PO window (default 14 days). Invoices: unpaid invoices (one row per invoice) whose payment due
+  date is within 5 days. Quotes: open quote follow-ups whose reminder is within 5 days. Everything
+  already overdue is included, first in each section, red; within 3 days is amber. No dollar amounts.
+  The data comes from `ScheduleStore.load_rows()` (the same rows the Master Schedule colors) and
+  `FollowUpStore.list_sent()`.
+- **Who sees what.** A signed-in non-administrator sees only their own quotes (the Quotes tab rule);
+  `access.schedule_limited` (Shop Floor view) gets only the PO section.
+- **Opening records.** **Open...** or double-click calls `module_registry.open_todo_record(kind, id)`
+  (`po`, `invoice` or `quote`), which checks the module permission, then raises the main window.
+- **Shared settings.** The three day counts and the all-clear messages live in `suite_metadata`
+  (`todo_po_days`, `todo_invoice_days`, `todo_quote_days`, `todo_messages`), edited by administrators
+  under **Database > To Do Settings...**; no table was added. A saved empty message list turns the
+  messages off.
+- **Per-PC.** "Don't show again today" is the date in `%APPDATA%\Open ERP\todo-summary.json`; it only
+  silences the startup pop-up.
+- **Print...** writes a one-page PDF to the temp folder and opens it in the default viewer.
+- Tests: [test_todo_summary.py](./tests/test_todo_summary.py).
+
+## Running it
+
+Install the local modules editable in the same environment, before the shell. Finance
+declares its local source dependencies, and the shell declares Finance/Expense Tracker;
+installing them in dependency order prevents pip from looking for these private packages
+on PyPI:
+
+```powershell
+pip install -e .\libs\qms_common
+pip install -e .\packages\customer-registry
+pip install -e .\packages\metrology-library
+pip install -e .\packages\material-certificates
+pip install -e .\packages\material-planner
+pip install -e .\packages\part-builder
+pip install -e .\packages\inspection-front-end
+pip install -e .\packages\quote-builder
+pip install -e .\packages\po-builder
+pip install -e .\packages\job-traveler
+pip install -e .\packages\invoicing
+pip install -e .\packages\crystal-ball
+pip install -e .\packages\master-schedule
+pip install -e .\packages\expense-tracker
+pip install -e .\packages\finance
+pip install -e .\packages\master-front-end
+open-erp
+```
+
+The suite prompts for one shared SQLite database at startup. Part Builder, Quote Builder, and
+Metrology use that selected file.
+
+**Example database.** The first time Open ERP starts on a computer with no databases listed, it
+creates `Documents\Open ERP Example\Example.sqlite3` and selects it in the database window. It is
+filled with a made-up shop ("Example Precision Machining"), linked business records, and an
+owner-approved snapshot of the live collet/drill/reamer reference catalog, but no documents.
+Testers can change it freely. **Example Database...** in the database window opens it
+again later, or replaces it with a fresh copy. Computers that already list a database are left
+alone. `example_data.build_example_database` builds it, and
+`python -m master_front_end.example_data <path>` makes one by hand.
+
+### Example coverage
+
+Existing example copies are not silently upgraded or overwritten. Choose **Example Database...**
+at startup and request a fresh copy to get updated seed records (this discards edits to the
+example database only). The live database and its files are not read when building examples.
+
+| Module | What to explore |
+|---|---|
+| Part Builder | Five builds: EX-100 A (obsolete) / B (active), EX-200 A, EX-300 C, EX-400 A. Bar and plate yield inputs, purchased components, flat costs, linked non-value-add expenses, charge-only/note steps, repeat Turn/Mill/Turn routing, work-center override and part-linked tooling wear. |
+| Quote Builder | Six quotes with 25/50/100 tiers, frozen costs, employee salesperson/work contacts and lead times. EX-Q-003 demonstrates anodize minimum job/per-piece costs and a manual price override; unsent EX-Q-004 includes a No Quote line with a reason. Follow-ups: EX-Q-001 Won, EX-Q-002 Open with a late reminder, EX-Q-003 Open due in two days, EX-Q-005 Lost, and EX-Q-006 No response. No notes files (the example has no document folder). |
+| PO Builder | Four Standard orders, a 300-piece Blanket and two numbered Releases (60 + 40). Saved prices coexist with EX-PO-004's deliberately unknown price at quantity 37. |
+| Job Builder | Six linked jobs/travelers with frozen operations and instructions. EX-PO-004 intentionally has no traveler; charge-only pricing steps are not printed as production work. |
+| Invoice Builder | Paid/closed, fully invoiced/unpaid and partially shipped/billed examples, with check payment and outstanding balances. |
+| Master Schedule / Board | New/provisional, Material, Saw, Lathe, Complete and Delivered cards; reviewed routes, completion/history and repeat visits. One paid/delivered line is closed; use Show closed to see it. Delivered cards require Show delivered on the board. The Quotes tab lists five sent quotes (one late, one due soon, and Won, Lost and No response examples). |
+| Machine Capacity | Saw, two lathes, VMC and inspection bench, varied weekday/hour availability plus a disabled spare VMC. Complete source-route estimates contribute to load even before the first move; Material/Outsource capacity remains explicitly unconfigured. |
+| Crystal Ball | Five customer/part/revision identities with three previous years of quantity/revenue, checked stock and current orders for projections, rankings and forecasting. |
+| Material Planner | Five open bar-stock lines tied to orders/releases, certificate metadata and a 144-inch purchase-length override. Blanket parent is not double-counted and the plate order is not misrepresented as bar stock. |
+| Contact Registry / Sales | Three customers with purchasing and engineering contacts, three suppliers and NET30/45/60 terms. Sales can select those customers; folders and contact documents are created only on user action, not by the seed. |
+| Employee Registry / Time Tracker | Three active employees and one former employee; hourly/annual pay, personal/work contacts and emergency details. Split daily shifts and an overnight inspection session across the previous month boundary. |
+| Expense Tracker | Seven fictional purchases across multiple categories, quantity/flat-price lines, tax and shipping. No receipts are attached. |
+| Finance | Actuals/receivables, partial billing, unpriced work, monthly/annual/hourly budgets and a one-off adjustment. The 200-piece blanket remainder due December 16 with NET45 forecasts into the next January. An "Example Checking" account has a reviewed earlier statement and a current one showing every bank entry state: matched (including one grouped payment and one to an expense dated before the statement), partial, changed source, unresolved, each classification, amount-only suggestions, and excluded pending activity. One older deposit lies outside both statements. No bank files are attached. |
+| Tooling Library | Eight fictional items, a holder/collet/cutter assembly and a saved wear profile linked to EX-200, plus **159 collets, 422 drills and 628 reamers** copied with **1,241 supplier-price rows** from the owner-approved October 26, 2026 catalog snapshot. Dimensions, series, links, pack quantities, prices and price dates are retained; record IDs are new. |
+| Metrology Library | Four fictional instruments with current `EX-TYPE-NUMBER` asset tags, shared-list categories, ranges and calibration dates, including one overdue instrument. |
+| Material Certificates / Inspection | One metadata-only material certificate. No certificate PDF, drawings, inspection plans or results are generated by normal Example Database setup. These file-backed demonstrations remain deferred. |
+
+The reference tooling snapshot is bundled in `assets/example-tooling-catalog.json` and works
+offline; it is **not** a live synchronization or current-price guarantee. Only the approved
+catalog categories and supplier-price rows were copied, not customer orders, employee data,
+tool assemblies or other live shop records. The existing `build_example_inspection` helper is
+still available for isolated tour/document generation, but normal example setup does not call it.
+Backup/restore covers the records, not any external files a tester later adds.
+
+Hourly, close-time, and on-demand recovery snapshots include a
+SQLite backup and readable per-module JSON exports; see the root README for recovery and Google
+Drive safety guidance. Each snapshot also writes a `manifest.json` listing its module exports;
+restoring from exports refuses a snapshot missing any listed file. Older snapshots without a
+manifest still restore, with a warning naming any known module exports they lack.
+
+**Database > Document Folder...** sets up the database's document folder (ADR 0020). Choose a
+folder on the shared drive; Open ERP marks it with a hidden `.open-erp-root` file and creates
+the standard `100`-`900` folders without changing existing files. Each computer then finds it
+automatically, whatever drive letter the shared drive uses; **Locate...** points a computer at it
+by hand. **Open Document Folder** opens it in Explorer.
+**Document Inbox...** lists `900 INBOX`: drop files there, pick a customer, part, PO or job,
+and **File Selected** copies them into that record's folder (then offers to clear the inbox).
+**Folder Cleanup...** reviews retained part revision folders in a searchable, sortable list.
+Only folders recorded when a part was deleted through Open ERP **after this feature was
+installed** can be permanently removed. Select individual folders or **Delete All Eligible...**;
+the confirmation lists every target and requires typing `DELETE`. Nothing is deleted by a scan
+or reminder. Files are **not** sent to the Recycle Bin, and database recovery snapshots do not
+contain document files: back up the Document Folder separately first and stop other users
+editing the selected folders during cleanup.
+
+Older tagged folders with missing part IDs and untagged folders in the standard
+`100 CUSTOMERS/<contact>/PARTS/<part>/REV <revision>` (or `NO REV`) layout are review-only
+orphan candidates, never eligible for deletion here. Select them and **Rename Orphans...**
+to add the searchable `ORPHANED - ` prefix after confirmation. Contents remain untouched.
+Untagged folders may be legitimate manual archives, and renaming can break external links;
+open and inspect them before accepting. Active/obsolete records, part/revision history and
+document/folder links protect folders; cleanup rechecks under a database write lock and
+refuses root/parent folders, external paths, junctions, symbolic links and nested tagged
+records. New inspection workbooks also block deletion. Empty parent folders are retained.
+An inaccessible root or scan error is reported, not treated as an empty list; partial
+filesystem deletion failures are reported per folder.
+
+A non-blocking **monthly folder cleanup** notice appears while Open ERP is running, initially
+on first use with a configured Document Folder, and again each calendar month. **Review
+Folders...** or **Dismiss This Month** acknowledges the reminder for the connected database
+and document root, shared across computers. Checks also run hourly during long sessions.
+There is no background service or automatic filesystem deletion when the app is closed.
+Cleanup provenance and reminder state are included in document JSON recovery exports.
+
+**Company Profile...** sets the name, address, phone, email and logo printed at the top of
+quotes, invoices, job travelers and inspection reports. It is saved in the database, so every
+computer prints the same letterhead.
+Right-click the **Logo** area and choose **Help: Company Logo** for embedded storage, shared report
+effects, fixed proportional sizing, white/transparent margins, PNG vs JPEG, resolution and
+printer color limits. Packing labels trim blank logo margins; other reports retain them.
+Changing the profile affects regenerated documents, not PDFs/images already saved.
+The logo area previews the saved or newly chosen image, proportionally fitted on white
+without changing the stored artwork. Choose/Clear updates it immediately; Save commits
+the change and Cancel leaves the database unchanged.
+
+**Company Color > Choose...** sets one shared color for report accent bars and colored
+table headers (default `#D71920`). Header lettering automatically uses black or white for
+contrast. A full-width sample header bar directly below the logo previews the selected
+color and contrasting lettering immediately, before Save. This is a branding sample,
+not a print-mode preview; the logo stays unchanged and physical printing may differ.
+Quote, traveler, invoice/packing-slip/signature and inspection reports use it;
+inspection Pass/Fail/Skip/Incomplete/Pending status colors remain fixed.
+**Packing labels > Color / Monochrome** is also saved in Company Profile, shared by all
+computers using that database. Color labels use Company Color for the customer heading,
+black details and the original logo colors. Monochrome labels use black text/grid and a
+grayscale logo, in both PDF and PNG output. These settings affect regenerated documents,
+not files already saved, and do not alter the original logo or app theme.
+
+## User guide
+
+**Help > User Guide...** opens the bundled plain-text
+[user-guide.txt](../../libs/qms_common/src/qms_common/assets/user-guide.txt), organized by sidebar
+group and module, including the complete Inspection workflow. Both this shell and standalone
+Inspection use the same guide and searchable viewer from `qms_common.user_guide`; there is no
+separate inspection guide to maintain. The viewer is read-only:
+select text and press Ctrl+C or use Copy All. No edits are written back to the guide.
+Context help opens this same guide at the relevant topic instead of duplicating its text.
+The guide ships with `qms-common` and is collected by both installers.
+
+Search for **Keyboard shortcuts** for the quick reference: Ctrl+S saves the focused editor;
+Quality Builder uses Ctrl+R for the current measurement, Ctrl+M for optional capture and
+Ctrl+N for the next completed part. The guide explains pedal setup, focus and press/release safety.
+
+**Help > Guided Tour** opens the bundled, offline
+[picture tour](src/master_front_end/assets/guided-tour.html), including a shortcut reference and
+tester checklist. To refresh it after UI changes, edit [tour/content.toml](tour/content.toml), then
+run from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe packages\master-front-end\tour\build_tour.py
+.\.venv\Scripts\python.exe -m pytest packages\master-front-end\tests\test_user_guide.py -q
+```
+
+The generator uses a temporary synthetic database, documents and settings, with an empty module
+location (no live gauges). Leave its topmost window visible while it captures every page.
+Resolve its missing/stale control descriptions; `--inventory` lists the actual visible controls.
+Commit the regenerated HTML alongside its source. Its screenshots show the standard module-free
+installation, not hardware capture verification.
+
+Or from VS Code: **Run and Debug** panel -> **Run: Master Front End** (`F5`). See the root
+[README](../../README.md#runningdebugging-from-vs-code-no-packaging-required) for details.
+
+## Version, Help menu and error log
+
+`master_front_end.__version__` is the suite's version. It appears in the window title and in
+**Help > About Open ERP...**, which also shows the database in use and the error log location.
+`diagnostics.py` writes a rotating log to `%APPDATA%\Open ERP\logs\open-erp.log`
+and shows an "Open ERP Error" dialog for unexpected errors instead of failing silently.
+**Help > Open Error Log Folder** opens that folder.
+
+`open-erp --self-test` (or `OpenERP.exe --self-test`) opens every module and checks the PDF,
+barcode, Excel and drag-and-drop libraries against a temporary database, logs the result and
+exits with 0 or 1. It exists to check installed builds; see [packaging](../../packaging/README.md).
+
+## Session timeout and drafts
+
+The shop shares one SQLite file, so `session_timeout.py` closes an idle window. After
+**Database > Session Timeout...** minutes (default 60, 5-480, stored in the database so it
+applies on every PC) without keyboard or mouse use, a topmost warning counts down the last two
+minutes with an **I'm still here** button. At the limit, every screen implementing
+`qms_common.session.SessionParticipant` is saved unattended: questions get the cautious answer
+and dialogs are cancelled. Anything that still can't be saved is written as a draft file in
+`<database name>_drafts` beside the database. A recovery snapshot is taken, then a lock message lists
+what happened and closes Open ERP when acknowledged. Drafts are offered at the next start and
+under **Database > Unsaved Drafts...**, which reopens one in its module for the user to finish
+and Save. Any new screen with a Save button should implement the participant protocol.
+
+## Sign-in and permissions
+
+[access.py](./src/master_front_end/access.py) adds an opt-in, per-database Employee # sign-in.
+The shared picker shows an **Employee #** box when given an `authorize(path, number)` callback;
+`main()` passes `access.sign_in`, which reads the chosen file without changing its schema,
+skips the example database, and raises `AccessDenied` (the picker stays open with the message)
+for a blank, unknown, inactive or role-less number. A database whose access tables are missing,
+whose sign-in is off, or where no active numbered employee still has `access_admin` opens with
+full access. `MasterShell(root, access=...)` lists only permitted modules, opens the first one,
+shows the employee in the title, and `open_module` returns False with a message for any other
+module; `module_registry` jump helpers stop there, and Master Schedule receives only the
+callbacks for permitted modules plus `limited=True` (Calendar and Board tabs only) unless the
+`master_schedule_full` permission is granted. Time Tracker opens as
+`TimeTrackerFrame(parent, employee_id=access.own_time_only)`: locked to the signed-in employee
+(employee box disabled, other people's drafts refused) unless they have `access_admin`.
+
+Tables (`access_settings`, `access_roles`, `access_role_permissions`, `access_employee_roles`,
+`access_employee_overrides`; schema version `access` 1) live in each database and are in the
+recovery export as `access.json` (optional for older snapshots). Default roles Admin, Office and
+Shop Floor are seeded once. **Database > Users & Permissions...** ([access_dialog.py](./src/master_front_end/access_dialog.py))
+edits them; saving with sign-in on requires at least one active numbered employee with
+`access_admin`. Changes apply at the next sign-in. A new module is not added to existing roles
+automatically. This is a convenience guard, not security.
+
+## How a module gets into the sidebar
+
+Every module listed in [module_registry.py](./src/master_front_end/module_registry.py) is a
+`ModuleEntry(module_id, label, group, build)`. `build(parent)` populates a per-module container
+`Frame` in place (packing whatever that module needs inside it) and optionally returns a
+menu-builder function, called whenever that module becomes active, to add module-specific menu
+items to the shared top ribbon. `group` must be one of the section names in `GROUPS` and controls
+which sidebar section the module's row appears under.
+
+A module's content is only built the **first time** its sidebar entry is selected, not at shell
+startup. The shared database is selected before the shell starts, so modules do not independently
+connect to conflicting databases.
+
+- `_build_placeholder()` is only used as Metrology Library's fallback when it can't start;
+  every module in the sidebar is now real.
+- **Real modules** (Part Builder, Quote Builder, PO Builder, Job Traveler, Quality Builder,
+  Invoicing, Contact Registry, Metrology Library, Master Schedule, Crystal Ball and Expense
+  Tracker, Finance, Material Certificates, Material Planner and Tooling Library) import that module's own `app`/`gui` module
+  directly and embed its existing screens - see `_build_inspection_front_end()` and
+  `_build_metrology()` in `module_registry.py`.
+
+Finance embeds P&L Overview, Breakdowns and Projections. Revenue timing can use invoice,
+PO received, delivery-due or payment dates. Its source drill-down opens saved POs,
+invoices/purchases in their owner screens without discarding unsaved edits. Finance and
+Expense Tracker also protect unsaved edits on shell close. See the
+[Finance README](../finance/README.md) for actual-versus-planning scope and budget defaults.
+
+## Adding a real module here once it's built
+
+1. In the module's own package, expose a `build_content(parent) -> Widget` function (and, if it
+   has its own menu items, an `add_*_menu(menu_bar, ...)` function) - following the pattern
+   already used by [inspection_front_end.app](../inspection-front-end/src/inspection_front_end/app.py).
+2. In `module_registry.py`, replace that module's `_build_placeholder(...)` partial with a small
+   `_build_<module>(parent)` function that imports and calls the module's real `build_content`,
+   the same way `_build_inspection_front_end` does.
+3. Install the module editable into the shared `.venv`
+   (`pip install -e .\packages\<module-name>`). If declaring local dependencies, install them
+   editable first and update the root install order; these packages are not published on PyPI.
+
+The shell normally talks only to `ModuleEntry.build` and `ModuleEntry.group`; modules with
+unsaved-edit guards also need to be included in the shell's close check.
+
+## Layout
+
+- `pyproject.toml` — package metadata, dependencies (every module it can embed), console-script entry point (`open-erp`).
+- `src/master_front_end/shell.py` — the sidebar + content-area layout and module-switching logic.
+- `src/master_front_end/module_registry.py` — the list of modules shown in the sidebar and how each one builds its content.
+- `src/master_front_end/__main__.py` — the entry point.
+- `src/master_front_end/todo_summary.py`, `todo_window.py` — the To Do summary (see above).
+- `tests/` — pytest test suite (constructs a real Tk window, so needs a display).

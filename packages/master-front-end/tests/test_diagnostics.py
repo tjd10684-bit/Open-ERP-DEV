@@ -1,0 +1,109 @@
+"""Tests for the version, error log, Help menu and packaged-build self-test."""
+
+import sys
+import tkinter as tk
+from tkinter import messagebox
+
+import pytest
+
+from master_front_end import __main__ as entry
+from master_front_end import __version__, diagnostics, shell as shell_module
+from master_front_end.shell import MasterShell
+
+
+@pytest.fixture
+def isolated_log(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    before = list(diagnostics.logger.handlers)
+    yield diagnostics.log_path()
+    for handler in diagnostics.logger.handlers[:]:
+        if handler not in before:
+            diagnostics.logger.removeHandler(handler)
+            handler.close()
+
+
+def test_error_handler_logs_details_and_tells_user_where(isolated_log, monkeypatch):
+    shown = []
+    monkeypatch.setattr(messagebox, "showerror", lambda title, message, **_: shown.append((title, message)))
+    diagnostics.setup_logging()
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        diagnostics.install_error_handler(root)
+        try:
+            raise ValueError("boom in a button")
+        except ValueError:
+            root.report_callback_exception(*sys.exc_info())
+    finally:
+        root.destroy()
+    for handler in diagnostics.logger.handlers:
+        handler.flush()
+    log_text = isolated_log.read_text(encoding="utf-8")
+    assert f"Open ERP {__version__} starting" in log_text
+    assert "ValueError: boom in a button" in log_text
+    assert shown and shown[0][0] == "Open ERP Error"
+    assert str(isolated_log) in shown[0][1]
+
+
+def test_window_title_and_help_menu_show_version(tmp_path, monkeypatch):
+    from qms_common import database
+
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
+    database_path = database.create_database_file(tmp_path / "erp.sqlite3")
+    monkeypatch.setattr(database, "_database_path", database_path)
+    shown = []
+    monkeypatch.setattr(shell_module.messagebox, "showinfo", lambda title, message, **_: shown.append(message))
+    root = tk.Tk()
+    try:
+        shell = MasterShell(root)
+        root.update()
+        assert root.title() == f"Open ERP {__version__}"
+        menu = shell._menu_model
+        labels = [menu.entrycget(index, "label") for index in range(menu.index("end") + 1)]
+        assert labels[-1] == "Help"
+        help_menu = root.nametowidget(menu.entrycget(menu.index("end"), "menu"))
+        about_index = next(index for index in range(help_menu.index("end") + 1)
+                           if help_menu.entrycget(index, "label") == "About Open ERP...")
+        help_menu.invoke(about_index)
+    finally:
+        root.destroy()
+    assert f"version {__version__}" in shown[0]
+    assert str(database_path) in shown[0]
+    assert "GNU Affero General Public License" in shown[0] and "NO WARRANTY" in shown[0]
+
+
+def test_about_text_carries_the_legal_notices(isolated_log, monkeypatch, tmp_path):
+    from master_front_end import updates
+
+    text = diagnostics.about_text(tmp_path / "erp.sqlite3")
+    assert diagnostics.COPYRIGHT_NOTICE in text
+    assert "version 3 or (at your option) any later version" in text
+    assert "NO WARRANTY" in text
+    assert diagnostics.SOURCE_URL in text
+    # The source is offered from the same place as the installers.
+    assert diagnostics.SOURCE_URL.startswith(updates.REPOSITORY_URL)
+    # From source, the licence sits in the repository root and the About box says where.
+    assert diagnostics.license_folder() == diagnostics.Path(diagnostics.__file__).resolve().parents[4]
+    assert str(diagnostics.license_folder()) in text
+    # An installed build also ships THIRD-PARTY-NOTICES.txt, and the About box then says so.
+    folder = tmp_path / "install"
+    folder.mkdir()
+    (folder / "LICENSE").write_text("licence", encoding="utf-8")
+    (folder / "THIRD-PARTY-NOTICES.txt").write_text("notices", encoding="utf-8")
+    monkeypatch.setattr(diagnostics, "license_folder", lambda: folder)
+    assert f"licence and third-party notices are in:\n{folder}" in diagnostics.about_text(None)
+    # With no LICENSE file to point at, the About box simply leaves that line out.
+    monkeypatch.setattr(diagnostics, "license_folder", lambda: None)
+    assert "The full licence" not in diagnostics.about_text(None)
+
+
+def test_self_test_opens_every_module_and_restores_dialogs(isolated_log):
+    originals = (messagebox.showinfo, messagebox.askyesno)
+    assert entry.run_self_test() == 0
+    assert (messagebox.showinfo, messagebox.askyesno) == originals
+    for handler in diagnostics.logger.handlers:
+        handler.flush()
+    log_text = isolated_log.read_text(encoding="utf-8")
+    assert "Self-test passed" in log_text
+    assert "Self-test checked PDF and barcodes" in log_text

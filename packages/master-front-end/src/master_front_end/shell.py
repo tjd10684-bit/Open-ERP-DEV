@@ -1,0 +1,688 @@
+"""The master front end shell: a vertical sidebar of major modules on the left, and each
+module's own screens (its horizontal tabs, if any) filling the rest of the window.
+"""
+
+from __future__ import annotations
+
+import tkinter as tk
+import os
+import sqlite3
+import webbrowser
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+from . import __version__
+from .access import ADMIN_PERMISSION, FULL_ACCESS, Access
+from .backup_dialog import show_backup_settings
+from .company_profile_dialog import CompanyProfileDialog
+from .diagnostics import about_text, log_dir, logger
+from .document_folder import DocumentFolderDialog, open_in_file_manager
+from .module_registry import GROUPS, MODULES, ModuleEntry, MenuBuilder, open_todo_record, set_module_opener
+from .module_updates import ModuleUpdates
+from .recovery import missing_known_module_exports, restore_database_from_exports
+from .session_timeout import DraftsDialog, SessionTimeout, change_timeout
+from .todo_window import TodoSettingsDialog, show_todo
+from .updates import UpdateChecker
+from qms_common.backup_policy import backups_enabled
+from qms_common.cpi_updates import get_cpi_updater
+from qms_common.administrator import is_administrator, set_administrator, set_signed_in_employee
+from .user_guide import open_guided_tour, show_user_guide
+from qms_common.database import DatabaseRegistry, create_recovery_snapshot, get_database_path
+from qms_common.document_store import DocumentRootNotConfigured, DocumentRootUnavailable, current_document_root
+from qms_common.document_cleanup import acknowledge_reminder, reminder_due
+from qms_common.report_widgets import ScrollableTab
+from qms_common.session import DraftRecord, DraftStore, find_participants
+from qms_common.theme import (
+    DARK,
+    LIGHT,
+    add_theme_listener,
+    apply_theme,
+    current_mode,
+    save_theme_preference,
+    theme_menu,
+)
+
+# Easter egg: pressing Back this many times in a row opens EASTER_EGG_URL.
+# Set high so it never fires by accident; lower it if a dev wants to use it.
+EASTER_EGG_BACKS = 99
+EASTER_EGG_URL = (
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ&start_radio=1&pp=ygUIcmlja3JvbGygBwE%3D"
+)
+
+
+class MasterShell:
+    def __init__(self, root: tk.Tk, access: Access = FULL_ACCESS) -> None:
+        self.root = root
+        self.access = access
+        # Only the modules this employee may use get a sidebar row.
+        self._modules = [entry for entry in MODULES if access.module_allowed(entry.module_id)]
+        if not self._modules:
+            raise ValueError("The signed-in employee has no modules to open.")
+        title = f"Open ERP {__version__}"
+        self.root.title(f"{title} - {access.employee_name}" if access.employee_name else title)
+        self.root.geometry("1300x800")
+        self.root.minsize(1000, 600)
+
+        self._containers: dict[str, ttk.Frame] = {}
+        self._viewports: dict[str, ScrollableTab] = {}
+        self._menu_builders: dict[str, MenuBuilder | None] = {}
+        self._built_module_ids: set[str] = set()
+        self._active_module_id: str | None = None
+        self._menu_model: tk.Menu | None = None
+        # Browser-style module history. Screens stay alive when hidden, so going back
+        # returns to the module exactly as it was left, including unsaved work.
+        self._nav_back: list[str] = []
+        self._nav_forward: list[str] = []
+        self._navigating = False
+        self._backs_in_a_row = 0
+        # Parallel to the Listbox rows: the module a row selects, or None for a group-header row.
+        self._row_module_ids: list[str | None] = []
+        self.dark_mode_var = tk.BooleanVar(master=root, value=current_mode() == DARK)
+        self.update_checker = UpdateChecker(root, self._confirm_close, self._finish_close, ModuleUpdates())
+        self.cpi_updater = get_cpi_updater(root)
+        # Only an administrator refreshes the shared CPI table or changes shared Metrology tag settings.
+        set_administrator(root, access.allows(ADMIN_PERMISSION))
+        set_signed_in_employee(root, access.employee_id, access.employee_name)
+        self.cpi_updater.allowed = is_administrator(root)
+        self.cpi_updater.updated_by = access.employee_name
+
+        self._build_layout()
+        set_module_opener(self.open_module, access)
+
+        # The first permitted module (Part Builder for full access) is the default on launch.
+        default_row = self._row_module_ids.index(self._modules[0].module_id)
+        self.sidebar_list.selection_set(default_row)
+        self._select_module(self._modules[0].module_id)
+        self.root.protocol("WM_DELETE_WINDOW", self._close)
+        self._backup_after_id = self.root.after(60 * 60 * 1000, self._periodic_backup)
+        self._cleanup_notice: ttk.Frame | None = None
+        self._cleanup_after_id = self.root.after(1500, self._check_folder_cleanup)
+        self.root.bind("<Destroy>", self._on_root_destroy, add="+")
+        self.session_timeout: SessionTimeout | None = SessionTimeout(
+            root, self._built_modules, before_close=self._cancel_backup
+        )
+
+    def _built_modules(self) -> list[tuple[str, ttk.Frame]]:
+        return [(entry.module_id, self._containers[entry.module_id])
+                for entry in MODULES if entry.module_id in self._built_module_ids]
+
+    def _build_layout(self) -> None:
+        self.menu_ribbon = ttk.Frame(self.root, style="MenuBar.TFrame")
+        self.menu_ribbon.pack(side="top", fill="x")
+
+        self.back_button = ttk.Button(
+            self.menu_ribbon, text="◀ Back", style="MenuBar.Toolbutton",
+            command=self._go_back, state=tk.DISABLED,
+        )
+        self.back_button.pack(side="left")
+        self.forward_button = ttk.Button(
+            self.menu_ribbon, text="Forward ▶", style="MenuBar.Toolbutton",
+            command=self._go_forward, state=tk.DISABLED,
+        )
+        self.forward_button.pack(side="left", padx=(0, 8))
+        # Whoever can open Master Schedule gets the summary; it is packed first on the right so the
+        # menu buttons that are rebuilt after it never move it.
+        self.todo_button: ttk.Button | None = None
+        if self.access.module_allowed("master_schedule"):
+            self.todo_button = ttk.Button(
+                self.menu_ribbon, text="To Do", style="MenuBar.Toolbutton", command=self.show_todo,
+            )
+            self.todo_button.pack(side="right", padx=(0, 8))
+        self.root.bind("<Alt-Left>", lambda _event: self._go_back())
+        self.root.bind("<Alt-Right>", lambda _event: self._go_forward())
+
+        outer = ttk.Frame(self.root)
+        outer.pack(fill="both", expand=True)
+
+        sidebar = ttk.Frame(outer, padding=(6, 8))
+        sidebar.pack(side="left", fill="y")
+
+        ttk.Label(sidebar, text="Open ERP", font=("", 13, "bold")).pack(anchor="w", padx=6, pady=(0, 10))
+
+        self.sidebar_list = tk.Listbox(
+            sidebar,
+            exportselection=False,
+            activestyle="none",
+            highlightthickness=0,
+            borderwidth=0,
+            font=("", 11),
+            width=24,
+        )
+        self._group_header_rows: list[int] = []
+
+        modules_by_group: dict[str, list[ModuleEntry]] = {group: [] for group in GROUPS}
+        for entry in self._modules:
+            modules_by_group[entry.group].append(entry)
+
+        for group in [group for group in GROUPS if modules_by_group[group]]:
+            if self._row_module_ids:
+                self.sidebar_list.insert("end", "")
+                self._row_module_ids.append(None)
+            self.sidebar_list.insert("end", group.upper())
+            self._row_module_ids.append(None)
+            header_row = self.sidebar_list.size() - 1
+            self._group_header_rows.append(header_row)
+
+            for entry in modules_by_group[group]:
+                self.sidebar_list.insert("end", f"  {entry.label}")
+                self._row_module_ids.append(entry.module_id)
+
+        add_theme_listener(self.sidebar_list, self._apply_sidebar_colors)
+        self.sidebar_list.pack(fill="y", expand=True, padx=4)
+        self.sidebar_list.bind("<<ListboxSelect>>", self._on_sidebar_select)
+
+        ttk.Separator(outer, orient="vertical").pack(side="left", fill="y")
+
+        self.content_area = ttk.Frame(outer)
+        self.content_area.pack(side="left", fill="both", expand=True)
+
+        for entry in MODULES:
+            viewport = ScrollableTab(self.content_area, padding=0)
+            self._viewports[entry.module_id] = viewport
+            self._containers[entry.module_id] = viewport.content
+
+        # Use a themed in-window ribbon instead of the native OS menu bar so dark mode can
+        # control this strip too.
+        self.root.configure(menu="")
+
+    def _apply_sidebar_colors(self, colors: dict[str, str]) -> None:
+        # The sidebar sits on the window background (not a white list box) in both modes.
+        self.sidebar_list.configure(
+            background=colors["bg"],
+            foreground=colors["fg"],
+            selectbackground=colors["select_bg"],
+            selectforeground=colors["select_fg"],
+        )
+        for row in self._group_header_rows:
+            self.sidebar_list.itemconfig(
+                row, foreground=colors["hint"], selectbackground=colors["bg"], selectforeground=colors["hint"]
+            )
+
+    def _on_sidebar_select(self, _event=None) -> None:
+        selection = self.sidebar_list.curselection()
+        if not selection:
+            return
+        module_id = self._row_module_ids[selection[0]]
+        if module_id is None:
+            # A blank spacer or group-header row isn't selectable; restore the previous
+            # (or default) selection instead of leaving the sidebar on a dead row.
+            self.sidebar_list.selection_clear(0, "end")
+            active_row = self._row_module_ids.index(self._active_module_id or self._modules[0].module_id)
+            self.sidebar_list.selection_set(active_row)
+            return
+        self._select_module(module_id)
+
+    def open_module(self, module_id: str) -> bool:
+        """Show ``module_id`` as if it were picked in the sidebar (used for cross-module jumps).
+
+        Returns False, after telling the user, when the signed-in employee can't use the module.
+        """
+        if not self.access.module_allowed(module_id):
+            messagebox.showinfo(
+                "Not Available", f"You don't have access to {self._module_label(module_id)}.\n\n"
+                "Ask an administrator if you need it.", parent=self.root,
+            )
+            return False
+        self.sidebar_list.selection_clear(0, "end")
+        self.sidebar_list.selection_set(self._row_module_ids.index(module_id))
+        self._select_module(module_id)
+        self.root.update_idletasks()
+        return True
+
+    def _select_module(self, module_id: str) -> None:
+        if self._active_module_id == module_id:
+            return
+
+        previous = self._active_module_id
+        if previous is not None:
+            self._viewports[previous].pack_forget()
+
+        entry = next(candidate for candidate in MODULES if candidate.module_id == module_id)
+        container = self._containers[module_id]
+
+        if module_id not in self._built_module_ids:
+            self._menu_builders[module_id] = entry.build(container)
+            self._built_module_ids.add(module_id)
+
+        viewport = self._viewports[module_id]
+        viewport.pack(fill="both", expand=True)
+        viewport.bind_wheel()
+        self._active_module_id = module_id
+        if not self._navigating and previous is not None:
+            self._nav_back.append(previous)
+            del self._nav_back[:-50]
+            self._nav_forward.clear()
+            self._backs_in_a_row = 0
+        self._update_nav_buttons()
+        self._refresh_menu(module_id)
+
+    def _navigate(self, stack: list[str], other: list[str]) -> bool:
+        if not stack or self._active_module_id is None or self.root.grab_current() is not None:
+            return False
+        target = stack.pop()
+        other.append(self._active_module_id)
+        self._navigating = True
+        try:
+            self.open_module(target)
+        finally:
+            self._navigating = False
+        self._update_nav_buttons()
+        return True
+
+    def _go_back(self) -> None:
+        if not self._navigate(self._nav_back, self._nav_forward):
+            return
+        self._backs_in_a_row += 1
+        if self._backs_in_a_row >= EASTER_EGG_BACKS:
+            self._backs_in_a_row = 0
+            logger.info("Back pressed %d times in a row; never gonna give you up", EASTER_EGG_BACKS)
+            try:
+                webbrowser.open(EASTER_EGG_URL)
+            except Exception:  # noqa: BLE001 - a joke must never break navigation.
+                logger.exception("Could not open the easter egg link")
+
+    def _go_forward(self) -> None:
+        if self._navigate(self._nav_forward, self._nav_back):
+            self._backs_in_a_row = 0
+
+    def _update_nav_buttons(self) -> None:
+        self.back_button.configure(state=tk.NORMAL if self._nav_back else tk.DISABLED)
+        self.forward_button.configure(state=tk.NORMAL if self._nav_forward else tk.DISABLED)
+
+    def _refresh_menu(self, module_id: str) -> None:
+        menu_bar = tk.Menu(self.root)
+        database_menu = tk.Menu(menu_bar, tearoff=False)
+        database_menu.add_command(label="Current Database...", command=self._show_database_location)
+        database_menu.add_command(label="Create Recovery Snapshot Now", command=self._manual_backup)
+        database_menu.add_command(label="Restore Database from JSON Exports...", command=self._restore_exports)
+        database_menu.add_command(label="Open Backup Folder", command=self._open_backup_folder)
+        database_menu.add_separator()
+        database_menu.add_command(label="Document Folder...", command=self._show_document_folder)
+        database_menu.add_command(label="Open Document Folder", command=self._open_document_folder)
+        database_menu.add_command(label="Document Inbox...", command=self._show_document_inbox)
+        database_menu.add_command(label="Folder Cleanup...", command=self._show_folder_cleanup)
+        database_menu.add_separator()
+        database_menu.add_command(label="Company Profile...", command=self._show_company_profile)
+        database_menu.add_command(label="Session Timeout...", command=self._change_session_timeout)
+        database_menu.add_command(label="Unsaved Drafts...", command=self.show_drafts)
+        if self.access.allows(ADMIN_PERMISSION):
+            database_menu.add_separator()
+            database_menu.add_command(label="Users & Permissions...", command=self._show_permissions)
+            database_menu.add_command(label="Backup Settings...", command=self._show_backup_settings)
+            database_menu.add_command(label="To Do Settings...", command=self._show_todo_settings)
+        menu_bar.add_cascade(label="Database", menu=database_menu)
+        view_menu = tk.Menu(menu_bar, tearoff=False)
+        view_menu.add_checkbutton(label="Dark Mode", variable=self.dark_mode_var, command=self._toggle_dark_mode)
+        menu_bar.add_cascade(label="View", menu=view_menu)
+        menu_builder = self._menu_builders.get(module_id)
+        if menu_builder is not None:
+            menu_builder(menu_bar)
+        help_menu = next((
+            menu_bar.nametowidget(menu_bar.entrycget(index, "menu"))
+            for index in range(menu_bar.index("end") + 1)
+            if menu_bar.type(index) == "cascade" and menu_bar.entrycget(index, "label") == "Help"
+        ), None)
+        if help_menu is None:
+            help_menu = tk.Menu(menu_bar, tearoff=False)
+            menu_bar.add_cascade(label="Help", menu=help_menu)
+        else:
+            help_menu.add_separator()
+        help_menu.add_command(label="User Guide...", command=lambda: show_user_guide(self.root))
+        help_menu.add_command(label="Guided Tour...", command=lambda: open_guided_tour(self.root))
+        help_menu.add_command(label="Check for Updates...", command=lambda: self.update_checker.check(manual=True))
+        help_menu.add_command(label="About Open ERP...", command=self._show_about)
+        help_menu.add_command(label="Open Error Log Folder", command=self._open_log_folder)
+        self._menu_model = menu_bar
+        self._render_menu_ribbon()
+
+    def _render_menu_ribbon(self) -> None:
+        for child in self.menu_ribbon.winfo_children():
+            if child not in (self.back_button, self.forward_button, self.todo_button):
+                child.destroy()
+        if self._menu_model is None:
+            return
+        end = self._menu_model.index("end")
+        if end is None:
+            return
+        for index in range(end + 1):
+            if self._menu_model.type(index) != "cascade":
+                continue
+            submenu_name = self._menu_model.entrycget(index, "menu")
+            if not submenu_name:
+                continue
+            try:
+                submenu = self._menu_model.nametowidget(submenu_name)
+            except KeyError:
+                continue
+            theme_menu(submenu)
+            button = ttk.Menubutton(
+                self.menu_ribbon,
+                text=self._menu_model.entrycget(index, "label"),
+                style="MenuBar.Toolbutton",
+                direction="below",
+            )
+            button.configure(menu=submenu)
+            button.pack(side="left")
+
+    def _toggle_dark_mode(self) -> None:
+        mode = DARK if self.dark_mode_var.get() else LIGHT
+        apply_theme(self.root, mode)
+        save_theme_preference(mode)
+        self._render_menu_ribbon()
+
+    def _show_database_location(self) -> None:
+        try:
+            database_path = get_database_path()
+        except RuntimeError as error:
+            messagebox.showerror("Database", str(error), parent=self.root)
+            return
+        messagebox.showinfo("Current Database", f"Open ERP is using:\n{database_path}", parent=self.root)
+
+    def _show_about(self) -> None:
+        try:
+            database_path = get_database_path()
+        except RuntimeError:
+            database_path = None
+        messagebox.showinfo("About Open ERP", about_text(database_path), parent=self.root)
+
+    def _open_log_folder(self) -> None:
+        try:
+            open_in_file_manager(log_dir(), self.root, "Error Log Folder")
+        except (RuntimeError, OSError) as error:
+            messagebox.showerror("Unable to Open Error Log Folder", str(error), parent=self.root)
+
+    def _backup_folder(self) -> Path:
+        database_path = get_database_path()
+        return database_path.parent / f"{database_path.stem}_backups"
+
+    def _manual_backup(self) -> None:
+        try:
+            snapshot = create_recovery_snapshot()
+        except (RuntimeError, OSError) as error:
+            messagebox.showerror("Recovery Snapshot Failed", str(error), parent=self.root)
+            return
+        messagebox.showinfo("Recovery Snapshot Created", f"Database backup and module exports saved to:\n{snapshot}", parent=self.root)
+
+    def _open_backup_folder(self) -> None:
+        try:
+            backup_folder = self._backup_folder()
+            backup_folder.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                os.startfile(str(backup_folder))  # type: ignore[attr-defined]
+            else:
+                messagebox.showinfo("Backup Folder", str(backup_folder), parent=self.root)
+        except (RuntimeError, OSError) as error:
+            messagebox.showerror("Unable to Open Backup Folder", str(error), parent=self.root)
+
+    def _show_document_folder(self) -> None:
+        try:
+            dialog = DocumentFolderDialog(self.root)
+        except RuntimeError as error:
+            messagebox.showerror("Document Folder", str(error), parent=self.root)
+            return
+        dialog.show()
+
+    def _document_root_or_prompt(self, title: str) -> Path | None:
+        try:
+            return current_document_root()
+        except DocumentRootUnavailable as error:
+            if messagebox.askyesno(title, f"{error}\n\nOpen the Document Folder settings?", parent=self.root):
+                self._show_document_folder()
+        except RuntimeError as error:
+            messagebox.showerror(title, str(error), parent=self.root)
+        return None
+
+    def _show_document_inbox(self) -> None:
+        root = self._document_root_or_prompt("Document Inbox")
+        if root is None:
+            return
+        from .document_inbox import DocumentInboxDialog
+
+        try:
+            DocumentInboxDialog(self.root, root)
+        except (OSError, RuntimeError) as error:
+            messagebox.showerror("Document Inbox", str(error), parent=self.root)
+
+    def _open_document_folder(self) -> None:
+        root = self._document_root_or_prompt("Document Folder")
+        if root is None:
+            return
+        try:
+            open_in_file_manager(root, self.root, "Document Folder")
+        except OSError as error:
+            messagebox.showerror("Document Folder", str(error), parent=self.root)
+
+    def _show_folder_cleanup(self) -> None:
+        root = self._document_root_or_prompt("Folder Cleanup")
+        if root is None:
+            return
+        from .folder_cleanup import FolderCleanupDialog
+
+        try:
+            FolderCleanupDialog(self.root, root)
+        except (OSError, RuntimeError, sqlite3.Error) as error:
+            messagebox.showerror("Folder Cleanup", str(error), parent=self.root)
+            return
+        self._hide_cleanup_notice()
+
+    def _hide_cleanup_notice(self) -> None:
+        if self._cleanup_notice is not None:
+            self._cleanup_notice.destroy()
+            self._cleanup_notice = None
+
+    def _dismiss_cleanup_notice(self) -> None:
+        from part_builder.folder_cleanup import root_identity
+
+        try:
+            acknowledge_reminder(root_identity(current_document_root()))
+        except (OSError, RuntimeError, sqlite3.Error) as error:
+            messagebox.showerror("Folder Cleanup Reminder", str(error), parent=self.root)
+            return
+        self._hide_cleanup_notice()
+
+    def _check_folder_cleanup(self) -> None:
+        from part_builder.folder_cleanup import root_identity
+
+        try:
+            due = reminder_due(root_identity(current_document_root()))
+            if not due:
+                self._hide_cleanup_notice()
+            if due and self._cleanup_notice is None:
+                notice = self._cleanup_notice = ttk.Frame(self.root, padding=8)
+                notice.pack(side=tk.TOP, fill=tk.X, before=self.menu_ribbon)
+                ttk.Label(notice, text="Monthly folder cleanup review is due.").pack(side=tk.LEFT)
+                ttk.Button(notice, text="Review Folders...", command=self._show_folder_cleanup).pack(side=tk.LEFT, padx=10)
+                ttk.Button(notice, text="Dismiss This Month", command=self._dismiss_cleanup_notice).pack(side=tk.LEFT)
+        except DocumentRootNotConfigured:
+            self._hide_cleanup_notice()
+        except (OSError, RuntimeError, sqlite3.Error):
+            logger.exception("Could not check the monthly folder cleanup reminder")
+        self._cleanup_after_id = self.root.after(60 * 60 * 1000, self._check_folder_cleanup)
+
+    def _restore_exports(self) -> None:
+        export_folder = filedialog.askdirectory(
+            parent=self.root,
+            title="Select a Recovery Snapshot Folder",
+            mustexist=True,
+        )
+        if not export_folder:
+            return
+        target_filename = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Restore to a New Database",
+            defaultextension=".sqlite3",
+            filetypes=(("SQLite databases", "*.sqlite3"), ("All files", "*.*")),
+        )
+        if not target_filename:
+            return
+        missing_exports = missing_known_module_exports(Path(export_folder))
+        try:
+            restored_path = restore_database_from_exports(Path(target_filename), Path(export_folder))
+            DatabaseRegistry().remember(restored_path)
+        except (RuntimeError, OSError) as error:
+            messagebox.showerror("Database Restore Failed", str(error), parent=self.root)
+            return
+        warning = ""
+        if missing_exports:
+            warning = (
+                "\n\nWarning: this older snapshot had no manifest, and these known module "
+                "exports were not present:\n" + "\n".join(missing_exports)
+            )
+        messagebox.showinfo(
+            "Database Restored",
+            f"A restored database was created at:\n{restored_path}\n\n"
+            "Close Open ERP and choose this database from the picker at the next launch."
+            f"{warning}",
+            parent=self.root,
+        )
+
+    def _periodic_backup(self) -> None:
+        try:
+            if backups_enabled():
+                create_recovery_snapshot()
+        except (RuntimeError, OSError) as error:
+            messagebox.showerror("Automatic Recovery Snapshot Failed", str(error), parent=self.root)
+        self._backup_after_id = self.root.after(60 * 60 * 1000, self._periodic_backup)
+
+    def _show_backup_settings(self) -> None:
+        show_backup_settings(self.root)
+
+    def _show_company_profile(self) -> None:
+        try:
+            dialog = CompanyProfileDialog(self.root)
+        except RuntimeError as error:
+            messagebox.showerror("Company Profile", str(error), parent=self.root)
+            return
+        dialog.show()
+
+    def _show_permissions(self) -> None:
+        from .access_dialog import AccessDialog
+
+        try:
+            AccessDialog(self.root)
+        except (RuntimeError, OSError, sqlite3.Error) as error:
+            messagebox.showerror("Users & Permissions", str(error), parent=self.root)
+
+    def _change_session_timeout(self) -> None:
+        minutes = change_timeout(self.root, self.session_timeout)
+        if minutes is not None:
+            messagebox.showinfo("Session Timeout", f"Open ERP will now close after {minutes} idle minutes.", parent=self.root)
+
+    def show_todo(self, automatic: bool = False) -> None:
+        """Open the To Do summary. ``automatic`` is the startup call, which never interrupts startup."""
+        if not self.access.module_allowed("master_schedule"):
+            return
+        try:
+            show_todo(
+                self.root, include_billing=not self.access.schedule_limited,
+                open_record=open_todo_record, automatic=automatic,
+            )
+        except Exception as error:  # noqa: BLE001 - the summary must never stop Open ERP from working.
+            logger.exception("Could not show the To Do summary")
+            if not automatic:
+                messagebox.showerror("To Do", f"Could not open the To Do list:\n{error}", parent=self.root)
+
+    def _show_todo_settings(self) -> None:
+        TodoSettingsDialog(self.root)
+
+    def offer_drafts(self) -> None:
+        """At startup, list drafts left by an earlier session timeout, if there are any."""
+        try:
+            if DraftStore().list():
+                self.show_drafts()
+        except (RuntimeError, OSError) as error:
+            logger.warning("Could not check for session drafts: %s", error)
+
+    def show_drafts(self) -> DraftsDialog | None:
+        try:
+            return DraftsDialog(self.root, self.restore_draft, self._module_label)
+        except (RuntimeError, OSError) as error:
+            messagebox.showerror("Unsaved Drafts", str(error), parent=self.root)
+            return None
+
+    def _module_label(self, module_id: str) -> str:
+        return next((entry.label for entry in MODULES if entry.module_id == module_id), module_id)
+
+    def restore_draft(self, record: DraftRecord) -> bool:
+        if record.module_id not in self._containers:
+            messagebox.showerror("Unsaved Drafts", f"Unknown module: {record.module_id}", parent=self.root)
+            return False
+        if not self.open_module(record.module_id):
+            return False
+        screen = next(
+            (participant for participant in find_participants(self._containers[record.module_id])
+             if participant.session_key == record.session_key),
+            None,
+        )
+        if screen is None:
+            messagebox.showerror(
+                "Unsaved Drafts", f"{self._module_label(record.module_id)} has no screen for this draft.", parent=self.root
+            )
+            return False
+        if hasattr(screen, "confirm_discard"):
+            if not screen.confirm_discard():
+                return False
+        elif screen.has_unsaved_changes() and not messagebox.askyesno(
+            "Unsaved Drafts", "Replace the unsaved work on this screen with the draft?", parent=self.root
+        ):
+            return False
+        try:
+            screen.session_restore(record.draft)
+        except Exception as error:  # noqa: BLE001 - a stale draft must not crash the window.
+            logger.exception("Could not reopen draft %s", record.path)
+            messagebox.showerror("Unsaved Drafts", f"The draft could not be reopened:\n{error}", parent=self.root)
+            return False
+        return True
+
+    def _cancel_backup(self) -> None:
+        self.update_checker.stop()
+        self.cpi_updater.stop()
+        if self._cleanup_after_id is not None:
+            self.root.after_cancel(self._cleanup_after_id)
+            self._cleanup_after_id = None
+        if self._backup_after_id is not None:
+            try:
+                self.root.after_cancel(self._backup_after_id)
+            except tk.TclError:
+                pass
+            self._backup_after_id = None
+
+    def _on_root_destroy(self, event: tk.Event) -> None:
+        if event.widget is self.root:
+            self._cancel_backup()
+
+    def _close(self) -> None:
+        if self._confirm_close(hide=True):
+            self._finish_close()
+
+    def _confirm_close(self, hide: bool = False) -> bool:
+        for module in ("expense_tracker", "finance", "material_certificates", "material_planner", "tooling_library"):
+            container = self._containers.get(module)
+            if container is not None:
+                for content in container.winfo_children():
+                    if hasattr(content, "confirm_discard") and not content.confirm_discard():
+                        return False
+        if hide:
+            # Disappear now: on a cloud-synced drive the snapshot and teardown take several seconds.
+            self.root.withdraw()
+            self.root.update_idletasks()
+        try:
+            if backups_enabled():
+                create_recovery_snapshot()
+        except (RuntimeError, OSError) as error:
+            if hide:
+                self.root.deiconify()
+            close_anyway = messagebox.askyesno(
+                "Recovery Snapshot Failed",
+                f"Could not create the close-time recovery snapshot:\n{error}\n\nClose Open ERP anyway?",
+                parent=self.root,
+            )
+            if not close_anyway:
+                return False
+        return True
+
+    def _finish_close(self) -> None:
+        if self.session_timeout is not None:
+            self.session_timeout.stop()
+        self._cancel_backup()
+        self.root.destroy()

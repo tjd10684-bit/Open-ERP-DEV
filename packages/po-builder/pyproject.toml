@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "po-builder"
+version = "0.0.1"
+description = "Records a customer purchase order (PO #, Customer, Date Received) and the part/quantity/due-date lines ordered against it, sourced from saved Part Builder part builds; the front door for new work entering Master Schedule."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["customer-registry", "part-builder", "quote-builder", "qms-common"]
+
+[project.scripts]
+po-builder = "po_builder.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

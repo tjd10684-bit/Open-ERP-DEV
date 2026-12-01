@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "invoicing"
+version = "0.0.1"
+description = "Combines a completed job's line items into an Invoice, Packing Slip, and signed Delivery/Acceptance page - the final step that closes out a job."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["po-builder", "quote-builder", "part-builder", "customer-registry", "job-traveler", "qms-common", "reportlab==4.4.4", "pymupdf==1.26.5", "pillow>=9"]
+
+[project.scripts]
+invoicing = "invoicing.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+invoicing = ["assets/*"]

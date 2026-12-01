@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "part-builder"
+version = "0.0.1"
+description = "Defines parts and their tooling/process lists (tools, suppliers, fixtures); the upstream source of a part's identity and process requirements for Quote Builder."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["customer-registry", "qms-common", "tooling-library"]
+
+[project.scripts]
+part-builder = "part_builder.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

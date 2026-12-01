@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qms-common"
+version = "0.0.1"
+description = "Shared Open ERP SQLite database selection, schema, backup, and module export helpers."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["tkinterdnd2>=0.4", "pymupdf==1.26.5", "openpyxl==3.1.5", "reportlab==4.4.4", "Pillow>=9.1"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+qms_common = ["assets/*.txt"]

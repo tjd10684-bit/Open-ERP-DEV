@@ -1,0 +1,2727 @@
+OPEN ERP USER GUIDE
+===================
+
+This guide is a growing reference organized like the program's modules.
+View it under Help > User Guide. Type in the Search box to highlight every match;
+Enter or Next jumps forward, Shift+Enter or Previous jumps back. Select text and use
+Ctrl+C, or choose Copy All. The in-app viewer does not allow editing.
+The suite and standalone Quality Builder use this same guide. Standalone Quality Builder
+opens at its section; the rest of the guide remains available through Search.
+Right-click the Logo area in Company Profile for help on that topic.
+New to the program? In the suite, Help > Guided Tour opens a picture tour of the job pipeline in your web browser:
+hover a highlighted button to see what it does. It ends with a tester checklist.
+
+CONTENTS
+  Getting Started and Shared Settings
+    Keyboard Shortcuts and Foot Pedals
+    Company Logo: Choosing an Image
+    Company Color and Packing-Label Print Mode
+  Job Pipeline
+    Part Builder
+    Quote Builder
+    PO Builder
+    Job Traveler
+    Quality Builder
+    Invoice Builder
+  Planning & Reports
+    Master Schedule
+    Crystal Ball
+    Material Planner
+  Business Operations
+    Employee Registry
+    Time Tracker
+    Contact Registry
+    Sales
+    Expense Tracker
+    Finance
+  Quality & Tooling
+    Metrology Library
+    Material Certificates
+    Tooling Library
+
+GETTING STARTED AND SHARED SETTINGS
+==================================
+
+Keyboard shortcuts and foot pedals
+---------------------------------
+Shortcut        Action             Where it works
+Ctrl+S          Save               The current editor or settings dialog.
+Ctrl+M          Capture reading    Quality Builder: Inspection / In Process,
+                                   in Capture mode with a measurement module.
+Ctrl+R          Remeasure          Quality Builder: retry the current reading,
+                                   including from its failure dialog.
+Ctrl+N          Next Part          Quality Builder: only after the current part
+                                   is Complete, including during its timer.
+Alt+Left        Back               Return to the previous module in the suite.
+Alt+Right       Forward            Return after Back, until visiting a new module.
+
+Ctrl+S uses the current editor's normal Save button, not Save All or Export.
+See "Saving with the keyboard" below for dialogs, validation and unsaved work.
+Ctrl+R clears unfinished input and restarts indirect A/B readings at A or two-gauge
+H/I readings at H. It does
+not capture another reading, change saved results or revisit passed balloons.
+Ctrl+N never submits a measurement or skips an unfinished or paused part.
+See Quality Builder's "Measurement controls" and "Measurement devices" for details.
+
+Suggested three-pedal layout: left Ctrl+R (Remeasure), middle Ctrl+M (Capture),
+right Ctrl+N (Next Part). Program each pedal to send a complete key press and
+release, without an added Enter/Space or repeating macro. Release between uses;
+if Next Part was pressed too early, release and press again after completion.
+Do not bind pedals to Space or Enter: they can submit a reading or activate the
+focused GO button instead of moving to the next part.
+
+These are application shortcuts, not Windows-wide hotkeys. Keep focus inside
+Inspection or In Process for pedal use (Ctrl+R also works in their failure
+dialog). After clicking the separate drawing window to zoom or pan, click back
+into the inspection view before using a pedal. Other dialogs block inspection
+shortcuts. In another application the same keys follow that application's
+bindings: for example, Ctrl+R may refresh a browser and Ctrl+N may open a window.
+
+Moving between modules
+The Back and Forward buttons at the left of the menu ribbon (or Alt+Left and
+Alt+Right) walk through the modules you have visited, like a web browser. Going
+back returns to the screen exactly as you left it, including the open record and
+any unsaved edits. Visiting a new module clears the Forward list. The buttons are
+unavailable while a dialog is open.
+
+The To Do summary
+When Open ERP starts, a To Do window lists what may need attention soon, in three
+sections. Purchase Orders shows open PO lines due within 14 days. Invoices shows unpaid
+invoices whose payment is due within 5 days. Quotes shows sent quotes whose next
+reminder date is within 5 days. Anything already overdue is always included, first in
+each section and in red; items due within 3 days are amber. Dollar amounts are not shown.
+The window is not modal: drag it aside, click the main window and keep working, and
+bring it back from the To Do button at the right end of the menu ribbon (which also
+refreshes it). Select an item and click Open... (or double-click it) to see it in its
+builder; the main window comes to the front and the To Do window stays open.
+Refresh reloads the lists after you fix something. Print... makes a one-page PDF of the
+same lists and opens it so you can print or save it. Close hides the window. Tick
+"Don't show again today" to skip the startup pop-up for the rest of the day on this
+computer; the To Do button still opens it. When nothing needs attention you get a short
+friendly message instead of empty lists.
+Salespeople see only their own quotes while sign-in is on; administrators and databases
+without sign-in see all of them. People limited to the Master Schedule's Calendar and
+Board tabs see only the Purchase Orders section.
+Administrators can change the three day counts and the list of all-clear messages (one
+per line, one is picked at random) under Database > To Do Settings...; the settings are
+shared by every computer using the database.
+
+Saving with the keyboard
+Ctrl+S runs the normal Save action for the editor you are working in, with the
+same checks and prompts as its Save button. This includes Save Plan, Create/Save
+Job, Create/Update Traveler and settings dialogs with Save buttons. It saves only
+the current editor, not every open module. A disabled Save button stays disabled.
+When a separate dialog has focus, Ctrl+S acts only inside that dialog; it never
+saves the screen behind it. If several editors could be saved, click inside the
+one you want or use its Save button. Holding the keys does not repeatedly save.
+Exports and Save As Copy remain separate actions. Inspection readings still save
+when you confirm them; Ctrl+S does not capture or submit a measurement.
+
+Unsaved changes
+Part Builder, Quote Builder, PO Builder, Invoice Builder, Contact Registry,
+Expense Tracker, Material Certificates, Material Planner, Employee Registry,
+Tooling Library and Finance (its planning scenario) ask the same question
+before New, Open, another record or closing Open ERP replaces work you have
+not saved: "Save the changes to this ... first?" Yes saves, then continues (if
+the save is refused, for example a required field is blank, you stay where you
+are). No continues without saving and the changes are discarded. Cancel goes
+back to the screen. Nothing is asked when there is nothing unsaved. Job Builder
+has nothing to save until you choose Save or Update, so it only asks to confirm
+those actions; Finance's Tax Worksheet asks before closing without exporting
+(it is never stored), and Reconciliation asks before each action.
+
+Closing Open ERP
+After the unsaved-work checks finish, the main window hides while the close-time
+recovery snapshot and measurement-module shutdown finish. The process may remain
+running briefly; let it finish rather than ending it in Task Manager. If the
+snapshot fails, the window returns with an error and asks whether to close anyway.
+
+Choosing a record from a list
+Open..., Select PO... and similar windows share one chooser. Type in Search to
+narrow the list (it matches every column), click a column heading to sort, and
+double-click or press Enter to choose. When the list has a Customer column, a
+Customer drop-down beside Search shows only that customer's records; it works
+together with the search text and any Show obsolete check box. Pick (All
+customers) to clear it.
+
+SIGNING IN AND PERMISSIONS
+--------------------------
+Each database can ask for an Employee # when it is opened. Type your number in the
+Employee # box on the database chooser, then open the database (Enter opens the
+selected one). Leave the box blank for databases that don't use sign-in. A wrong,
+unknown or inactive number keeps the chooser open with a message. The example
+database never asks. Once signed in, the title bar shows your name and the sidebar
+lists only the modules you may use; links to other modules say you don't have access.
+
+Database > Users & Permissions... (administrators only; everyone while sign-in is
+off) turns sign-in on and sets who sees what:
+  Employees tab - pick each person's role. Allow or Deny changes one module for that
+    person only; Role default follows the role. Result shows what they will get.
+  Roles tab - Add, Rename or Delete roles and Include/Exclude modules
+    (double-click a row to switch it). Default roles: Admin (everything), Office
+    (everything except Users & Permissions) and Shop Floor (Job Builder, Quality
+    Builder, Master Schedule Calendar and Board, Time Tracker).
+"Master Schedule - Calendar and Board tabs" alone hides the Schedule, Blankets and
+Quotes tabs, prices, the Billing filter and billing actions; add "Schedule and Blankets
+tabs" for the full Master Schedule. Employee numbers come from Employee Registry.
+Time Tracker shows only the signed-in person's own time; only people with Users &
+Permissions access can pick another employee and see or edit their time.
+Save refuses to leave nobody with Users & Permissions access while sign-in is on.
+If the last such person is later made inactive, the database opens for everyone
+until an administrator is set again.
+
+Changes apply the next time someone opens Open ERP. To sign out, close Open ERP;
+the session timeout also closes it (it does not return to the chooser). This keeps
+screens tidy for each person; it is not security, since anyone who can reach the
+database file can read or change it.
+
+DATABASE RECOVERY
+-----------------
+The startup database chooser checks recent files without changing them. Statuses
+update while the chooser stays usable: Checking, Ready, Corrupt, Unavailable or
+Not checked. Missing/offline files are not labeled corrupt. Ready means a SQLite
+quick check passed, not a full data audit. Recheck refreshes these results.
+
+Recover Database... is available on the chooser without opening a database:
+choose Yes for an intact SQLite backup (preferred), or No for JSON snapshot exports.
+Choose a new destination filename. Recovery checks the rebuilt database before
+opening; the damaged original and backup stay untouched. A later startup failure
+returns you to the chooser so you can choose another file or recover.
+
+Database > Create Recovery Snapshot Now creates a SQLite backup and readable JSON
+exports beside the selected database in <database-name>_backups. When automatic
+backups are enabled (the default), they also run hourly and on close. Keep an
+independent backup outside the synced folder.
+
+Database > Backup Settings... (administrators) controls automatic backups and adds
+extra copies. Turn automatic backups on or off, and choose how long to keep them:
+every backup for a set number of hours, then one per day, one per week, and one per
+month beyond that; older backups are pruned after each new one, and manually named
+backups are always kept. For a 3-2-1 backup, add a second copy on a different drive
+and an offsite copy on a network share or cloud-synced folder (OneDrive, Google
+Drive). The second drive must not share the database's drive letter, and the offsite
+copy must be off this computer. Each extra copy can be turned off by clearing its
+folder. If a copy is unreachable its backup is skipped and retried next time; the
+local backup is never interrupted. These settings are stored in the database and
+apply to every computer using it.
+
+Prefer the intact SQLite backup when available. If that file is unusable, Database >
+Restore Database from JSON Exports... rebuilds a NEW database from one snapshot's
+export folder. Choose an unused database filename; existing databases are never
+overwritten. If a rebuild fails, its incomplete output is removed.
+
+New snapshots include suite.json for database metadata and historical import audits.
+Older snapshots remain supported, but JSON cannot recover data that was never exported.
+The restored database uses current schema migrations rather than old migration timestamps.
+
+Documents are not inside the database backup. Back up drawings, workbooks, certificates
+and Sales files separately. Document links and folder identity survive recovery, but
+you may need Database > Document Folder... > Locate... on another computer.
+Verify the restored records before switching production work to the recovered file.
+
+EXAMPLE DATABASE
+---------------
+At startup choose Example Database... to open the sample shop. If an older example
+exists, you may open it or replace it with fresh sample records. Replacement discards
+edits to the example database; it does not replace your production database.
+
+The example includes five builds: obsolete EX-100 A, current EX-100 B, EX-200 A
+(repeat lathe visits and tooling wear), EX-300 C (anodize service minimums), and
+EX-400 A (plate yield and purchased inserts). Six quotes show quantity tiers,
+salesperson work contacts, lead times and a manual price override. EX-Q-004 shows
+a No Quote line with a reason. The Quotes tab has overdue, due-soon, Won, Lost
+and No response examples; EX-Q-004 remains unsent.
+
+Explore Standard POs, a 300-piece Blanket with 60/40-piece Releases and 200 remaining,
+paid/closed and overdue invoices, partial shipments, and a deliberately unpriced
+37-piece plate order without a traveler. The Board includes provisional/reviewed
+routes in New, Material, Saw, Lathe, Complete and Delivered. Use Show closed on the
+Schedule and Show delivered on the Board to see finished work. Machine Capacity has
+varied daily hours/weekdays, two lathes and a disabled spare VMC.
+
+Other records include current-format Metrology tags and an overdue instrument,
+three years of part history/stock, material plans with a
+purchase-bar-length override, purchasing/engineering contacts, active/former employees,
+hourly/annual pay, daily shifts plus an overnight session crossing last month's end,
+categorized expenses and monthly/annual/hourly finance budgets. A December 16 NET45
+blanket remainder illustrates expected payments crossing into the next year.
+
+The shop/customer/employee/order data is fictional. Tooling also includes an approved
+October 26, 2026 reference snapshot: 159 collets, 422 drills, 628 reamers and 1,241
+supplier-price rows. Original price dates are retained; this is not a live price feed.
+Building examples never connects to the live database.
+
+Normal example setup creates database records only. Sales documents/folders are
+created on user action, and inspection drawings/plans/results, certificate PDFs,
+receipts and other supporting files are not included yet. Metrology has four example
+instruments (one overdue); the material certificate is metadata-only.
+
+COMPANY LOGO: CHOOSING AN IMAGE
+-----------------------------
+
+Where the logo is stored
+Database > Company Profile > Choose... imports a copy of your PNG or JPEG into the
+selected database. Open ERP does not retain the original image's file path or
+require that file afterward. Every computer using that database shares this logo.
+Choosing a file is not permanent until you click Save; Cancel leaves the saved
+profile unchanged. Clear followed by Save removes the shared logo.
+Keep your original artwork somewhere safe so you can edit or restore it later.
+The Logo area previews the saved or newly chosen image with its type and file size.
+The preview fits proportionally on white; it does not crop or alter your artwork.
+It is an image preview, not an exact preview of every report's logo placement.
+
+Which documents change
+The Company Profile logo is used by quotes, invoices, packing slips, job travelers,
+inspection reports and packing labels. Saving a replacement affects newly generated
+reports using that database. Existing PDFs and PNGs do not change: regenerate them
+to see the new logo. Other databases have their own profiles.
+This is not a label-only setting.
+
+Shape and blank space
+Reports fit the image proportionally inside a fixed logo area without stretching it.
+A wide logo fits differently from a tall or square one. Empty pixels around the
+artwork count as part of the image, so large white or transparent borders can make
+the actual logo look small. Crop unnecessary outer margins in an image editor;
+keep all lettering and details. Increasing pixel dimensions alone does not make
+a logo print larger in a fixed report box.
+
+Packing labels have special handling
+Packing labels trim white/transparent outer margins for rendering and fit the
+artwork into their logo area. This does not alter the original stored image,
+the 62 x 62 mm label size, or the artwork's proportions.
+Other reports do not automatically trim those margins. Transparency alone does
+not guarantee a larger label logo. A more compact arrangement of the artwork
+can use the available space better.
+
+Transparency and backgrounds
+PNG supports transparency; JPEG does not. Use PNG for transparent artwork, sharp
+lettering and flat colors. A white rectangle baked into a JPEG remains part of
+the image unless edited or trimmed by the label renderer. Packing labels render
+transparency on white for printing. Changing a filename from .jpg to .png does
+not remove a background or improve image quality.
+
+Sharpness and file size
+Use a clean, high-resolution original, not a screenshot or small web thumbnail.
+Aim for roughly 300 pixels per printed inch: artwork printed 2 inches wide should
+be about 600 pixels wide after cropping. Enlarging a blurry image cannot restore
+missing detail. Supported files are PNG/JPEG, up to 5 MB.
+SVG and PDF artwork must first be exported as an image.
+
+Color and printer limits
+Full-color PDFs can contain all logo colors, but the printer determines what
+reaches paper. Brother QL-800 / DK-2251 media prints black and red, not full color;
+other logo colors may be converted or lost. Check Black/Red mode and consider
+black/red artwork for these labels. For label PNGs use 62 x 62 mm in P-touch Editor;
+for label PDFs use Actual Size / 100%. Printer scaling, margins and cutting
+settings can change physical output.
+
+Recommended check
+Save the new profile, regenerate one representative full-size report and one
+packing label, then print a sample before producing a batch. Check proportions,
+legibility, color and margins. The on-screen image alone cannot confirm the
+printer's result.
+
+COMPANY COLOR AND PACKING-LABEL PRINT MODE
+----------------------------------------
+Database > Company Profile > Company Color > Choose... selects one shared color for
+accent bars and colored table headers. The default is the original red (#D71920).
+Quote, job traveler, invoice, packing slip, signature and inspection reports use it.
+Header lettering automatically switches to black or white for contrast.
+The color preview bar directly below the logo shows a sample report header in the
+selected color, with the same black/white lettering used in generated table headers.
+It updates immediately after choosing a color, so you can compare it with your logo
+before saving. Canceling the color picker keeps the previous choice.
+The bar is a branding sample, not a preview of inspection status colors or the
+packing-label print mode. It does not recolor your logo. Screens and printers can
+reproduce colors differently; regenerate and print a sample to check the result.
+Inspection Pass/Fail/Skip/Incomplete/Pending colors are fixed and do not change.
+Neutral gray metadata shading and the original logo colors stay as they are.
+
+Packing labels > Color uses Company Color for the customer heading, black detail
+text/grid and the original logo colors. Monochrome uses black text/grid and renders
+the logo in grayscale. This applies to both PDFs and PNGs, including Downloads copies.
+The original stored logo is never recolored. Other reports remain in color.
+Both settings are shared by every computer using this database after Save.
+Cancel leaves saved settings unchanged. Existing documents do not change:
+regenerate reports/labels to use the new settings.
+
+Choose a color visible on white for label headings; very pale colors may be hard
+to read. The Brother QL-800 / DK-2251 cannot reproduce arbitrary company colors:
+its software/driver controls conversion to black/red. Use Monochrome when desired
+and test a physical label before producing a batch.
+
+Updates
+Startup checks for a new public installer at most once every 24 hours.
+Help > Check for Updates checks immediately. When a newer release is available, choose
+Yes to update: Open ERP downloads the installer, checks it against the release checksum,
+closes (asking about any unsaved work first), and starts Setup. Cancel the download or
+keep Open ERP open to postpone; nothing installs without your Yes. If the download fails
+you can open the download page instead. Your database, documents and settings are kept.
+
+The same check also looks at installed measurement modules whose publisher provides
+updates. When a newer version of one is available, Open ERP names the module, its new
+version and its publisher and asks first. On Yes it downloads the package, verifies it
+against the release checksum and against the module it replaces, then replaces the module
+and restarts it. The module's settings and device links are kept, and capture from its
+devices pauses for a few seconds. If Open ERP itself has an update, that is offered first.
+Help > Check for Updates also says whether modules are up to date and which ones it could
+not check. A module that does not publish updates is updated by adding the newer package
+with Settings > Measurement Devices... > Add Module...
+
+JOB PIPELINE
+============
+
+PART BUILDER
+Create and maintain customer/part/revision build records.
+
+What it is for
+A part build records how one part revision is made and what a piece costs:
+customer, part number, revision, drawings, the ordered build steps (routing)
+and extra costs. Quotes, POs, travelers, inspection plans and the Shop Board all
+start from a saved build. Quote Builder and PO Builder pick it with Load Part
+Build... or the Part # suggestions. Job Builder copies its steps and notes onto
+a new traveler; later build edits do not change saved travelers. Inspection
+Plan > Select Part... offers its drawings. Master Schedule and Material Planner
+open it with Open in Part Builder..., which starts a new build if none exists.
+
+Opening and saving
+New Part Build asks about unsaved changes first (see Unsaved changes), then clears the form.
+Enter Part # (required), Revision, Customer (a Contact Registry list that also
+accepts typed names) and Description. Typing in Part # suggests saved builds;
+pick one to open it (asking first if there are unsaved changes). Open... lists
+saved builds: type in Search or click a heading to sort, then double-click or
+Open. Check Show obsolete to include retired builds. Opening another build also
+asks first if the build on screen has unsaved changes.
+Save refuses a second build with the same customer, part number and revision
+(ignoring capitals); open the existing build instead. There is no Save As or
+copy: changing Part #, Revision or Customer and saving changes the open build,
+and if its folder no longer matches, Open ERP offers to rename it. For a new
+revision of a part already quoted or ordered, use New Part Build so the old
+revision keeps its history. Session timeout saves valid changes or keeps a
+recoverable draft.
+
+Ordered build steps
+The list shows Op #, Op Type, Description, Total Min., $/Min, Line Charge and
+Op Total (Total Min. x $/Min + Line Charge). Add Step... and Edit... (or
+double-click) open the step form; Remove deletes without asking; Move Up and
+Move Down set the order. In the form pick an Op Type, then enter Description /
+Notes, Total Min. per piece and an optional Line Charge ($). Use Standard Time /
+Charge copies the type's standards (value-add types only). Leave Op Type blank
+for a production note or a charge-only line (Line Charge, no minutes); both
+need a description. Notes print on the traveler; charge-only lines do not.
+Work Center Override sends one step to another Shop Board work center; leave it
+blank to use the type's default.
+Purchase Stock and Service op types take no time or line charge. Enter the
+Purchase Stock cost on its expense row; Quote Builder prices Service types for
+each quote quantity.
+
+Additional expenses
+Every non-value-add step (Value Add? No or Service) gets a linked row named
+like Op3 - Purchase Stock, and its Op Total shows See Expenses. The row's first
+cost is copied from the step; after that, set the cost on the row. Remove or
+change the step to remove its row. Add Expense..., Edit... (or double-click)
+and Remove manage the other rows. Name is required. Choose a cost type:
+  Flat cost: Cost ($), charged as entered with no markup.
+  Purchased component: Pkg Qty (above 0), Asm Qty and Cost per Pkg ($);
+  the cost is Cost per Pkg / Pkg Qty x Asm Qty.
+  Bar stock: Bar Length (ft, in) and Cut Length (in), Calculate Parts Per Bar,
+  then Cost Per Bar ($). Plate stock works the same way with Part and Plate
+  Dimension X/Y and Calculate Parts Per Plate.
+Calculate only fills Parts Per Bar/Plate (above 0); you can overwrite it.
+Component and bar/plate costs get the Markup of the Purchase Component or
+Purchase Stock op type, previewed as Charge (with markup).
+Total Build Cost is Value Add Operations plus Other Charges. Quote Builder
+marks up only the value-add part, and quotes keep a snapshot of these costs.
+
+Assemblies (Sub Component)
+For a part made of other saved parts, add a Sub Component step, then edit its linked
+row in Additional Expenses. Select Part... opens the saved-part picker; choose the
+component's build and revision and enter its Quantity per assembly (a whole number).
+The row previews that component's current build cost, not a selling price. Nested
+assemblies and reused components work. Incomplete rows, missing builds, circular links
+and a component that is still used by an assembly are refused. The links cost the
+assembly in Quote Builder and, when an order for it is reviewed in Job Builder, make
+the component jobs (see Assembly components under JOB TRAVELER). Stock is not checked.
+Assembly pricing (bottom of the build) is saved with the outermost assembly:
+  Component quantities  Each component's labor markup is chosen by its total
+                        quantity (assembly quantity x units per assembly). Default.
+  Assembly quantity     The finished assembly's markup is applied to all labor.
+  Commodity             Components pass through at build cost with no quantity
+                        markup; only the assembly's own labor is marked up. Every
+                        outside service uses Minimum Cost / Piece x Service Markup,
+                        ignoring batch minimum charges, so use it only for batches
+                        large enough to reach those unit costs.
+Quote Builder shows all three prices side by side (see Assembly pricing under QUOTE
+BUILDER).
+
+Tooling churn
+Tooling Churn... estimates cutter and insert wear. Choose an Operation type
+(such as Mill) and Add Breakdown, or choose a Tooling Library profile and Apply
+Profile Copy, then edit this part's copy. Wear uses the summed minutes of the
+matching steps; Usage % cannot total more than 100. Apply to Part, then Save.
+The Tooling Churn - Mill row adds to Other Charges without markup; double-click
+it to reopen. Do not also count wear in an expense or the shop rate.
+
+Drawings and documents
+Save the build first. Manufacturing Drawings lists the clean prints in the
+revision's DRAWINGS folder. Add Drawings... or drop files on the box to copy
+them in. Open and Show in Explorer work on the selection; Remove Selected...
+asks, then permanently deletes the stored copies for every computer. A new
+revision starts with no drawings. Documents... opens the revision folder
+(100 CUSTOMERS\<customer>\PARTS\<part #>\REV x, with DRAWINGS, PROGRAMS,
+INSPECTION PLAN and JOBS); use Add Files... or drop files to copy them in.
+Folders need Database > Document Folder... and the customer in Contact Registry
+with a Contact Code.
+
+Obsolete, reactivate and delete
+Save or discard edits first. Mark Obsolete... retires the revision with an
+optional reason; the build then shows OBSOLETE, the reason, the UTC time and the
+Windows user. Reactivate... reverses it. Obsolete builds keep all history and
+documents and are hidden from part searches unless Show obsolete (or Part
+Builder > Show obsolete in part search) is checked; using one for new work asks
+first.
+Part Builder > Delete Part Build... is only for unused or test builds. If
+quotes, PO or invoice lines, jobs, Crystal Ball, material plans or workbooks in
+its folder use it, the message lists them and offers Mark Obsolete instead.
+Otherwise type DELETE. A recovery snapshot is taken first and document folders
+are kept (Database > Folder Cleanup... can remove them later).
+
+Manage Operation Rates
+Part Builder > Manage Operation Rates... sets shared rates; changes save at
+once. Each Op Type's hourly cost is Shop Rate ($/hr) x its Shop Rate Ratio.
+Value Add? Yes gets Quote Builder's quantity markup; No uses its own Markup
+(1.1 means +10%); Service is an outside service with minimum charges.
+Add... and Edit... open one form with every operation field: name, Value Add
+classification, Shop Rate Ratio, minimum charge/cost, markup, standard time and
+charge, Work Center Type and Default Routing Min/Piece. Save applies all fields
+together; Cancel discards them. Invalid entries keep the form open so you can fix
+them. The Work Center... button remains for quick routing-only changes.
+Default Routing Min/Piece is a planning estimate for the Shop Board, used when a
+build step has no positive time. It does not change pricing or standard times.
+Existing Inspection types start at 1 minute; other types start at 0.
+Remove asks first. Move Up and Move Down set the Op Type list order in the step
+form. Work Center... sets a type's default Shop Board work center (Turn to
+Lathe); add more centers with Master Schedule > Board > Add Work Center.
+
+QUOTE BUILDER
+Prepare quotes from part builds and quantity-based pricing.
+
+Sales contact and quote letterhead
+Choose Salesperson in the quote header. Employee Registry... opens shared employee
+profiles from that header or the Quote Builder ribbon. Enter each employee's name,
+work cell and work email on the Contacts tab. Personal cell/email never print and
+are not automatically copied into work contacts. Existing employees need their
+work fields filled in to print those lines. In Database > Company Profile, save the company's Mailing
+Address and Main Phone (these were previously labeled Address and Phone).
+
+The top-center quote header prints, in order:
+  Employee name
+  Company mailing address
+  Company main phone
+  Employee work cell phone (line hidden when blank)
+  Employee work email (line hidden when blank)
+
+Save the quote to keep its salesperson. New quotes remember the person on the last
+saved quote; reopening an older quote restores its own selection. Old quotes with
+no salesperson stay unassigned until you choose one. Inactive employees remain on
+existing quotes but are not offered for new assignments or as the new-quote default.
+Generating a PDF uses the current employee/company details, including on older
+quotes. It never rewrites PDF files you already generated. Earlier manually typed
+sales-contact settings are retained for recovery, but no longer print.
+
+Customer-facing quote layout
+The To block uses the customer name, the quote's Requested By and the customer's
+mailing address from Customer Registry. Keep that registry address up to date.
+Internal customer codes do not print. Part numbers and revisions share a column
+as Part # - Rev; consecutive price breaks show the part only on the first row.
+Quantities and prices are not merged or recalculated by this presentation.
+The PDF and Quote Lines screen show line extensions only, with no grand total.
+Quantity breaks are alternatives; customers decide which options to order.
+Every page has a small label at the top right with the quote number and page
+count, for example "Q-1234 pg 2/3", so a printed or stapled set can be checked and
+put back in order. A quote with no number prints "Quote pg 1/1".
+
+Assembly pricing
+Loading a part build that has Sub Component steps copies its components and their
+current costs. In the Part Build panel, three small boxes compare the price each at
+the quantity you enter: Component qty, Assembly qty and Commodity. The box matching
+the policy saved in Part Builder is highlighted, and that policy drives the pricing
+table, Price Each, the extended price and Add to Quote. To use another policy, change
+it in Part Builder, save, and Load Part Build... again. Assembly Cost Breakdown...
+lists every part's costs, quantities and outside-service inputs. The customer still
+receives one finished-assembly line. Add to Quote freezes the policy, components and
+costs on that line, so later build or rate changes do not alter a saved quote;
+Load Part Build... refreshes current costs for lines you add afterwards.
+
+Lines you will not quote
+Select the line in Quote Lines, click Override Price... and enter 0.00. You are
+asked for the reason; Cancel leaves the price alone. The line then shows No Quote
+in the Pricing column with its reason. On the PDF its price cell reads "No Quote -
+see reason (n)", where n is its row number in the quote table. The reasons are
+listed in a second table that always starts on its own page after the quote and
+its closing message (a quote that runs 1.5 pages puts them on page 3): the part
+(with its line number) and the reason, with the same width as the quote table.
+Setting any other price, or Restore Calculated, clears it. No Quote lines are
+never used as a price by Invoice Builder, PO Builder, Quote History, the Master
+Schedule or Crystal Ball.
+
+Following up on quotes
+Generate Quote starts a reminder the first time a PDF is made for a saved quote:
+the quote counts as sent that day and its next reminder is 14 days later. A quote
+that is not saved yet starts its reminder when it is first saved. Making the PDF
+again does not restart it. Quotes sent before this feature have no sent date; set
+one in the follow-up window to include them.
+
+Follow-up... (Quote Builder toolbar, for a saved quote, or the Master Schedule
+Quotes tab) opens the quote's follow-up window:
+  Status    Open, Won, Lost or No response. Won, Lost and No response close the
+            quote and clear its reminder; choosing Open again sets the next
+            reminder 14 days from today.
+  Next reminder    Choose... opens a calendar. Change it whenever you like, for
+            example to snooze a quote.
+  Close Quote...   Pick Won, Lost or No response; it saves at once.
+  Sent      The date the quote went out. Change... fixes it; Not Sent removes
+            the reminder (the notes are kept).
+  Notes     A plain notepad saved as QUOTE <number> - notes.txt in the
+            customer's quotes folder, beside the quote PDF; Notepad can open it
+            too. Save writes the status, date and notes together.
+If someone else changed the notes since you opened them, Open ERP asks whether to
+replace their version with yours, load theirs or keep editing. If the ERP document
+folder cannot be reached the notes are unavailable, but the status and date still
+save. The notes are files in the document folder, not part of the database, so
+only document-folder backups cover them. Closing the window with unsaved changes
+asks Yes (save), No (discard) or Cancel, like everywhere else.
+
+Quote history and price graph
+Choose Quote History... in the Part Build box, below the cost summary. If a Quote Line is selected,
+its part is used; otherwise the staged/typed part is used, or you can enter a part.
+The history window is read-only and does not change your quote or apply prices.
+It starts with all customers and revisions. Filter Customer, Revision or Quantity,
+type in Search, or click column headings to sort. Load / Refresh looks up a new part.
+Part matching ignores case and outside spaces but keeps punctuation/internal spaces.
+
+Each row shows the date, quote number, customer, revision, quantity, unit price,
+line total and source. Imported revisions not recorded in Excel show as unknown;
+missing quote numbers stay blank. Workbook filename, sheet, row and notes are
+available in the table (scroll horizontally). Open ERP quote dates are record
+creation dates, not requested dates. This is saved pricing, not an edit-by-edit log.
+
+The graph shows unit price over time, with separate series for each customer,
+revision and quantity. Colors distinguish quantities; hover identifies each point.
+There are no averages or forecasts. Filter Quantity to compare like-sized orders.
+Table filters and Search also filter the graph.
+
+Inflation-adjusted (CPI-U) converts prices to the latest completed year's dollars
+using annual BLS CPI-U averages shared with Crystal Ball. Current-year quotes without
+annual CPI remain visible at their original, unadjusted prices. Dotted connections
+to/from these points distinguish them from the older adjusted prices; hover labels
+them Unadjusted. The chart title and status also identify the mixed dollar bases.
+Other years without annual CPI are excluded from the adjusted graph but stay in
+the history table. No inflation factor is estimated for missing years.
+CPI reflects consumer purchasing power, not your shop's manufacturing costs.
+Turn adjustment off to see all dated prices in nominal dollars.
+
+CPI data updates (shared with Crystal Ball)
+Only an administrator updates CPI data. Everyone else uses the values already saved
+in the shared database, so one update serves every PC and both modules; the menu
+item is greyed out unless you have Users & Permissions (administrator) access. When
+sign-in is off, everyone counts as an administrator.
+
+Choose Update CPI Data... from the Quote Builder or Crystal Ball top ribbon menu
+to download published annual CPI-U averages directly from the U.S. Bureau of Labor
+Statistics. The request runs in the background and sends no customer, quote,
+pricing, employee or other business information. No account or API key is needed.
+
+The program also checks at startup, on an administrator's PC, when three calendar
+months have passed since the last attempt by any PC. Manual checks can be used at any
+time, including after a failed automatic check. Automatic failures are logged without
+interrupting work; manual checks report success or the error. A failed request does
+not replace existing data.
+
+Both modules use the same CPI data from the shared database. A new database starts
+with the values that came with the program, so it works offline. An update on one PC
+reaches the others within a few seconds, and the CPI data is included in recovery
+snapshots and backups.
+Each Windows user/PC keeps its own cache, independent of the selected database.
+Open charts refresh after a successful update. Existing PDFs and stored quote
+prices are not rewritten. Only published annual averages are accepted; a newly
+completed year's average may not yet be available, and no missing rate is guessed.
+
+Historical Excel quote records must first be audited and imported into a staging
+database with a backup and exception report. They do not create quotes, POs,
+invoices, payments or production demand. Switching to a different database changes
+which history you see; staging imports do not automatically appear in the live one.
+Opening original quotes and applying historical prices are not offered yet.
+
+Lead time and closing message
+Lead Time (weeks) in the quote header starts at 4. Enter a positive whole number
+for this quote, then Save. Old quotes without a saved value also start at 4.
+Each PDF page shows the lead time at bottom left with "Call or email for expedited
+delivery." No shipping promise is added.
+
+Use Generate Quote to create the customer-facing PDF.
+The PDF is saved in the customer's ERP quote folder, creating the folder if needed.
+If the ERP folder cannot be used, you can choose another location instead; this does
+not create an ERP copy. A verified copy is also saved in Downloads > Open ERP -
+Quotes for emailing or printing; click its path to open that folder. Different
+existing files are preserved as numbered copies. If the Downloads copy fails, the
+message identifies the saved PDF and warns that the Downloads copy may not be current.
+The first PDF made for a saved quote also starts its follow-up reminder (see
+Following up on quotes).
+The final page can show a
+closing message centered in the open space between the quote table and footer.
+Open Quote Builder > Settings... and edit Quote Closing Messages, one message per
+line. The original 15 messages are the defaults; replace, add or remove them to
+match your company's tone. Blank lines are ignored. Clear the entire list and
+Save for no closing message. Cancel leaves the saved list unchanged.
+
+Each PDF randomly uses one message from the saved list. Regenerating may change
+it, and random selections can repeat. Messages print as plain text. The list is
+shared by quotes in the selected database and included in backups/recovery.
+This does not change saved quotes, quantities, prices or existing PDF files.
+
+PO BUILDER
+Record incoming customer orders, line quantities and due dates.
+
+Blanket orders and releases
+A Blanket is the customer's total commitment, for example 300 pieces over the
+year. Enter it once with Order Type Blanket and the total quantity for each part.
+A blanket itself is never built, delivered or invoiced; it just keeps the total.
+
+Each time the customer calls parts off the blanket, enter a Release: choose Order
+Type Release, pick the Parent Blanket, then add the quantities and due dates being
+released. The customer must match the blanket, each part/revision must be on the
+blanket, and releases cannot add up to more than the blanket total. Travelers,
+inspection, deliveries and invoices are all made against the Release. Master
+Schedule > Blankets shows each blanket's released and remaining quantity.
+
+How release numbers work
+On a Release, type only the customer's PO number in Customer PO #, normally the
+same number as the blanket (for example 78051). Do not add -R01, -R02 yourself.
+Open ERP numbers each release when it is first saved: R01, R02, R03... in the order
+they are saved, counted separately for each blanket, and shows the reference at
+the top right of PO Builder. Release 4 of blanket 78051 then shows as
+78051-R04 in PO searches, Master Schedule, the Board, travelers and their folders,
+inspection jobs, Invoice Builder and packing labels. The invoice PDF itself shows
+the customer's PO number (78051).
+
+The number stays with the release for good: changing its quantities or dates does
+not renumber it, a deleted release's number is never reused, and a numbered release
+cannot be moved to another blanket. Numbers follow the order releases are saved,
+not their due dates, so a release saved later with an earlier due date still gets
+the next number.
+
+If a release's Customer PO # already ends in something like -R04, Save asks whether
+to save the plain number instead (recommended), keep it as typed because the
+customer's number really ends that way, or cancel. It only asks again if the
+Customer PO # is changed.
+
+Optional unit prices
+Unit Price sits above Due Date in Add PO Line. An exact customer, part, revision
+and ordered-quantity quote match fills it automatically. You can override it,
+or leave it blank when no price is known. Changing any of those lookup fields
+refreshes the suggested price. Add to PO freezes the entered price for that line;
+later quote changes do not rewrite it.
+
+Select an existing PO line and use Edit Unit Price... to enter, change or clear
+its price, then Save. This keeps its traveler and invoice links intact. Prices
+must be finite and zero or greater; blank means unknown, not zero. Staged prices
+and saved-line edits are included in unsaved-change tracking and draft recovery.
+
+Master Schedule and Finance planning use the latest invoice price first, then
+the saved PO price, then an exact quote match. These estimates are not actual
+revenue or receivables. New invoice lines default to the PO price when present;
+Invoice Builder still allows
+Edit Price Each. Changing a PO never changes an existing invoice. Older orders
+start with blank PO prices.
+
+Customer documents before saving
+Drop the customer's emailed/faxed PO onto Customer Documents, or use Add
+Documents..., before entering the order. Open or double-click the file to read
+it while typing. Pending documents show "Filed on Save"; Save copies them into
+the order folder alongside the existing documents, without changing the source.
+Keep source files in place until saved. Removing a pending document only removes
+it from the list; removing a filed document asks before deleting its stored copy.
+
+Pending documents are included in unsaved-change warnings and recovered drafts.
+If folder setup is cancelled or a copy fails, the PO may already be saved but
+the unsuccessful attachments remain pending. Correct the problem and Save again.
+A missing source stays listed: restore the file or remove it and add its new
+location. On saved POs without pending attachments, new files are copied at once.
+
+Deleting a mistaken PO
+PO Builder > Delete PO... permanently deletes the open saved PO, for example one
+entered twice because of a typo in the PO #. To fix a typo on a PO that is used
+elsewhere, correct the number and Save instead. A PO that is invoiced, or a blanket
+that has releases, cannot be deleted; the message lists what uses it. Deleting also
+removes the jobs and travelers made from its lines (including an assembly's component
+jobs), their shop-board cards and
+history, schedule comments and closed-line marks. Type DELETE to confirm. A
+recovery snapshot is taken first, and document files and folders are kept.
+
+JOB TRAVELER
+Create and manage linked job travelers.
+
+What it is for
+In the sidebar this module is called Job Builder. It turns one saved PO line
+into a shop traveler: the line's PO, customer, part, revision, quantity and due
+date, plus the steps and notes copied from the linked part build. Order details
+belong to PO Builder and are read-only here, so enter internal work as a PO too.
+Nothing is saved until you click Create Traveler or Update Traveler, so leaving
+the screen never asks to save. The Job Builder menu has no settings yet.
+
+Choosing a PO line
+Type a PO number in Find PO and pick it from the suggestions, or use Choose
+PO... to search and sort every Standard PO, Release and internal PO. Blanket
+orders are not listed: travelers are made for each Release, shown with its
+reference such as 78051-R04. POs whose lines are all closed on the Master
+Schedule are left out, as in Invoice Builder. Your first visit loads the newest
+customer PO that still has an open line.
+Refresh reloads the PO after changes in PO Builder. Master Schedule's Open in
+Job Builder... and a board card's Job Builder... open a line here directly.
+PO Lines shows Part #, Revision, Qty, Due Date, Stock and the Traveler status:
+Not created, Saved traveler or OUT OF SYNC. Select a line to review it. Job Info
+shows its PO #, Customer, Part #, Revision, Quantity and Due Date (read-only;
+change them in PO Builder, then Refresh). Operation Review lists the steps that
+will print with Op Type and Value Add. Charge-only cost lines are left off.
+
+Shelf stock
+Before making a part, check whether the shelf already has it. Stock in PO Lines
+shows the Crystal Ball count for that customer, part and revision: "7 - covers"
+(the count meets the line's quantity), "7 - part" (some of it), "0", or "No
+count" when the part was never counted. A count more than 30 days old adds
+"(old)". The line under Job Info says the same in words, in green when the stock
+covers the quantity, amber when it covers part and grey otherwise. Update
+Stock... sets the count without leaving Job Builder (blank clears it; today
+becomes the count date). It is the same number Crystal Ball and the blanket
+view use, and it is only for people allowed into Crystal Ball. Stock is not
+reserved: two jobs for the same part both see the same count, and Job Builder
+shows the full count even when open blankets on Master Schedule claim part of it.
+
+Creating and updating a traveler
+For a line with no traveler, Operation Review is only a preview of the linked
+part build. Create Traveler saves the job and traveler to the database. Each PO
+line gets one job; a second create is refused, and the line's quantity must be
+above 0. The saved steps are frozen: later part build edits do not change them.
+The button then reads Update Traveler. If the PO line changes, the status shows
+OUT OF SYNC and lists what differs, and the PDF and packet are blocked until you
+Update Traveler. Update asks first. PO number, customer, quantity or due date
+changes keep the saved steps; a changed part, revision or build link rebuilds
+them from the linked build. Using an obsolete build asks first. Updating never
+rewrites PDFs you already made, so generate fresh ones. If the job folder name
+no longer matches, you are offered a rename. If someone changes the PO or build
+while you review, you are asked to Refresh before saving or printing. If older
+duplicate travelers exist for a line, you choose which to review; none are
+deleted. Job Builder has no delete: PO Builder > Delete PO... removes the jobs
+and travelers made from that PO. Creating a traveler does not move the Shop
+Board card, but the saved traveler supplies the card's route.
+
+Missing part build link
+Each line needs a linked part build with the same part and revision. If the
+link is missing or wrong, Job Builder looks for active builds with that exact
+part number and revision. Click the suggested part, or choose one from the list
+when there are several (customer and build ID tell them apart), and confirm.
+Only this PO line's link changes. With no match, link a saved build in PO
+Builder first.
+
+Assembly components
+If the PO line's part is an assembly (its build has Sub Component steps), Job Builder
+shows an Assembly Components tree under Job Info: each manufactured component with its
+Rev, Required Qty and Due Date, and each purchased component as a requirement marked
+Needed or Received. Nested assemblies expand. A part used twice under one parent is
+combined; the same part under different parents gets its own job. Quantities cover the
+whole order (assembly quantity x units per assembly); shelf stock is not subtracted.
+Create Traveler / Update Traveler saves the assembly, every component job and their
+travelers together or not at all.
+Each component's Due Date starts five days before its parent. Double-click a date to
+change it; a date you set stays put when the order later changes, while untouched
+dates move with their parent. Double-click a purchased requirement's status to toggle
+Received. Both kinds of edit wait for Create / Update Traveler, survive a Refresh and
+a saved draft, and the PDF and packet stay blocked until they are saved. Choosing
+another line asks before discarding them. The Ready: line counts finished component
+jobs and received purchases; it is information only and never stops production.
+Select a manufactured component and click Component PDF... for its own traveler and
+QR code. The assembly's PDF lists its components in place of Sub Component steps, and
+a component's PDF names its parent assembly. Scan a component's QR code into Quality
+Builder's Scan Traveler to inspect it; Invoice Builder accepts only the finished
+assembly's traveler. Inspection jobs are prepared for every component too, kept apart
+by component, so the same part under two parents has two inspections.
+If the assembly's build, quantities, dates or purchased components change, the
+assembly and its components show OUT OF SYNC (also on Master Schedule and the Board)
+until you Update Traveler. Updating keeps each job's ID, its Received marks and its
+frozen steps. If a component is no longer needed Update asks you to confirm removing
+its job, including its Board progress; its documents are never deleted. Back up and
+update every PC before using assemblies: older versions do not know component jobs.
+
+Traveler PDF and QR code
+Generate PDF needs a saved traveler that matches its PO. It automatically saves
+in the ERP job folder with a name containing the part, revision, PO and job ID,
+plus a verified copy in Downloads > Open ERP - Travelers. The confirmation links
+to the Downloads folder; replacing an existing ERP PDF asks first. If the ERP
+folder is unavailable, you may choose another location instead (no ERP copy).
+The PDF shows the company logo, Customer, Revision,
+Quantity, Due Date, PO # (with any release reference) and the steps (Step, Op
+Type, Description / Work Instruction), with no times or prices. Its QR code
+identifies this traveler: scan it into Scan Traveler, then Use Traveler, in
+Inspection Job Info or Invoice Builder to load the exact PO line. Scans need the
+same database and are refused when the traveler is out of sync. Older PDFs
+without a QR code must be regenerated.
+
+Traveler packet and job documents
+Traveler Packet... opens the Gather Documents checklist with the saved traveler
+and the part revision's PDFs (drawings, inspection reports and
+linked certificates), job PDFs, quotes and the PO's attachments (and the parent
+blanket's, for a release). All files start checked. Uncheck what you do not
+need, preview with Open Selected PDF, then Combine and Open... to save one PDF
+in the job's DOCUMENT PACKETS subfolder and copy it to Downloads > Open ERP -
+Document Packets. Print it from your PDF viewer or click the confirmation's
+Downloads path to open its folder. Only the combined packet is copied; source
+files stay unchanged. Old packet folders are excluded from future gathering.
+Warnings list missing or unreadable files.
+Delete Selected Documents permanently deletes the highlighted saved files after
+confirming.
+Once the traveler is saved, drop files anywhere on Job Builder to open Job
+Documents and copy them into the job folder,
+...\PARTS\<part #>\REV x\JOBS\<part> PO <order or release>. Folders need
+Database > Document Folder... and the customer in Contact Registry with a
+Contact Code. For a whole blanket before a release exists, see Temporary
+Blanket Traveler under MASTER SCHEDULE.
+
+Inspection setup
+Create Traveler / Update Traveler also prepares the inspection job from the saved
+inspection plan. If no finished plan exists, the status explains that inspection
+setup is needed. Save the plan, then Update Traveler to retry. File errors report
+that the traveler was saved but inspection setup needs attention.
+An existing inspection keeps its plan, measurements and QC details; only its PO/
+quantity header changes. Save pending inspection edits first. Quantities below
+recorded part counts and part/revision conflicts require review, not data loss.
+Traveler folders use part + PO/release names without quantity or due date.
+Traveler Packet lists saved PDFs in the ERP document folder, not a temporary traveler.
+Use Generate PDF to save the current traveler in its job folder before gathering.
+Saved PDFs are not automatically updated after changes; regenerate them when needed.
+
+QUALITY BUILDER
+Work with inspection plans, jobs, measurements and reports.
+
+Start here
+Tabs are Job Info, Inspection Plan, In Process, Inspection and Results.
+In the suite, saving a traveler prepares its inspection job from the saved plan.
+If setup is needed, save a plan with characteristics and Update Traveler to retry.
+Existing jobs retain their plan and measurements; only the PO/quantity header
+is synchronized. Save pending inspection edits first.
+For manual setup, select a part or load a plan on Inspection Plan, enter the PO
+details and inspector on Job Info, then Create Job. Use In Process for temporary
+checks or Inspection for recorded measurements, and Results for reports.
+
+Inspection Plan
+- Part Number, Revision and Customer identify the part and report recipient.
+  Select Part... loads the part's reusable inspection plan and drawing.
+- Inspection PDF / Browse chooses the drawing. You can also drop a PDF or a saved
+  plan (.xlsx) from File Explorer onto the tab. "Not found" marks a missing PDF.
+- New Plan clears the editor; Load Plan opens a saved plan. Save Plan creates the
+  first workbook in the managed revision folder, then updates it in place.
+  Loaded legacy plans keep their location. Without a configured document folder,
+  the first save asks for a folder. There is no separate Save As button.
+- Double-click a balloon cell to edit it. Enter keeps a typed value; Esc cancels.
+  Type is direct, indirect, gonogo, visual or twogauge; Units is in or mm.
+  Nominal and positive + Tol / - Tol amounts define numeric limits. Go/no-go
+  and visual checks may leave those values blank. Inspection Method uses the shared
+  Metrology categories; reopen its dropdown to refresh changes from another PC.
+  A twogauge balloon also shows Indicator Method and Reverse Ind. columns.
+- Drawing... groups Scan PDF for Dimensions, Review Extracted Balloons and
+  Set Location.... Scanning reads simple dimensions from selectable PDF text;
+  review them before adding selected dimensions or all dimensions to the table.
+- Balloons... groups Refresh Balloons, Add Balloon and Remove Balloon.
+  Refresh reloads the saved list. Add creates a blank row; Remove asks before
+  removing selected rows.
+- Image... groups Set Image... and Clear Image for the selected characteristic.
+
+Visual and two-gauge checks
+Visual checks use Accept / Reject, recorded as Pass/Fail without equipment or
+calibration. Go/no-go checks still use a gauge and the GO / NO-GO buttons.
+For twogauge, set Inspection Method for the height gauge and Indicator Method for
+its indicator. Zero both together on the datum before starting; zero them again
+if either is moved, reset or replaced. The app reminds you when starting.
+At the feature, enter height H and indicator I. The result is H + I, or H - I
+when Reverse Ind. is Yes. Assign Equipment gives each gauge its own row.
+Upgrade every PC editing these workbooks before using the new types or indicator
+fields: older versions do not recognize them and can discard them when saving.
+
+Characteristic images
+Select one balloon and choose Image > Set Image..., or double-click its Image
+cell, to open the preview:
+- Select Stock Image browses the shared library.
+- Upload Custom Image copies a chosen file into this part revision's INSPECTION
+  PLAN folder; Select Custom Image reuses an image already there.
+- Use Image assigns the preview. A method-based suggestion is not assigned
+  automatically. Cancel leaves the assignment unchanged; an explicitly uploaded
+  file remains available even if you cancel.
+- Remove Image in the popup or Image > Clear Image clears only the assignment,
+  never deletes the file. Save Plan (or Save Job) to keep assignment changes.
+The Image column stays compact. Inspection and In Process show the picture on
+the right inside Current Characteristic; click it to enlarge.
+Image files are separate from the workbook. Links are saved relative to the
+workbook where possible, so back up the images with plans and jobs. Without a
+shared document root, stock choices come from the bundled starters; saving the
+plan files the selected image with that part.
+Open ERP 0.2.9 and earlier drop Image links when saving workbooks. Upgrade every
+PC that edits these plans or jobs before using this feature.
+
+Stock image settings
+In Inspection, Settings > Stock Inspection Images... manages the shared library
+under <document root>\800 TEMPLATES\INSPECTION IMAGES, not a part's folder.
+Select Stock Image browses and previews; use the file picker's search to find
+images. Upload Stock Image copies into the library root or a category subfolder
+you choose, without overwriting existing files or changing the original.
+Uploads are available to all parts immediately, but do not assign an image to a
+characteristic. Open Library Folder opens the location in the file manager.
+A configured, available shared document root is required. In the suite, set it
+through Database > Document Folder.... Settings never writes into installed assets.
+There are no in-app rename/delete controls: moving, renaming or deleting files
+externally can break existing inspection-plan links. Starter images are seeded
+once; reopening the library does not overwrite replacements or restore starters
+you deliberately removed.
+
+Job Info
+Inspection workbooks use part + PO/release names; changing quantity does not make
+another workbook. Blanket releases include their R01/R02 suffix. Internal PO-line
+IDs keep separate lines distinct. Scan Traveler opens the existing QC job when
+one is available, rather than starting a second copy.
+In Job Info, Choose PO / Inspection... searches PO lines and opens their saved inspection
+without a QR. Closed lines are hidden by default; uncheck Hide closed lines to show them.
+You can cancel while the list loads. If an open line has no inspection,
+it offers to load the part/plan and fill the PO and quantity. Load Job can also
+browse workbooks, starting at the ERP document folder.
+Ambiguous legacy workbooks and quantities below recorded part counts require
+review rather than overwriting inspection records.
+New Job clears the active job but leaves the selected inspection plan available.
+The Create Job / Save Job button changes with the active job: it creates a workbook
+or saves the current job's edited information and plan, preserving measurements.
+Both actions also save the reusable plan. Select the material certificate first
+if it should be copied into the job folder. Browse or drop a certificate onto the
+tab; dropping a job workbook (.xlsx) loads that job instead.
+
+Inspector
+Inspector on Job Info is a pull-down of the active people in Employee Registry, so
+names are spelled the same on every inspection. Open it to refresh the list; add or
+reactivate people in Employee Registry. Inactive employees are not offered.
+When sign-in is off, anyone can choose anyone and the field starts blank.
+When sign-in is on, a new job starts with the employee who signed in, and so does New Job.
+Administrators can choose anyone. Everyone else can choose only themselves, as in
+Time Tracker. Only the name is stored, so reports keep the inspector a job was made with.
+A saved job always shows the inspector it was recorded with, even when that person is
+no longer listed or is someone else; a person limited to themselves can pick their own
+name to take the job over. A saved job with no inspector starts with the signed-in
+employee, and a job is changed only when you click Save Job.
+
+Unsaved stock checks
+With no job loaded, select the part on Inspection Plan, then open In Process.
+It starts a temporary STOCK check from that plan; no job, PO, quantity, workbook,
+report or database record is needed or created. A loaded job takes priority. Use
+New Job on Job Info to return to stock checks.
+Part IDs start at STOCK-001, STOCK-002 and so on. The lower table shows the current
+part's results and each numeric reading's signed difference from the tolerance
+midpoint (measurement minus midpoint). When the next part starts, it clears back
+to PENDING. In Process results are temporary even when a job is loaded.
+
+Measurement controls (Inspection and In Process)
+- Part ID identifies the part being measured. Last Part and Next Part navigate
+  when paused, ready or complete. After the last characteristic, Enter or Space
+  starts the next part in Button mode; Timer mode advances automatically.
+- Ctrl+N is the dedicated Next Part pedal shortcut. It starts the next part only
+  after completion, or starts it early while the next-part timer is counting down.
+  It never submits a measurement, presses GO or skips an unfinished/paused part.
+  Send a complete Ctrl+N press/release; holding it will not repeatedly advance.
+  If pressed before completion, release and press again after the part completes.
+  Keep focus in the inspection view, with no dialog open. Space/Enter still work
+  from the keyboard, but should not be pedal bindings: they can activate other
+  controls, including GO.
+- With typed or Gauge button input, direct measurements take one reading, then
+  Enter. In Capture mode use Capture or Ctrl+M instead. Indirect measurements take
+  two readings; the absolute difference is checked against the limits. Two-gauge
+  measurements take H and I and check H + I (or H - I) against the limits.
+  GO / NO-GO characteristics use GO and NO-GO; visual checks use Accept and Reject.
+- Leaving the measurement controls pauses inspection. Click a measurement
+  control to resume.
+- A failed reading opens Fail / Skip / Remeasure. Remeasure retries the same
+  characteristic; Skip marks it SKIP and continues. In Inspection, Fail records
+  the failed characteristic, marks the remaining ones SKIP and moves to the next
+  part. In Process, Fail continues to the next characteristic on the same part.
+- Ctrl+R retries the current measurement, including Remeasure in the failure
+  dialog. It clears unfinished input, cancels a pending capture and starts an
+  indirect measurement over at A or a two-gauge measurement at H.
+  Then enter or capture a fresh reading; Ctrl+R
+  does not take a reading or change any saved results. It cannot go back to a
+  characteristic that already passed. A foot pedal can send Ctrl+R with a press
+  and release; holding it does not repeatedly clear the reading. Keep focus in
+  Inspection, In Process or their failure dialog, not the separate drawing window.
+- Chime toggles sounds for that tab. Passing a characteristic plays a short
+  positive chime; completing a part without a recorded FAIL plays a different
+  positive chime. An out-of-tolerance reading or NO-GO plays the negative chime.
+  An Inspection Audio warning means the audio output could not play the sound
+  (for example a disconnected Bluetooth device). Chimes turn off; measurements
+  continue normally. Check the audio output and enable Chime to try again.
+
+Measurement devices (optional)
+Gauges that type readings like a keyboard work without any setup. To have Open
+ERP request readings from connected or wireless gauges instead, add a
+measurement module: a separate program that talks to one brand of measuring
+device. Open ERP's standard installer does not include device modules. An
+experimental Mitutoyo U-WAVE module is available separately for testing; its
+physical hardware behavior has not yet been verified.
+- Settings > Measurement Devices... lists the installed modules with their
+  version, publisher and status. Add Module... installs a module package (.zip).
+  Add only packages from publishers you trust: a module runs as its own program
+  on this computer. Adding a newer package of the same module replaces it and
+  keeps its settings. A module whose publisher provides updates is offered its
+  new versions at startup and by Help > Check for Updates (see Updates); you
+  approve each one.
+- Select a module and choose Open Setup... to pair its transmitters or channels
+  with Metrology assets. The module keeps those pairings; change them when a
+  transmitter moves to another instrument. Restart (Start when it has stopped)
+  restarts a module, Remove uninstalls it and keeps its settings, and View Log
+  shows what it reported, for troubleshooting.
+- Open Setup sends Open ERP's current light/dark mode and colours to modules
+  that support matching its appearance. The theme is taken when setup opens;
+  after changing Open ERP's theme, close and reopen setup to pick it up.
+  Older modules can keep their own appearance; capture behavior is unchanged.
+- Modules are installed for your Windows user on this computer, so add them on
+  each PC that takes readings. They start with Open ERP and stop when it closes.
+- Once a module is installed, Inspection and In Process show Input: Gauge
+  button / Capture. Capture is selected each time Open ERP starts. Gauge button
+  lets the gauge's own button type readings into the measurement box, as before.
+- In Capture mode, click Capture (Ctrl+M) or press Ctrl+M (a foot pedal can send
+  Ctrl+M) to request a reading from the current characteristic's assigned asset.
+  The measurement box is read-only; the reading is checked exactly like a typed
+  one. Indirect characteristics capture A, then B, from the same instrument.
+  For twogauge, one press requests H and then I from the two assigned assets at
+  the same position. These readings are sequential, not simultaneous. Both assets
+  must be eligible, and their device-source IDs must differ. Visual and go/no-go
+  checks stay manual.
+- A request waits up to 5 seconds. A timeout, a module error, or a reading
+  from a different asset or in different units shows CAPTURE ERROR and records
+  nothing; capture again. A failed B also discards A, so restart at A.
+- Changing part, characteristic, asset or input mode, opening equipment setup or
+  leaving the tab cancels a pending capture. Turn off a transmitter's keyboard
+  output while using Capture so it cannot type into other fields.
+
+Drawing highlight
+On Inspection or In Process, Customer Drawing opens the unedited customer PDF in
+the default viewer, and Inspection Drawing opens the ballooned drawing in a
+separate window that you can put on a second monitor. The drawing window always
+stays in front of Open ERP, even while keyboard and gauge input go to the
+measurement box. Clicking in that separate drawing window takes keyboard focus:
+click back into Inspection or In Process before using a pedal or typing readings.
+It reopens at the size and place you last left it on this
+computer, even after Open ERP restarts; if that monitor is no longer connected,
+it keeps the size and opens on a visible screen instead. The current balloon's dimension is
+boxed in orange, and the box moves as you work through the balloons. Use the
+mouse wheel to zoom, drag to pan, and Fit to see the whole sheet again. Scan PDF stores each balloon's
+location. To fix one, or to place a balloon you added by hand, select the row on
+Inspection Plan and choose Drawing > Set Location...: drag a box, then Save Location. Save
+the plan (or Save Job) for the change to reach the inspection screens.
+
+Batch equipment traceability
+When you first start a loaded job on Inspection or In Process, Assign Equipment
+lists every characteristic so you can select its asset before taking readings.
+Existing assignments are prefilled; missing or ineligible assets are flagged.
+Select a row, or Ctrl/Shift-select several compatible rows, then choose an asset
+for those characteristics. Save & Start applies the assignments together and
+starts inspection. Cancel leaves assignments unchanged and does not start.
+If assignments remain incomplete, you must confirm before continuing.
+Visual rows need no equipment and do not block starting. A two-gauge balloon has
+a separate indicator row; assign both gauges before taking its measurements.
+
+Assign Equipment... reopens this window later without changing recorded results.
+It does not reopen for each part or every tab visit; a newly loaded/reloaded job
+gets a fresh review. In Process assignments remain temporary, including stock
+checks. Measurement Devices... in this review opens the same module list, so
+you can pair transmitters without leaving it. A pending capture is
+cancelled when you open equipment setup; capture a new reading afterward.
+
+You can still change the current characteristic's Asset Tag while inspecting.
+On the final Inspection screen, the choices are filtered to tools whose Metrology
+category matches the characteristic's Inspection Method: a height-gauge method
+offers only height gauges. A blank or unmatched method must be corrected before
+recording non-visual checks. A two-gauge balloon also filters its Indicator by
+Indicator Method. In Process keeps the full list for temporary checks. The asset must be
+uniquely registered in the selected database, serviceable and not overdue for
+calibration. Different characteristics can use different assets; the selected
+asset remains assigned to that characteristic for subsequent parts.
+The selection is saved in the plan's hidden asset columns and job workbook;
+reopening a job pre-selects the last recorded tool for each characteristic.
+Skipped and visual characteristics do not count as equipment use.
+
+If a recorded characteristic switches to another asset, a warning identifies the
+old and new tags and the current part. Confirm to proceed, or decline to leave the
+measurement unsaved. The first measurement with the replacement is marked with
+the previous tag. Earlier measurements are never rewritten. Results shows the
+asset/change below the characteristic; the inspection PDF and asset list identify
+the changed measurement, part, characteristic and time.
+
+Each recorded measurement preserves the asset name, calibration event and
+certificate number effective when it was recorded. Renaming a tool or recording
+a later calibration does not replace that historical evidence.
+New selections and measurements also keep the tool's internal ID. After a
+reviewed tag migration, old tags can still identify the same tool; earlier
+measurements keep the tag originally recorded. Every PC must be upgraded before
+tags are migrated or ID-aware workbooks are edited.
+An asset tag is required for each gauge used; visual checks need none. Two-gauge
+results preserve both gauges' evidence and flag a change to either tool.
+A certificate number/PDF may still be missing.
+Legacy measurements without these snapshots stay readable and are explicitly
+flagged as incomplete, rather than guessed from today's inventory.
+
+Batch asset list
+Under Results, choose Asset List... to generate the BATCH ASSET LIST PDF beside
+the inspection workbook. It lists Asset Tag / Asset Name / Calibration Certificate #
+and the characteristics measured, with repeated uses of the same asset/calibration
+combined. If equipment or calibration changed, all recorded uses remain represented.
+Equipment Changes identifies the exact switch records.
+The heading identifies customer, part/revision, PO, batch, inspection date and inspector.
+At least one Pass/Fail measurement made with equipment is needed; visual-only
+batches have no asset list. Two-gauge results include both gauges and their
+calibration evidence. Regenerating asks before replacing
+the same file. Generate it again after further measurements or corrections.
+
+Results and inspection reports
+Refresh reloads the summary and part results from the active job workbook.
+The upper table summarizes each balloon; the lower section shows the selected
+part's characteristics and results. Last Part / Next Part browse saved parts.
+Visual results display ACCEPT / REJECT, go/no-go results display GO / NO-GO,
+and two-gauge inputs are labelled H / I.
+Results > Generate Report saves two PDFs beside the inspection workbook:
+- Full report (... INSPECTION REPORT PO ...): front page, each part's details,
+  the batch asset list and the recorded calibration certificate PDFs at the end.
+  Assets with no certificate PDF on file are noted in the report.
+- Summary report (... INSPECTION SUMMARY REPORT PO ...): the front page only.
+Regenerating asks once before replacing either file.
+Full/Summary reports and Asset List also create verified copies in Downloads >
+Open ERP - Inspection Reports. Click the Downloads path to open the folder.
+Managed reports remain beside the workbook for gathering. If the workbook is
+outside ERP or the ERP folder is unavailable, an explicit Save As exception is
+offered; that exception does not create ERP copies.
+
+Gathering calibration evidence
+Invoice Builder and Master Schedule > Gather Documents offer saved PDFs in the ERP
+document folder, including both the Full and Summary inspection reports. Workbook links
+outside that folder are reported but not included. Uncheck what the packet
+should not include. Saved batch asset lists and their referenced calibration PDFs
+are also offered under one Calibration Records heading; the Full report already
+contains them, so uncheck duplicates if you send the Full report.
+An out-of-date warning compares the saved report and workbook timestamps; regenerate
+the report after inspection changes. A missing calibration certificate warning refers
+to the gauge evidence recorded with measurements, not whether the parts were inspected.
+For an order, the batch PO/release reference must match that order.
+Only certificates linked to recorded equipment/calibration are gathered, not every
+certificate in Metrology. Repeated certificate files are deduplicated.
+Gather does not generate reports. Missing reports, missing certificate PDFs and
+potentially outdated reports/asset lists produce warnings; do not ignore them.
+Calibration PDFs added later to the exact recorded calibration event can be gathered.
+
+INVOICE BUILDER
+Invoice selected PO lines and generate shipment documents.
+
+What it is for
+Invoice Builder bills shipped quantities against one customer PO or release,
+makes the invoice PDF and packing labels, gathers shipping documents and records
+payment. Saved invoices set the Master Schedule billing status (NOT INVOICED,
+PARTIAL, INVOICED or PAID), decide when a board card may move to Delivered, and
+feed Finance revenue (by invoice date) and receivables. An invoiced PO cannot be
+deleted in PO Builder. The Invoice Builder menu has no settings yet.
+
+Starting an invoice
+New Invoice clears the screen, asking first if there are unsaved changes.
+Select PO... lists Standard POs and Releases; search by PO # or customer.
+Blanket orders are never invoiced and are not listed: invoice each Release.
+POs whose lines are all closed on the Master Schedule are hidden. An invoice
+bills one PO: choosing a different PO on an invoice that already has lines (or
+is saved) asks whether to start a new invoice for it instead.
+Or scan the traveler's QR code into Scan Traveler and press Enter or Use
+Traveler. That loads the PO and selects the exact line with its remaining
+quantity; it does not add, price or save anything. Closed lines must be reopened
+on the Master Schedule first, and an out-of-sync traveler must be updated in Job
+Builder. Master Schedule's Open in Invoice Builder... starts an invoice the
+same way.
+Customer and Customer PO # come from the PO and are read-only. Terms starts with
+the customer's Default Terms (else NET30) and Attn with the customer's Attn
+contact (else the primary contact); both can be edited. If the customer is not
+in Contact Registry, Bill To and Ship To print the name only.
+
+Adding lines and partial shipments
+Purchase Order Lines shows each line's Ordered, Already Invoiced and Remaining
+quantities, counting every saved invoice plus lines already on this one. Select
+a line and Qty to Invoice fills with the remaining quantity. Lower it for a
+partial shipment, then Add to Invoice. It must be a whole number above 0 (2.5
+is refused, not rounded) and no more than the remaining quantity; bill the rest
+later on another invoice. A line closed on the Master Schedule cannot be added
+until it is reopened there.
+Invoice Lines shows Part #, Revision, Qty Invoiced, Qty Shipped, Price Each,
+Ext Price and the Total. Remove takes the selected line off without asking.
+Edit Qty Shipped... sets a smaller shipped quantity (1 up to Qty Invoiced) for a
+short shipment; it prints on the packing slip and labels. Remaining, billing
+and the Master Schedule count Qty Invoiced.
+
+Pricing
+Add to Invoice uses the PO line's saved Unit Price first. Without one, it uses
+a saved quote line for the same customer, part, revision and the PO line's full
+ordered quantity. If there is none, Price Non-Quoted Quantity opens and prices
+from the latest quote's cost snapshot, or from the part build at current rates.
+Pick a Markup Preset (Quote Tiers when the quote has them, High, Standard or
+Low) or type a Markup %, check Price Each and Ext Price, then Accept. With no
+quote or part build the line cannot be added. Edit Price Each... sets an agreed
+price above 0 for this invoice line only; the quote, PO and defaults are not
+changed. Invoice prices are frozen: later PO or quote edits never change them.
+
+Saving and invoice numbers
+Save needs a PO, at least one line and a Date in YYYY-MM-DD form (type it or use
+Choose...). Invoice # shows (assigned on save) until the first Save numbers it
+with the customer code and the invoice date (YYMMDD), for example ACM261101;
+another invoice for that customer and date gets -2, then -3. The code comes from
+Contact Registry, else the first 3 letters of the customer name. The number
+never changes and cannot be typed: typing in Invoice # searches saved invoices
+to open one. Open... also finds invoices by number, customer or customer PO #,
+asking first about unsaved changes. Save rechecks the PO: a line that no longer
+exists, or quantities that would bill more than was ordered (even from another
+computer), are refused and nothing is saved. Changing a paid invoice asks first
+and keeps its payment. Invoices cannot be deleted or voided. Session timeout
+saves valid changes, but changes to a paid invoice are kept as a draft.
+
+Due date and payment
+Due shows the invoice Date plus the days in Terms: NET30 or Net 30 adds 30 days;
+Due on Receipt, COD, Cash or Prepaid are due the same day; other terms show ?.
+The due date is not printed on the PDF.
+Mark Paid... (save the invoice first) records the whole invoice as paid: Date
+paid, an optional Payment method (Cash, Check, Bank transfer, Card, Other or Owner
+personal account) and
+an optional PDF or image of the check or remittance. Owner personal account means
+the customer paid into the owner's personal account: Finance Reconciliation then
+needs no bank deposit for it (see FINANCE, Owner Paid...). Record Payment saves at
+once, separately from Save; a document from outside the Document Folder is
+copied into 300 FINANCE\PAYMENTS\<year>. Paid then shows the date; Open Payment
+Document opens the file. Clear Paid asks, then clears the date, method and link
+without deleting the file. Payments can also be recorded on the Master Schedule;
+if one changed while your window was open, yours is refused so you can review.
+
+Invoice PDF
+Generate Invoice saves one PDF with three pages: INVOICE (Bill To, each part's
+quantity, Price Each, Total Price and Total Invoice), PACKING SLIP (Ship To, the
+PO line's Qty Ordered and this shipment's Qty Shipped, no prices) and SIGNATURE
+PAGE (prices again, with Received By and Date lines). The header shows Invoice #,
+Date, Customer PO, Release (for a release) and Terms, with the Company Profile
+letterhead and logo. Save first so the PDF carries the invoice number. It saves
+automatically in the customer's INVOICES\<year> folder as INVOICE <invoice #>.pdf
+and creates a verified copy in Downloads > Open ERP - Invoices. Click its path
+in the confirmation to open the folder. Replacing an existing PDF asks first.
+If the ERP folder cannot be used, you can choose another location instead
+(no ERP copy; gathering only finds managed files).
+Regenerate after changes; existing PDFs are never updated automatically.
+
+Gathering documents
+Gather Documents... (add a line first) opens the checklist for every
+part/revision on this invoice: drawings, PO attachments, travelers, inspection
+reports and calibration records, material certificates, quotes, saved packing
+labels and this invoice's PDF (last). Nothing is generated, so make missing
+reports and the invoice PDF first. Uncheck what the packet should not include,
+preview with Open Selected PDF, and use Combine and Open... to save one packet,
+in DOCUMENT PACKETS under the customer's invoice folder (one invoice), the PO
+folder (multiple or no invoices), or customer folder (no PO). A verified packet
+copy goes to Downloads > Open ERP - Document Packets; click its path to open
+the folder. Sources stay unchanged, and old packet folders are not gathered again.
+When the invoice has a PO, documents that belong to a different PO of the same part
+(for example older orders' travelers and reports) are listed under Other PO Documents,
+unchecked, and documents whose PO cannot be told appear under Unmatched PO, also
+unchecked. Tick Show documents from other POs to review them; shared drawings stay
+in the main list.
+See Gathering calibration evidence
+under QUALITY BUILDER.
+
+Packing labels
+Packing Labels... creates PNG images, one per invoice line, plus a matching PDF.
+Qty uses Qty Shipped, not the full PO ordered quantity. Due Date comes from that
+exact PO line, not the invoice payment date. Labels are 62 x 62 mm, 300 DPI.
+PNG batches retain a matching PDF for Gather Documents > Packing Slips.
+The images and PDF are saved in the customer's INVOICES/year folder. If that folder
+cannot be used, you can choose another location instead; no ERP copy is made.
+An extra copy is saved in Downloads > Open ERP - Packing Slips, in a per-invoice
+folder. Click its path in the confirmation to open it. If that copy fails, the error
+identifies the saved original.
+Import PNGs into P-touch Editor and set their size to 62 x 62 mm.
+Company Profile controls shared Color/Monochrome output. Color headings use the
+Company Color; monochrome uses black text and a grayscale logo.
+For DK-2251 choose appropriate driver color settings and test one label before a batch.
+Labels can be made before saving and never change quantities, but save first so
+the file name uses the invoice number. Regenerating asks before replacing.
+
+PLANNING & REPORTS
+==================
+
+MASTER SCHEDULE
+Follow every PO line from order through production, invoice and payment.
+
+Overview
+Master Schedule lists every PO Builder line with its production progress from
+the shop board and its billing from Invoice Builder, plus the internal component
+jobs of assembly lines. Tabs: Schedule (every PO
+line), Blankets (what remains on blanket orders), Quotes (sent quotes and when to
+follow up on them), Calendar (due dates by month) and Board (the shop board). The
+filters at the top are shared by Schedule, Blankets, Calendar and Board; Quotes
+has its own. Refresh reloads, including changes made on other PCs. The Master Schedule ribbon
+menu has no commands yet.
+
+With sign-in on, people who have "Master Schedule - Calendar and Board tabs" but
+not "Schedule and Blankets tabs" (such as the Shop Floor role) see only Calendar
+and Board (not Quotes either), without the Billing filter, dollar totals or status, comment,
+invoice, payment and close actions. See SIGNING IN AND PERMISSIONS.
+
+Schedule tab
+One row per PO line, soonest due first; click a heading to sort, again to
+reverse. PO # shows releases as 78051-R04 and blankets as "78051 - Blanket".
+Inv'd is the quantity invoiced and Days the days left (negative when late). Unit
+$ and Total $ use the latest invoice price, else the PO price, else an
+exact-quantity quote. Invoice, Inv Date, Terms and Inv Due describe the latest
+invoice; (+1) means one more, and ! marks one unpaid past its due date.
+
+Status / Traveler is production from the Board (see Shop Board), plus OUT OF
+SYNC in bold red when a saved job or traveler no longer matches its PO line
+(including its assembly structure); update it in Job Builder. Billing is NOT INVOICED, PARTIAL, INVOICED or PAID.
+Colors: red = late or invoice past due, green = unpaid invoice due within 5
+days, amber = due within 5 days, gray = delivered or closed, blue = blanket.
+Search matches part #, PO #, any linked invoice #, customer, comment, status or billing; pick a
+suggestion to jump to that line. Customer, Production and Billing narrow the
+list; Show closed adds closed lines.
+
+By Job / By PO: By Job is the flat list above. By PO shows one expandable row per
+purchase order with its numbered lines underneath; the heading shows the next due
+date, how many lines are complete, the linked invoice numbers and a Billing summary
+(PAID only when every line is billed and paid). Its color is the most urgent line's
+color, and each line keeps its own. Search opens matching orders; Expand All and
+Collapse All change the detail. Switching views keeps your filters and selection and
+changes no records.
+
+Assemblies and components: an assembly line expands in By PO as PO > assembly >
+component > nested component. By Job lists each component job as its own row, with
+Assembly / Order Line (the order line, assembly and immediate parent) and a
+Components (info) count of finished descendant jobs and received purchases.
+Searching for a component keeps its ancestors visible, but not unrelated siblings.
+Sorting stays inside each group; Expand All and Collapse All reach every level.
+Components are internal work, never extra customer lines: their prices are blank and
+Billing reads INTERNAL; they add nothing to PO progress, totals, blanket quantities,
+invoice projections or revenue. Invoice, payment, Close Line and Reopen Line stay on
+the assembly's own PO line, and closing that line hides its components. A finished
+component is treated as done for late coloring. Open in Part Builder, Job Builder, the
+folders and Gather Documents act on the component's own part; Open in Job Builder opens
+the owning assembly with that component selected. Component due dates appear on the
+Calendar as production dates, never as projected invoices. Components do not hold up
+the assembly: nothing here blocks starting it.
+
+Drag a column heading onto another to reorder columns; the hint says before or after,
+and holding near an edge scrolls. Each view remembers its own order for your Windows
+account; right-click a heading and choose Reset Column Order to restore the default.
+
+To check stock for several lines, Ctrl-click or Shift-click them (in either view),
+right-click and choose Show in Crystal Ball. Right-clicking a single By PO heading
+includes the whole order. Crystal Ball opens Projections filtered to those parts (see
+CRYSTAL BALL). It needs Crystal Ball access and changes nothing on the order.
+
+The buttons act on the selected line; right-click a row for the same actions or
+double-click to edit its comment. Open... lists Open in Part Builder..., Open in
+PO Builder..., Open in Job Builder... and Open in Invoice Builder... in pipeline
+order, followed by Review Invoice... for existing
+invoices, the PO, Part and Job folders, and Gather Documents.... To bill a
+line, use Open in Invoice Builder...: it starts an invoice for the line's PO
+with the remaining quantity selected; billing changes, production does not.
+Record Payment...
+records payment on the line's unpaid invoices. Close Line and Reopen Line follow
+the rules under Shop Board.
+
+Set Status... cannot change production: it offers only (Automatic) or the old
+BLANKET marker for a balance kept on a Standard line without invoices. Blanket
+order lines show BLANKET in blue; they are never late and cannot be invoiced or
+put on the Board, so produce and bill their releases.
+
+Blankets tab
+One row per blanket order and part/revision: Blanket Qty, Released (every
+release, closed ones too), Invoiced and Remaining (not yet released). Releases
+are entered in PO Builder. Stock and Counted come from Crystal Ball hand counts;
+To Make is open releases plus Remaining, less Stock. Ends is the blanket's due
+date. Colors: red = past its end date, green = covered by stock, amber = ends
+within 30 days, gray = used up (shown only with Show used-up blankets). Only
+Search and Customer apply. Show on Schedule (or double-click) selects the
+blanket's own line on the Schedule tab.
+
+Finance order/payment timing includes explicit Blanket remainders as variable
+quantities: original quantity less linked releases and any directly invoiced
+quantity, never below zero. The remainder is assumed due on the blanket line's
+due date; Expected Payment Date adds payment terms. Each release keeps its own
+due date and price, so the released quantity is not counted twice. Closed releases
+still reduce the remainder. Zero remainders disappear from timing views.
+The saved blanket unit price or original-quantity quote prices the remainder.
+Breakdown detail identifies this assumption and the unreleased quantity. Unknown
+prices/dates are disclosed. Legacy manually marked blanket balances without
+explicit release links remain excluded. This does not create invoices/receivables
+or add blanket stock to the production-schedule Projections.
+
+Temporary Blanket Traveler
+On the Blankets tab, select an open blanket and choose Temporary Traveler...
+The preview shows blanket total, released, invoiced, open releases, unreleased
+remaining, total needed, Crystal Ball stock (or Not counted) and parts to make.
+Qty to run starts at Parts to make and can be changed; running more than the
+blanket needs is allowed and shown as an overrun. Operations come from the
+blanket line's linked Part Build. The PDF is marked TEMPORARY - NOT AN APPROVED
+JOB, has rows to write the material cert #, qty made and initials, and has no
+QR code. It is saved only to Downloads > Open ERP - Blanket Travelers; click its
+path in the confirmation to open the folder. No job,
+traveler, board card, stock count or schedule change is saved. Ship against a
+customer release with a normal Job Traveler.
+
+Quotes tab
+Every quote that has been sent, with a reminder of when to follow up. Generate
+Quote in Quote Builder starts the reminder (see Following up on quotes under
+QUOTE BUILDER). Columns: Quote #, Customer, Part(s), Salesperson, Sent, Next
+reminder, how late or soon it is, and Status. Red = the reminder is late, amber
+= due within 3 days, gray = closed. The tab title counts the quotes that need
+follow-up, for example "Quotes (3 due)".
+
+Show starts on Needs follow-up (open quotes whose reminder date has arrived);
+switch it to All open, Won, Lost, No response or All. Search matches quote #,
+customer, parts, salesperson and status; Salesperson and Customer narrow the
+list; click a heading to sort. The tab has its own filters and Refresh; it also
+reloads when you return to it and after you save in the follow-up window.
+
+Follow-up... (or double-click, Enter, or right-click) opens the selected quote's
+follow-up window to change its status, pick the next reminder date, close the
+quote and keep notes. Open in Quote Builder... switches to Quote Builder with
+that quote loaded.
+
+With sign-in on, a salesperson sees only the quotes assigned to them; people
+with administrator access see everyone's, and so does a database with sign-in
+off. Quotes with no salesperson are visible to administrators only (they show
+as "(No salesperson)" in the Salesperson filter). Quotes sent before this
+feature appear once a sent date is set in the follow-up window.
+
+Calendar tab
+The Calendar tab shows a Sunday-first month of existing PO-line due dates. Each
+day shows only PO/release numbers: one entry per order and due date, grouping all
+matching lines due that day. A PO with several due dates appears on each date.
+Hover for customer, parts/revisions, quantities and statuses. Search, Customer,
+Production, Billing and Show closed filters also apply here; hover includes only
+matching lines. Use the month arrows or Today. An asterisk marks today. Busy days
+scroll, with a scrollbar only when needed. Undated/invalid lines appear in a
+separate area.
+
+Right-click for the same workflow as Schedule. Single-line entries show the
+usual actions directly. Multi-line entries offer Open in PO Builder, Review
+Invoice and a submenu per part/line for builder, folder/document, status,
+comment and close/reopen actions. Review Invoice opens the linked invoice
+directly, or offers a chooser for several invoices. Shared invoices appear only
+once. In Invoice Due mode, this top-level action uses only actual invoices on
+the clicked date and is disabled for projected-only entries. In PO Due mode, it
+uses invoices linked to the visible grouped lines. Select the relevant line to
+avoid acting on the wrong part. Colors follow Schedule with the most urgent
+grouped line taking priority. Edit due dates in PO Builder; the Calendar does
+not save a second copy of the schedule.
+
+PO Due / Invoice Due changes the date basis without changing saved records. PO
+Due is the normal view. Invoice Due uses actual invoices' saved invoice dates
+and terms; hover shows invoice numbers, quantities, due dates and paid/unpaid
+state. For an open line's uninvoiced balance, it shows a projected invoice due
+date: PO-line due date plus customer Default Terms in Contact Registry. Missing
+or unrecognized customer terms use NET30, explicitly disclosed on hover. Partial
+deliveries show actual invoices plus only the remaining balance as a projection.
+Closed lines and blanket balances are not projected in the Calendar. Unknown
+actual invoice terms remain undated rather than receiving the projection
+fallback.
+
+Today's date has a highlighted header. Schedule and Calendar share status text
+colors. In Invoice Due mode, paid and closed entries are dark green, paid
+entries bright green, overdue unpaid entries bright red, and unpaid entries due
+today through five days from today orange. Closed paid entries appear
+automatically, and a mixed group keeps the unpaid urgency color. Projected dates
+never count as paid, so they never turn green; overdue or due-soon projections
+are red or orange, and later ones keep work-status colors. PO Due colors are
+unchanged. Projections are estimates only: no invoice, receivable or payment
+terms are saved.
+
+Shop Board
+The Board tab shows one card per open production PO line and per manufactured
+component job. A component's card finishes at Complete (never Delivered) and has its
+own route, progress and history. Columns start as New,
+Material, Saw, Lathe, Mill, Outsource, Inspection, Complete and Delivered.
+Customer/search/status filters apply. Closed lines and Blanket commitments are
+excluded. Show delivered reveals cards normally hidden after delivery.
+
+Card text is red when the line is late (before Complete) or its route has a
+problem, and green when the route is finished and invoices cover the full
+quantity, ready for Delivered.
+
+Schedule production status follows the board: a new job is NEW, leaving New is
+IN PROCESS, finishing every operation is COMPLETE, and moving the finished lot
+to Delivered is DELIVERED. Billing/payment is shown separately as NOT INVOICED,
+PARTIAL, INVOICED or PAID. Creating an invoice or paying it does not move a card.
+Lines without saved board progress are NEW; old manual production notes do not
+override the board. CLOSED and BLANKET retain their special meanings.
+
+Delivered requires saved invoices linked to the exact PO line covering the full
+ordered quantity, plus a reviewed, unchanged, finished route. Several invoices
+can cover the lot; a partial invoice alone is not enough. Invoice coverage and
+delivery eligibility appear on a card once its route is finished and it sits in
+Complete; the selected-card detail line shows it at any stage. Invoice PDFs are
+optional. The move rechecks coverage, so a changed invoice cannot bypass the
+requirement.
+Close Line requires Delivered production and Paid billing. Its confirmation can
+be skipped until Open ERP exits by checking "Don't show this again this session"
+and choosing Yes. Use Show closed to find and reopen closed lines.
+Older Not Started/Shipped locations migrate without resetting progress/history.
+
+A complete route needs no separate review: a saved traveler supplies its ordered
+operations, otherwise the linked Part Build supplies the planning route, and the
+first move freezes the estimates for that PO line. Positive build times are used
+as entered; a zero build time falls back to the operation type's Default Routing
+Min/Piece from Manage Operation Rates. Use Review Route to correct a missing
+center or override an estimate, then Apply to Operation and Save Reviewed Route.
+Custom operation types need a center; Add Work Center adds another column.
+Changed sources or multiple shop runs are explicitly flagged and block movement.
+
+Connect operation types to centers in Part Builder > Manage Operation Rates:
+select a type, then Work Center. Turn can default to Lathe and Mill to Mill.
+In Add/Edit Step, Work Center Override changes one operation; blank inherits
+the type default. A blank type default means unassigned. Add custom center
+types through Board > Add Work Center. These are overall types, not individual
+machines: repeat Lathe visits all count toward Lathe load. Machine Capacity adds
+named machines; see Machine assignments below to pick one for an operation.
+The Board suggests operation overrides before type defaults. Build overrides
+require matching traveler/build sequences. Reviewed routes keep their frozen
+centers when type defaults change; changed build overrides require re-review,
+without silently resetting progress. Route Review can override a single PO
+line without changing the Part Build or operation-type default.
+
+Machine Capacity on the Board:
+Use Machine Capacity to add named machines under a work-center type. Set available
+hours per day (0-24, including fractions) and check the working weekdays. Select
+a machine to edit it, New for another machine, and Save Machine to persist.
+This is the same machine registry used by Tooling Library. Machine names are
+individual equipment, not work-center types. Renaming keeps the machine's ID,
+tooling links and assignments; former names still resolve old Fusion imports.
+Tooling-only or newly typed tooling names start unclassified with zero hours
+and no working days. The table labels them "(unclassified)"; configure their
+type and availability here before they contribute capacity. No type is guessed.
+Zero hours keeps a machine on file with no available capacity. Positive hours
+require at least one working day. Remove Machine requires confirmation and does
+not change routes, progress or invoices; operations assigned to that machine
+become unassigned. Changing a machine's type also unassigns its operations.
+Machines referenced by tooling cannot be removed; keep zero hours or remove
+the tooling references first.
+The dialog shows each machine's hours/week. Board and shop-floor columns show
+total type capacity today and per week, summed across its machines. Two mills
+at 8 hours/day, Monday-Friday, provide 16 hours on a working day and 80 hours/week.
+No configured machines shows "not configured", not zero. Capacity is shop-wide;
+customer/card filters affect queued workload only. Refresh updates today's
+capacity using the computer's local date.
+This is recurring availability, not a booking limit or automatic scheduling.
+Outstanding job hours are not all scheduled for this week. Downtime/holiday
+overrides and staffing limits are not included.
+Read-only mode disables capacity editing. Recovery includes these settings;
+older name-only tooling exports match existing names or create unclassified
+zero-capacity machines. Back up before upgrading and update every PC.
+
+Work-center columns have a small queue/week capacity bar on both Board views.
+Green is below 80%, amber is 80-100%, red is over 100%. It compares known Here
+plus Upcoming hours with one recurring week's capacity. Percentages above 100%
+remain visible even though the bar stops at full width. Unknown operations
+show "at least" and cannot turn the indicator green. Missing or zero capacity
+is explicitly labeled. This is filtered backlog versus weekly capacity, not
+scheduled utilization.
+
+Machine assignments (work centers with two or more machines):
+When a work-center type has more than one machine, you can choose which machine
+runs each operation. Right-click a card and use "Op N Machine" to pick the
+machine for its current operation, or "Assign Machines..." to set every
+unfinished operation at once. Review Route also has a Machine column and picker.
+"Any" leaves the operation unassigned. Assigning machines never resets progress;
+each change is recorded in History. Finished operations keep their machine.
+Below the work-center bar, each machine gets its own small queue/week bar with
+the same colors, plus an "Unassigned" line for hours not yet given a machine.
+Cards show "Machine:" for their current operation. When a type has only one
+machine, that machine is used automatically and none of these controls appear.
+Assigning a machine is not booking a date; there is still no automatic
+scheduling. Read-only mode disables assignment.
+
+Start / Finish & Move Next puts the card at its first unfinished operation, or
+finishes the current operation and moves to the next. Lathe, Mill, Lathe visits
+remain separate operations. Consecutive operations can stay in the same column.
+Finish through confirms several completed route steps together. Reopen Last
+Operation corrects an accidental check-off. No timers or employee sign-offs.
+
+Move Only changes location without completing work. Drag to the next station:
+Yes finishes the operation, No only relocates, Cancel changes nothing. Unexpected
+drops only relocate. Finish the route before Complete or Delivered. These shop moves
+never create invoices, record payment or change traveler instructions.
+
+Each card's top header shows the part number and revision, colored to match the
+work center of the operation after the current one (Complete after the final
+operation). Work-center column headings use the same colors, so the header color
+points at the destination column. Custom centers get stable colors too.
+
+Here load is the current operation physically at that center. Upcoming includes
+later return visits and other unfinished work. Hours = minutes/piece x full
+ordered quantity; not actual time, machine capacity or predicted arrival dates.
+Unknown or blocked-route hours show ?. Completing removes an estimate;
+relocation alone does not. This version tracks whole lots, not partial batches.
+Reviewing a route again confirms a reset to New; history remains available.
+A card with completed operations cannot be moved back to New without reopening
+those operations or explicitly resetting its route.
+
+Documents (or double-click a card) opens existing PDFs, drawings first, then
+travelers and PO paperwork. Missing drawing/traveler warnings are explicit.
+Files are looked up on demand, not while refreshing every card. No file deletion
+or automatic report generation is offered here.
+
+Read-only disables board edits. Shop-floor Display opens a large-text window with
+no prices, manual Refresh, work-center filter and Full Screen; Esc leaves full
+screen. It follows Board filters. These are display conveniences, not user
+permissions. Existing single-writer, cloud-sync and idle-timeout rules still apply;
+do not operate independent shop-floor and office sessions against one synced DB.
+Board routes, progress and history are included in recovery snapshots.
+
+CRYSTAL BALL
+Review part demand, rankings and planning trends.
+
+Overview
+Crystal Ball predicts repeat orders for each customer, part number and revision.
+A year's quantity is the part's stored history (imported, or entered with Edit
+History...) plus every PO Builder line due that year, open or closed. Blanket
+orders themselves are left out; their releases count. Lines without a due date
+are left out and counted in the summary line. Refresh reloads history, orders
+and stock.
+
+Projections tab
+Filters: Search (part #, customer, treatment or notes), Customer, Year, Show
+inactive and Only parts that need building. Five year columns end at the chosen
+Year; this year says YTD and includes lines due later. 3yr Avg averages the
+three full years before it (missing years count as 0). Pace scales this year's
+quantity to a full year. Delta is Pace minus 3yr Avg. Stock is the last hand
+count. Short is 3yr Avg less this year's quantity and Stock, never below zero.
+Revenue uses invoice prices, else imported or PO prices, else an exact-quantity
+quote. Last Order is the latest PO received date.
+
+Red rows are short (need building). Gray rows are inactive, with nothing in the
+chosen year or the three before; they appear only with Show inactive. Rows start
+sorted by Short; click a heading to sort. The Totals row adds up all parts
+shown.
+
+Drag a column heading onto another to move it (Esc cancels; hold near an edge to
+reach hidden columns). Right-click a heading and choose Reset Column Order to restore
+that table's default. Orders are remembered for your Windows account and change no
+records. Clicking still sorts and dragging a divider still resizes.
+
+Show in Crystal Ball (from Master Schedule) opens Projections for just the selected
+parts, each once, with its stock count and demand from all orders. A banner names the
+source PO(s) and flags parts with no Crystal Ball record (no record or blank stock is
+not a zero count). The filter also limits Rankings and Forecasting until you click
+Clear Schedule Filter, which restores your earlier filters.
+
+Select a part to see a chart of its yearly quantities (dashed outline = pace,
+dashed line = 3yr Avg), its PO lines with prices and invoices, and its typical
+order size, order interval, last order and next expected order (from its last
+six orders).
+  Update Stock... (or double-click) - shelf count; today becomes the count date.
+    Short subtracts it and Master Schedule > Blankets uses it.
+  Edit Part Info... - Treatment and Notes.
+  Edit History... - yearly quantity and revenue for years before PO Builder.
+    History is ADDED to PO lines due that year, so do not enter those twice.
+  Add Part... - track a part with no PO lines yet; it does not create a PO.
+
+Stock labels: on the Projections table, right-click a part and choose Print Stock
+Label... It makes a 62 x 25 mm label with the part number and revision in large
+type, the selected year and its 3-year average (for example "2026 AVG 50"), and a
+barcode that scans as the part number. The label is saved as a PNG and PDF in
+Downloads\Open ERP - Stock Labels only; nothing is kept in Open ERP. Click its path in
+the confirmation to open the folder. For the Brother
+QL-800, import the PNG into P-touch Editor on the 62 mm roll, 25 mm long, at Actual
+Size / 100%. The part number prints in the company colour when Company Profile
+labels use Color. A part number with characters a barcode cannot hold (such as an
+en dash pasted from another document) is refused; retype it with a normal hyphen.
+The right-click menu also offers Update Stock, Edit Part Info and Edit History.
+
+Rankings tab
+Top 10 to 100 parts for the chosen Year and Customer, by Quantity or Revenue
+(Rank by). Ties share a rank. Prev is last year's rank, and Move shows the
+change with an up or down arrow, = or new. Avg Price Ea is Revenue divided by
+Qty.
+
+Select a row to chart that part below. Chart metric is Order quantity, Total
+sales dollars or Average price / part. Solid lines are recorded totals, the
+dotted line a straight-line fit over the Fit years (Exclude years... drops odd
+years) and the dashed line a three-year projection, labeled Growing, Declining
+or Flat; it needs at least two years with data. Hover a point for its value;
+Chart notes... explains the chart.
+
+Inflation-adjusted (CPI-U) shows the dollar metrics in the latest completed
+year's dollars, from annual BLS CPI-U averages. This year's pace stays nominal,
+and missing CPI is reported, never guessed.
+
+Forecasting tab
+A month-by-month demand outlook for the chosen Year. View picks Demand Outlook
+(everything in the Customer and Search scope), Customer Outlook or Part Demand
+(ranked by full-year outlook; select a row for its months) or Customer
+Comparison. Each month shows the three previous years, 3yr Baseline (their
+average), Recorded Due (lines due that month, open and closed), Est. Additional
+(baseline minus recorded, if positive) and Outlook (the two together). Solid
+bars are recorded, hatched bars additional and the dashed line the baseline.
+Forecasting saves nothing.
+
+Customer Comparison ignores the Customer box: check customers in the Use column.
+Monthly Outlook compares them in Order units or % of annual outlook. Multi-Year
+Trend fits each customer's yearly totals over Fit years and projects 1, 2 or 3
+years; Indexed growth (first year = 100) compares growth instead of volume.
+
+Crystal Ball menu
+The ribbon's Crystal Ball menu has Combine / Set Revision... and Update CPI
+Data... (administrators only; see CPI data updates under QUOTE BUILDER).
+
+Combine / Set Revision... fixes a part listed twice because its revision was
+typed two ways (for example blank and B). Select the part on Projections, check
+the revisions to change and pick or type Set to revision; one checked revision
+is simply renamed. Type the part number to enable Combine. After a recovery
+snapshot it changes part builds, quotes, PO lines, jobs, travelers, invoice
+lines and Crystal Ball together, adding history and stock together.
+
+It refuses any revision with history from a previous year (stored history or a
+PO received before this year), and lines on paid invoices keep the revision they
+were billed under. Use it only to clean up parts new this year.
+
+MATERIAL PLANNER
+Plan the bar stock to buy for blanket, release and standard orders.
+
+What it is for
+Material Planner works out how many bars of each material to buy. Add parts from
+open POs or by hand, put lines cut from the same bar together, give them a
+material, and the planner totals bars, feet and drop by material. It has no menu
+of its own on the ribbon; every command is a button or right-click menu.
+
+Saved plans
+The Saved Plans list shows each plan's sources, lines, total parts and last
+update; click a plan to open it. New Plan starts a blank plan, Save saves it,
+Delete Plan deletes it after asking (remembered part materials are kept) and
+Refresh reloads the list. A plan needs a Plan name to be saved; adding POs to an
+unnamed plan names it after them. Notes prints on the cut sheet. Opening another
+plan, New Plan and closing Open ERP ask the Save? question (see Unsaved
+changes) before replacing unsaved changes, and
+session timeout saves the plan or keeps a draft.
+
+Adding parts
+Add from PO... lists the POs that still have open lines. Select one or more
+(blanket, release or standard) and click Add Selected. Each open line is added
+with its customer, part, revision, quantity and remembered material; closed lines
+are skipped. A message tells how many lines each PO added and how many still need
+a max cut or bar length. Source shows where a line came from (Release PO
+78051-R01). The same PO can't be added twice, and a blanket can't share a plan
+with its own release, so parts are never counted twice. A blanket is planned at
+its full line quantities. Quantities are copied when the PO is added; to pick up
+a later change, remove that PO's lines and add the PO again.
+
+Add Line... enters a part by hand: Customer, Part #, Revision, Quantity, Max cut
+(in), Bar length (in) and Material. Fill from Part Builder fills the lengths from
+the part's build, and the remembered material if Material is blank. Edit Line...
+(or double-click a line) changes one line.
+
+Where the lengths come from
+Each line uses the first Bar stock entry in the part's Part Builder Additional
+Expenses. Max cut is its Cut Length (in), the longest blank the CNC program
+accepts. Bar is Bar Length (ft) x 12 plus Bar Length (in). Stock note is the note
+line directly under the routing step the entry is linked to (or under the first
+Purchase Stock / Purchase Material step), for example MMC 89075K17 >> 6FT;
+Purchase stock shows that step's description. Plate stock entries are not used,
+and the planner works out cuts per bar itself (Parts Per Bar is not used).
+The Check column flags no Part Builder record, no bar stock entry, a missing max
+cut or bar length, a max cut longer than the bar, or several bar stock entries
+(the first is used). Type missing lengths with Edit Line..., or fix the build.
+
+Sorting and materials
+Nothing is grouped automatically. Use the stock notes to put lines cut from the
+same bar next to each other with Move Up and Move Down (Alt+Up / Alt+Down);
+several selected lines move together. Select them, click Set Material..., and
+type a material (for example 3/4 x 1 6061 flat bar) or pick one used before;
+blank clears it. Each material gets its own highlight color on its lines and its
+Material to Order row. Capitals and extra spaces don't make a new material.
+Saving remembers each part and revision's material for the next plan.
+
+Material to Order
+This list totals the lines by material and bar length. Bars is the whole bars to
+buy and Bar ft their length in feet. Total ft is quantity x max cut for every
+line, Parts the total quantity, Max cuts (in) the cut lengths, and Drop (in) the
+bar bought but not cut. Check shows OK or what to fix; Bars shows "-" until OK.
+Cuts are packed longest first, and shorter cuts fill the space left on bars
+already started. Only lines with the same material and bar length share bars. No
+saw kerf, facing or trim allowance is added; the max cut already covers it. Lines
+with no material are counted in one "(material not assigned)" row with no bars.
+Example: 100 parts with a 2.5 in max cut from 72 in bars fit 28 to a bar, so the
+row shows 4 bars, 24.00 bar ft, 20.83 total ft and 38.00 in of drop.
+
+Bar length override
+When a supplier sells a material in a different bar length than the one used for
+quoting, select the material's row and click Set Bar Length... (or double-click
+or right-click the row). Enter inches (144) or feet (12 ft). Every line of that
+material is then packed into that length as one row, shown as 144 (override),
+with the Part Builder bar length in Check. Use Part Builder Bar Length removes it.
+The override is saved with the plan only; Part Builder is not changed.
+
+Line right-click menu
+Right-click a line, or several, for Open in Part Builder... (one line), Refresh
+from Part Builder (reread max cut, bar length and stock notes), Edit Line... (one
+line), Set Material..., Choose Cert..., Clear Cert, Move Up, Move Down and Remove
+Lines. Remove Lines does not ask first; like every change, Save keeps it.
+
+Part Builder link
+Open in Part Builder... opens the part's build, or starts a new build with its
+customer, part number and revision filled in; if Part Builder has another build
+open, it asks before closing it. Fix the bar stock entry and Save there. Coming back
+to Material Planner updates every line from the saved builds, and the status line
+lists the parts that changed; Save the plan to keep them. A max cut or bar length
+typed by hand is kept until Part Builder has a value for it. A saved plan keeps
+its values until you open it and use Refresh from Part Builder.
+
+Material certificates
+Choose Cert... links the selected lines to a Material Certificates record. Only
+certificates not marked Used / Finished, with their PDF present, can be chosen;
+Open PDF shows one and Use Selected links it. The Cert column shows the cert
+number; the PDF stays in Material Certificates. Clear Cert removes the link.
+
+Cut sheet
+Cut Sheet PDF... saves the plan on screen (saved or not) as a landscape PDF and
+opens it: plan name, date, sources and notes, the Material to Order table, then a
+cut list for each material with part, revision, quantity, max cut, cuts per bar,
+total inches, stock note, cert and source, in the same colors. There is no
+spreadsheet export.
+The ERP copy goes in 400 PRODUCTION\MATERIAL PLANS, with a verified copy in
+Downloads > Open ERP - Material Plans. Click its path in the confirmation to
+open the folder. Replacing an ERP output asks first; an unavailable ERP folder
+offers Save As as an explicit exception.
+
+BUSINESS OPERATIONS
+===================
+
+EMPLOYEE REGISTRY
+Open Employee Registry under Business Operations. Use New Employee, Save,
+Documents... and Refresh; search/sort the list and double-click (or Open Selected)
+to edit. The list shows employee number, name, title, department, work email and status.
+Names need not be unique: quotes identify employees by their permanent record ID.
+Optional employee numbers must be unique (case-insensitive).
+
+Employee tab: name, number, job title, department, employment type and Active.
+Contacts tab: personal cell/email, mailing address, work phone, work cell and work
+email. Only work cell/email print on quotes; company main phone is unchanged.
+Employment / Pay tab: hire/end dates in YYYY-MM-DD format, optional pay amount
+and Hourly / Annual salary basis in your company's currency. End cannot precede
+hire. Use nonnegative amounts with at most two decimal places, up to 999,999,999.99.
+Blank means not recorded, not zero. This does not calculate payroll.
+Emergency / Notes tab: emergency contact name, relationship, phone and general notes.
+Tabs scroll at smaller sizes; the divider adjusts list/profile space.
+
+Save the employee before opening Documents.... Add Files or drag/drop into the
+shared Documents window to copy contracts and other files; open them or show
+them in Explorer. Files stay in one employee folder under 500 EMPLOYEES in the
+configured document root. Employee name changes do not break the folder link.
+Profile/folder links are recoverable, but document files need their own backup.
+
+Uncheck Active instead of deleting a former employee. Show inactive lets you find
+and reactivate them without breaking existing quote references. Unsaved edits are
+guarded and participate in session timeout saving/draft recovery. This registry
+does not yet provide attendance, payroll, user logins or access permissions.
+Pay, personal details and contracts are readable by anyone with access to the
+database/document root. Recovery exports/drafts also contain profile details.
+Do not store banking, medical, Social Security or similarly sensitive information.
+
+TIME TRACKER
+Open Time Tracker under Business Operations. Choose an employee; inactive employees
+remain available for historical entries. Refresh reloads employees and saved hours.
+The month calendar starts on Sunday and shows daily hours, Sunday-Saturday week
+totals and the month's total. Week totals include adjacent-month days, while the
+month total includes only the displayed month. An asterisk marks today.
+
+Select a day and click New Session. In Session Entry, enter start and end dates
+(YYYY-MM-DD) and use the large hour/minute/AM-PM controls. Type numbers, click
+arrows, or press Up/Down within a time column. Arrows change each column independently:
+minutes wrap 00-59, hours wrap 1-12, and AM/PM is selected separately.
+Save one session for each uninterrupted period of work; add another when you return.
+Notes are optional. For overnight work, explicitly set the following end date.
+
+End must be after start. Same-employee overlaps are prevented, but adjoining
+sessions and simultaneous sessions for different employees are allowed. Overnight
+hours split at midnight into the actual days/weeks/months worked. Totals use exact
+hours/minutes with no rounding, automatic break deductions, overtime or pay estimates.
+Dates support years 2 through 9998. Times are local clock hours; daylight-saving
+or timezone changes are not automatically adjusted.
+
+Select a saved session and Open Selected (or double-click) to edit. Delete Selected
+asks before removing the entire session, including both sides of overnight work.
+Unsaved entry changes are guarded when changing date/employee or opening another
+session. Refresh preserves unfinished edits. Session timeout saves valid changes
+and keeps invalid/incomplete entries as recoverable drafts.
+
+Session records link to employee IDs, not names, and are included in readable
+recovery exports. Older snapshots without Time Tracker restore with no sessions.
+There are no payroll, job links, approvals or restricted access permissions.
+
+CONTACT REGISTRY
+Maintain business contacts.
+Contact Registry, under Business Operations, is the shared list of companies you
+sell to and buy from: name, code, address, phone, email, default terms and the
+people you deal with. Part, quote, PO, traveler and invoice screens use these
+records, so names, addresses and terms stay the same everywhere.
+
+Working with companies
+New Contact clears the form for a new company, with Customer already ticked.
+Fill in the form and click Save. Select a company in the list to open it; Save
+writes your changes at once. Name is required, and Customer, Supplier or both
+must be ticked. Choosing another company, or New Contact, with unsaved edits
+asks whether to save them first (Yes, No or Cancel). If someone else saved the same company after
+you opened it, Save asks: Yes saves yours over theirs, No loads their version
+and Cancel keeps editing. Unsaved edits also take part in session-timeout
+saving and draft recovery. The Contact Registry menu has no commands yet.
+
+Company fields
+Name is the company name as it should print. Contact Code is a short code such
+as SMT. Invoice numbers are the code plus the invoice date (SMT261101, then
+SMT261101-2 for a second invoice that day); without a code, Invoice Builder
+uses the first three letters of the name. The code also names the company's
+folder. Street Address, City, State and Zip become the invoice Bill To and
+Ship To address. Default Terms (for example NET45) is saved in capitals and
+pre-fills new invoices; blank means NET30. Relationship holds the Customer,
+Supplier and Inactive ticks.
+
+The company list
+The list shows Name, Code, Relationship, Status, City, State and Phone. Type in
+Search to filter by name or code; clicking in the Search box reloads the list.
+Click a column heading to sort, and click it again to reverse.
+Tick Inactive and Save for a company you no longer deal with. It leaves new
+customer and supplier choices but stays on record, so old jobs, quotes and invoices keep
+working. Unticking Customer also removes it from customer drop-downs; records
+that already use it keep their link.
+Inactive companies always sort to the bottom of the list, whichever column or
+direction you sort by, and appear in gray. They stay selectable and editable;
+reactivate one by clearing its Inactive flag.
+Supplier choices in Tooling Library and Material Certificates follow the same
+rule. Dropdowns and name/contact-code searches refresh without clearing saved
+or typed names. Quote's Requested By suggestions also hide people when the
+company is inactive. History views still resolve inactive records; Document
+Inbox labels inactive contacts and keeps their folders available for old files.
+Expense payees retain their own Active setting and are not rewritten by registry changes.
+
+Contact people
+The Contact People table lists each person's Name, Title, Role, Phone, Email
+and Flags (Primary, Attn, Inactive). Add... opens a small window: Name is
+required, and Role offers Purchasing, Accounts Payable, Quality, Engineering
+and Shipping/Receiving, or type your own. Edit... (or double-click) changes
+the selected person. Remove asks first; to keep someone on record, Edit and
+tick Inactive instead. Set Primary marks the main contact and Attn on Invoices
+marks who invoices are addressed to. Only one person per company can hold each
+flag, and the first person added becomes Primary.
+Contact changes save the whole company straight away, including any edits in
+the form above, so enter the company Name and relationship first.
+Invoice Builder fills a new invoice's Attn line with "Name, Title" of the
+active Attn on Invoices person, or else the active primary contact. The
+invoice keeps its own copy; later contact changes do not rewrite it.
+
+Company documents
+The Agreements and Documents box on the company form holds Documents..., and
+the line beside it says how many documents are in the company's folder. Use it
+for signed agreements, NDAs, terms and any other papers for that customer or
+supplier. Documents... opens the company's folder in the Document Folder
+(Database > Document Folder...). Save the company first and give it a Contact
+Code: the folder is 100 CUSTOMERS\<Code> - <Name>, and supplier-only companies
+use the same layout. Add Files... or drop files on the window to copy them in;
+the originals stay where they are. Open, Show in Explorer and Open Folder work
+as in other Documents windows. Dropping files anywhere on the Contact Registry
+screen opens Documents... for the company in the form. Part, quote and invoice
+files are kept in the PARTS, QUOTES and INVOICES folders inside it and are not
+counted in the line beside the button.
+
+Renaming a company
+Saving a customer links existing records whose customer name matches it,
+ignoring capitals and extra spaces. Those records then point to the company
+itself, so renaming it does not break the link. A rename updates the name on
+working records: part builds, POs, jobs, travelers and Crystal Ball parts.
+Issued paperwork (quotes, quote history, invoices and material plan lines)
+keeps the name it was printed with but stays linked. If the company already
+has a folder, Save offers to rename it to match the new name or code. Typed
+names that match no customer, such as walk-ins, stay unlinked.
+
+Deleting a company
+Delete removes the company selected in the list after you confirm. It is
+refused while any record uses it as a customer; the message lists what, for
+example "This customer is used by 3 quotes, 2 invoices. Mark it Inactive
+instead of deleting it." Supplier names on Tooling Library and Material
+Certificates records are plain text and are not checked. Deleting does not
+remove the company's document folder.
+
+How other modules use it
+The Customer drop-downs in Part Builder, Quote Builder, PO Builder and
+Quality Builder's Inspection Plan tab list active companies marked
+Customer. They refresh when opened, and you can still type a one-off name.
+PO Builder's Save warns when the customer is not marked Customer here.
+Invoice Builder takes the address, Contact Code, Default Terms and Attn from
+the record; with no record the invoice prints the name only. Sales lists its
+customers from here. Tooling Library supplier lines and the Material
+Certificates Supplier box offer active companies marked Supplier. Expense Tracker
+also offers active Supplier contacts alongside its existing payees. Open the
+Supplier / Payee dropdown again after saving a contact; no restart is needed.
+
+SALES
+Sales is a shared customer notebook for sales and engineering. Keep customer
+conversations, requirements, engineering questions, decisions and follow-up
+actions together so both teams know what was discussed and agreed. Use dated
+entries and identify who recorded them; your document platform's version
+history provides traceability. This is not a CRM, chat system or document editor.
+
+Select a customer and Open Customer Folder, double-click, or press Enter to open
+their Sales folder in the file manager. Choose any dated or project document there.
+Opening the folder does not create or open a default document. Refresh reloads
+the customer list; Show inactive includes former customers.
+
+Documents live in Sales\<Customer Name>\Customer Contact Notes.docx beside the
+selected database, not in the separately configured Document Folder. Hidden folder
+tags keep customers linked after renames and distinguish duplicate names. Keep
+these tags and the customer folders directly under Sales.
+
+Save As Copy... exports Customer Contact Notes.docx if present (or a new template
+populated with customer details and active contacts)
+to an unused .docx filename and opens it. It never replaces existing files or
+changes the default notes location. Save editor changes before copying.
+
+Files open in the computer's default .docx app. For collaborative editing, open
+the file through Google Drive / Docs in your browser and manage sharing there.
+Open ERP does not upload files or integrate with Google's API. Converting to a
+native Google Doc creates a separate file; those edits do not update this Word
+document. Database single-writer precautions still apply. Sales files require
+their own backup and are not included in database recovery snapshots.
+
+EXPENSE TRACKER
+Record and review purchases and expenses.
+Expense Tracker, under Business Operations, records what the shop actually
+spent: supplier bills, receipts and other costs, not Part Builder or Quote
+Builder estimates. Enter one purchase at a time on Expense Entry; Overview
+filters, totals and exports them, and Finance reads them for its reports.
+
+Entering a purchase
+Click New Expense. Choose or type the Supplier / Payee, set the Date (type
+YYYY-MM-DD or click Choose...), and optionally fill in Purchase Reference (the
+supplier's order or invoice number, not a customer PO) and Notes. Add a line
+for each item, enter any Tax and Shipping, then click Save. Active suppliers
+from Contact Registry appear automatically; search by name or contact code.
+Their first use saves an expense payee without another add prompt. A name not
+on either list asks "Add ... to the supplier list?" on Save. Open Expense... shows
+all purchases on Overview; select one and click Open / Edit or double-click.
+Duplicate... copies the open purchase (on Overview, the selected one) into a
+new unsaved record with today's date, a blank reference and no receipt.
+
+Item lines
+In the Item box enter Supplier Part # and/or Description (one is required) and
+choose a Category; the hint below it describes the category. Pricing is Per
+Unit (Qty times Unit Price; fractions are fine) or Flat Amount (one Amount, no
+quantity). Line Total previews the result, rounded to the cent. Click Add
+Line, or Cancel Edit to clear the box. Select a line and click Edit Line (or
+double-click) to load it back; the button then reads Update Line. Remove Line
+asks first, and Move Up / Move Down change the order. The table shows Line,
+Supplier Part #, Description, Pricing, Qty, Price, Total and Category.
+
+Tax, shipping and receipts
+Type Tax and Shipping below the lines as the actual amounts on the receipt;
+nothing is calculated or spread over the items. Leave a box blank if there was
+none; an entered 0.00 is kept. The totals row shows Items and the Purchase
+Total. Reports list tax and shipping under the TAX and SHIPPING categories.
+Click Browse, or drop a file anywhere on the Purchase box, to attach the
+receipt (PDF or picture). On Save it is copied into 300 FINANCE\RECEIPTS\<year>
+in the Document Folder, named with the date and supplier; the original stays
+where it is. Open shows the receipt and Clear removes it. If Open cannot find
+the file, check Database > Document Folder... or attach it again.
+
+Rules and safeguards
+Save needs a supplier, a valid date and at least one item. Prices and amounts
+must be zero or more and quantities above zero; use New Supplier Credit for
+reductions, never a negative expense. If something is still in the Item box,
+Save asks to add it (Yes), drop it (No) or keep editing (Cancel). Reusing a
+supplier's reference warns "Possible Duplicate" but can be saved for split
+invoices. Leaving unsaved work asks the Save? question (see Unsaved changes).
+Inactive suppliers and categories cannot be picked for new entries but stay on
+older ones. There is no Delete: correct a mistake by editing and saving again.
+Unsaved purchases take part in session-timeout saving and draft recovery.
+
+Suppliers and categories
+The Expense Tracker menu has Manage Suppliers / Payees... and Manage
+Categories.... Select an entry to change its Name, Description or Active tick,
+or click New; then Save, and Close when done. Names must be unique and entries
+cannot be deleted. Untick Active to hide an entry from new purchases; history,
+reports and filters keep it. Tax and Shipping are reserved and cannot be
+renamed or made inactive. Contact Registry suppliers are also offered on entry;
+matching payees are reused, not duplicated. An inactive expense payee stays
+inactive. Later registry changes do not rename or deactivate existing expense
+payees or change purchase history.
+
+Overview
+Period offers This Month, Last Month, This Year (the default), All Dates and
+Custom; This Month and This Year end today. Typing a From or To date, or using
+"...", switches to Custom. Supplier, Category and Search (supplier, reference,
+notes, part number, description, category) narrow the results; click Apply
+Filters (or press Enter in Search), or Clear to reset. The summary shows Total
+Recorded, Purchases, Tax and Shipping: recorded costs by purchase date, not
+cash paid or bills owed. Monthly Recorded Expenses charts each month, and
+Spending Breakdown totals by Category or Supplier with Amount and % of Total;
+double-click a row to filter by it.
+The Purchase Register shows Date, Supplier / Payee, Record Type, Purchase
+Reference, Lines / Item, Matching Amount and Whole Purchase Total; click a
+heading to sort. Matching Amount counts only lines that match the filters; do
+not add up Whole Purchase Total as a filtered total. Show Item Lines lists each
+line, and selecting a purchase shows all its lines below, even unmatched ones.
+Export CSV... applies the filters and saves the matching lines with dates,
+suppliers, amounts, categories and record IDs, starting in
+300 FINANCE\REPORTS\<year>. Credits are negative, and text that looks like a
+spreadsheet formula gets a leading apostrophe.
+
+Supplier credits and refunds
+New Supplier Credit records a credit memo or expected refund as its own record,
+with the same receipt filing as a purchase. Enter amounts as positive; reports,
+Finance and tax review show credits as negative amounts at the credit's issue
+date, so they reduce expenses instead of counting as sales income.
+Optionally link the credit to purchases from the same supplier: Related Purchase
+is a reference only, while Applied to Purchase records a dated noncash settlement
+that consumes the credit and the purchase's remaining balance. A credit cannot be
+applied before the purchase date or beyond either record's remaining amount.
+Bank refunds are matched in Finance > Reconciliation; a refund matched to a
+credit reduces cash cost, and a debit can match a purchase net of its credit.
+Expense Entry shows a saved credit's applied, bank-matched and remaining amounts.
+A credit's supplier and record type cannot change once it is linked or matched.
+
+How Finance uses expenses
+Finance reads every purchase and credit by its date for P&L Overview,
+Breakdowns, Tax Preparation and Reconciliation. Open Source Record and Open
+Expense there bring the record up on Expense Entry, asking first if you have
+unsaved edits. Reconciliation's Create Expense... can make a one-line purchase
+from a bank debit. Its supplier picker offers the same active registry suppliers
+and expense payees, with name/contact-code search and refresh when opened.
+Confirmation saves a needed payee, the expense and the match together; cancelling
+or a failed save does not leave a new payee. Add a supplier not on either list
+in Contact Registry or Expense Tracker first.
+Paid from (next to the record type) is Business account by default. Choose Owner
+personal funds when the owner paid personally and was not repaid. Reconciliation
+then needs no bank match for it: it leaves the board and the "No confirmed bank
+payment" warning, and Reconciled Cash counts it on its expense date as an owner
+contribution. If the business repaid the owner, keep Business account and match
+the repayment. An expense already matched to a bank payment cannot be marked
+owner-paid until that match is removed. Duplicate resets Paid from to Business
+account; supplier credits are always Business account.
+Expense dates are not proof of payment, and this is not an
+accounts-payable ledger.
+
+FINANCE
+Review financial reports and planning scenarios.
+
+Reconciliation uses the shared Report Year and month controls at the top of Finance.
+Choose an account and calendar month; there is no separate statement-date selector.
+Edit Account... changes its name without changing transactions or matches. On this
+tab the period control offers individual months; Year to Date and Full Year remain
+available on the other report tabs, with the prior aggregate selection restored.
+The board shows only the selected calendar month's transactions. Whole-statement
+balance checks retain the bank's actual dates, even across months. Empty days are
+normal; the last transaction date does not define the statement's end.
+Statements contains statement exports and interactive reports. Statement dates and
+balances come from the selected month and bank files, not manual entry.
+Mark Reviewed... records your review of a whole statement after checking its balances,
+choosing one if several overlap. Until a statement is verified, it explains the next step.
+Export Current Tab... exports the calendar view with separate statement-check rows.
+Browsing months does not create records; the top Refresh / Apply refreshes this tab too.
+
+Bank Files... opens a helper for the selected account and month with three drop
+boxes: In-progress CSV, Complete CSV and Statement PDF. Drag a file from your
+downloads onto a box or use Browse. Every import shows a preview first; declining
+saves nothing. Original files are copied into the ERP Document Folder and never
+changed or overwritten. In-progress CSVs are saved as "YYYYMMDD original-name.csv"
+with the upload date, so they sort in upload order; the helper shows the latest one.
+The complete CSV and PDF keep their bank file names. The helper's status line checks
+the month's saved originals against their recorded hashes.
+
+Current month, no statement yet: drop the PNC CSV into In-progress CSV. The first
+confirmed import starts the selected calendar month as an in-progress month; opening
+and closing balances remain unknown, not zero, and no PDF is needed. Match and
+classify posted transactions normally. Pending entries stay excluded, and reports
+show Balance verification pending. Mark Reviewed explains that verification is
+pending until the statement arrives.
+
+For updates, download a month-to-date CSV from the same PNC menu and drop it into
+the same box. Existing transactions and matches stay intact; new rows are added.
+Dropping an identical file again reports that it is already saved. Ambiguous
+overlaps, changed wording without statement verification, changed running balances,
+or posted dates outside the month stop the import instead of guessing.
+
+When the statement arrives, drop the final three-column or five-column PNC CSV into
+Complete CSV and its statement PDF into Statement PDF; the import starts once both
+are present. The preview shows the final statement dates and balances. On
+confirmation, Open ERP checks previously imported activity, preserves existing
+matches, adds remaining transactions and replaces unknown balances with verified
+statement balances. Extra or ambiguous activity and overlapping statement periods
+stop completion. This also works if the final CSV was already imported during the
+month. If the month was never started, the statement is created from the PDF's dates
+and balances; a statement for another month is rejected. Completion does not mark
+the period reviewed or mark invoices paid; finish your transaction review before
+using Mark Reviewed. Cash-management totals remain provisional.
+
+Open ERP accepts PNC's default posted export unchanged
+(Date,Description,Withdrawals,Deposits,Category), including MM/DD/YYYY dates and
+negative withdrawals, and the older three-column PNC CSV. Neither has balances, so the
+complete month always pairs the CSV with its text-based PNC statement PDF.
+Bank categories stay in the original CSV; they do not automatically classify ERP
+records. Review the preview and verify the account and descriptions.
+The files' posted dates and amounts, statement totals and daily balances must agree.
+If they differ, the error lists each date and amount found in only one file.
+For PDF-verified imports, transactions already imported are skipped only when the account's
+activity within the PDF dates matches the whole statement's dates, amounts and counts,
+even if PNC words descriptions differently. A partial overlap stops the entire import
+and lists the differing counts; existing transactions and matches are unchanged.
+Only completing an in-progress month can fill in remaining statement transactions.
+Pending transactions are not imported as posted. New transaction rows show the
+statement's end-of-day balance, not a balance after that individual transaction.
+For an older import without saved originals, drop the exact original CSV (and its
+PDF) into the helper; the import is found by hash, each file is checked against its
+recorded hash and linked without changing transactions or matches. Existing links
+are verified and reused, not replaced.
+The PDF covers only through its printed end date. Back up the Document Folder
+separately; database and recovery backups do not contain these files.
+The reconciliation board has four columns: expense purchases dated within the selected
+month plus earlier expenses not yet fully matched (banks often post days later; owner-paid
+expenses are left off), bank debits, bank
+credits, and invoices not yet fully matched to deposits, with their customer POs. An
+invoice marked paid in Master Schedule stays from its paid-date month until it is
+matched; invoices paid before the account's first imported bank line are left off.
+A delivered PO line without
+full invoice coverage is shown as an invoice-required exception; it cannot be matched
+until an invoice exists. Red cards need attention, yellow cards are partial, green
+cards are matched, and gray bank cards are classified. Solid links mean both sides
+are fully matched; dotted links show partial or changed matches.
+Blue dashed links are unconfirmed suggestions based on equal remaining amounts.
+Invoices paid together (same paid date and payment document) are also suggested
+together for a credit within 7 days of the paid date when they add up to it.
+They do not prove a match. Confirmed linked cards are grouped and aligned where possible;
+suggestions alone do not move cards. Use the horizontal scrollbar if the board is wider
+than the window. Click a suggestion to review, or drag an expense/invoice card onto
+a bank card. You can also select both cards and choose Link Selected.... Enter the
+additional amount and confirm; existing links are preserved. Find filters the board
+while retaining selected and connected records. Review Warnings... shows the complete
+statement warning list. Open Selected Source shows the underlying
+expense purchase or invoice. Owner Paid... marks a selected unmatched expense card
+as paid from the owner's personal funds after you confirm; it then leaves the board
+(change it back in Expense Tracker's Paid from). On a paid, unmatched invoice card it
+records that the customer paid into the owner's personal account (Payment method Owner
+personal account): the invoice leaves the board and Reconciled Cash counts it on its
+paid date as income received by the owner; owner contributions are not changed. Change
+it back with Mark Paid... in Invoice Builder. An expense card represents the entire purchase, not one
+individual item line. Links to expenses outside the selected period remain in place:
+the bank card flags them, and selecting it shows their details. Match Sources can
+still review those expenses. Cards may abbreviate long text.
+After a fully eligible invoice match, you may separately confirm
+marking the invoice paid; partial invoice payments are not marked paid.
+Statements > Interactive Report... creates a portable folder for the chosen statement. Open its
+HTML report to expand matched purchase or invoice details and follow document links.
+The report clearly marks partial and unresolved matches. It includes a printable PDF
+summary followed by available PDF and image attachments. Other supported attachments
+are linked but cannot be printed in the combined PDF; missing and excluded documents
+are listed as warnings. Verified bank CSVs and statement PDFs are linked in the report;
+the statement PDF is included in the printable packet, but the CSV is not printed.
+Missing or altered bank files are not included. The report folder contains private
+financial information; store and share it carefully.
+
+Tax Preparation adds a Schedule C expense-review worksheet. Choose Report Year
+and Refresh / Apply; this tab uses the full calendar year through today, not
+the other tabs' period or revenue-timing controls.
+Cash-basis assumption: expense dates are treated as payment dates, not verified
+payments. Check unpaid bills and actual payment dates before filing.
+Choose a shop expense category and accountant category, then Save Mapping.
+Mappings start unmapped, apply to all years and do not change source purchases.
+Review unmapped transactions and use Open Expense to inspect the source record.
+Export Tax Review includes warnings, mappings, gross-cost summary and full detail
+with receipt links. Summary and detail repeat the same costs: do not add both.
+The expense review is not a deduction total or complete return. Manufacturing/
+inventory, assets, meals, personal use and other restricted costs need accountant
+review. Income, depreciation and missing records must be reconciled separately.
+Budgets, forecasts and historical order estimates are not included in tax costs.
+
+The compact tax estimate row has editable federal/state percentages, the
+displayed P&L Overview net and estimated tax burden on positive net. It follows
+the Overview year, period and revenue timing (timing views are not actual P&L).
+Suggested federal bands include self-employment tax: up to $25k 16.5%, $50k 19.6%,
+$75k 20.7%, $100k 22.6%, $150k 25.2%, above $150k 26.4%. Above $200k review/override
+the placeholder rate. Period net is not annualized; losses produce zero, not refunds.
+Federal suggestion updates when net changes; otherwise edits survive refresh.
+Use Suggested Federal % resets it. State starts at 3.07%; hover for the PA note.
+These session-only planning rates exclude local taxes, credits and payments.
+Compare with funds set aside; the estimate does not verify tax payment/coverage.
+
+For the detailed worksheet, select any Report Year, Refresh / Apply, then
+Detailed Accountant Estimate (2025 Rules Basis). This is ONLY an estimate:
+2025 forms, brackets, deductions and thresholds are the basis for every report
+year, without inflation or law-change adjustments; not verified selected-year
+rules or filing figures. The screen/export identify the report year and basis.
+Partial-year reports are allowed; recorded costs through the displayed cutoff
+are NOT annualized. Enter full-year income and remaining-year deduction
+assumptions explicitly without double counting. Only the supported Single, under-65,
+full-year PA, ordinary-income/one-business situation is supported. Read and
+confirm its scope. Enter verified cash receipts and reviewed deduction amounts;
+all category approvals start at zero. Mapping a category does not approve it.
+Reconcile COGS/inventory, assets, meals and business use before approving costs.
+The worksheet separates federal income tax, self-employment/Additional Medicare
+tax, QBI, PA income tax, local EIT/LST, payments and balances BEFORE credits.
+Enter PA other taxable income and reviewed PA/local profit adjustments separately.
+Federal standard, SE and QBI deductions do not automatically reduce PA/local tax.
+Chippewa Township / Blackhawk SD local rates are not preverified: enter confirmed
+selected-year EIT percent, local taxable wages and annual LST after exemptions.
+Missing local inputs mean INCOMPLETE, not zero local tax or a complete total.
+Credits (including EIC/PA forgiveness), special taxes, business losses and complex
+returns require accountant review. Bracket estimates differ from IRS tax-table
+filing amounts. No source receipts are automatically treated as verified cash.
+Export Estimate CSV retains inputs, approvals, source-cost IDs, rules and results.
+The estimate worksheet is session-only, not saved in the database; export before
+closing. Editing inputs clears stale results. Reopening starts fresh approvals.
+
+QUALITY & TOOLING
+=================
+
+METROLOGY LIBRARY
+Maintain measurement-tool records.
+Metrology Library, under Quality & Tooling, is the inventory of gauges and
+instruments the shop measures with. Each tool has an asset tag, name,
+category, maker, serial number, size range, calibration dates and status.
+Inspection only accepts a tool that is serviceable and in calibration, and
+records the tool and its calibration with every measurement.
+
+The tool list
+The Inspection Tools tab lists Name, Category, Size Range, Serial Number,
+Asset Tag, Calibration Due and Status, with the tool count at the bottom.
+Click a heading to sort and again to reverse; blanks always sort last and tags
+sort by prefix and type code, then by number (TAG-CAL-0002 before TAG-CAL-0010),
+which keeps each kind of tool together for an inventory. Refresh reloads the list. Double-click a
+tool, or click View Details, to see every field read-only. Overdue tools are
+not highlighted; sort by Calibration Due to see what is due next.
+Type or scan an exact asset tag in Find by Asset Tag and press Enter (or click
+Find & Edit) to open that tool for editing. A barcode scanner that sends Enter
+works the same way.
+
+Adding a tool
+Add Tool opens Add Inspection Tool. Asset Tag is read-only: it shows the tag
+this tool will get, built as PREFIX-TYPE-NUMBER, for example TJD-CAL-0008. PREFIX
+is your company's prefix, TYPE is a short code for the Category (CAL for
+Caliper) and NUMBER is the next number. The type shows ??? until you pick a
+Category. The tag is final when you click Save Tool; if another PC saved a tool
+first you are told the number this tool actually received. The number counts up
+across every prefix and type and is never reused. Name and Category are
+required. Name fills itself from Category,
+Manufacturer and size range until you type your own, and Manufacturer can be
+picked or typed. Then enter Model, Serial Number, Calibration Interval (days),
+Last Calibrated and Next Calibration Due (YYYY-MM-DD), the range, Status and
+Description, and click Save Tool (or press Enter).
+The interval must be a whole number of days above zero. Range Min and Range
+Max go together, cannot be negative, Min cannot exceed Max, and they need a
+Range Unit of mm or in. Leave the range blank for comparative instruments such
+as dial indicators. Serial numbers and asset tags must be unique. Dates typed
+here add no history row; record a calibration to keep a certificate number.
+
+Editing a tool and its status
+Select a tool and click Edit Tool. The Asset Tag never changes, even if you
+change the Category, so a label already on the tool stays correct. Name,
+Category, Manufacturer, Model, Serial Number, Calibration Interval, range,
+Status and Description can be changed; click Save Changes. Calibration dates
+change only by recording a calibration. Status is serviceable, maintenance or
+retired. Tools are never deleted: choose retired for a tool that is gone, or
+maintenance while it is out of use. Only serviceable tools are offered in
+Inspection. An open Add or Edit Tool window takes part in session-timeout
+saving and draft recovery.
+
+Calibration history
+Edit Tool shows Last Calibrated / Next Due and the Calibration / Qualification
+History: Performed, Next Due, Performed By, Certificate #, Offset/Deviation
+and PDF (Attached when a certificate is on file). Record New Calibration...
+asks for Performed On (required, default today), Next Due (filled from
+Performed On plus the interval until you type your own), Performed By /
+Vendor, Certificate / Reference #, Offset / Deviation Notes, Notes and an
+optional Certificate PDF (Browse... or Clear). Save Calibration adds a row and
+sets the tool's Last Calibrated and Calibration Due from it, so record rounds
+in date order. Earlier rows are never edited or removed; to correct a mistake,
+record a corrected calibration.
+
+Calibration certificates
+In a tool's calibration history, record the calibration date and Certificate /
+Reference # and optionally select its PDF. You can also attach the first PDF to
+an existing calibration event and view it from the history.
+Attachments require the shared Document Folder. PDFs are copied into
+400 QUALITY / CALIBRATION CERTIFICATES, with portable links that work across
+computers. Keep that document folder backed up along with the database.
+Database recovery exports preserve links, not the PDF contents.
+A certificate already attached to an event is not overwritten by another file.
+Record a new calibration for a new calibration round; this preserves old evidence.
+Number-only calibration records still work without a PDF or Document Folder.
+
+How Inspection uses tools
+Inspection's Asset Tag choices list only serviceable tools whose Calibration
+Due date is today or later, or blank. The final Inspection screen also limits
+them to tools whose Category matches the characteristic's Inspection Method,
+and the Inspection Method choices are this Category list. Recording Pass/Fail
+checks the tool again and saves its name, calibration and certificate number.
+Results > Asset List... and Generate Report use these records and their
+certificate PDFs. See QUALITY BUILDER.
+
+Settings menu
+While Metrology Library is open, the Settings menu offers four commands.
+Asset Tag Prefix... and Asset Tag Type Codes... are for administrators; they
+are greyed out for everyone else (when sign-in is off, everyone may use them).
+Both are shared by every PC using the database, and neither changes a tag that
+has already been assigned.
+Asset Tag Prefix... sets the up-to-8 letters or numbers at the start of every
+new tag (default TAG), so each company can use its own, for example TJD.
+Asset Tag Type Codes... lists every Category with its 2 to 4 character type code.
+Standard categories have codes ready (Caliper CAL, ID Micrometer IDM, Thread
+Gauge THD ...). A category you add gets a suggested code, marked suggested, which
+is saved the first time a tool uses it. Select a category and click Change Code...
+to choose your own; a code already used by another category is refused.
+Plan the codes before you print labels: changing a code or the prefix later
+only affects tags assigned afterwards.
+Manage Lookup Lists... edits the Categories and Manufacturers lists with
+Add..., Rename..., Remove, Move Up and Move Down. Changes save at once and
+are shared in the selected database with Inspection Method choices. Reopen
+the dropdown to refresh another PC's edits. If the same list changed while
+you were editing, close and reopen Manage Lookup Lists before trying again.
+Load/save failures show an error; a failed save does not alter the displayed list.
+Renaming or removing an entry does not
+change tools or inspection plans that already use it, so keep tool categories
+and Inspection Methods matching.
+On the first upgrade, the first PC's existing lookup_lists.json seeds the
+shared lists, or defaults are used if the file is absent. Upgrade first on
+the PC whose lists should be kept. Other PCs' files do not overwrite or merge
+into initialized settings, and the original file is left untouched.
+These shared lists are included in database and JSON recovery backups.
+Open Config Folder... still opens the local database-list preferences, which
+remain per computer; lookup_lists.json is now only a legacy migration source,
+not a way to edit the shared lists. The prefix that used to be kept in this
+computer's settings.json is no longer read; an administrator sets the shared one.
+
+MATERIAL CERTIFICATES
+Manage material certificates and their attachments.
+Material Certificates, under Quality & Tooling, is the library of mill and
+material certificates for the material you buy. Register each certificate PDF
+once; inspection jobs and Material Planner then link to the stored PDF instead
+of keeping their own copies, so one certificate can serve many jobs.
+
+The certificate list
+The list shows Cert Number, Supplier, Material / Spec, Heat / Lot, Internal ID
+and Status (Available or Used / Finished). Type in Search to filter on any of
+these or on Notes; matching cert numbers are suggested as you type. Click a
+heading to sort. Cert numbers may repeat between suppliers; supplier, heat/lot
+and Internal ID tell them apart. Select a row to load it into the form below.
+Refresh reloads the list. Open PDF opens the selected certificate and Show in
+Explorer opens the folder that holds it.
+Material / Spec is shown as a single-line preview; select a certificate to read
+its complete specification in the scrollable area below the list.
+
+Registering a certificate
+Click New Certificate. Click Browse beside PDF, or drop one PDF onto the PDF
+box, then enter the Cert Number from the supplier's certificate (required).
+Fill in Supplier, Material / Spec, Material Tag Line, Heat / Lot and Notes,
+and click Save. Supplier offers active companies marked Supplier in Contact Registry,
+searchable by name or contact code; you can also type a name. A saved inactive
+supplier stays on the certificate even though it is not suggested for new choices.
+Save copies the PDF once into
+200 MATERIAL CERTS\<current year> in the Document Folder, which must be set
+up. A PDF already in that folder is registered where it is. If the same PDF
+is already registered, Save reuses that record and says so; its details are
+not overwritten.
+
+Material / Spec and Material Tag Line
+Material / Spec is the full material description, such as alloy, condition,
+form and specification. Material Tag Line is a short version printed after
+"Mat:" on the material label; it does not change Material / Spec. The hint
+beside it shows whether it fits, for example "Fits: 2 of 2 lines, last line
+64% full." Save refuses a tag line that is too long.
+
+Editing and safeguards
+Select a certificate, change its details and click Save; Cert Number stays
+required. The PDF of a saved certificate cannot be replaced or deleted: Save
+reports "Existing certificate PDFs cannot be replaced. Use New Certificate
+instead." Register a corrected certificate separately so old job links stay
+intact. Certificate records are not deleted. Unsaved changes ask the Save?
+question (see Unsaved changes) and take part in session-timeout
+saving and draft recovery. A missing PDF, or one changed since it was
+registered, is reported rather than silently replaced.
+
+Used or finished material
+Tick "Used / Finished - material is no longer available for inspection" and
+Save when the material is used up. The record and PDF are kept and existing
+jobs keep their links, but the certificate is no longer offered to new
+inspection jobs or Material Planner, and its QR tag or PDF cannot attach it.
+Untick and Save to make it available again. The flag covers the whole record,
+not quantities or pieces.
+
+Several materials in one PDF
+One PDF packet can cover several materials/heats. Register the first, select it,
+then New Material Line... to share its PDF. Enter the next Material / Spec (required),
+Heat / Lot and Material Tag Line, optionally distinguish its cert number, then Save.
+Each line has its own QR/availability and shares the unchanged PDF; no renamed copies
+are needed. To attach one of these lines to inspection, choose it from the registry or
+scan its QR. Browsing a shared PDF alone is ambiguous and is rejected.
+
+Material labels
+Save and select a certificate, then click Material Label... to generate a 300-DPI PNG tag.
+The tag is stored in a Labels subfolder beside the certificate PDF, with an additional copy
+in Downloads > Open ERP - Material Labels. Click its path in the confirmation to open the folder.
+The 62 x 88 mm tag uses fixed sizes: MATERIAL CERT heading (14 pt bold, in Company Color when
+packing labels are set to Color), Mat: (12 pt, two lines), Supplier: and Cert: (10 pt, one line,
+shrinking only if needed), and Heat / Lot (6 pt, one line), then a large high-damage-tolerance
+(level H) QR code. Mat: prints the certificate's Material Tag Line, a short description separate
+from Material / Spec. The form shows whether the tag line fits its two lines; a label cannot be
+generated until a tag line is entered and fits. Older certificates need a tag line added first.
+Import the PNG (not a PDF) into P-touch Editor and size it to 62 x 88 mm.
+For Brother QL-800 / DK-2251, use 62 mm continuous media, 88 mm label length and
+Actual Size / 100% (not Fit). Test one label and scan its QR code before printing a batch.
+Labels use saved metadata. Certificate PDFs and earlier label versions are never overwritten.
+
+Using certificates in other modules
+In Quality Builder > Job Info, Choose from Registry... picks an available
+certificate (Use Selected, or double-click), or scan a material label into
+Scan Material Tag and press Enter or Use Tag. Either fills the Material Cert
+Number and the stored PDF; Create Job or Save Job saves the link without
+copying the PDF. A PDF browsed or dropped on Job Info is registered here when
+the job is saved. In Material Planner, select plan lines and use Choose
+Cert... or Clear Cert; the Cert column and Cut Sheet PDF show the cert number.
+Gather Documents in Invoice Builder and Master Schedule offers linked PDFs
+under Material Certificates. Database recovery keeps certificate details and
+links, not the PDFs, so back up the Document Folder too.
+
+TOOLING LIBRARY
+Keep the tool catalog, tool assemblies and tool-wear (churn) estimates.
+
+What it is for
+Tooling Library keeps every tool item you buy with its sizes and suppliers, the
+tool assemblies built from them for each machine, and the churn profiles Part
+Builder uses to price tool wear. Fusion 360 stays the master for tool geometry.
+Import Fusion Library... and Refresh (reload everything) sit above the three
+tabs; there is no module menu on the ribbon. Each tab asks the Save? question
+(see Unsaved changes) before replacing unsaved changes, and session timeout
+saves them or keeps a draft.
+
+Tool Catalog
+Items are grouped by Type, then Series (a family such as Jobber - HSS Black
+Oxide), with counts; Expand All and Collapse All open or close every group.
+Columns: Description, Size, Preferred supplier, Supplier part #, Price, Used in
+(assemblies) and Check. Items sort by size, so fractional, letter, gauge and
+metric drills interleave; click a heading to sort by it, again to reverse. Search
+matches description, type, series, notes, size, suppliers and part #s. Typing
+only a size (.201, 13/64, 5mm) also finds items within 0.005 inch and names the
+nearest. Filter by type and series, Needs info / no price (missing supplier,
+part #, description or price) and Show discontinued.
+
+Click an item to edit it below the list (New Item, Save, Duplicate, Delete). Type
+is a fixed list (add types with Types & Series...); Series suggests families
+already used. Enter Description, Pack qty, Product link (Open shows it in your
+browser), Notes and geometry in inches (0.25, 1/4, 1-1/2 or 6mm). An item needs a
+Type and a Description or supplier part #. Duplicate makes an unsaved copy,
+suppliers included. Discontinued keeps the item but hides it from new assemblies
+and tooling churn.
+
+Suppliers and prices
+Add... under Suppliers opens Supplier Price: Supplier (Contact Registry contacts
+marked Supplier and active), Supplier part #, Price (per pack), Pack qty for that part #
+(blank uses the item's), Price date (Choose... opens a calendar) and Preferred
+supplier. The first line is preferred; Set Preferred moves the mark. The
+preferred line, or else the cheapest per piece, gives the catalog price, build
+sheet supplier and churn price. A pack price shows as $24.00 / 10.
+Supplier choices refresh when opened and search names/contact codes. Saved
+inactive suppliers and prices are preserved; typed supplier names remain allowed.
+
+Right-click menu and deleting
+Right-click an item for Used In (jump to an assembly using it) and Where Used...,
+which lists them with machine and qty; Go to Assembly opens one. Delete asks
+first. An item used in an assembly can't be deleted: Where Used opens instead, so
+remove it from those assemblies or mark it Discontinued.
+
+Types and series
+Types & Series... manages both lists. Built-in types are fixed. Add your own type
+as a Cutter (Cutter role, offered in Tooling Churn) or a Component (Other role);
+rename it, change its kind, or remove it once no items use it. Series can be
+added ahead of any items, renamed or removed; removing one keeps its items.
+Renaming onto an existing name merges the two after you confirm.
+
+Tool Assemblies
+An assembly is one tool as it goes in a machine: cutter, holder, collet and other
+parts, with its tool # and stick-out (holder face to tip). Filter by Machine or
+Search; Stick-out shows * for an override and Cost +? if a price is missing. New
+Assembly starts one on the filtered machine. Enter Name, Machine, Tool # (7 or
+T7) and Notes; a blank Stick-out override uses Fusion's stick-out. Add
+Component... picks an active catalog item and sets Qty, Role and a Note. Edit...,
+Remove, Move Up, Move Down (Alt+Up / Alt+Down) and Open in Catalog are also on
+the right-click menu. Duplicate makes an unsaved copy with no tool # or Fusion
+link; Delete keeps the catalog items. A Name is required, and a tool # can be
+used only once per machine.
+Machine choices now come from the shared registry, including machines with no
+assemblies. Reopen the dropdown to refresh. To rename physical equipment, use
+Master Schedule > Machine Capacity; entering a new name here selects/registers
+another machine. New names have no type or capacity until configured there.
+Filters and saved links follow machine IDs, not name spelling.
+
+Check flags: no cutter; no holder (a probe needs none); a missing or mismatched
+collet; a collet that doesn't match the cutter shank; stick-out not less than the
+overall length or shorter than the flutes; no stick-out; discontinued items or
+items no longer in the catalog; and assemblies no longer in the Fusion library.
+
+Build sheets
+Select assemblies and click Build Sheet PDF... to save and open one page each
+(with none selected, the open assembly prints, unsaved edits included). Pages show
+machine, tool #, stick-out, components with sizes and preferred supplier / part #,
+notes, checks, and boxes for measured stick-out, tool length offset (H), built by
+and date. Tick Include cost to add prices and the assembly cost.
+The ERP copy goes in 400 PRODUCTION\TOOL BUILD SHEETS, with a verified copy in
+Downloads > Open ERP - Tool Build Sheets. Click its path in the confirmation to
+open the folder. Replacing an ERP output asks first; an unavailable ERP folder
+offers Save As as an explicit exception.
+
+Fusion 360 import
+Import Fusion Library... reads an exported .tools file (or tools.json). Enter the
+Machine (taken from the file name: Shop - SYIL X7.tools gives SYIL X7). The
+preview lists each item and assembly as New, Updated, Unchanged or Missing in
+Fusion; nothing is saved until you click Import. Each Fusion tool becomes cutter
+and holder catalog items and an assembly with Fusion's tool # and stick-out.
+Fusion vendors and product IDs become supplier lines; a clear match to a Contact
+Registry supplier uses the registry name (shars becomes Shars Tool Company).
+Existing items are matched by part # (or description and diameter), so re-imports
+don't duplicate them. Re-import updates geometry, stick-out, tool # and the
+Fusion cutter and holder, but keeps names, prices, suppliers, notes and added
+components. A tool # already used on that machine is skipped. Assemblies gone
+from the file are flagged, never deleted.
+The machine name from the filename is only a suggested equipment name, not a
+work-center type. Preview creates no machine. Import registers a genuinely new
+name as unclassified with zero capacity; former names resolve existing machine
+IDs after a rename, so old filenames do not create duplicate machines.
+
+Tooling Churn
+A churn profile is a reusable tool-wear estimate for one operation type (normally
+Mill or Turn). Use New Profile, Save, Duplicate and Delete, then Add Consumable...
+for each cutter or insert. Pick an active catalog cutter or insert to fill its
+description, price per piece and supplier, or type a manual estimate. Enter
+Replacement price / piece, Estimated life / usable edge (minutes or hours),
+Usage % of operation-type time, Fusion tool time (optional), Pieces replaced
+together and Usable edges per piece (solid cutters 1 and 1; insert life is per
+edge).
+Saving needs a name, a price (zero is allowed) and life above zero.
+
+Calculate % from Fusion Times sets Usage % to each tool's Fusion time / Fusion
+total program time; rows with no Fusion time keep theirs, and * marks a % edited
+away from the Fusion ratio. Usage % totals at most 100; the rest is non-cutting
+time. Update Prices from Catalog replaces every price with the catalog's preferred
+unit price; if any row has no catalog price, nothing changes.
+
+Part Builder tooling churn
+Part Builder's Tooling Churn... (Additional Expenses) opens Part Tooling Churn.
+Choose an Operation type, Add Breakdown (one per type), pick a Reusable profile,
+Apply Profile Copy, adjust, then Apply to Part and Save the build. Wear uses the
+part's routing minutes for that op type, summed across all setups, not Fusion's:
+  wear $/part = price x pieces x (minutes x usage % / 100) / (life x edges)
+It shows as a Tooling Churn - Mill (or other type) row with no extra markup;
+don't also count the same wear in an expense or shop rate. Later profile or
+catalog price changes never reprice a part's copy. There is no tool inventory or
+tool-change logging.

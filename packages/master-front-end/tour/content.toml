@@ -1,0 +1,1138 @@
+# Guided tour content. Each [[page]] is one screenshot; keys under [page.items] name the controls
+# found on screen as "kind:label" (button, check, option, menu, tab, list, sidebar). Repeated labels
+# are addressed top-to-bottom as "label#2", "label#3". Run build_tour.py --inventory to list them.
+# Optional page keys: tabs (notebook tabs to open), prepare (a named setup step in build_tour.py),
+# select (lists to select a row in: "List heading" picks the first row, or { list = "List heading",
+# row = ["value", ...] } picks the first row containing those values) and invoke (buttons pressed),
+# applied in that order.
+# Database / View / Help ribbon menus and the Back / Forward / To Do buttons are described once on the Orientation page.
+
+[[page]]
+module = "_shell"
+title = "Orientation"
+section = "Getting Started"
+partial = true
+intro = """
+Open ERP is one window. The sidebar on the left switches between modules; the ribbon across the top
+holds the Database, View and Help menus plus a menu for whichever module is open, and the To Do button at its right end opens the list of what needs attention soon. Every module works on
+the same shared database, so a part saved here is immediately available to quotes, POs, jobs and invoices.
+This tour follows the job pipeline in order: Part > Quote > PO > Job > Quality Builder > Invoice > Schedule, then covers
+the planning reports (Crystal Ball, Material Planner), the business operations modules (employees, time, contacts, Sales,
+expenses and finance) and finally Quality & Tooling (gauges, material certificates and the tool library).
+The next page is a quick reference for Save and the Quality Builder pedal shortcuts.
+"""
+[page.items]
+"sidebar" = { label = "Module list", what = "Click a module to open it. Modules are grouped as Job Pipeline (the steps every job goes through, in order), Planning & Reports, Business Operations and Quality & Tooling. Unsaved work in a module is kept while you switch." }
+"button:◀ Back" = { what = "Go back to the module you were in before, like a web browser (also Alt+Left). It returns to the screen exactly as you left it, including the open record and any unsaved edits. Unavailable while a dialog is open." }
+"button:Forward ▶" = { what = "Go forward again after using Back (also Alt+Right). Visiting a new module clears the Forward list." }
+"button:To Do" = { what = "Opens the To Do window, also shown when Open ERP starts: purchase orders due within 14 days, unpaid invoices due within 5 days and quote reminders due within 5 days, with anything overdue first in red and no dollar amounts. It is not modal, so you can move it or click the main window and bring it back from this button. Select an item and use Open... to see it in its builder; Print... makes a one-page PDF; tick Don't show again today to skip the startup pop-up for the day on this computer.", links = "Quote reminders come from each quote's Follow-up window; invoice due dates from the PO's payment terms. Administrators set the day counts under Database > To Do Settings..." }
+"menu:Database" = { what = "Shared settings for the whole suite: which database file is in use, recovery snapshots, restore from a JSON backup, the backup and document folders, the document inbox, folder cleanup, the company profile, session timeout and unsaved drafts. Administrators also see Users & Permissions (employee sign-in), Backup Settings (how long backups are kept, plus optional second-drive and offsite copies) and To Do Settings (how many days ahead each To Do section looks, and the all-clear messages).", links = "Every module reads the company profile and document folder set here." }
+"menu:View" = { what = "Dark Mode on/off. Dark is the default; the choice is remembered per computer." }
+"menu:Part Builder" = { label = "Module menu", what = "This menu changes with the open module and holds that module's own settings. For Part Builder: operation rates, showing obsolete parts in searches, and deleting a part build." }
+"menu:Help" = { what = "User Guide, this Guided Tour, Check for Updates, About, and Open Error Log Folder. Check for Updates looks for a new Open ERP and for new versions of installed measurement modules that publish updates; it always asks before installing anything. If something goes wrong, send the newest file from the error log folder with your report." }
+
+[[page]]
+module = "_shell"
+title = "Keyboard Shortcuts and Foot Pedals"
+section = "Getting Started"
+partial = true
+intro = """
+Ctrl+S - Save the current editor, using its normal Save button and the same checks and prompts.
+It does not save hidden modules, export files or submit measurements. A focused dialog saves only itself;
+if several editors could be saved, click inside the one you want or use its Save button.
+
+Quality Builder's Inspection and In Process tabs:
+
+Ctrl+R - Remeasure the current characteristic, including from the failure dialog. Clear unfinished input,
+cancel pending capture and restart indirect A/B readings at A or two-gauge H/I readings at H.
+Then enter or capture a fresh reading.
+It never changes saved results or revisits a passed balloon.
+
+Ctrl+M - Capture a reading from the assigned gauge. Requires a measurement module and Capture input mode;
+the standard installer alone does not include one. These screenshots show the module-free controls.
+
+Ctrl+N - Next Part, only after the current part is Complete, including while its timer is counting down.
+It never submits a reading or skips unfinished/paused work. If pressed early, release and press again after completion.
+
+Suggested pedals, left to right: Ctrl+R / Ctrl+M / Ctrl+N. Send complete key presses and releases,
+without repeating macros or an added Enter/Space. Space/Enter remain keyboard alternatives, not safe pedal bindings:
+they can activate GO or submit a reading.
+
+Keep focus inside the inspection view (or its failure dialog for Ctrl+R). After clicking the separate drawing
+window, click back before using pedals. Other dialogs block inspection shortcuts. These are not Windows-wide
+hotkeys: in another app the same pedal keys may refresh a browser or open a new window.
+
+Alt+Left / Alt+Right - Back / Forward between modules in the suite, with no dialog open.
+"""
+[page.items]
+"menu:Help" = { label = "Find the shortcut reference", what = "Open User Guide and search for Keyboard shortcuts. The same guide is available in standalone Quality Builder, and has detailed saving, capture and remeasure instructions." }
+
+[[page]]
+module = "part_builder"
+title = "Part Builder"
+section = "Job Pipeline"
+prepare = "part"
+intro = """
+Step 1. A part build records how a part is made: customer, part number and revision, drawings, and the
+routing (ordered operations, estimated minutes per piece and work centers). Quotes, POs, travelers and inspection plans all start from
+a saved part build. Shown: example part EX-200.
+"""
+[page.items]
+"menu:Part Builder" = { label = "Part Builder menu", what = "Manage operation (work center) rates, show obsolete parts in part searches, and delete a part build." }
+"button:New Part Build" = { what = "Start a blank part build. If the open build has unsaved changes you are asked to save them first: Yes saves then continues, No discards them, Cancel goes back." }
+"button:Open..." = { what = "Search saved part builds by customer, part number or revision and open one." }
+"button:Save" = { what = "Save the part build (Ctrl+S). Saving an open build updates that build, even if you changed its revision. For a new revision of a part already quoted or ordered, use New Part Build so the old revision keeps its history.", links = "Quote Builder and PO Builder load saved part builds with Load Part Build...; Quality Builder uses its drawing and plan." }
+"button:Documents..." = { what = "Open the part revision's documents window: its folder tree (DRAWINGS, PROGRAMS, INSPECTION PLAN, JOBS) with Add Files..., Open and Show in Explorer. Save the build first." }
+"button:Mark Obsolete..." = { what = "Retire this revision with a reason. Obsolete parts are hidden from quote and PO searches but kept for history." }
+"list:Modified" = { label = "Drawings", what = "Drawings and files attached to this part. Double-click to open." }
+"button:Add Drawings..." = { what = "Copy drawings into the part's folder (the part must be saved first). Drag-and-drop onto the list also works." }
+"button:Open" = { what = "Open the selected drawing." }
+"button:Show in Explorer" = { what = "Show the selected drawing in its folder." }
+"button:Remove Selected..." = { what = "Remove the selected drawings from the part (asks first)." }
+"list:Op #" = { label = "Routing", what = "The operations in order, with work center, estimated minutes per piece and cost. The example returns to the lathe after milling.", links = "Feeds quote pricing, the traveler steps in Job Builder and the route on the Master Schedule board." }
+"button:Add Step..." = { what = "Add an operation to the routing." }
+"button:Edit..." = { what = "Edit the selected operation (double-click works too)." }
+"button:Remove" = { what = "Remove the selected operation." }
+"button:Move Up" = { what = "Move the selected operation earlier in the routing." }
+"button:Move Down" = { what = "Move the selected operation later in the routing." }
+
+[[page]]
+module = "part_builder"
+title = "Part Builder: Assemblies"
+section = "Job Pipeline"
+prepare = "assembly_part"
+scroll_to = "Tooling Churn..."
+partial = true
+intro = """
+An assembly is a part build that contains other saved parts. Add a Sub Component step, then edit its linked row in
+Additional Expenses: Select Part... picks the component's build and revision and you enter its Quantity per assembly.
+Nested assemblies work. Assembly pricing at the bottom chooses how Quote Builder prices it: Component quantities
+(each component is marked up for its total quantity), Assembly quantity (one markup for all labor) or Commodity
+(components pass through at cost and only the assembly's own labor is marked up). The same links make the component
+jobs when an order for the assembly is saved in Job Builder. Shown: example assembly EX-500, two EX-100 spacers on one EX-200 boss.
+"""
+[page.items]
+"list:Op #" = { label = "Routing", what = "The assembly's steps. Each Sub Component step stands for a whole saved part; its row in Additional Expenses holds the link and the quantity per assembly." }
+
+[[page]]
+module = "quote_builder"
+title = "Quote Builder"
+section = "Job Pipeline"
+prepare = "quote"
+# The quote-line buttons peek in at the bottom; the next page describes them.
+ignore = ["button:Remove", "button:Override Price...", "button:Restore Calculated", "button:Sort", "button:Generate Quote"]
+intro = """
+Step 2. Price one or more part builds at several quantities and produce the quote PDF. Costs come from
+the part's routing; you choose the markup. Shown: example quote EX-Q-002.
+"""
+[page.items]
+"menu:Quote Builder" = { label = "Quote Builder menu", what = "Open the Employee Registry and update CPI (inflation) data used for price references." }
+"button:New Quote" = { what = "Start a blank quote." }
+"button:Open..." = { what = "Find and open a saved quote." }
+"button:Save" = { what = "Save the quote and its lines (Ctrl+S).", links = "PO Builder looks up quoted prices when a PO line is added for the same part." }
+"button:Settings..." = { what = "Set the price rounding increment and quote PDF closing messages (one per line; a message is picked at random). Choose Salesperson in the quote header; new quotes remember the salesperson on the last saved quote." }
+"button:Follow-up..." = { what = "Open the saved quote's follow-up window: its status (Open, Won, Lost, No response), the next reminder date and a notepad saved as a text file beside the quote PDF. Generate Quote starts the reminder clock (14 days) the first time a PDF is made.", links = "Master Schedule's Quotes tab lists every sent quote and when to follow up." }
+"button:Quote History..." = { what = "Read-only list of past quotes; filter by part to see what was charged before." }
+"button:Choose..." = { label = "Requested date", what = "Pick the date the customer needs the quote. Defaults to two business days out." }
+"button:Employee Registry..." = { what = "Add or edit salespeople and employees.", links = "Employee Registry module." }
+"button:Load Part Build..." = { what = "Pick an active (non-obsolete) part build to price.", links = "Part Builder." }
+"list:Quantity" = { label = "Quantity tiers", what = "Price breaks for the loaded part: quantity, cost, markup and unit price." }
+"button:Add Tier..." = { what = "Add a quantity tier." }
+"button:Edit..." = { what = "Edit the selected tier." }
+"button:Remove" = { what = "Remove the selected tier." }
+"button:Apply Preset" = { what = "Replace the tiers with the quantity preset chosen beside it." }
+"button:Markup Reference..." = { what = "Shows typical markups for comparison. Informational only; nothing is changed." }
+"button:Add to Quote" = { what = "Add the loaded part with its tiers as a quote line." }
+"list:Part #" = { label = "Quote lines", what = "Every part and quantity on this quote with its price each." }
+
+[[page]]
+module = "quote_builder"
+title = "Quote Builder: Quote Lines and Output"
+section = "Job Pipeline"
+scroll_to = "Generate Quote"
+partial = true
+intro = """
+Scroll down in Quote Builder to see the saved quote lines and output actions. Costs and calculated prices
+remain recorded when you override a selling price. This is the lower portion of EX-Q-002.
+"""
+[page.items]
+"list:Part #" = { label = "Quote lines", what = "Saved parts and quantity tiers with selling prices, extended prices and calculated or overridden pricing." }
+"button:Remove#2" = { what = "Remove the selected quote line." }
+"button:Override Price..." = { what = "Set the final price each for the selected line. The underlying cost and markup are kept. Enter 0.00 to mark the line No Quote: you are asked for a reason, the PDF prints 'No Quote - see reason (line)', and the reasons are listed in a table on their own page after the quote." }
+"button:Restore Calculated" = { what = "Undo an override and go back to the calculated price." }
+"button:Sort" = { what = "Order the lines by part number, then quantity." }
+"button:Generate Quote" = { what = "Save the customer PDF in the ERP quote folder and a verified copy in Downloads > Open ERP - Quotes. Click its path to open the folder. If the ERP folder is unavailable, you may choose another location instead. Every page is labeled with the quote number and page count (for example Q-1234 pg 2/3). The first PDF also starts the quote's follow-up reminder." }
+
+[[page]]
+module = "quote_builder"
+title = "Quote Builder: Assembly Pricing"
+section = "Job Pipeline"
+prepare = "assembly_quote"
+partial = true
+intro = """
+Loading a part build with Sub Component steps shows its price three ways side by side for the quantity you type:
+Component qty, Assembly qty and Commodity. The box matching the policy saved in Part Builder is highlighted and is the one used
+for the quote line. To change it, save in Part Builder and Load Part Build... again. Assembly Cost Breakdown... shows how each
+policy reached its price. The quote receives one finished-assembly line. Shown: example quote EX-Q-007 for assembly EX-500.
+"""
+[page.items]
+"button:Assembly Cost Breakdown..." = { what = "Open a read-only breakdown of the components, labor and markup behind each of the three prices at the quantity entered." }
+
+[[page]]
+module = "po_builder"
+title = "PO Builder"
+section = "Job Pipeline"
+prepare = "po"
+ignore = ["menu:PO Builder"]
+intro = """
+Step 3. Enter the customer's purchase order. Each PO line becomes a job: it appears on the Master
+Schedule and is ready for a traveler in Job Builder. Blanket orders and their releases are entered here too
+(see the next page).
+A PO entered by mistake can be removed with PO Builder > Delete PO... (refused once it is invoiced).
+Shown: example PO EX-PO-002.
+"""
+[page.items]
+"button:New PO" = { what = "Start a blank PO." }
+"button:Open..." = { what = "Find and open a saved PO." }
+"button:Save" = { what = "Save the PO. A release must point to its parent blanket order.", links = "Lines appear on the Master Schedule and in Job Builder." }
+"button:Documents..." = { what = "Open the PO's document folder." }
+"button:Choose..." = { label = "Date received", what = "Date the PO was received. Defaults to today." }
+"list:Modified" = { label = "Customer documents", what = "The customer's PO and other files saved with this order." }
+"button:Add Documents..." = { what = "Copy files into the PO's folder (drag-and-drop also works)." }
+"button:Open" = { what = "Open the selected document." }
+"button:Remove Selected..." = { what = "Remove the selected documents (asks first)." }
+"button:Load Part Build..." = { what = "Pick the part for a new line. The latest quoted price is looked up automatically.", links = "Part Builder, Quote Builder." }
+"button:Choose...#2" = { label = "Line due date", what = "Due date for the new line. Required." }
+"button:Add to PO" = { what = "Add the loaded part as a PO line." }
+"list:Part #" = { label = "PO lines", what = "The order's lines: part, quantity, price and due date.", links = "Each line is one job on the Master Schedule and in Job Builder." }
+"button:Remove" = { what = "Remove the selected line." }
+"button:Edit Unit Price..." = { what = "Override the price on the selected line (when the PO price differs from the quote)." }
+
+[[page]]
+module = "po_builder"
+title = "PO Builder: Blankets and Releases"
+section = "Job Pipeline"
+prepare = "po_release"
+partial = true
+ignore = ["menu:PO Builder"]
+intro = """
+A Blanket is the customer's total commitment (the example blanket EX-BL-001 is 300 pieces). It only keeps
+the total: nothing is built, delivered or invoiced against the blanket itself. Each time the customer calls
+parts off it, enter a Release: set Order Type to Release, pick the Parent Blanket, and add the quantities and
+due dates being released. Releases must use the blanket's parts and cannot add up to more than its total.
+Release numbers: type only the customer's PO number in Customer PO # (here EX-BL-001, the same as the blanket),
+never -R01 or -R02. Open ERP numbers each release when it is first saved, in save order and separately for each
+blanket, and shows the reference at the top right. This is the second release, so it appears everywhere as
+EX-BL-001-R02: Master Schedule, Board, travelers, inspection, Invoice Builder and packing labels. The number
+never changes or gets reused. If a release's Customer PO # already ends in something like -R02, Save asks first.
+Shown: example release EX-BL-001-R02.
+"""
+[page.items]
+"button:Save" = { what = "Save the release. The first save gives it the next release number for its blanket (R01, R02, ...); later saves keep it. If the Customer PO # already ends in a release reference such as -R02, Save offers to keep just the customer's PO number.", links = "The release reference appears on the Master Schedule, Board, travelers, inspection jobs, Invoice Builder and packing labels." }
+"list:Part #" = { label = "Release lines", what = "The quantities and due dates being called off the blanket. Each part/revision must be on the blanket, and all releases together cannot exceed the blanket total.", links = "Master Schedule > Blankets shows what has been released and what remains." }
+"button:Load Part Build..." = { what = "Pick a part that is on the parent blanket for a new release line." }
+
+[[page]]
+module = "job_traveler"
+title = "Job Builder"
+section = "Job Pipeline"
+prepare = "job"
+ignore = ["menu:Job Builder"]
+intro = """
+Step 4. Turn a PO line into a shop traveler: the routing from the part build, printed with a barcode
+the other modules can scan. Shown: the first line of EX-PO-002.
+"""
+[page.items]
+"button:Choose PO..." = { what = "Pick a standard PO or blanket release. Blanket orders themselves have no traveler." }
+"button:Refresh" = { what = "Reload the PO lines and traveler status." }
+"list:Part # [^]" = { label = "PO lines", what = "The lines of the chosen PO and whether each has a current traveler. Stock shows the Crystal Ball shelf count for the part (covers the quantity, part of it, or no count; counts over 30 days old are marked old). Select a line to build its traveler." }
+"button:Update Stock..." = { what = "Set the shelf count for the selected line's part without leaving Job Builder; today becomes the count date. Follows Crystal Ball's access permission.", links = "The same count Crystal Ball and Master Schedule > Blankets use. Stock is shown, not reserved or subtracted from the job." }
+"button:Update Traveler" = { what = "Save the traveler for the selected line. If the PO or part build changed since the last save you are asked to confirm; old PDFs are not rewritten." }
+"button:Generate PDF" = { what = "Save the current traveler PDF in its ERP job folder and Downloads. Click the Downloads path to open the folder.", links = "Its barcode is read by Use Traveler in Quality Builder and Invoice Builder." }
+"button:Traveler Packet..." = { what = "Gather saved documents into a PDF in the job's Document Packets folder and Downloads. Sources remain unchanged; old packets are not gathered again." }
+"list:Step" = { label = "Traveler steps", what = "The operations that will print, with the value-added flags." }
+"button:Component PDF..." = { what = "For an assembly line: save the selected component job's own traveler PDF. See Job Builder: Assembly Components next." }
+
+[[page]]
+module = "job_traveler"
+title = "Job Builder: Assembly Components"
+section = "Job Pipeline"
+prepare = "assembly_job"
+select = [{ list = "Type", row = ["Manufactured", "EX-200"] }]
+partial = true
+intro = """
+For an assembly line, Job Builder adds an Assembly Components tree: every manufactured component job with its quantity and
+due date (five days before its parent unless you edit it), and every purchased component to mark Received. Double-click a
+date or a Received status to change it; edits wait for Create / Update Traveler. Select a component and choose Component PDF...
+for its own traveler. Readiness is information only and never blocks production. Shown: the assembly EX-500 on EX-PO-005.
+"""
+[page.items]
+"button:Component PDF..." = { what = "Save the selected manufactured component's own traveler PDF, with its QR code, in its job folder and Downloads. The assembly's PDF lists its components; a component's PDF names its parent assembly." }
+"list:Type" = { label = "Assembly Components", what = "The component tree: manufactured jobs and purchased requirements with part, revision, required quantity, due date and readiness. Double-click a due date or a purchased status to edit it; edits are saved with Create / Update Traveler." }
+
+[[page]]
+module = "inspection_front_end"
+title = "Job Info"
+section = "Quality Builder"
+tabs = ["Job Info"]
+prepare = "inspection"
+intro = """
+Step 5. Quality Builder records inspection measurements against the part's ballooned drawing. Work left to right across
+the tabs: identify the job, check the plan, measure, then report. Start here by scanning the traveler.
+Shown: example PO EX-PO-002 for EX-200 rev A, reopened with Load Job. 5 of its 50 parts have been
+inspected and part 4 failed, so the following tabs all have something to show.
+"""
+[page.items]
+"menu:Settings" = { label = "Inspection Settings", what = "Stock Inspection Images... manages the shared library of characteristic pictures: browse and preview, upload into the library or a category subfolder, or open the library folder. Uploads never overwrite existing files. Measurement Devices... lists measurement modules, the separate programs that connect a brand of gauge: Add Module... installs a module package, and Open Setup... pairs its transmitters with assets. A module that publishes updates is offered new versions at startup and from Help > Check for Updates, with your approval each time. Capture (Ctrl+M) appears once a module is installed.", links = "Stock images need the shared document folder (Database > Document Folder...). Image > Set Image... on Inspection Plan assigns a picture to a balloon. Modules are installed per Windows user, so add them on each PC that takes readings." }
+"tab:Job Info" = { what = "Which job, part and material are being inspected. Inspector is a pull-down of active employees, filled in with whoever signed in." }
+"tab:Inspection Plan" = { what = "The balloons (dimensions) to check and their limits." }
+"tab:In Process" = { what = "Quick checks during production; nothing is saved." }
+"tab:Inspection" = { what = "Formal inspection, saved to the job workbook." }
+"tab:Results" = { what = "Statistics per balloon and the inspection report." }
+"button:Use Traveler" = { what = "Scan or type a traveler barcode to fill in the job, part and quantity.", links = "Job Builder traveler." }
+"button:Choose PO / Inspection..." = { what = "Find a PO line and open its existing inspection, or prepare a new inspection for an open line. Closed lines are hidden by default." }
+"button:Browse" = { label = "Certificate", what = "Attach the material certificate PDF." }
+"button:Choose from Registry..." = { what = "Pick the certificate from the Material Certificates library instead.", links = "Material Certificates." }
+"button:Use Tag" = { what = "Scan a material tag to fill in the certificate." }
+"button:New Job" = { what = "Clear the form for another job." }
+"button:Save Job" = { what = "Create the job's inspection workbook (the button reads Create Job until it exists), or save changes to the loaded job and its plan. Ctrl+S uses this action while you work on Job Info." }
+"button:Load Job" = { what = "Reopen an existing inspection job." }
+
+[[page]]
+module = "inspection_front_end"
+title = "Inspection Plan"
+section = "Quality Builder"
+tabs = ["Inspection Plan"]
+ignore = ["tab:Job Info", "tab:Inspection Plan", "tab:In Process", "tab:Inspection", "tab:Results", "menu:Settings"]
+intro = """
+The plan lists each balloon on the drawing with its nominal size and tolerance. It is stored with the
+part build so every job of that part reuses it.
+
+The example plan shows direct, indirect and go/no-go balloons. Type: direct is read straight off a gauge; indirect is
+worked out from two readings (balloon 4: flange thickness = overall length A minus body length B); gonogo
+is a pass/fail gauge with no number (balloon 5's thread plug). Units are set per balloon, so a metric
+callout (balloon 6, mm) can sit in an inch plan. Inspection Method says which kind of gauge to use.
+
+The other types are visual (Accept/Reject without equipment) and twogauge (height H plus indicator I,
+or H minus I when Reverse Ind. is Yes). Go/no-go and visual checks may leave numeric limits blank.
+Two-gauge balloons expose Indicator Method and Reverse Ind. columns; assign a height gauge and an
+indicator separately. Zero them together on the datum before starting, and again if either is moved,
+reset or replaced. Update every PC editing these workbooks before using the new types or indicator fields.
+
+To edit, double-click a cell. Type, Units and Inspection Method open a drop-down list; pick a value (or
+type a method that isn't listed). Enter keeps a typed value and Esc cancels. Save Plan or Ctrl+S writes the
+changes, including text still being edited in a cell (Save Job on Job Info saves the plan as well).
+"""
+[page.items]
+"button:Select Part..." = { what = "Load a part's plan and drawing (also used for STOCK checks on blanket stock).", links = "Part Builder." }
+"button:Browse" = { label = "Inspection PDF", what = "Choose the ballooned drawing PDF. A clean drawing from the part's DRAWINGS folder is copied first; the original is never marked up." }
+"menu:Drawing..." = { label = "Drawing menu", what = "Scan PDF for Dimensions reads balloon numbers and dimensions from the PDF; Review Extracted Balloons checks and corrects what the scan found before adding it; Set Location... boxes where the selected balloon's dimension is on the drawing (drag a box, then Save Location; Clear Location removes it).", links = "Scan PDF fills locations automatically; Set Location tightens them or locates hand-added balloons. Inspection Drawing on the In Process and Inspection tabs highlights this box." }
+"menu:Balloons..." = { label = "Balloons menu", what = "Refresh Balloons reloads the saved list, Add Balloon adds a row to fill in by double-clicking each cell, and Remove Balloon removes the selected rows after asking." }
+"menu:Image..." = { label = "Image menu", what = "Set Image... opens a preview for the selected balloon: Select Stock Image, Upload Custom Image (copied into this part's INSPECTION PLAN folder) or Select Custom Image, then Use Image. Clear Image removes only the link; image files are never deleted. Save Plan to keep the change.", links = "Inspection and In Process show the picture in Current Characteristic. Settings > Stock Inspection Images... manages the shared stock library." }
+"list:#" = { label = "Balloons", what = "One row per balloon: number, nominal, + and - tolerance (positive amounts), Type (direct, indirect, gonogo, visual or twogauge), Description, Units, Inspection Method and Image. Two-gauge balloons also show Indicator Method and Reverse Ind. Double-click to edit; double-click Image to choose a picture. Reopen method dropdowns to refresh shared changes; lookup errors preserve saved text.", links = "Methods use Metrology Library categories. Assign Equipment remembers the gauge for each balloon, plus a separate indicator for twogauge. Visual checks need no gauge; visual and go/no-go checks may leave numeric limits blank." }
+
+[[page]]
+module = "inspection_front_end"
+title = "In Process"
+section = "Quality Builder"
+tabs = ["In Process"]
+ignore = ["tab:Job Info", "tab:Inspection Plan", "tab:In Process", "tab:Inspection", "tab:Results", "menu:Settings"]
+intro = """
+Temporary checks while parts are being made. Nothing is saved. With no job loaded this becomes a STOCK
+check against the selected plan, used for inspecting blanket stock.
+
+Ctrl+R retries only the current measurement, clearing unfinished input and restarting indirect readings at A or two-gauge readings at H.
+With a measurement module installed and Capture mode selected, Ctrl+M requests a reading from the assigned gauge.
+For twogauge, one press reads H and then I from the two assigned assets at the same position.
+Visual checks use Accept/Reject without equipment; these and GO/NO-GO stay manual.
+Ctrl+N starts the next part only after completion. Suggested pedals: Remeasure / Capture / Next Part;
+release between uses and keep focus here, not in the separate drawing window. See Keyboard Shortcuts and Foot Pedals.
+"""
+[page.items]
+"check:Chime" = { what = "Play a pass or fail sound after each measurement." }
+"button:Last Part" = { what = "Go back to the previous part." }
+"button:Next Part" = { what = "Start the next part when Ready, Paused or Complete. The dedicated Ctrl+N shortcut is stricter: it works only when Complete, so a pedal cannot skip unfinished work." }
+"button:Customer Drawing" = { what = "Open the customer's unedited drawing PDF in your normal PDF viewer." }
+"button:Inspection Drawing" = { what = "Open a drawing window that follows along: it shows the whole sheet with the current balloon's dimension boxed in orange. Use its maximize button to fill a second monitor; it reopens where you left it. After clicking there to zoom or pan, click back into the inspection view before pedal or gauge input.", links = "Locations come from Scan PDF or Set Location... on Inspection Plan." }
+"option:Button" = { label = "Next part: button", what = "After completion, use Ctrl+N or the Next Part button. Space/Enter still work from the keyboard, but should not be pedal bindings: they can submit readings or activate GO." }
+"option:Timer" = { label = "Next part: timer", what = "Move to the next part automatically about 2 seconds after the last balloon. Ctrl+N starts it early and cancels that pending timer." }
+"button:Assign Equipment..." = { what = "Reopen the equipment list for every balloon. A two-gauge balloon has a separate indicator row; visual rows need no gauge. It opens once when a loaded job starts; select compatible rows, choose an asset, then Save & Start. In Process assignments are temporary.", links = "Assets come from Metrology Library and must be serviceable and in calibration." }
+
+[[page]]
+module = "inspection_front_end"
+title = "Inspection"
+section = "Quality Builder"
+tabs = ["Inspection"]
+ignore = ["tab:Job Info", "tab:Inspection Plan", "tab:In Process", "tab:Inspection", "tab:Results", "menu:Settings"]
+intro = """
+The formal inspection. Same controls as In Process, but each measurement is saved to the job workbook
+in the background when confirmed; Ctrl+S is not measurement submission.
+
+Ctrl+R retries only the current measurement (also Remeasure in the failure dialog); it never changes saved results
+or revisits a passed balloon. Ctrl+M captures from the assigned gauge when a measurement module is installed and
+Capture mode is selected. Ctrl+N starts the next part only when Complete. Keep focus here and release pedals between
+uses; do not program Space/Enter. See Keyboard Shortcuts and Foot Pedals.
+
+Visual checks use Accept/Reject without equipment. Two-gauge checks record H and I, the H + I or
+H - I calculation and both gauges' calibration evidence. One Capture press requests H and then I
+sequentially at the same position. Changing either gauge requires confirmation and keeps earlier evidence.
+"""
+[page.items]
+"button:Last Part" = { what = "Go back to the previous part." }
+"button:Next Part" = { what = "Start the next part when Ready, Paused or Complete. The dedicated Ctrl+N shortcut is stricter: it works only when Complete, so a pedal cannot skip unfinished work." }
+"button:Customer Drawing" = { what = "Open the customer's unedited drawing PDF in your normal PDF viewer." }
+"button:Inspection Drawing" = { what = "Open a drawing window that follows along: it shows the whole sheet with the current balloon's dimension boxed in orange. Use its maximize button to fill a second monitor; it reopens where you left it. After clicking there to zoom or pan, click back into the inspection view before pedal or gauge input.", links = "Locations come from Scan PDF or Set Location... on Inspection Plan." }
+"check:Chime" = { what = "Play a pass or fail sound after each measurement." }
+"option:Button" = { label = "Next part: button", what = "After completion, use Ctrl+N or the Next Part button. Space/Enter still work from the keyboard, but should not be pedal bindings: they can submit readings or activate GO." }
+"option:Timer" = { label = "Next part: timer", what = "Move to the next part automatically about 2 seconds after the last balloon. Ctrl+N starts it early and cancels that pending timer." }
+"button:Assign Equipment..." = { what = "Reopen the equipment list without changing recorded results. Two-gauge balloons have separate height-gauge and indicator rows; visual rows need no equipment. It opens once when a loaded job starts. Select compatible rows, choose an asset, then Save & Start to write all assignments together.", links = "Each gauge must match its Inspection Method or Indicator Method category and be serviceable and in calibration." }
+
+[[page]]
+module = "inspection_front_end"
+title = "Results"
+section = "Quality Builder"
+tabs = ["Results"]
+ignore = ["tab:Job Info", "tab:Inspection Plan", "tab:In Process", "tab:Inspection", "tab:Results", "menu:Settings"]
+intro = "Review the measurements and produce the inspection report that ships with the parts."
+[page.items]
+"button:Refresh" = { what = "Recalculate from the workbook." }
+"button:Generate Report" = { what = "Write Full and Summary reports beside the managed workbook and copy them to Downloads. Replacing an ERP report asks first; click the Downloads path to open the folder.", links = "Invoice Builder's Gather Documents picks these up." }
+"button:Asset List..." = { what = "Save the recorded equipment list beside the managed workbook and in Downloads. Two-gauge results include both gauges; visual checks contribute no equipment. At least one Pass/Fail measurement made with equipment is required.", links = "Metrology Library." }
+"list:Balloon" = { label = "Statistics", what = "Per balloon: nominal, limits, average and standard deviation." }
+"button:Last Part" = { what = "Show the previous part's results." }
+"button:Next Part" = { what = "Show the next part's results." }
+
+[[page]]
+module = "invoicing"
+title = "Invoice Builder"
+section = "Billing"
+prepare = "invoice"
+ignore = ["menu:Invoice Builder"]
+intro = """
+Step 6. Bill shipped quantities against PO lines and record payment. An invoice that covers a line's full
+quantity makes its board card eligible for Delivered. Shown: example invoice EX-INV-003.
+"""
+[page.items]
+"button:New Invoice" = { what = "Start a blank invoice." }
+"button:Open..." = { what = "Find and open a saved invoice." }
+"button:Save" = { what = "Save the invoice. You cannot bill more than was ordered. Editing a paid invoice asks first and keeps the payment.", links = "Full coverage of a PO line turns its Master Schedule board card green (ready for Delivered)." }
+"button:Generate Invoice" = { what = "Save the invoice PDF in the customer's ERP invoice folder and Downloads. Click the Downloads path to open the folder." }
+"button:Packing Labels..." = { what = "Create PNG box labels and a PDF in the ERP invoice folder and Downloads. Click the Downloads path to open the folder." }
+"button:Gather Documents..." = { what = "Combine saved shipping documents into a packet in the record's Document Packets folder and Downloads. Source files remain unchanged.", links = "Inspection Results, Material Certificates." }
+"button:Choose..." = { label = "Invoice date", what = "Invoice date; the due date follows from the customer's terms." }
+"button:Select PO..." = { what = "Choose the PO to bill. Blanket orders and closed POs are not listed." }
+"button:Mark Paid..." = { what = "Record payment (method and optional document). The invoice must be saved first. Choose Owner personal account when the customer paid the owner directly instead of the business bank account.", links = "Master Schedule billing shows PAID." }
+"button:Clear Paid" = { what = "Undo a payment (asks first; keeps the payment document)." }
+"button:Open Payment Document" = { what = "Open the saved check or remittance file." }
+"button:Use Traveler" = { what = "Scan a traveler to load its exact PO line. Closed lines must be reopened on the schedule first.", links = "Job Builder traveler." }
+"list:Part #" = { label = "PO lines", what = "Lines on the selected PO with ordered, already invoiced and remaining quantities." }
+"button:Add to Invoice" = { what = "Bill the selected PO line (up to the remaining quantity). May ask for a price." }
+"list:Part ##2" = { label = "Invoice lines", what = "What this invoice bills." }
+
+[[page]]
+module = "master_schedule"
+title = "Schedule"
+section = "Master Schedule"
+tabs = ["Schedule"]
+prepare = "schedule_row"
+ignore = ["menu:Master Schedule"]
+intro = """
+Every open PO line in one list, by due date. Status shows where the job is: New (nothing done yet),
+In Process, Complete, Delivered. Billing shows NOT INVOICED, PARTIAL, INVOICED or PAID. Close paid lines
+to take them off the main view.
+"""
+[page.items]
+"tab:Schedule" = { what = "The list of open PO lines." }
+"tab:Blankets" = { what = "Blanket orders and what remains on them." }
+"tab:Quotes" = { what = "Sent quotes and when to follow up on them." }
+"tab:Calendar" = { what = "Month view of due dates and expected payments." }
+"tab:Board" = { what = "The shop board: one card per job, moved through its route." }
+"check:Show closed" = { what = "Include closed lines (hidden by default)." }
+"button:Refresh" = { what = "Reload from the database (picks up changes from other PCs)." }
+"list:Due" = { label = "Schedule", what = "One row per PO line: due date, customer, part, quantity, status, billing and comments. Right-click for the same actions." }
+"button:Set Status..." = { what = "Production status follows the shop board, so this only offers (Automatic) or the old BLANKET marker for a legacy blanket balance kept on a standard line." }
+"menu:Open..." = { what = "Jump to the line's PO, part build, traveler or invoice in its module. To bill a line, choose Open in Invoice Builder...; it starts an invoice for the remaining quantity.", links = "Invoice Builder; billing changes, production does not." }
+"button:Edit Comment..." = { what = "Add a note shown on the schedule." }
+"button:Record Payment..." = { what = "Mark the line's invoice paid.", links = "Invoice Builder Mark Paid." }
+"button:Close Line" = { what = "Take a finished, paid line off the main view. The reminder can be hidden for the rest of the session." }
+"button:Reopen Line" = { what = "Bring a closed line back (turn on Show closed to find it)." }
+"button:Reset Column Order" = { what = "Put the columns back in their default order. Drag a column heading to move it; each view remembers its own order for your Windows account." }
+
+[[page]]
+module = "master_schedule"
+title = "Schedule: By PO"
+section = "Master Schedule"
+tabs = ["Schedule"]
+prepare = "schedule_by_po"
+partial = true
+ignore = ["menu:Master Schedule"]
+intro = """
+Switch the Schedule between By Job (one flat list) and By PO (one expandable row per purchase order). An assembly line expands
+into its component jobs, and each component into its own components. Components are internal work: they show INTERNAL billing and
+no price, and never count toward PO progress, totals or invoices. Drag a column heading to reorder it; Reset Column Order restores
+the default. Expand All and Collapse All open or close every order. Select several lines and right-click to Show in Crystal Ball.
+"""
+[page.items]
+"button:Reset Column Order" = { what = "Put the columns of this view back in their default order. Each view remembers its own column order for your Windows account." }
+"button:Expand All" = { what = "Open every order, assembly and component in the By PO view." }
+"button:Collapse All" = { what = "Close every order so only the PO headings show." }
+
+[[page]]
+module = "master_schedule"
+title = "Blankets"
+section = "Master Schedule"
+tabs = ["Blankets"]
+ignore = ["menu:Master Schedule", "tab:Schedule", "tab:Blankets", "tab:Quotes", "tab:Calendar", "tab:Board", "check:Show closed", "button:Refresh"]
+intro = "Blanket orders with their total, released and remaining quantities."
+[page.items]
+"check:Show used-up blankets" = { what = "Include blankets with nothing left to release." }
+"list:Customer" = { label = "Blankets", what = "Each blanket: customer, part, total, released, remaining." }
+"button:Show on Schedule" = { what = "Switch to the Schedule tab with this blanket's balance line selected (to deliver against it, etc.)." }
+"button:Temporary Traveler..." = { what = "Print a temporary traveler for making stock ahead of releases (blanket total, remaining, stock, parts to make). Saved to your Downloads folder only; nothing is stored." }
+
+[[page]]
+module = "master_schedule"
+title = "Quotes"
+section = "Master Schedule"
+tabs = ["Quotes"]
+select = ["Quote #"]
+ignore = ["menu:Master Schedule", "tab:Schedule", "tab:Blankets", "tab:Quotes", "tab:Calendar", "tab:Board", "check:Show closed", "button:Refresh"]
+intro = """
+Every quote that has been sent, and when to follow up. Generate Quote in Quote Builder starts a reminder 14 days out. By default the list
+shows quotes whose reminder date has arrived, and the tab title counts them. Salespeople see their own quotes; administrators see everyone's.
+"""
+[page.items]
+"list:Quote #" = { label = "Quotes", what = "Quote, customer, parts, salesperson, sent date, next reminder and status. Red = the reminder is late, amber = due within 3 days, gray = closed. Use Show to switch between quotes needing follow-up, all open quotes, or won, lost and no-response quotes." }
+"button:Follow-up..." = { what = "Open the selected quote's follow-up window (also double-click or Enter): change its status, pick the next reminder date, close the quote as Won, Lost or No response, and keep notes in a text file beside the quote PDF." }
+"button:Open in Quote Builder..." = { what = "Switch to Quote Builder with this quote loaded.", links = "Quote Builder." }
+"button:Refresh#2" = { what = "Reload the list (it also reloads when you return to the tab and after saving in the follow-up window)." }
+
+[[page]]
+module = "master_schedule"
+title = "Calendar"
+section = "Master Schedule"
+tabs = ["Calendar"]
+ignore = ["menu:Master Schedule", "tab:Schedule", "tab:Blankets", "tab:Quotes", "tab:Calendar", "tab:Board", "check:Show closed", "button:Refresh"]
+intro = "A month view of what is due to ship, or of when money is expected in."
+[page.items]
+"button:<" = { what = "Previous month." }
+"button:>" = { what = "Next month." }
+"button:Today" = { what = "Back to the current month." }
+"option:PO Due" = { what = "Show PO line due dates." }
+"option:Invoice Due" = { what = "Show invoice due dates. Uninvoiced quantities are projected using the customer's terms (NET30 if none)." }
+
+[[page]]
+module = "master_schedule"
+title = "Board"
+section = "Master Schedule"
+tabs = ["Board"]
+ignore = ["menu:Master Schedule", "tab:Schedule", "tab:Blankets", "tab:Quotes", "tab:Calendar", "tab:Board", "check:Show closed", "button:Refresh"]
+intro = """
+Columns run New > work centers > Complete > Delivered. A card moves through the work centers in its
+route. A red card needs its route reviewed (Review Route...) before work can be recorded. A green card has a
+finished route and invoices covering its full PO quantity; only those can move to Delivered.
+"""
+[page.items]
+"check:Read-only" = { what = "Look without accidentally moving cards." }
+"check:Show delivered" = { what = "Include the Delivered column." }
+"button:Shop-floor Display..." = { what = "Opens a separate read-only board window for a shop-floor screen (no prices)." }
+"button:Add Work Center..." = { what = "Add a column for a machine or work center." }
+"button:Machine Capacity..." = { what = "Manage the shared physical-machine registry and its work-center type, hours/day and weekdays. Tooling uses these same machine IDs. Unclassified tooling names have zero capacity until configured; names never create work-center types. Renames retain IDs and old import-name aliases. Referenced machines cannot be deleted. Jobs are not scheduled automatically." }
+"button:Review Route..." = { what = "Confirm the card's route of work centers. Saving freezes the route and resets the card to New; replacing a route asks first and is logged in History.", links = "Routing comes from Part Builder." }
+"button:Start / Finish & Move Next" = { what = "Start the current operation, or finish it and move the card to the next work center." }
+"button:Finish through..." = { what = "Finish several operations at once." }
+"button:Move Only..." = { what = "Move the card without finishing anything." }
+"button:Reopen Last Operation" = { what = "Undo the last finish." }
+"button:Documents..." = { what = "The job's drawings and documents." }
+"button:Job Builder..." = { what = "Open this job's traveler.", links = "Job Builder." }
+"button:History..." = { what = "Every move and route change for this card." }
+
+[[page]]
+module = "crystal_ball"
+title = "Crystal Ball: Projections"
+section = "Planning & Reports"
+tabs = ["Projections"]
+select = [{ list = "Customer", row = ["EX-100", "B"] }]
+intro = """
+Crystal Ball predicts repeat orders. A part's quantity for a year is its stored history (typed in or imported from
+the old workbook) plus every PO Builder line due that year. From that it shows a 3-year average, this year's pace,
+and how many to build. The Customer and Year boxes at the top choose what is shown. Shown: example part EX-100
+rev B, with its PO lines below.
+"""
+[page.items]
+"menu:Crystal Ball" = { label = "Crystal Ball menu", what = "Combine / Set Revision... (merge or rename a part's revisions everywhere it is used) and Update CPI Data... (inflation figures used by Rankings; shared by every PC and available to administrators only)." }
+"check:Show inactive" = { what = "Include parts with nothing due or recorded this year or in the 3 years before." }
+"check:Only parts that need building" = { what = "Show only parts with a Short greater than zero." }
+"button:Refresh" = { what = "Reload history, PO lines and stock (picks up changes from other PCs)." }
+"tab:Projections" = { what = "One row per part with yearly quantities, average, pace and how many to build." }
+"tab:Rankings" = { what = "Parts ranked by quantity or revenue, with a trend chart." }
+"tab:Forecasting" = { what = "Month-by-month outlook of demand for the year." }
+"list:Customer" = { label = "Parts", what = "One row per customer, part and revision: five years of quantities, 3yr Avg (the 3 full years before the selected year), Pace (this year's quantity scaled to a full year), Δ (pace minus average), Stock, Short, Revenue and Last Order. Short = average - quantity due this year - stock, never below zero.", links = "Quantities come from PO Builder due dates plus stored history." }
+"list:!treeview2" = { label = "Totals", what = "Totals for the rows shown above." }
+"list:PO Received" = { label = "Orders for the selected part", what = "Each PO line for the part: received date, due date, PO #, quantity, price and the invoices that billed it. Lines without a due date are listed but left out of the yearly totals.", links = "PO Builder and Invoice Builder." }
+"button:Update Stock..." = { what = "Record how many of the selected part are on the shelf. Stock is subtracted when working out Short." }
+"button:Edit Part Info..." = { what = "Treatment and notes for the selected part." }
+"button:Edit History..." = { what = "Add, change or delete stored yearly quantities and revenue (years from before PO Builder records)." }
+"button:Add Part..." = { what = "Track a part that has no PO lines yet. It does not create a PO." }
+
+[[page]]
+module = "crystal_ball"
+title = "Crystal Ball: Rankings"
+section = "Planning & Reports"
+tabs = ["Rankings"]
+select = ["Rank"]
+ignore = ["menu:Crystal Ball", "tab:Projections", "tab:Rankings", "tab:Forecasting", "check:Show inactive",
+          "check:Only parts that need building", "button:Refresh"]
+intro = """
+Parts ranked by quantity or revenue for the chosen year, with movement from the previous year. Select a part to chart
+its yearly history and trend line.
+"""
+[page.items]
+"list:Rank" = { label = "Rankings", what = "Rank, previous rank, movement, customer, part, quantity and revenue. Select a row to chart it." }
+"button:Exclude years..." = { what = "Leave chosen years out of the selected part's trend line (for example a one-off order)." }
+"button:Chart notes..." = { what = "Read how the chart and its trend were worked out. Read only." }
+"check:Inflation-adjusted (CPI-U)" = { what = "Show revenue or average price in today's dollars using the CPI-U index. Not available for quantity charts." }
+
+[[page]]
+module = "crystal_ball"
+title = "Crystal Ball: Forecasting"
+section = "Planning & Reports"
+tabs = ["Forecasting"]
+ignore = ["menu:Crystal Ball", "tab:Projections", "tab:Rankings", "tab:Forecasting", "check:Show inactive",
+          "check:Only parts that need building", "button:Refresh"]
+intro = """
+A month-by-month outlook for the year. Solid bars are quantities already due on POs, hatched bars are the extra
+demand history suggests is still coming, and the dashed line is the 3-year average for each month.
+"""
+[page.items]
+"list:Month" = { label = "Monthly outlook", what = "Each month: the 3 previous years, Baseline (their average), Recorded (due on POs this year), Additional (baseline minus recorded, when positive) and Outlook (recorded + additional)." }
+
+[[page]]
+module = "material_planner"
+title = "Material Planner"
+section = "Planning & Reports"
+select = ["Plan"]
+intro = """
+Plan the bar stock to buy for upcoming work. Pull in lines from open POs (or type them), assign a material and
+certificate, and the planner packs each part's cut lengths into purchase bars, longest cuts first. Shown: the example
+plan built from the example POs.
+"""
+[page.items]
+"button:New Plan" = { what = "Start a blank plan (asks before discarding unsaved changes)." }
+"button:Save" = { what = "Save the plan: lines, materials, certificates and bar-length overrides. A part's material is remembered for next time." }
+"button:Delete Plan" = { what = "Delete the saved plan (asks first). Remembered part materials are kept." }
+"button:Cut Sheet PDF..." = { what = "Save the cut sheet under ERP Production / Material Plans and in Downloads, then open it for printing. The confirmation links to its Downloads folder.", links = "Certificates come from Material Certificates." }
+"button:Refresh" = { what = "Reload the list of saved plans." }
+"list:Plan" = { label = "Saved plans", what = "Saved plans with their sources, line count, parts and last update. Select one to open it." }
+"button:Add from PO..." = { what = "Pick one or more POs; their open lines are added with the cut length and stock from each part build.", links = "PO Builder and Part Builder." }
+"button:Add Line..." = { what = "Add a line by hand (for stock or a job not on a PO)." }
+"button:Edit Line..." = { what = "Change the selected line." }
+"button:Remove Lines" = { what = "Remove the selected lines from the plan." }
+"button:Move Up" = { what = "Move the selected lines up. Order matters on the cut sheet." }
+"button:Move Down" = { what = "Move the selected lines down." }
+"button:Set Material..." = { what = "Give the selected lines a material. Lines with the same material and bar length are cut from the same bars." }
+"button:Choose Cert..." = { what = "Attach a material certificate to the selected lines.", links = "Material Certificates." }
+"button:Clear Cert" = { what = "Remove the certificate from the selected lines." }
+"list:Part #" = { label = "Plan lines", what = "Each line: part, revision, quantity, max cut length, the part build's stock note and purchase stock, material, bar length, certificate, source PO, and Check (what is missing)." }
+"button:Set Bar Length..." = { what = "Override the bar length you will buy for the selected material (for example a supplier's 12 ft bars). Saved with the plan." }
+"button:Use Part Builder Bar Length" = { what = "Remove the override and go back to each part build's bar length." }
+"list:Material" = { label = "Material to order", what = "Per material and bar length: bars to buy, bar feet, total cut feet, parts, cut lengths and leftover drop. Lines without a material are listed separately and not counted." }
+
+[[page]]
+module = "employee_registry"
+title = "Employee Registry"
+section = "Business Operations"
+tabs = ["Employee"]
+select = ["Employee # [^]"]
+invoke = ["Open Selected"]
+intro = """
+One record per employee: job details, contact information, employment and pay, emergency contact and notes, plus a
+document folder. Anyone who can open the database or document folder can see this information, pay included.
+Shown: example employee Alex Example.
+"""
+[page.items]
+"button:New Employee" = { what = "Start a blank employee record." }
+"button:Save" = { what = "Save the employee. Only the name is required; employee numbers must be unique." }
+"button:Documents..." = { what = "Open the employee's document folder." }
+"button:Refresh" = { what = "Reload the employee list." }
+"check:Show inactive" = { what = "Include employees who are no longer active." }
+"list:Employee # [^]" = { label = "Employees", what = "Employee #, name, job title, department, work email and status. Type in the search box above it to filter by name; double-click to open." }
+"button:Open Selected" = { what = "Open the selected employee." }
+"tab:Employee" = { what = "Name, employee #, job title, department and employment type." }
+"tab:Contacts" = { what = "Personal and work phone, email and mailing address. Work cell and work email are printed on quotes.", links = "Quote Builder." }
+"tab:Employment / Pay" = { what = "Hire and end dates, pay amount and whether it is hourly or annual salary. Reference only; nothing is calculated from it." }
+"tab:Emergency / Notes" = { what = "Emergency contact and general notes." }
+"check:Active" = { what = "Clear this instead of deleting someone who has left. Their past time records are kept." }
+
+[[page]]
+module = "time_tracker"
+title = "Time Tracker: Calendar"
+section = "Business Operations"
+tabs = ["Calendar"]
+intro = """
+Hours worked per employee. Choose the employee at the top; the calendar shows daily hours and a week total (Sunday to
+Saturday), and the list below shows the sessions on the selected day. Click a day to select it. Overnight sessions
+count on the days actually worked. Shown: the example employee's recent shifts.
+"""
+[page.items]
+"button:Refresh" = { what = "Reload employees and sessions.", links = "Employees come from the Employee Registry." }
+"tab:Calendar" = { what = "The month calendar and the selected day's sessions." }
+"tab:Session Entry" = { what = "Enter or edit one work session." }
+"button:<" = { what = "Previous month." }
+"button:>" = { what = "Next month." }
+"button:Today" = { what = "Jump to today." }
+"button:New Session" = { what = "Enter a new session for the selected employee and day." }
+"button:Open Selected" = { what = "Edit the selected session." }
+"button:Delete Selected" = { what = "Delete the selected session (asks first). An overnight session is deleted as a whole." }
+"list:Start" = { label = "Sessions on the selected day", what = "Start, end, hours on this day and notes. Double-click to edit." }
+
+[[page]]
+module = "time_tracker"
+title = "Time Tracker: Session Entry"
+section = "Business Operations"
+tabs = ["Session Entry"]
+ignore = ["button:Refresh", "tab:Calendar", "tab:Session Entry", "^", "v"]
+intro = """
+One work session: start and end date and time, plus optional notes. Use the ^ and v arrows (or the Up/Down keys) to
+change the hour, minute and AM/PM. End must be after start, and sessions for the same employee cannot overlap. For
+overnight work set the end date to the next day. Add a separate session each time someone returns to work.
+"""
+[page.items]
+"button:Set Current Time" = { label = "Set Current Time (start)", what = "Fill the start date and time with now." }
+"button:Set Current Time#2" = { label = "Set Current Time (end)", what = "Fill the end date and time with now." }
+"button:Save Session" = { what = "Check and save the session, then return to the calendar." }
+"button:Cancel / Calendar" = { what = "Go back to the calendar without saving (asks if there are changes)." }
+
+[[page]]
+module = "customer_registry"
+title = "Contact Registry"
+section = "Business Operations"
+select = ["Name"]
+ignore = ["menu:Contact Registry"]
+intro = """
+Every customer and supplier company, with its address, terms and contact people. This is the customer list used by
+Part Builder, Quote Builder, PO Builder, Job Builder, Invoice Builder, Material Planner and Crystal Ball. Shown: example
+customer Acme Industrial.
+"""
+[page.items]
+"button:New Contact" = { what = "Start a new company record." }
+"button:Save" = { what = "Save the company. Contact Code is the short code used in folder names and invoice numbers; Default Terms pre-fills new invoices (NET30 if blank)." }
+"button:Delete" = { what = "Delete the company. Refused while any part, quote, PO, job, invoice or other record uses it; mark it Inactive instead." }
+"button:Documents..." = { what = "Open the company's document folder: signed agreements, NDAs, terms and any other papers for this customer or supplier. The line beside the button shows how many documents are in the folder." }
+"list:Name" = { label = "Companies", what = "Name, code, relationship, status, city, state and phone. Type in the search box above to filter by name or code." }
+"check:Customer" = { what = "This company buys from you. Only active customers appear in customer drop-downs." }
+"check:Supplier" = { what = "This company sells to you. A company can be both. Active suppliers are offered in Tooling, Material Certificates, Expense Entry and Finance's Create Expense; reopen the dropdown after saving." }
+"check:Inactive" = { what = "Hide the company from new customer/supplier choices and Quote's Requested By suggestions. Saved names and history remain intact. Historical views, including archival Document Inbox filing, can still include inactive records." }
+"list:Name#2" = { label = "Contact people", what = "People at this company: name, title, role, phone, email, and flags (Primary, Attn, Inactive). Double-click to edit." }
+"button:Add..." = { what = "Add a contact person. Contact changes are saved right away." }
+"button:Edit..." = { what = "Edit the selected person." }
+"button:Remove" = { what = "Remove the selected person." }
+"button:Set Primary" = { what = "Make the selected person the main contact." }
+"button:Attn on Invoices" = { what = "Address invoices to this person (otherwise the primary contact).", links = "Invoice Builder." }
+
+[[page]]
+module = "sales"
+title = "Sales: Customer Documents"
+section = "Business Operations"
+select = ["Customer [^]"]
+intro = """
+Sales is a shared customer notebook for sales and engineering: record customer conversations, requirements,
+engineering questions, decisions and follow-up actions so both teams can see what was discussed and agreed.
+Use dated entries and identify who recorded them; use your document platform's version history for traceability.
+It is not a CRM, chat system or document editor.
+
+Select a customer to open their Sales folder beside the database. Keep contact notes and dated/project documents
+there so sales and engineering can find the same information. Google Drive / Docs handles shared editing externally;
+Open ERP does not provide its own collaborative editor or audit trail.
+"""
+[page.items]
+"button:Open Customer Folder" = { what = "Open the selected customer's Sales folder in the file manager. Double-click or Enter also works. First use creates the folder only; no default document is opened or created." }
+"button:Save As Copy..." = { what = "Save Customer Contact Notes.docx as a separate Word file if it exists, otherwise create a customer-prefilled copy of the bundled template. Choose an unused filename, such as a date or project name. Opens the saved copy in your default document app." }
+"button:Refresh" = { what = "Reload customer records from Contact Registry." }
+"check:Show inactive" = { what = "Include former customers when looking up their documents." }
+"list:Customer [^]" = { label = "Customers", what = "Search or sort customers by name, code, city or status. Selecting a row enables folder and template actions.", links = "Customer identities come from Contact Registry. Documents remain ordinary files and need their own backup." }
+
+[[page]]
+module = "expense_tracker"
+title = "Expense Tracker: Entry"
+section = "Business Operations"
+tabs = ["Overview"]
+select = ["Date"]
+invoke = ["Open / Edit"]
+intro = """
+Record each purchase or bill: supplier or payee, date, reference, receipt, and one line per item with its category.
+Tax and shipping are added to the line total. Expenses feed Finance. Set Paid from to Owner funds when the owner paid
+out of pocket, so it needs no bank match. Shown: example purchase EX-BILL-001.
+"""
+[page.items]
+"menu:Expense Tracker" = { label = "Expense Tracker menu", what = "Manage Suppliers / Payees... and Manage Categories.... Entry also offers active Contact Registry suppliers, searchable by name or contact code; first use creates an expense payee or reuses its existing name and ID. Later registry edits leave expense payees and history unchanged." }
+"tab:Expense Entry" = { what = "Enter or edit one purchase." }
+"tab:Overview" = { what = "Totals by category or supplier and a register of purchases." }
+"button:New Expense" = { what = "Start a blank purchase." }
+"button:New Supplier Credit" = { what = "Record a supplier credit memo or expected refund as its own record: issue date, supplier, reference, the credited items and categories, optional credited tax/shipping, notes and the credit memo file. Enter positive amounts; reports show it as a reduction on its issue date.", links = "A bank refund is matched to the credit in Finance > Reconciliation." }
+"button:Credit Links / Applications..." = { what = "For a saved supplier credit: link it to the original purchase(s) from the same supplier (Related Purchase, for reference), or record a dated Applied to Purchase settlement against an unpaid purchase. Links never add extra expense rows." }
+"button:Save" = { what = "Save the purchase. The receipt file is copied to the document folder (300 FINANCE/RECEIPTS).", links = "Finance reports it by expense date." }
+"button:Open Expense..." = { what = "Find and open a saved purchase." }
+"button:Duplicate..." = { what = "Copy this purchase into a new one (handy for repeat bills)." }
+"button:Choose..." = { label = "Date", what = "Pick the purchase date." }
+"button:Browse" = { what = "Choose the receipt file (drag-and-drop also works)." }
+"button:Open" = { what = "Open the receipt." }
+"button:Clear" = { what = "Take the receipt off this purchase." }
+"button:Add Line" = { what = "Add the item above as a line, or update the line being edited. Pricing is Per Unit (qty x price) or Flat Amount." }
+"button:Cancel Edit" = { what = "Stop editing the line without changing it." }
+"list:Line" = { label = "Purchase lines", what = "Each item: supplier part #, description, pricing, quantity, price, total and category." }
+"button:Edit Line" = { what = "Load the selected line into the item fields to change it." }
+"button:Remove Line" = { what = "Remove the selected line." }
+"button:Move Up" = { what = "Move the selected line up." }
+"button:Move Down" = { what = "Move the selected line down." }
+
+[[page]]
+module = "expense_tracker"
+title = "Expense Tracker: Overview"
+section = "Business Operations"
+tabs = ["Overview"]
+select = ["Date"]
+ignore = ["menu:Expense Tracker", "tab:Expense Entry", "tab:Overview"]
+intro = """
+Where the money went. Filter by period (this month, last month, this year, all dates or custom), supplier, category or
+search text; the summary totals by category or supplier and the register lists the matching purchases.
+"""
+[page.items]
+"button:..." = { label = "From date", what = "Pick the start date (switches the period to Custom)." }
+"button:...#2" = { label = "To date", what = "Pick the end date." }
+"button:Apply Filters" = { what = "Rebuild the summary and register with the filters." }
+"button:Clear" = { what = "Reset the filters." }
+"check:Show Item Lines" = { what = "List individual item lines instead of whole purchases." }
+"list:Category / Supplier" = { label = "Summary", what = "Amount and percent of total for each category or supplier. Double-click a row to filter by it." }
+"list:Date" = { label = "Register", what = "Matching purchases: date, supplier, reference, lines, matching amount and whole purchase total. Select one to see its lines." }
+"list:Line" = { label = "Selected purchase's lines", what = "The lines of the purchase selected above." }
+"button:Open / Edit" = { what = "Open the selected purchase on the Entry tab." }
+"button:Duplicate..." = { what = "Start a new purchase copied from the selected one." }
+"button:Export CSV..." = { what = "Save the filtered list as a spreadsheet file." }
+
+[[page]]
+module = "finance"
+title = "Finance: P&L Overview"
+section = "Business Operations"
+tabs = ["P&L Overview"]
+intro = """
+Profit and loss by month from your own records: revenue from Invoice Builder, expenses from Expense Tracker. Choose the
+report year and period (year to date, full year or one month) at the top, and when revenue counts with Revenue Timing
+(invoice date, PO received, PO due, expected payment or invoice due date). Historical order value (imported from the
+old schedule) is shown separately and is not revenue.
+"""
+[page.items]
+"menu:Finance" = { label = "Finance menu", what = "Refresh Reports, New Planning Scenario..., Save Planning Scenario and Export Current Tab..." }
+"button:Refresh / Apply" = { what = "Reload invoices, expenses and orders and apply the year, period and timing choices." }
+"button:Export Current Tab..." = { what = "Save the open tab as a CSV file." }
+"tab:P&L Overview" = { what = "Monthly revenue, expenses and net, with charts." }
+"tab:Breakdowns" = { what = "Totals by category, supplier or customer, with the records behind them." }
+"tab:Projections" = { what = "Plan the rest of the year with scenarios and budgets." }
+"tab:Tax Preparation" = { what = "Year-end cost summary and category mapping for your accountant, plus a planning tax estimate." }
+"tab:Reconciliation" = { what = "Check bank and card statements against your invoices and purchases." }
+"button:View Timing Exclusions..." = { what = "Records left out because a date or price is missing (for example an invoice with unknown terms). Fix those to include them." }
+"list:Month" = { label = "Monthly P&L", what = "Revenue, expenses, net before tax, net margin, historical order value and how many records each month is based on." }
+
+[[page]]
+module = "finance"
+title = "Finance: Breakdowns"
+section = "Business Operations"
+tabs = ["Breakdowns"]
+ignore = ["menu:Finance", "button:Refresh / Apply", "button:Export Current Tab...", "tab:P&L Overview",
+          "tab:Breakdowns", "tab:Projections", "tab:Tax Preparation", "tab:Reconciliation"]
+intro = """
+Pick a View (Expenses, Revenue, Receivables or Historical Orders) and how to group it. Select a group to list the
+records behind it.
+"""
+[page.items]
+"button:Show All Detail" = { what = "List every record in the view and period, not just the selected group." }
+"list:Category / Supplier / Customer" = { label = "Groups", what = "Each group's amount per month, total and share of the total." }
+
+[[page]]
+module = "finance"
+title = "Finance: Projections"
+section = "Business Operations"
+tabs = ["Projections"]
+ignore = ["menu:Finance", "button:Refresh / Apply", "button:Export Current Tab...", "tab:P&L Overview",
+          "tab:Breakdowns", "tab:Projections", "tab:Tax Preparation", "tab:Reconciliation"]
+intro = """
+A planning scenario projects the rest of the year: actual invoices so far, plus open scheduled work, extra monthly
+revenue and purchases you expect, and recurring budgets such as rent and salaries. Scenarios are plans only; they
+never create invoices or expenses. Shown: the example Base Plan.
+"""
+[page.items]
+"button:New Scenario..." = { what = "Start another scenario (for example best case and worst case)." }
+"button:Save Scenario" = { what = "Save this scenario's settings, budgets and adjustments." }
+"check:Include remaining priced scheduled releases by due month" = { what = "Count open Master Schedule quantities that have a price, in the month they are due. Unpriced, blanket-balance and undated work is left out.", links = "Master Schedule and PO prices." }
+"button:Preview Changes" = { what = "Recalculate with the values entered, without saving." }
+"list:Month" = { label = "Projection", what = "Each month: actual or projected source, revenue, scheduled work, added revenue, purchases, remaining overhead, total expenses and net." }
+"list:Name" = { label = "Budgets", what = "Recurring costs: category, monthly, annual or hourly basis, amount, monthly equivalent and optional start and end." }
+
+[[page]]
+module = "finance"
+title = "Finance: Recurring Budgets"
+section = "Business Operations"
+tabs = ["Projections"]
+scroll_to = "Add Budget..."
+partial = true
+intro = """
+Scroll down on Projections to manage the scenario's recurring budgets. The example includes monthly rent,
+an annual website budget and hourly employee overhead. These are planning assumptions, not payroll or purchases.
+"""
+[page.items]
+"button:Add Budget..." = { what = "Add a recurring cost." }
+"button:Edit Budget..." = { what = "Change the selected budget." }
+"button:Remove" = { what = "Remove the selected budget." }
+
+[[page]]
+module = "finance"
+title = "Finance: Tax Preparation"
+section = "Business Operations"
+tabs = ["Tax Preparation"]
+ignore = ["menu:Finance", "button:Refresh / Apply", "button:Export Current Tab...", "tab:P&L Overview",
+          "tab:Breakdowns", "tab:Projections", "tab:Tax Preparation", "tab:Reconciliation"]
+intro = """
+A worksheet to hand your accountant, for a sole proprietor or single-member LLC filing Schedule C. It always covers
+the full selected Report Year through today, from your saved Expense Tracker purchases (including their tax and
+shipping), and treats each expense date as its payment date. Map each shop expense category to an accountant
+category; every category starts as Unmapped / accountant review and nothing is assumed deductible. Mappings are
+kept across years and never change the purchases. This is preparation, not a tax return.
+"""
+[page.items]
+"button:Export Tax Review..." = { what = "Save a CSV for your accountant: the assumptions, every category mapping, category totals and every transaction for the year with its receipt link. The summary and detail repeat the same costs, so don't add them together." }
+"check:Show unmapped only" = { what = "List only the transactions whose category is not mapped yet, so you can finish mapping. The summary and export still include everything." }
+"button:Use Suggested Federal %" = { what = "Put the planning tax estimate's federal rate back to the suggested rate for the current net. The estimate row above is for setting money aside only; local taxes, credits and payments are not included." }
+"button:Detailed Accountant Estimate (2025 Rules Basis)..." = { what = "Open a more detailed tax worksheet for the selected year. It uses 2025 forms and brackets for every year, so it is an estimate only and must not be used for filing." }
+"list:Tax preparation category" = { label = "Category summary", what = "Gross costs for the year by accountant category, with the shop categories mapped to each. Select a shop category and an accountant category, then Save Mapping. Double-click a detail row (or Open Expense) to open the purchase.", links = "Expense Tracker purchases and categories." }
+
+[[page]]
+module = "finance"
+title = "Finance: Reconciliation"
+section = "Business Operations"
+tabs = ["Reconciliation"]
+ignore = ["menu:Finance", "button:Refresh / Apply", "button:Export Current Tab...", "tab:P&L Overview",
+          "tab:Breakdowns", "tab:Projections", "tab:Tax Preparation", "tab:Reconciliation"]
+intro = """
+Check each bank or card statement against Open ERP. Add the account, pick a year and month with the Finance report
+controls above, then open Bank Files to drop the bank's CSV and statement PDF. The four-column board shows that
+calendar month: match posted entries to expenses or unpaid invoices, or classify them (owner money, transfer, loan
+principal, other income). Drag a source onto a bank entry, or select both and use Link Selected. Blue lines suggest
+equal amounts, or invoices paid together that add up to one deposit; they are not confirmed matches. Nothing is
+matched or marked paid automatically; every match is your decision. Unmatched expenses and paid invoices from earlier
+months stay on the board until matched. When balances agree and open items are explained, mark the statement
+reviewed. Back up the document folder as well as the database.
+"""
+[page.items]
+"button:Add Account..." = { what = "Add a named checking or credit card account. Keep each account's imports separate." }
+"button:Edit Account..." = { what = "Rename the selected account. Its transactions, matches and review state are kept." }
+"menu:Statements" = { what = "Export Statement Review saves a CSV of a statement's review; Interactive Report creates an offline HTML report and printable PDF packet. The folder contains financial information and should be shared carefully." }
+"button:Bank Files..." = { what = "One helper with three drop boxes. In-progress CSV adds a partial month (the saved copy is named with the upload date, and the latest file name is shown). Complete CSV plus Statement PDF are checked against each other and complete the month. Files are copied into the document folder; back it up separately." }
+"button:Mark Reviewed..." = { what = "Record that this statement was reconciled: opening plus activity equals closing and the exceptions are explained. If the month is still in progress it explains the next step instead. Later changes show a Changed Since Review warning; review again if that happens." }
+"button:All Open Items..." = { what = "List everything still unexplained across all accounts and statements." }
+"button:Link Selected..." = { what = "Select a source card and adjacent bank card, then review and confirm the allocation. You can also drag a card or click a blue suggested link; suggestions are never automatic." }
+"button:Open Selected Source" = { what = "Open the selected expense or invoice to inspect its details." }
+"button:Owner Paid..." = { what = "For a selected expense or invoice that never went through this bank account: record it as paid from the owner's funds (expense) or paid into the owner's personal account (invoice). It then needs no bank match; Reconciled Cash counts it on its own date." }
+"check:Show suggested links" = { what = "Show or hide blue suggestions: equal remaining amounts, or invoices paid together (same paid date and payment file) that add up to one deposit within a week. Always verify the records before confirming." }
+"button:Review Warnings..." = { what = "Show all reconciliation warnings, including any abbreviated in the summary." }
+"button:Match Sources..." = { what = "Match the selected entry to the invoices it paid or the purchases it paid for. Exact amounts are suggested first but never accepted for you; Ctrl-click several for a grouped payment, and include fees for a net deposit." }
+"button:Classify / Clear..." = { what = "Mark an entry that is not a sale or purchase: owner contribution or draw, transfer, loan principal, account verification, or bank Other Income (which counts as income once, on its posting date)." }
+"button:Notes / Evidence..." = { what = "Write down why an entry was matched or classified the way it was." }
+"button:Attach Document..." = { what = "File a supporting document (a letter, receipt or screenshot) with the entry." }
+"button:Create Expense..." = { what = "For a debit with no purchase on file: preview and create a flat-amount purchase and its match in one step. The supplier picker uses the same active registry suppliers and existing payees as Expense Entry, with name/contact-code search. First use creates the payee only when expense creation and matching succeed together. Enter itemized tax and shipping in Expense Tracker instead when you know them.", links = "Expense Tracker and Contact Registry." }
+"button:Record Invoice Paid..." = { what = "Mark previously unpaid invoices paid when this deposit fully covers them. Partial payments stay as bank evidence and existing paid dates are never overwritten.", links = "Invoice Builder and Master Schedule paid status." }
+
+[[page]]
+module = "metrology_library"
+title = "Metrology Library"
+section = "Quality & Tooling"
+select = [{ list = "Name ▲", row = ["EX-PIN-0003"] }]
+ignore = ["tab:Inspection Tools"]
+intro = """
+Every gauge and instrument the shop measures with, each with an asset tag, size range and calibration due date.
+Inspection only accepts a gauge that is serviceable and in calibration, and records the gauge and its calibration
+certificate with every measurement. Shown: the example gauges. The selected pin gauge set is overdue, so
+Inspection would refuse it until a new calibration is recorded.
+"""
+[page.items]
+"menu:Settings" = { label = "Metrology menu", what = "Asset Tag Prefix and Asset Tag Type Codes (administrators only; shared by every PC) shape new tags as PREFIX-TYPE-NUMBER, for example TJD-CAL-0007. Manage Lookup Lists (shared database Categories and Manufacturers) and Open Config Folder (local database list) complete the menu. Lookup edits save immediately; reopen dropdowns to refresh. Stale edits and load/save failures are reported. The first legacy lookup_lists.json is imported once and left intact.", links = "The shared categories list is the Inspection Method dropdown in Inspection Plan and is included in database/recovery backups. Tags already assigned never change when a prefix or code changes." }
+"button:Add Tool" = { what = "Add a gauge: name, category, maker, serial number, size range, calibration interval and dates. The asset tag (prefix, a type code for the category and the next number) is previewed read-only and assigned when you save." }
+"button:Refresh" = { what = "Reload the list from the database." }
+"button:Find & Edit" = { what = "Type or scan an asset tag in the box beside it, then press Enter or this button to open that gauge for editing." }
+"list:Name ▲" = { label = "Gauges", what = "Name, category, size range, serial number, asset tag, calibration due date and status. Click a heading to sort by it; double-click a row for its details.", links = "Gauges picked on the Inspection tab; Results' Asset List." }
+"button:Edit Tool" = { what = "Edit the selected gauge and see its calibration history. Record New Calibration... adds a calibration (with an optional certificate PDF) and moves the due date on; Attach PDF... and View PDF manage the certificate.", links = "Results' Generate Report attaches these certificates." }
+"button:View Details" = { what = "Show every field of the selected gauge, read-only." }
+
+[[page]]
+module = "material_certificates"
+title = "Material Certificates"
+section = "Quality & Tooling"
+select = [{ list = "Cert Number [^]", row = ["EX-CERT-001"] }]
+intro = """
+A library of mill certificates for the material you buy. Register each certificate PDF once; inspection jobs then
+link to it rather than keeping their own copies, so one certificate can serve many jobs. Shown: the example
+certificate EX-CERT-001 with its fictional mill cert PDF.
+"""
+[page.items]
+"button:New Certificate" = { what = "Clear the form to register another certificate." }
+"button:New Material Line..." = { what = "For one supplier certificate PDF that covers several materials or heats: select the first registered line, then use this to add another line that shares the same PDF, supplier and cert number. Enter its own Material / Spec, Heat / Lot and Material Tag Line.", links = "Each line gets its own QR tag; pick lines with Choose from Registry... or by scanning the tag, since the shared PDF alone is ambiguous." }
+"button:Save" = { what = "Save the form. A new PDF is copied once into the document folder's 200 MATERIAL CERTS folder for the current year; an identical PDF already registered reuses that record. Registered PDFs are never replaced or deleted." }
+"button:Open PDF" = { what = "Open the selected certificate's PDF." }
+"button:Show in Explorer" = { what = "Open the folder holding the selected certificate's PDF." }
+"button:Refresh" = { what = "Reload the list from the database." }
+"button:Material Label..." = { what = "Make a QR material tag (62 x 88 mm image for a Brother label printer) for the selected certificate. Needs a Material Tag Line. Click the Downloads path to open the folder.", links = "Scan the tag with Use Tag on Quality Builder's Job Info to attach this certificate to a job." }
+"list:Cert Number [^]" = { label = "Certificates", what = "Every registered certificate. Cert numbers can repeat between suppliers; supplier and heat/lot tell them apart. Select one to show it in the form below.", links = "Choose from Registry... on Quality Builder's Job Info picks from this list." }
+"button:Browse" = { label = "PDF", what = "Choose the certificate PDF to register. A PDF already in the certificate folder is registered where it is." }
+"check:Used / Finished - material is no longer available for inspection" = { label = "Used / Finished", what = "Tick and Save when the material is used up. The record and PDF are kept, but the certificate can no longer be attached to new jobs. Existing jobs keep their links." }
+
+[[page]]
+module = "tooling_library"
+title = "Tooling Library: Tool Catalog"
+section = "Quality & Tooling"
+tabs = ["Tool Catalog"]
+prepare = "tool_item"
+intro = """
+Every tool item you buy: cutters, holders, collets, inserts and the rest, with sizes and the suppliers that sell
+them. Items are grouped by type and then series. Shown: the example 1/4 inch carbide end mill.
+"""
+[page.items]
+"button:Import Fusion Library..." = { what = "Import a Fusion 360 tool library (.tools or tools.json) for a shared machine, with a preview first. Preview creates no machine; a new name is registered unclassified with zero capacity only on Import. Old names resolve the same machine ID after renaming. Fusion stays the master for geometry; names, prices, suppliers and notes are kept on re-import." }
+"button:Refresh" = { what = "Reload the catalog, assemblies and profiles from the database." }
+"tab:Tool Catalog" = { what = "Every purchasable tool item (this tab)." }
+"tab:Tool Assemblies" = { what = "Holder + collet + cutter builds for each machine." }
+"tab:Tooling Churn" = { what = "Wear-cost profiles used by Part Builder." }
+"check:Needs info / no price" = { what = "Show only items missing a price or other information." }
+"check:Show discontinued" = { what = "Include items marked Discontinued." }
+"button:Expand All" = { what = "Open every type and series group." }
+"button:Collapse All" = { what = "Close every group." }
+"list:Size ▲" = { label = "Catalog", what = "Items grouped by type, then series, sorted by size so fractional, letter and metric drills interleave. Search for a size (.201, 13/64, 5mm) to find items within 0.005 inch. Right-click an item for Used In and Where Used." }
+"button:New Item" = { what = "Start a new catalog item." }
+"button:Save" = { what = "Save the item being edited." }
+"button:Duplicate" = { what = "Copy the item as a starting point for a similar one." }
+"button:Delete" = { what = "Delete the item. An item used in an assembly can't be deleted; you are shown those assemblies instead, or mark it Discontinued." }
+"button:Add..." = { what = "Add a supplier line: supplier, part number, price per pack, pack quantity and price date. Choices are active registry suppliers, searchable by name or contact code. Existing inactive supplier names and prices are kept.", links = "Suppliers come from the Contact Registry." }
+"button:Edit..." = { what = "Edit the selected supplier line." }
+"button:Remove" = { what = "Remove the selected supplier line." }
+"list:Pref" = { label = "Suppliers", what = "Where this item can be bought. The preferred line is used on build sheets and for wear-cost prices." }
+"button:Open" = { what = "Open the item's product link in your browser." }
+"check:Discontinued (keep the record, hide it from new assemblies)" = { label = "Discontinued", what = "Keep the item and its history but stop offering it for new assemblies." }
+
+[[page]]
+module = "tooling_library"
+title = "Tooling Library: Tool Assemblies"
+section = "Quality & Tooling"
+tabs = ["Tool Assemblies"]
+select = ["Tool #"]
+ignore = ["button:Import Fusion Library...", "button:Refresh", "tab:Tool Catalog", "tab:Tool Assemblies",
+          "tab:Tooling Churn"]
+intro = """
+An assembly is one tool as it goes in a machine: holder, collet and cutter, its tool number and stick-out. The Check
+column flags problems such as a collet that doesn't fit the holder or a stick-out shorter than the flutes. Shown:
+the example quarter-inch milling tool, tool 7 on Example VMC 1.
+"""
+[page.items]
+"button:Build Sheet PDF..." = { what = "Save bench build sheets under ERP Production / Tool Build Sheets and in Downloads, then open the PDF for printing. Click the Downloads path to open its folder." }
+"check:Include cost" = { what = "Add component prices to the build sheet." }
+"list:Tool #" = { label = "Assemblies", what = "Every assembly: tool number, shared machine, name, stick-out and checks. Machine links and filters use stable IDs; configure or rename machines in Master Schedule > Machine Capacity. Machine names are separate from work-center types. Assemblies removed from Fusion are flagged, never deleted." }
+"button:New Assembly" = { what = "Start a new assembly." }
+"button:Save" = { what = "Save the assembly being edited." }
+"button:Duplicate" = { what = "Copy the assembly as a starting point." }
+"button:Delete" = { what = "Delete the assembly. Its catalog items are kept." }
+"button:Add Component..." = { what = "Add a catalog item with quantity, role (holder, collet, cutter...) and a note.", links = "Tool Catalog." }
+"button:Edit..." = { what = "Edit the selected component." }
+"button:Remove" = { what = "Remove the selected components." }
+"button:Move Up" = { what = "Move the selected component up the list." }
+"button:Move Down" = { what = "Move the selected component down the list." }
+"button:Open in Catalog" = { what = "Jump to the selected component in the Tool Catalog." }
+"list:Qty" = { label = "Components", what = "The parts of this assembly in build order, with sizes, supplier and part number." }
+
+[[page]]
+module = "tooling_library"
+title = "Tooling Library: Tooling Churn"
+section = "Quality & Tooling"
+tabs = ["Tooling Churn"]
+select = ["Profile"]
+ignore = ["button:Import Fusion Library...", "button:Refresh", "tab:Tool Catalog", "tab:Tool Assemblies",
+          "tab:Tooling Churn"]
+intro = """
+A churn profile estimates what tool wear costs per minute of an operation type, from each cutter's price, life and
+share of the cutting time. Part Builder's Tooling Churn... copies a profile into a part and works out the wear cost
+per part from that part's own run time. Shown: the example milling profile.
+"""
+[page.items]
+"button:New Profile" = { what = "Start a new profile." }
+"button:Save" = { what = "Save the profile. Parts that already copied it keep their own copy and are not repriced." }
+"button:Duplicate" = { what = "Copy the profile as a starting point." }
+"button:Delete" = { what = "Delete the profile. Copies already in parts are kept." }
+"list:Profile" = { label = "Profiles", what = "Each profile's operation type, number of consumables and the total share of cutting time assigned." }
+"button:Calculate % from Fusion Times" = { what = "Set each consumable's usage % from its Fusion tool time divided by the program's total Fusion time. Rows without a Fusion time keep their %." }
+"button:Add Consumable..." = { what = "Add a cutter or insert: price, life (per usable edge for inserts), usage %, Fusion time, pieces replaced together and usable edges.", links = "Pick from the Tool Catalog to fill in price and supplier." }
+"button:Edit..." = { what = "Edit the selected consumable." }
+"button:Remove" = { what = "Remove the selected consumable." }
+"button:Update Prices from Catalog" = { what = "Refresh each consumable's price from the catalog's current preferred supplier." }
+"list:Consumable" = { label = "Consumables", what = "The cutters worn by this operation, with price, life, usage % and the resulting wear cost. Usage % can total at most 100; the rest is non-cutting time." }
+
+# ---- tester checklist -------------------------------------------------------------------------
+
+[[checklist]]
+title = "Orientation and theme"
+steps = "Install and open the app. Confirm it opens in dark mode. Switch every module in the sidebar once, toggle View > Dark Mode off and back on, and note anything that looks wrong."
+
+[[checklist]]
+title = "Create a part build"
+steps = "Use a throwaway example database, not production records, for this checklist. Part Builder: New Part Build, enter a customer, part number and revision, add two routing steps, and confirm the header stays filled in. Press Ctrl+S. Add a drawing, then reopen the part with Open... and check the saved values."
+
+[[checklist]]
+title = "Quote the part"
+steps = "Quote Builder: New Quote, fill in the header, Load Part Build... (your part), add two quantity tiers, Add to Quote. Confirm the header stays filled in and press Ctrl+S. Reopen the quote and check its saved header, lines and price against the routing."
+
+[[checklist]]
+title = "Save the focused editor"
+steps = "Leave an unsaved edit in one builder, switch to another and press Ctrl+S: only the current editor should save. In Quote Settings, Ctrl+S should use that dialog's Save without saving the quote behind it. In Inspection Plan, edit a cell and press Ctrl+S before pressing Enter; reopen the plan to check the text was saved. A disabled Save must stay disabled."
+
+[[checklist]]
+title = "Enter a PO"
+steps = "PO Builder: New PO for the same customer, Load Part Build..., set a due date, Add to PO, Save. Confirm the quoted price was filled in and the line appears on the Master Schedule."
+
+[[checklist]]
+title = "Enter a blanket release"
+steps = "PO Builder: New PO, Order Type Release, Parent Blanket EX-BL-001, Customer PO # EX-BL-001 (no -R suffix), add a line within the remaining quantity, Save. It should show as EX-BL-001-R03 at the top right. Then type EX-BL-001-R03 as the Customer PO # of another new release and Save: it should ask before saving."
+
+[[checklist]]
+title = "Create a traveler"
+steps = "Job Builder: Choose PO..., select your line, Update Traveler, Generate PDF. Check the steps match the routing."
+
+[[checklist]]
+title = "Inspect"
+steps = "Quality Builder: Use Traveler with the traveler barcode, Create Job, measure a few parts on the Inspection tab, Generate Report on Results. Also try an In Process STOCK check with no job loaded."
+
+[[checklist]]
+title = "Remeasure, capture and next-part pedals"
+steps = "In Inspection and In Process, enter an unfinished reading and press Ctrl+R: it should clear only the current measurement. Try the failure dialog and an indirect A/B reading; Remeasure starts again at A, without altering saved results. If a measurement module and gauge are available, use Capture mode and Ctrl+M; retry a pending capture with Ctrl+R and confirm a late reply is ignored. In Button continuation mode, press Ctrl+N before completion: nothing should advance, even if held through completion. Release and press after completion: advance once. Try Ctrl+N during the next-part timer; it must not advance twice. Clicking a drawing or opening an unrelated dialog must prevent pedal input reaching the inspection. Test hardware separately; screenshots do not prove physical gauge behavior."
+
+[[checklist]]
+title = "Close after saving"
+steps = "Close with unsaved edits: Cancel must keep the window open; Save must preserve the edits. Once checks pass, the window should disappear promptly while recovery and module shutdown finish. Let the process exit; do not force-end it. If a recovery snapshot fails, the window must return with an error and the choice whether to close anyway."
+
+[[checklist]]
+title = "Invoice and the board"
+steps = "Invoice Builder: Select PO..., Add to Invoice for the full quantity, Save. On the Master Schedule Board the card should turn green. Before invoicing it must not be allowed into Delivered."
+
+[[checklist]]
+title = "Deliver, get paid, close"
+steps = "Move the green card to Delivered. Mark the invoice paid. On the Schedule tab Close Line on several paid lines and use the 'don't show again this session' option."
+
+[[checklist]]
+title = "Blanket temporary traveler"
+steps = "Master Schedule > Blankets: select a blanket, Temporary Traveler..., and check the PDF opens from your Downloads folder with sensible totals."
+
+[[checklist]]
+title = "Time Tracker"
+steps = "Time Tracker: use Set Current Time in the Start and End boxes and save a session."
+
+[[checklist]]
+title = "Conflicting saves (local test database)"
+steps = "Open two app windows on the same disposable local database, not a live or cloud-synced file. Open the same customer or PO in both, then save an edit in each. The second save should warn instead of silently overwriting."
+
+[[checklist]]
+title = "Report problems"
+steps = "For anything wrong: note the steps, take a screenshot, and attach the newest file from Help > Open Error Log Folder."

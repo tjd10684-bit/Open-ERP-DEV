@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "template-module"
+version = "0.0.1"
+description = "Copy this folder to scaffold a new QMS module; rename the package and update this file."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = []
+
+[project.scripts]
+template-module = "template_module.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

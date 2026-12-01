@@ -1,0 +1,368 @@
+# Open ERP v0.0.1
+
+Umbrella workspace for TD Manufacturing's in-house QMS/ERP applications. Each module is an independently
+installable Python package under [packages/](./packages), so modules can be developed, tested, and
+packaged on their own while sharing common tooling and the selected Open ERP SQLite database.
+
+The code lives in a local git repository. The shared SQLite database stays on Google Drive and is
+selected at startup. See [Working across two locations](#working-across-two-locations-git) below.
+
+## License
+
+Copyright (C) 2026 TD Manufacturing.
+
+Open ERP is free software: you can redistribute it and modify it under the terms of the GNU Affero
+General Public License as published by the Free Software Foundation, either version 3 of the License
+or (at your option) any later version. It is distributed in the hope that it will be useful, but
+**without any warranty**; without even the implied warranty of merchantability or fitness for a
+particular purpose. See [LICENSE](./LICENSE) for the full text.
+
+- **Source code.** The complete corresponding source of every released version is attached to that
+  release at <https://github.com/tjd10684-bit/Open-ERP-Downloads/releases>, as a source zip beside the
+  installer. If you modify Open ERP and let other people use it over a network, the AGPL requires you
+  to offer them your modified source.
+- **Third-party software.** The installer bundles other open-source components (Python, Tcl/Tk,
+  PyMuPDF, ReportLab, Pillow, openpyxl and others) under their own licences. Their notices are in
+  `THIRD-PARTY-NOTICES.txt` in the install folder. PyMuPDF is AGPL-3.0, which is why Open ERP uses the
+  same licence.
+- **Measurement modules** (gauge connections such as the U-WAVE module) are separate programs that
+  talk to Open ERP over JSON-RPC. The Open ERP Module SDK that they are written against is MIT
+  licensed, so a module may use any licence. The U-WAVE module is AGPL-3.0-or-later.
+
+## Layout
+
+```
+Open_ERP/
+├── packages/               # one folder per application module
+│   ├── master-front-end/       # single-window shell: sidebar of all modules, launch this one
+│   ├── inspection-front-end/   # part inspection desktop app
+│   ├── metrology-library/       # inspection-tool inventory + calibration tracking
+│   ├── part-builder/           # how a part is built + its cost (operations, expenses)
+│   ├── quote-builder/          # customer quote from a part build (quantity-tier pricing)
+│   ├── po-builder/              # placeholder - records a customer PO, creates the Job record
+│   ├── job-traveler/           # placeholder - router/work-instruction documentation
+│   ├── invoicing/              # placeholder - Invoice/Packing Slip/Signature Page from a job
+│   ├── master-schedule/        # PO-line schedule, calendars, operation-aware shop board and load
+│   ├── crystal-ball/           # part history by year, 3yr avg, pace, stock, how many to build, rankings
+│   ├── customer-registry/      # Contact Registry: customer/supplier companies and contact people
+│   ├── time-tracker/           # manual work sessions, Sunday-first calendar and daily/weekly hours
+│   ├── expense-tracker/        # actual purchases, categorized expenses and spending overview
+│   ├── finance/                # management P&L, receivables, breakdowns and planning forecasts
+│   ├── tooling-library/        # tool catalog, tool assemblies, Fusion 360 import, build sheets
+│   └── _module_template/       # copy this to scaffold a new module
+├── libs/
+│   └── qms_common/         # shared code + suite-wide conventions (see ENTITY_KEYS.md)
+├── data/                   # README only; legacy business records stay outside the repo
+├── docs/
+│   └── adr/                # short write-ups of significant structural/technical decisions
+├── packaging/              # builds OpenERP.exe and the Setup installer for coworkers (see its README)
+├── HANDOFF.md              # running notes for the next working session
+└── .vscode/                 # shared editor settings; open Open_ERP_v001.code-workspace for all modules
+```
+
+Each package under `packages/` follows the same shape:
+
+- `pyproject.toml` — installable package metadata, dependencies, console-script entry point.
+- `src/<package_name>/` — the actual Python package (import root).
+- `tests/` — that module's test suite.
+- `README.md` — how to run/build that specific module.
+
+[master-front-end](./packages/master-front-end/README.md) is the single window you actually run
+day to day: a vertical sidebar grouping every module into four sections - **Job Pipeline**
+(Part Builder, Quote Builder, PO Builder, Job Traveler, Quality Builder, Invoicing, in process
+order), **Planning & Reports** (Master Schedule, Crystal Ball, Material Planner), **Business Operations** (Contact
+Registry, Sales, Expense Tracker, Finance), and **Quality & Tooling** (Metrology Library, Tooling
+Library) - opening on Part Builder by default, with each module's own screens shown as horizontal
+tabs when selected
+(see [Running/debugging from VS Code](#runningdebugging-from-vs-code-no-packaging-required) below).
+
+Four of the modules it hosts are real, working applications: two carried over from the
+original two-folder layout, [inspection-front-end](./packages/inspection-front-end/README.md)
+and [metrology-library](./packages/metrology-library/README.md), plus
+[part-builder](./packages/part-builder/README.md) and
+[quote-builder](./packages/quote-builder/README.md), which together recreate the "Quote Sheet"
+tab from the original Excel workbook: Part Builder describes how a part is built (Operations,
+Additional Expenses), separating value-add work from other charges; Quote Builder loads a saved
+part build and applies customer/quote header info, quantity-tier markup only to the value-add
+cost, then adds other charges to produce a Price Each. Part builds and quotes are now stored as
+related records in the selected shared SQLite database; Metrology's inventory tables are also
+initialized in that database when the suite starts. PO Builder, Job Traveler, Contact Registry,
+Invoicing, Master Schedule, Crystal Ball, Expense Tracker and Finance are also real modules now
+(see their own READMEs). Finance shows invoice-date management P&L, source breakdowns,
+receivables and editable forecasts; it owns planning assumptions, not actual transactions.
+Every module in the sidebar is now a working module.
+The startup **Example Database...** offers linked sample records covering costing,
+quotes, blanket/releases, board progress, machine capacity, employees/time and planning.
+Business data is fictional; the owner-approved collet/drill/reamer catalog is a bundled
+reference snapshot. No supporting documents are generated by default. See the
+[example coverage map](./packages/master-front-end/README.md#example-coverage).
+**Sales** under Business Operations opens the customer's folder in
+`Sales\<Customer Name>` beside the selected database, with a bundled Word template and Save As
+Copy action. Notes stay external files for editing through a document app or Google Drive /
+Docs; this is not a new CRM or a multi-user database feature. See the
+[Sales workflow](./packages/master-front-end/README.md#sales-contact-documents).
+See its README for what it will eventually do, and
+[ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) for the entity-key convention every module's
+schema should follow once built.
+
+See [ADR 0006](./docs/adr/0006-value-add-costing-and-quote-markup.md) for the value-add pricing
+rule and legacy quote compatibility.
+See [ADR 0007](./docs/adr/0007-purchase-stock-expense-requirement.md) for Purchase Stock's
+required Additional Expense behavior.
+See [ADR 0008](./docs/adr/0008-non-value-add-operation-expenses.md) for generated Additional
+Expense rows linked to non-value-add operations.
+See [ADR 0016](./docs/adr/0016-crystal-ball-part-history-and-projections.md) for how Crystal Ball
+counts part history (PO quantity at PO receipt, plus stored pre-system yearly history).
+See [ADR 0017](./docs/adr/0017-expense-purchases-and-filtered-reporting.md) for Expense Tracker's
+actual-purchase model, decimal costing and consistent filtered overview/export behavior.
+See [ADR 0018](./docs/adr/0018-finance-management-reporting-and-planning.md) for Finance's
+management reporting, actual/forecast boundary and planning-only budget ownership.
+
+Two design decisions worth knowing up front: **PO Builder is the front door for new work** — a
+customer PO comes in, PO Builder records it and its ordered part/quantity/due-date lines; Job
+Traveler then creates the Job (standalone, or batch-created from a PO's lines; an assembly line
+also gets its component jobs), and Master
+Schedule tracks each PO line from there through invoice and payment without creating or editing
+POs, jobs or invoices (it only stores a manual status/comment and can close finished lines - see
+[ADR 0015](./docs/adr/0015-master-schedule-editable-fields-paid-and-closed-lines.md)).
+And **Invoicing is the last Job Pipeline step** — it picks one of PO Builder's saved purchase
+orders and invoices some or all of its lines (supporting partial shipments across more than one
+Invoice per PO), pricing each line from a matching Quote Builder quote line, to produce the
+Invoice, Packing Slip, and Signature Page as one PDF (see
+[TEMPLATE FILES/TD MANUFACTURING INVOICE BLANK.xlsx](<../TEMPLATE FILES/TD MANUFACTURING INVOICE BLANK.xlsx>)
+for the shape this is modeled on).
+
+## Employee profiles and quote contacts
+
+[Employee Registry](./packages/employee-registry/README.md) under Business Operations stores
+employee identities, employment details, separate personal/work contacts, optional hourly/annual
+pay and links to contracts/other documents. Quote Builder selects and saves a salesperson
+per quote, remembering the last saved selection for new quotes. Quote letterheads combine
+that employee's name and **work** cell/email with the mailing address and main phone in
+Database > Company Profile. Personal contacts never print and are not copied to work fields;
+enter work contacts for existing employees to print those lines. Blank contacts leave no empty
+line. Pay and files share database/folder access; this does not add restricted HR access,
+attendance, payroll or logins.
+
+## Time tracking
+
+[Time Tracker](./packages/time-tracker/README.md) under Business Operations records multiple
+manual start/end sessions per employee per day. A Sunday-first month calendar shows daily,
+weekly and monthly hours; Clock-style hour/minute/AM-PM controls support arrows and typing.
+Overnight sessions use explicit dates and split hours at midnight. Same-employee overlaps
+are prevented. Notes, editing/deletion, timeout drafts and readable recovery exports are
+included; this is hour tracking, not payroll or job costing.
+
+## Getting started
+
+Each module is installed independently. From this folder, in this order (each package's local
+dependencies come before it, so pip never looks for them on PyPI):
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\pip install -e .\libs\qms_common
+.\.venv\Scripts\pip install -e .\packages\customer-registry
+.\.venv\Scripts\pip install -e .\packages\employee-registry
+.\.venv\Scripts\pip install -e .\packages\time-tracker
+.\.venv\Scripts\pip install -e .\packages\metrology-library
+.\.venv\Scripts\pip install -e .\packages\material-certificates
+.\.venv\Scripts\pip install -e .\packages\tooling-library
+.\.venv\Scripts\pip install -e .\packages\part-builder
+.\.venv\Scripts\pip install -e .\packages\quote-builder
+.\.venv\Scripts\pip install -e .\packages\po-builder
+.\.venv\Scripts\pip install -e .\packages\job-traveler
+.\.venv\Scripts\pip install -e .\packages\material-planner
+.\.venv\Scripts\pip install -e .\packages\inspection-front-end
+.\.venv\Scripts\pip install -e .\packages\invoicing
+.\.venv\Scripts\pip install -e .\packages\crystal-ball
+.\.venv\Scripts\pip install -e .\packages\master-schedule
+.\.venv\Scripts\pip install -e .\packages\expense-tracker
+.\.venv\Scripts\pip install -e .\packages\finance
+.\.venv\Scripts\pip install -e .\packages\master-front-end
+.\.venv\Scripts\python.exe -m pip install pytest zxing-cpp
+```
+
+Then run the whole suite with the `open-erp` console script (installed by `master-front-end`),
+or launch a single module standalone with its own console script (`inspection-front-end`,
+`metrology`, `part-builder`, `quote-builder`, `po-builder`, `job-traveler`, `customer-registry`,
+`invoicing`, `master-schedule`, `crystal-ball`, `expense-tracker`, `finance`, `material-planner`, `tooling-library`) - see that module's README.
+Install `pytest` and `zxing-cpp` (tests use it to read back printed QR codes) into the local
+environment as shown above to run the workspace test suite.
+
+[Material Planner](./packages/material-planner/README.md), under Planning & Reports, replaces the
+blank-order cut-list workbook. It lists PO lines with their Part Builder max cut and stock note,
+lets you order and color-code them by material, remembers the material for each part, and totals the bars to order.
+
+[Tooling Library](./packages/tooling-library/README.md), under Quality & Tooling, keeps a tool
+catalog (cutters, holders, collets, inserts ... with several supplier prices each) and tool
+assemblies built from it. Import a Fusion 360 `.tools` library to fill both; Fusion stays the master
+for geometry while prices, suppliers, notes and added components are kept on re-import. Prints a
+one-page bench build sheet per assembly. Its **Tooling Churn** tab stores reusable cutter/insert
+wear profiles; Part Builder copies them and applies their usage percentages to its own summed
+operation-type times, adding wear as a separate per-part charge without extra markup.
+
+[Material Certificates](./packages/material-certificates/README.md), under Quality & Tooling,
+indexes the PDFs already stored in `200 MATERIAL CERTS/<year>`. Register a PDF once and use
+Quality Builder's **Choose from Registry...** to link it to subsequent jobs without copies.
+Existing cert files can be registered in place. Internal IDs distinguish repeated supplier cert
+numbers. Database snapshots include registry metadata; back up the Document Folder separately
+for the PDFs themselves.
+
+In the main suite, **Create Traveler / Update Traveler** also prepares the inspection job
+from its saved inspection plan. Existing QC workbooks keep their recorded plan/measurements;
+only their PO/quantity header is synchronized. Missing plans show setup guidance. Inspection
+workbooks and new traveler folders use part + PO/release names, not quantity/due date, with
+stable internal IDs preventing collisions. See [Quality Builder](./packages/inspection-front-end/README.md).
+
+Quality Builder also supports **visual** Accept/Reject checks without equipment and **two-gauge**
+height/indicator measurements with separate calibration evidence for both tools. Go/no-go and
+visual checks may leave numeric limits blank. Update every PC that edits these workbooks before
+using the new types or indicator fields; older versions do not preserve them. See the
+[measurement workflows](./packages/inspection-front-end/README.md#visual-and-two-gauge-checks).
+
+## Shared operational database and recovery
+
+When Open ERP starts, its database picker lets you create a fresh SQLite database, browse to
+an existing one (or drag the file onto the picker), or select a recent database. The selected SQLite file is the authoritative
+operational store shared by the modules: Part Builder saves `part_builds`, ordered
+`part_build_steps`, `part_build_expenses`, and Shop Rate/operation-ratio settings; Quote Builder
+saves `quotes` and their `quote_quantity_tiers` with a foreign-key relationship to the source
+part build; Metrology adds `inspection_tools` and `calibration_events`. The database is an
+ordinary SQLite file that can be inspected with SQLite tools.
+
+With automatic backups enabled (the default), Open ERP creates a consistent recovery snapshot
+**hourly** and **on close**. You can also create one on demand from
+**Database > Create Recovery Snapshot Now**. Snapshots are written beside the selected database
+in `<database-name>_backups/`; each contains a SQLite database backup plus readable per-module
+JSON table exports. **Database > Restore Database from JSON Exports...** can rebuild a new
+database from one snapshot's exports; the original snapshot is left untouched. The normal
+SQLite backup file in a snapshot is the preferred restore source. **Database > Backup Settings...**
+controls automatic backups, retention and optional second-drive/offsite copies. By default, retention
+keeps every snapshot for 48 hours, then daily snapshots through 14 days, weekly snapshots through
+8 weeks and monthly snapshots thereafter. Older redundant snapshots are pruned; manually named
+snapshots are kept. Keep an independent backup, and back up the document folder separately.
+
+JSON recovery also preserves suite metadata (including the original creation date and
+document-root identity) and historical import audit records in `suite.json`. Legacy material
+plan header customer IDs are retained when present. Schema migration records are regenerated
+for the installed application, not copied from an old database. Older snapshots remain
+supported, but cannot recover audit records or metadata they never exported; use their SQLite
+backup for a complete original copy.
+
+Restore builds a new file and refuses to overwrite an existing database. A failed rebuild
+removes its incomplete output. Recovery snapshots do not contain external drawings, inspection
+workbooks, certificates or Sales documents: back up those separately. A restored database
+preserves document links, but a new computer may still need **Database > Document Folder... >
+Locate...** to find the actual files.
+
+The startup chooser checks recent databases in background read-only workers and labels them
+Checking, Ready, Corrupt, Unavailable or Not checked. Missing/disconnected files and inconclusive
+checks are not called corrupt. Ready means SQLite's quick check passed, not a full business-data
+audit; opening still checks again. **Recheck** refreshes these results.
+**Recover Database...** is available before opening anything: choose an intact SQLite backup
+or JSON snapshot exports and an unused destination filename. A successfully recovered database
+is checked before opening. A startup schema/preparation failure returns to the chooser rather
+than closing the program.
+
+For the current single-user workflow, the database stays on Google Drive: close Open ERP and allow
+sync to finish before opening the same database at the other location. Never edit/open one SQLite
+database from two computers at once through Drive sync. Keep an additional backup outside the
+synced folder for important production data; sync is not a substitute for a separate backup.
+
+Use one shared virtual environment for all modules, created at the root as shown above. Each
+machine creates its own `.venv`.
+
+## Running/debugging from VS Code (no packaging required)
+
+Open [Open_ERP_v001.code-workspace](./Open_ERP_v001.code-workspace) and use the **Run and Debug**
+panel (or press `F5`) - three configurations are already set up in
+[.vscode/launch.json](./.vscode/launch.json):
+
+- **Run: Master Front End (whole suite)** — the shell described above; this is what you'll use
+  most of the time. It opens the shared database picker before showing the modules.
+- **Run: Quality Builder (standalone)** — that module's screens in their own window, no shell.
+- **Run: Metrology Library (standalone)** — same, for Metrology.
+
+All three run straight from source using the shared `.venv` (see `python.defaultInterpreterPath`
+in `.vscode/settings.json`), so you can edit a module's code and immediately re-run/debug it with
+`F5` - no PyInstaller build or packaging step needed for day-to-day development. Packaging
+(`packages/inspection-front-end/packaging/InspectionFrontEnd.spec`) is only for producing a
+distributable `.exe`, not for testing changes.
+
+As new modules move from placeholder to real, see
+[master-front-end's README](./packages/master-front-end/README.md#adding-a-real-module-here-once-its-built)
+for how to plug them into the shell.
+
+## Adding a new module
+
+1. Copy [packages/_module_template](./packages/_module_template) to `packages/<your-module-name>/`.
+2. Follow the steps in that folder's `README.md`.
+3. If it needs logic already used by another module, share it via [libs/qms_common](./libs/qms_common)
+   instead of copy/pasting.
+4. Add it to [master-front-end's module registry](./packages/master-front-end/src/master_front_end/module_registry.py)
+   so it shows up in the shell's sidebar (a placeholder entry is enough to start).
+
+## Running the whole test suite
+
+Every package has its own `tests/`, runnable independently (`pytest` from inside that package's
+folder). To run every package's tests in one go from this folder instead:
+
+```powershell
+.\.venv\Scripts\pytest
+```
+
+[pytest.ini](./pytest.ini) includes `packages/`, `libs/` and the test-infrastructure checks
+in `tests/`. `--import-mode=importlib` allows modules to share test filenames without collisions.
+
+[conftest.py](./conftest.py) reduces SQLite disk-flush overhead only for disposable databases
+under pytest's resolved temporary directory and explicit in-memory databases. External files,
+URI connections and production application runs retain their normal settings. Transactions
+and rollback remain tested; OS-crash durability is intentionally relaxed for disposable files.
+For the full suite with normal SQLite durability:
+
+```powershell
+$env:OPEN_ERP_TEST_DURABLE_SQLITE = "1"
+.\.venv\Scripts\pytest
+Remove-Item Env:\OPEN_ERP_TEST_DURABLE_SQLITE
+```
+
+Unexpected native message/file dialogs fail tests rather than waiting for a person to
+click. Tests expecting a dialog must supply their own response. Use a short local temporary
+path with `--basetemp` when needed on Windows; deeply nested paths can exceed document-path
+limits. Choose a dedicated disposable directory: pytest clears its basetemp before use.
+
+## Working across two locations (git)
+
+The code lives in a local git repository on each machine, not in Google Drive. Git keeps the
+history; the shared SQLite database stays on Google Drive and is never committed.
+
+- **Save points:** commit after each finished change (VS Code **Source Control** panel: type a short
+  message, then **Commit**). Each commit is a snapshot you can return to, so there's no need for
+  manual folder copies.
+- **Switching machines:** the repository is on GitHub
+  (https://github.com/tjd10684-bit/Open-ERP-DEV). **Pull** when you sit down, and **Push** (Sync
+  Changes) before you leave. To set up a new machine: install Git for Windows, **Clone Repository**
+  in VS Code, then create its `.venv` (see "Getting started"). If both machines changed the same
+  file, git merges the changes line by line and only asks about real conflicts.
+- **The repository is public.** Every push can be read by anyone. Use made-up customers, people
+  and part numbers in tests, documents and examples (see `example_data.py`), and never paste
+  anything from the live database into code, documents or commit messages. Spreadsheets and
+  Word files count too: check their contents and their file properties (author, saved folder).
+- **Releases** (installers and source zips) are published to
+  [Open-ERP-Downloads](https://github.com/tjd10684-bit/Open-ERP-Downloads), which the app's
+  update check reads; see [packaging/README.md](./packaging/README.md).
+- **Never commit** the database, its `_backups` folder, `.venv/` or other generated folders.
+  [.gitignore](./.gitignore) blocks them.
+- **Each machine has its own `.venv`.** Create it with the install list in "Getting started". It
+  embeds absolute Python paths, so it can't be shared.
+- **Database:** close Open ERP and let Google Drive finish syncing before opening the database at
+  the other location. Never have the same database open on two computers at once.
+- `docs/adr/` still records *why* significant decisions were made. Commit messages record *what*
+  changed and when.
+
+## Business data kept outside the repository
+
+- A frozen copy of the project from before the move to git (2026-10-02) is kept privately on
+  Google Drive. Its `data/legacy_part_sandbox/` holds real historical customer inspection
+  PDFs/spreadsheets. They were deliberately left out of git and must never be added; they should
+  eventually move to a proper document-control location.

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quote-builder"
+version = "0.0.1"
+description = "Costs and generates customer quotes for a part across quantity tiers, using an operation-rate reference table; produces the quotes that Master Schedule turns into jobs."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["customer-registry", "employee-registry", "part-builder", "qms-common", "reportlab==4.4.4", "openpyxl"]
+
+[project.scripts]
+quote-builder = "quote_builder.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+quote_builder = ["assets/*"]

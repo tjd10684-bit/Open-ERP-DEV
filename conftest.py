@@ -1,0 +1,152 @@
+﻿"""Suite-wide pytest setup shared by every package's tests.
+
+Fast disposable SQLite: on Windows every SQLite commit pays for a journal-file create/delete
+plus FlushFileBuffers; that was most of the suite's wall time. While tests run, connections to
+databases that pytest itself
+created (files beneath this session's pytest basetemp) and explicit ``:memory:`` databases get
+``synchronous=OFF`` and ``journal_mode=MEMORY``. Transactions, rollback, locking and SQL
+behaviour are unchanged in-process; only OS-crash durability of throwaway files is dropped.
+
+Everything else keeps SQLite's defaults: any path outside basetemp (including a selected or
+live database), ``uri=True`` opens other than ``mode=rw`` file URIs (read-only URIs), existing
+files that are not SQLite
+databases, read-only files, directories, and connections already inside a transaction.
+Subprocess-based tests do not load this file. Set OPEN_ERP_TEST_DURABLE_SQLITE=1 to keep the
+defaults everywhere.
+
+No native modal dialogs: a real messagebox/filedialog is an OS dialog that Tk callbacks
+cannot close, so it blocks the run until someone clicks it (an unexpected error dialog once
+stalled a full run for minutes). Every test gets non-blocking stand-ins that record the call;
+tests that expect a dialog keep patching it themselves, and any unexpected dialog fails the
+test at teardown instead of hanging. Tk-built dialogs such as simpledialog stay real because
+tests drive and close them with after() callbacks.
+
+No real databases or settings: a test that opens a store without selecting a temporary
+database would otherwise fall through to this computer's saved default, the live business
+database, and silently upgrade or change it. OPEN_ERP_DATABASE_PATH points at a missing file
+so such a test fails loudly instead, and APPDATA points at an empty folder so the real database
+list and settings are never read or written. Tests select their own database as before.
+
+No real measurement modules: OPEN_ERP_MODULES_HOME points at an empty folder, so a test that
+starts the module host never launches a module installed on this computer (a real helper
+program, possibly holding a real COM port, whose worker threads could crash the whole run with
+a Tcl_AsyncDelete error). Tests that need modules set the variable to their own folder.
+"""
+
+import importlib
+import os
+import sqlite3
+from pathlib import Path
+from urllib.parse import parse_qs, unquote
+import pytest
+
+DURABLE_SQLITE_ENV = "OPEN_ERP_TEST_DURABLE_SQLITE"
+FAST_SQLITE_PRAGMAS = ("PRAGMA synchronous = OFF", "PRAGMA journal_mode = MEMORY")
+_SQLITE_HEADER = b"SQLite format 3\x00"
+_URI_ARG_POSITION = 7  # sqlite3.connect(database, timeout, detect_types, isolation_level,
+#                        check_same_thread, factory, cached_statements, uri)
+
+
+def _uri_file_path(database):
+    """File path of a read-write ``file:`` URI (Open ERP opens existing databases this way)."""
+    text = os.fsdecode(database) if isinstance(database, bytes) else database
+    if not isinstance(text, str) or not text.startswith("file:"):
+        return None
+    location, _, query = text[len("file:"):].partition("?")
+    if parse_qs(query) != {"mode": ["rw"]}:
+        return None
+    return unquote(location)
+
+
+def fast_sqlite_target(database, args, kwargs, basetemp):
+    """Return why a connection may use the fast pragmas, or None to keep SQLite defaults."""
+    uri = kwargs.get("uri", args[_URI_ARG_POSITION - 1] if len(args) >= _URI_ARG_POSITION else False)
+    if uri:
+        database = _uri_file_path(database)
+        if database is None:
+            return None
+    if isinstance(database, bytes):
+        database = os.fsdecode(database)
+    if not isinstance(database, (str, os.PathLike)):
+        return None
+    if os.fspath(database) == ":memory:":
+        return "memory"
+    path = Path(database).resolve()
+    if not path.is_relative_to(basetemp):
+        return None
+    if path.exists():
+        if not path.is_file() or not os.access(path, os.W_OK):
+            return None
+        with path.open("rb") as handle:
+            header = handle.read(len(_SQLITE_HEADER))
+        if header and header != _SQLITE_HEADER:
+            return None
+    return "basetemp"
+
+
+def make_fast_connect(original_connect, basetemp):
+    basetemp = Path(basetemp).resolve()
+
+    def connect(database, *args, **kwargs):
+        target = fast_sqlite_target(database, args, kwargs, basetemp)
+        connection = original_connect(database, *args, **kwargs)
+        if target is None or connection.in_transaction:
+            return connection
+        try:
+            for pragma in FAST_SQLITE_PRAGMAS:
+                connection.execute(pragma).fetchall()
+        except sqlite3.Error as error:
+            connection.close()
+            raise RuntimeError(
+                f"Test-only fast SQLite pragmas failed for {database!r} ({error}). Set "
+                f"{DURABLE_SQLITE_ENV}=1 to run with SQLite defaults."
+            ) from error
+        return connection
+
+    connect.fast_sqlite_basetemp = basetemp
+    return connect
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _fast_disposable_sqlite(tmp_path_factory):
+    if os.environ.get(DURABLE_SQLITE_ENV) == "1":
+        yield None
+        return
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sqlite3, "connect", make_fast_connect(sqlite3.connect, tmp_path_factory.getbasetemp()))
+        yield sqlite3.connect
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_real_database_or_settings(tmp_path_factory):
+    basetemp = tmp_path_factory.getbasetemp()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("OPEN_ERP_DATABASE_PATH", str(basetemp / "no-database-selected.sqlite3"))
+        patch.setenv("APPDATA", str(basetemp / "appdata"))
+        patch.setenv("OPEN_ERP_MODULES_HOME", str(basetemp / "modules-home"))
+        yield
+
+
+_MODAL_DIALOGS = {
+    "tkinter.messagebox": ("showinfo", "showwarning", "showerror", "askquestion", "askokcancel",
+                           "askyesno", "askyesnocancel", "askretrycancel"),
+    "tkinter.filedialog": ("askopenfilename", "askopenfilenames", "asksaveasfilename",
+                           "askdirectory", "askopenfile", "askopenfiles", "asksaveasfile"),
+}
+
+
+@pytest.fixture(autouse=True)
+def _no_blocking_tk_dialogs(monkeypatch):
+    shown = []
+    for module_name, names in _MODAL_DIALOGS.items():
+        module = importlib.import_module(module_name)
+        for name in names:
+            def unexpected_dialog(*args, _dialog=f"{module_name}.{name}", **kwargs):
+                shown.append((_dialog, args[:2] or kwargs.get("title")))
+                return None
+
+            monkeypatch.setattr(module, name, unexpected_dialog)
+    yield
+    if shown:
+        pytest.fail(f"Unexpected modal dialog(s) would have blocked the test run: {shown}",
+                    pytrace=False)

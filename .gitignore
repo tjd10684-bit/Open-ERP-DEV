@@ -1,0 +1,28 @@
+# Per-machine Python environment and generated files
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+packaging/installer/
+
+# Databases and recovery snapshots are business data - they live on Google Drive, never in git
+*.sqlite
+*.sqlite3
+*.db
+*_backups/
+
+# Metrology Library's recent-database list, written next to the app when run from source
+packages/metrology-library/config/databases.json
+
+# Business records kept outside the repository (see data/README.md)
+data/*
+!data/README.md
+
+# OS / Google Drive clutter
+desktop.ini
+Thumbs.db
+~$*

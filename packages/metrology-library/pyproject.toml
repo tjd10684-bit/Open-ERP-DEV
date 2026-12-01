@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "inspection-tools"
+version = "0.1.0"
+description = "A Python desktop application and API for portable SQLite inspection-tool inventories."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["qms-common", "PyMuPDF>=1.23"]
+
+[project.scripts]
+inspection-tools = "inspection_tools.cli:main"
+metrology = "inspection_tools.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+inspection_tools = ["schema.sql"]

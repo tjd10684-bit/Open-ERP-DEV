@@ -1,0 +1,107 @@
+# Open ERP handoff
+
+Last updated: 2026-12-01
+
+Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
+customer and supplier names, people, part numbers, machine paths, credentials and private business
+notes out of this file, like everything else here.
+
+## Where things are
+
+- **Open-ERP-DEV** (this repository): source, tests, documentation and packaging scripts. It
+  started on 2026-12-01 from a cleaned snapshot of Open ERP 0.2.16; earlier history is not public.
+  Work here day to day on every machine (fresh clone; see the root README).
+- **[Open-ERP-Downloads](https://github.com/tjd10684-bit/Open-ERP-Downloads):** installers,
+  `SHA256SUMS.txt`, source zips and release notes. The app's update check reads its latest release
+  (`master_front_end/updates.py`), so don't rename, move or restructure it.
+- **[Open-ERP-Module-SDK](https://github.com/tjd10684-bit/Open-ERP-Module-SDK)** (MIT, v1.2.0) and
+  **[U-wave-module](https://github.com/tjd10684-bit/U-wave-module)** (AGPL, latest release v0.2.1):
+  measurement modules. Module updates must be normal releases, not pre-releases.
+- Licence: AGPL-3.0-or-later ([LICENSE](./LICENSE)), copyright TD Manufacturing.
+
+Read first: the root [README](./README.md) (setup, running, tests, database precautions),
+[packaging/README.md](./packaging/README.md) (build, self-test, release and source zip),
+[docs/adr](./docs/adr/) (decisions), [qms_common's README](./libs/qms_common/README.md) (shared
+widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
+
+## Current state
+
+- Latest release: **0.2.16** (2026-12-01). The version lives in
+  `packages/master-front-end/src/master_front_end/__init__.py`. This repository's first commit has
+  the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
+  and the README setup steps were cleaned up.
+- Tags `v0.2.0` to `v0.2.16` belong to the earlier history; their source zips are on the Downloads
+  releases. The next release (0.2.17) is the first to be tagged here.
+- Full test suite: **3,059 passed, 5 failed**. The five failures are long-standing Windows Tk
+  menu-index assertions (`unknown option "-label"` / `"-menu"`), not regressions:
+  - `master-front-end/tests/test_diagnostics.py::test_window_title_and_help_menu_show_version`
+  - `master-front-end/tests/test_folder_cleanup.py::test_monthly_banner_and_manual_menu_are_wired_and_review_dismisses_reminder`
+  - `master-front-end/tests/test_session_timeout.py::test_session_timeout_setting_applies_to_the_running_timer`
+  - `metrology-library/tests/test_cli.py::InspectionToolTests::test_metrology_application_hosts_inspection_tools_tab`
+  - `part-builder/tests/test_lifecycle.py::test_part_builder_screen_cleanup_and_menu_actions`
+- Three Crystal Ball GUI tests (`test_forecasting_gui.py`, `test_ranking_trend.py`) fail if
+  job-traveler's tests run first in the same process; the normal full-suite order passes.
+- Intermittent, not yet explained: `material-certificates/tests/test_labels.py::
+  test_label_prints_supported_unicode_punctuation_without_changing_saved_fields[material_tag]`
+  failed once in a full run (zxing-cpp read 2 barcodes instead of 1). It passed in another full run,
+  in 15 reruns on their own and with 400 random certificate IDs. The label reads the company
+  profile from whatever database is configured, so earlier tests may affect it.
+
+## Open work
+
+- [ ] **Owner acceptance testing of assemblies** (shipped in 0.2.16): Part Builder Sub Component
+  BOM and pricing policies, Quote Builder assembly price boxes, component jobs, travelers and Shop
+  Board cards, Master Schedule hierarchy. Every PC must run 0.2.16 or later before using
+  assemblies (Job Builder's database gains additive columns and tables). Afterwards, remove the
+  assembly test PO lines and jobs from the shop database: list them and get confirmation first.
+- [ ] A shop-default setting for the assembly pricing policy (only per-part today).
+- [ ] Job Builder shelf stock ideas: Crystal Ball multiple lines (to be discussed) and a
+  fill-from-stock job without a traveler.
+- [ ] Measurement modules, on a PC with the hardware: test an in-app module update end to end
+  (**Help > Check for Updates...** offering U-WAVE 0.2.1), collect logs for a receiver that is slow
+  to wake and a Bluetooth link that drops quickly, and check two-gauge measurements on real gauges.
+- [ ] Low priority: `diagnostics.install_error_handler` opens one modal dialog per occurrence of a
+  repeating exception.
+- [ ] Before a wider public release: choose a new project name ("OpenERP" was Odoo's former name)
+  and check it for trademarks. Keep the installer's `AppId` so upgrades still work, and plan for
+  the `%LOCALAPPDATA%\Open ERP` module folder, `Documents\Open ERP Example`, the updater's
+  repository names and the `OPEN_ERP_*` settings. Decide whether outside contributions need a
+  contributor agreement.
+
+## Conventions
+
+- **Example data only.** Tests, documents and examples use made-up customers, people and part
+  numbers (see `master_front_end/example_data.py`). Never paste anything from a real database.
+  Check spreadsheets and Word files too: their cells and their properties (author, saved folder).
+- **Test isolation.** The root `conftest.py` points `OPEN_ERP_DATABASE_PATH`, `APPDATA` and
+  `OPEN_ERP_MODULES_HOME` at temporary folders, so tests never reach real data or installed
+  modules. Redirect any new such path there.
+- **Builder screens** keep header values in Tk variables; only `_read_header_into_*` copies them
+  into the model. Calling `_write_header_from_*` without reading first (or a confirmed discard)
+  wipes what was typed.
+- **Shortcuts:** modules share one main window, so bind module shortcuts with
+  `qms_common.gui_helpers.bind_within`, never `winfo_toplevel().bind`. Don't call `focus_get()` in
+  key or focus handlers (it raises inside combobox drop-downs).
+- **Saving:** use `qms_common.save_shortcut.SaveButton` for normal Save actions; Ctrl+S presses the
+  visible editor's button. Screens with a Save also implement the session protocol
+  (`qms_common/session.py`) so an idle timeout can save or draft their work.
+- **Tables:** use `qms_common.column_layout.ColumnLayout` for movable column headers, with a stable
+  settings key per view. Plan Setup's Image column must stay visible; add type-specific columns
+  only when needed (`_update_indicator_columns`).
+- **Dialogs** are centred with `qms_common.gui_helpers.center_window`. The main window's menu is a
+  themed in-window ribbon; don't go back to a native menu bar (it ignores dark mode).
+- **New module tables** must be added to `qms_common/database.py`'s `_export_module_tables()` and
+  `master_front_end/recovery.py`'s `_MODULE_FILES`, or they won't survive a restore.
+- **Reconciliation** periods with blank opening and closing balances are interim (unknown, not
+  zero); use `is_interim` and `balance_summary`.
+- **Workflow:** during a session, keep a list of changes and run targeted tests. Before committing
+  a group of changes, do one documentation pass (READMEs, user guide, guided tour) and run the
+  full suite.
+- **Guided tour:** `tour/build_tour.py` screen-grabs the live screen and can capture the desktop by
+  mistake. After regenerating it, compare each page image's size with the last release and look at
+  any outlier.
+- **Releases:** `git fetch` and check ahead/behind before the full suite and build (another machine
+  may have pushed). Commit before building: the source zip is `git archive` of the commit. Tag the
+  release commit here, attach the source zip to every release, and write `SHA256SUMS.txt` with LF
+  line endings only. If Windows blocks the packaged build ("Application Control policy"), read the
+  Code Integrity events and retry once, then ask the owner; never bypass the policy.

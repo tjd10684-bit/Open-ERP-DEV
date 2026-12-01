@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "master-front-end"
+dynamic = ["version"]
+description = "Single-window shell for the whole Open ERP suite: a vertical sidebar of major modules, each showing its own screens as horizontal tabs."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = [
+    "qms-common", "customer-registry", "employee-registry", "part-builder", "quote-builder", "po-builder",
+    "job-traveler", "invoicing", "master-schedule", "crystal-ball", "inspection-tools", "inspection-front-end",
+    "time-tracker", "expense-tracker", "finance", "material-certificates", "material-planner", "tooling-library",
+    "Pillow>=9.1", "openpyxl==3.1.5", "pymupdf==1.26.5", "reportlab==4.4.4",
+    "python-docx>=1.2,<2",
+]
+
+[project.scripts]
+open-erp = "master_front_end.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+master_front_end = ["assets/*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "master_front_end.__version__" }

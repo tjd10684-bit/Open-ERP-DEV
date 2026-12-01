@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "master-schedule"
+version = "0.0.1"
+description = "One row per PO line, tracking each order from receipt through job, delivery, invoice and payment, with late/due-soon flags and line closing."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["po-builder", "job-traveler", "invoicing", "quote-builder", "customer-registry", "crystal-ball", "part-builder", "qms-common", "openpyxl", "reportlab==4.4.4"]
+
+[project.scripts]
+master-schedule = "master_schedule.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open ERP {{VERSION}} - Guided Tour</title>
+<style>
+  :root {
+    --bg: #1e1f22; --panel: #2b2d31; --panel2: #34373c; --fg: #e6e6e6; --hint: #9aa0a6;
+    --accent: #4a90d9; --accent-soft: rgba(74, 144, 217, 0.5); --link: #f0b429; --ok: #4caf50;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  body { display: grid; grid-template-columns: 240px 1fr; grid-template-rows: auto 1fr; height: 100vh; }
+  header { grid-column: 1 / 3; display: flex; align-items: center; gap: 16px; padding: 10px 18px;
+    background: var(--panel); border-bottom: 1px solid #000; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  header .spacer { flex: 1; }
+  header label { color: var(--hint); user-select: none; cursor: pointer; }
+  button { background: var(--panel2); color: var(--fg); border: 1px solid #50545b; border-radius: 4px;
+    padding: 5px 12px; font: inherit; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: 0.4; cursor: default; }
+  nav { overflow-y: auto; background: var(--panel); border-right: 1px solid #000; padding: 8px 0; }
+  nav .section { color: var(--hint); font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase;
+    padding: 12px 16px 4px; }
+  nav a { display: block; padding: 4px 16px 4px 24px; color: var(--fg); text-decoration: none; cursor: pointer; }
+  nav a:hover { background: var(--panel2); }
+  nav a.current { background: var(--accent); color: #fff; }
+  main { overflow-y: auto; padding: 16px 22px 40px; }
+  main h2 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
+  .intro { color: #cfd2d6; max-width: 1000px; margin: 0 0 12px; white-space: pre-line; }
+  .pager { display: flex; gap: 8px; align-items: center; margin: 8px 0 12px; }
+  .pager .count { color: var(--hint); margin-left: 6px; }
+  .stage { position: relative; display: inline-block; max-width: 100%; border: 1px solid #000;
+    box-shadow: 0 4px 18px rgba(0,0,0,0.5); }
+  .stage img { display: block; max-width: 100%; height: auto; }
+  .hotspot { position: absolute; background: var(--accent-soft); border: 2px solid var(--accent);
+    border-radius: 4px; cursor: help; transition: background 0.1s; }
+  .hotspot:hover, .hotspot.active, .hotspot.pinned { background: rgba(240, 180, 41, 0.45); border-color: var(--link); }
+  body.hide-spots .hotspot { background: transparent; border-color: transparent; }
+  body.hide-spots .hotspot:hover, body.hide-spots .hotspot.active, body.hide-spots .hotspot.pinned {
+    background: rgba(240, 180, 41, 0.35); border-color: var(--link); }
+  .tip { position: fixed; z-index: 10; max-width: 360px; background: #111214; border: 1px solid var(--link);
+    border-radius: 6px; padding: 10px 12px; box-shadow: 0 6px 20px rgba(0,0,0,0.6); pointer-events: none;
+    display: none; }
+  .tip h3 { margin: 0 0 4px; font-size: 14px; color: var(--link); }
+  .tip p { margin: 0; }
+  .tip .links { margin-top: 6px; color: #b9d7f5; }
+  .tip .links b, .legend .links b { color: var(--hint); font-weight: 600; }
+  .legend { margin-top: 18px; max-width: 1000px; }
+  .legend h3 { font-size: 15px; margin: 0 0 6px; }
+  .legend ol { margin: 0; padding-left: 22px; }
+  .legend li { padding: 3px 4px; border-radius: 4px; cursor: default; }
+  .legend li:hover, .legend li.active { background: var(--panel2); }
+  .legend li .name { font-weight: 600; }
+  .legend .links { color: #b9d7f5; display: block; }
+  .checklist { max-width: 900px; }
+  @media (max-width: 900px) {
+    body { grid-template-columns: 1fr; grid-template-rows: auto auto 1fr; }
+    header { grid-column: 1; }
+    nav { max-height: 30vh; border-right: 0; border-bottom: 1px solid #000; }
+    main { padding: 12px 12px 32px; }
+  }
+  .check-item { background: var(--panel); border: 1px solid #000; border-radius: 6px; padding: 10px 12px; margin: 10px 0; }
+  .check-item.done { border-color: var(--ok); }
+  .check-item label { display: flex; gap: 10px; cursor: pointer; font-weight: 600; }
+  .check-item .steps { color: #cfd2d6; margin: 4px 0 6px 28px; white-space: pre-line; }
+  .check-item textarea { width: calc(100% - 28px); margin-left: 28px; min-height: 44px; background: var(--bg);
+    color: var(--fg); border: 1px solid #50545b; border-radius: 4px; padding: 6px; font: inherit; resize: vertical; }
+  .status { color: var(--ok); margin-left: 8px; }
+  .muted { color: var(--hint); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Open ERP {{VERSION}} - Guided Tour</h1>
+  <span class="muted" id="built"></span>
+  <span class="spacer"></span>
+  <label><input type="checkbox" id="showSpots" checked> Show highlights</label>
+</header>
+<nav id="nav"></nav>
+<main id="main"></main>
+<div class="tip" id="tip"></div>
+<script>
+const TOUR = /*TOUR_DATA*/null;
+const STORE = "open-erp-tour-checklist-" + TOUR.version;
+const nav = document.getElementById("nav"), main = document.getElementById("main"), tip = document.getElementById("tip");
+let current = 0, pinned = null;
+const views = TOUR.pages.map((page, index) => ({kind: "page", page, index}));
+if (TOUR.checklist.length) views.push({kind: "checklist"});
+document.getElementById("built").textContent = "Screens captured " + TOUR.built;
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "class") node.className = value; else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value);
+  }
+  for (const child of children) if (child != null) node.append(child);
+  return node;
+}
+
+function buildNav() {
+  nav.innerHTML = "";
+  let section = null;
+  views.forEach((view, index) => {
+    const name = view.kind === "checklist" ? "Tester Checklist" : view.page.title;
+    const group = view.kind === "checklist" ? "Testing" : view.page.section;
+    if (group && group !== section) { nav.append(el("div", {class: "section"}, group)); section = group; }
+    nav.append(el("a", {class: index === current ? "current" : "", onclick: () => show(index)}, name));
+  });
+}
+
+function linksNode(text) {
+  return text ? el("span", {class: "links"}, el("b", {}, "Connects to: "), text) : null;
+}
+
+function showTip(spot, target) {
+  tip.innerHTML = "";
+  tip.append(el("h3", {}, spot.label), el("p", {}, spot.what));
+  if (spot.links) tip.append(el("p", {class: "links"}, el("b", {}, "Connects to: "), spot.links));
+  tip.style.display = "block";
+  const box = target.getBoundingClientRect(), width = tip.offsetWidth, height = tip.offsetHeight;
+  let left = box.right + 10, top = box.top;
+  if (left + width > innerWidth - 8) left = box.left - width - 10;
+  if (left < 8) { left = Math.min(Math.max(8, box.left), innerWidth - width - 8); top = box.bottom + 8; }
+  if (top + height > innerHeight - 8) top = Math.max(8, box.top - height - 8);
+  tip.style.left = left + "px"; tip.style.top = top + "px";
+}
+
+function hideTip() { if (!pinned) tip.style.display = "none"; }
+
+function renderPage(page) {
+  const stage = el("div", {class: "stage"});
+  const image = el("img", {src: "data:image/png;base64," + page.image, alt: page.title + " screen"});
+  stage.append(image);
+  const legend = el("ol");
+  const spots = page.hotspots.map((spot, number) => {
+    const node = el("div", {class: "hotspot", tabindex: "0", "aria-label": spot.label});
+    Object.assign(node.style, {
+      left: (100 * spot.x / page.width) + "%", top: (100 * spot.y / page.height) + "%",
+      width: (100 * spot.w / page.width) + "%", height: (100 * spot.h / page.height) + "%",
+    });
+    const item = el("li", {}, el("span", {class: "name"}, spot.label), " - ", spot.what, linksNode(spot.links));
+    const on = () => { node.classList.add("active"); item.classList.add("active"); if (!pinned) showTip(spot, node); };
+    const off = () => { node.classList.remove("active"); item.classList.remove("active"); hideTip(); };
+    node.addEventListener("mouseenter", on); node.addEventListener("mouseleave", off);
+    node.addEventListener("focus", on); node.addEventListener("blur", off);
+    item.addEventListener("mouseenter", on); item.addEventListener("mouseleave", off);
+    node.addEventListener("click", event => {
+      event.stopPropagation();
+      if (pinned === node) { unpin(); return; }
+      unpin(); pinned = node; node.classList.add("pinned"); showTip(spot, node);
+    });
+    legend.append(item);
+    return node;
+  });
+  stage.append(...spots);
+  main.append(stage);
+  if (page.hotspots.length) {
+    main.append(el("div", {class: "legend"}, el("h3", {}, "On this screen"),
+      el("p", {class: "muted"}, "Hover a highlighted control (or click it to keep the note open)."), legend));
+  }
+}
+
+function unpin() {
+  if (pinned) pinned.classList.remove("pinned");
+  pinned = null; tip.style.display = "none";
+}
+
+function loadChecks() { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } }
+function saveChecks(state) { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch {} }
+
+function renderChecklist() {
+  const state = loadChecks();
+  const box = el("div", {class: "checklist"});
+  const status = el("span", {class: "status"});
+  box.append(el("p", {class: "intro"},
+    "Work through these on a test database (Database > Current Database... shows which one is open). " +
+    "Tick each item when done and note anything odd. Your notes stay in this browser on this PC. " +
+    "When finished, press Copy Report and paste it into an email or message."));
+  TOUR.checklist.forEach((check, index) => {
+    const saved = state[index] || {};
+    const box_ = el("input", {type: "checkbox"});
+    box_.checked = !!saved.done;
+    const notes = el("textarea", {placeholder: "Notes: what happened, anything confusing or wrong?"});
+    notes.value = saved.notes || "";
+    const card = el("div", {class: "check-item" + (saved.done ? " done" : "")},
+      el("label", {}, box_, el("span", {}, (index + 1) + ". " + check.title)),
+      el("div", {class: "steps"}, check.steps || ""), notes);
+    const update = () => {
+      const all = loadChecks(); all[index] = {done: box_.checked, notes: notes.value}; saveChecks(all);
+      card.classList.toggle("done", box_.checked);
+    };
+    box_.addEventListener("change", update); notes.addEventListener("input", update);
+    box.append(card);
+  });
+  const copy = el("button", {onclick: async () => {
+    const all = loadChecks();
+    const lines = ["Open ERP " + TOUR.version + " tester report", ""];
+    TOUR.checklist.forEach((check, index) => {
+      const item = all[index] || {};
+      lines.push(`${item.done ? "[x]" : "[ ]"} ${index + 1}. ${check.title}`);
+      if (item.notes) lines.push("    " + item.notes.replace(/\n/g, "\n    "));
+    });
+    const text = lines.join("\n");
+    try { await navigator.clipboard.writeText(text); status.textContent = "Copied."; }
+    catch { const area = el("textarea"); area.value = text; document.body.append(area); area.select();
+      document.execCommand("copy"); area.remove(); status.textContent = "Copied."; }
+    setTimeout(() => status.textContent = "", 2500);
+  }}, "Copy Report");
+  const clear = el("button", {onclick: () => {
+    if (confirm("Clear all ticks and notes?")) { localStorage.removeItem(STORE); show(current); }
+  }}, "Clear");
+  box.append(el("div", {class: "pager"}, copy, clear, status));
+  main.append(box);
+}
+
+function show(index) {
+  unpin();
+  current = Math.max(0, Math.min(views.length - 1, index));
+  const view = views[current];
+  main.innerHTML = "";
+  main.scrollTop = 0;
+  const title = view.kind === "checklist" ? "Tester Checklist" : view.page.title;
+  main.append(el("h2", {}, title));
+  if (view.kind === "page" && view.page.intro) main.append(el("p", {class: "intro"}, view.page.intro));
+  main.append(el("div", {class: "pager"},
+    el("button", {onclick: () => show(current - 1), ...(current === 0 ? {disabled: ""} : {})}, "\u2190 Back"),
+    el("button", {onclick: () => show(current + 1), ...(current === views.length - 1 ? {disabled: ""} : {})}, "Next \u2192"),
+    el("span", {class: "count"}, `${current + 1} of ${views.length}  (arrow keys work too)`)));
+  if (view.kind === "checklist") renderChecklist(); else renderPage(view.page);
+  buildNav();
+  history.replaceState(null, "", "#" + (current + 1));
+}
+
+document.getElementById("showSpots").addEventListener("change", event =>
+  document.body.classList.toggle("hide-spots", !event.target.checked));
+document.addEventListener("click", unpin);
+document.addEventListener("keydown", event => {
+  if (event.target.tagName === "TEXTAREA" || event.target.tagName === "INPUT") return;
+  if (event.key === "ArrowRight") show(current + 1);
+  else if (event.key === "ArrowLeft") show(current - 1);
+  else if (event.key === "Escape") unpin();
+});
+main.addEventListener("scroll", unpin);
+show((parseInt(location.hash.slice(1), 10) || 1) - 1);
+</script>
+</body>
+</html>

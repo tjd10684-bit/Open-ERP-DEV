@@ -1,0 +1,556 @@
+"""Shared SQLite database selection, schema, connection, backup, and export helpers."""
+
+from __future__ import annotations
+
+import functools
+import json
+import logging
+import os
+import shutil
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Iterator
+from urllib.parse import quote
+
+
+class DatabaseError(RuntimeError):
+    """An Open ERP database operation failed."""
+
+
+logger = logging.getLogger(__name__)
+
+# Backend-neutral names for the connection type and its error, so modules can annotate and
+# catch without importing sqlite3. Today both are SQLite; when PostgreSQL support lands these
+# become the abstraction the bilingual layer provides (ADR 0023).
+Connection = sqlite3.Connection
+DatabaseDriverError = sqlite3.Error
+
+
+# suite_metadata keys identifying this database's document root (see document_store).
+DOCUMENT_ROOT_ID_KEY = "document_root_id"
+DOCUMENT_ROOT_NAME_KEY = "document_root_name"
+
+
+def get_config_dir() -> Path:
+    """Per-user preferences folder (database list, document folder locations, theme, logs)."""
+    app_data = os.environ.get("APPDATA")
+    path = Path(app_data) / "Open ERP" if app_data else Path.home() / ".config" / "open-erp"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+class DatabaseRegistry:
+    """Per-user recent database list, stored separately from the chosen database."""
+
+    def __init__(self, settings_path: Path | None = None) -> None:
+        self.settings_path = Path(settings_path) if settings_path else get_config_dir() / "databases.json"
+
+    def load(self) -> dict[str, object]:
+        if not self.settings_path.exists():
+            return {"default": None, "databases": []}
+        try:
+            # utf-8-sig tolerates a BOM written by external editors (e.g. PowerShell).
+            settings = json.loads(self.settings_path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise DatabaseError(f"Could not read saved database list: {error}") from error
+        if not isinstance(settings, dict):
+            raise DatabaseError("Saved database preferences must contain a JSON object.")
+        default = settings.get("default")
+        databases = settings.get("databases", [])
+        if default is not None and not isinstance(default, str):
+            raise DatabaseError("Saved database preferences contain an invalid default path.")
+        if not isinstance(databases, list) or not all(isinstance(item, str) for item in databases):
+            raise DatabaseError("Saved database preferences contain an invalid database list.")
+        return {"default": default, "databases": databases}
+
+    def remember(self, path: str | Path) -> None:
+        database_path = str(Path(path).expanduser().resolve())
+        settings = self.load()
+        databases = settings["databases"]
+        assert isinstance(databases, list)
+        databases = [item for item in databases if Path(item) != Path(database_path)]
+        databases.insert(0, database_path)
+        self._save({"default": database_path, "databases": databases[:20]})
+
+    def forget(self, path: str | Path) -> None:
+        database_path = str(Path(path).expanduser().resolve())
+        settings = self.load()
+        databases = settings["databases"]
+        assert isinstance(databases, list)
+        databases = [item for item in databases if Path(item) != Path(database_path)]
+        default = settings["default"]
+        if default == database_path:
+            default = databases[0] if databases else None
+        self._save({"default": default, "databases": databases})
+
+    def _save(self, settings: dict[str, object]) -> None:
+        try:
+            self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+            self.settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+        except OSError as error:
+            raise DatabaseError(f"Could not save database preferences: {error}") from error
+
+
+_database_path: Path | None = None
+
+
+def configure_database(path: str | Path | None) -> Path | None:
+    """Set the suite-wide database path for this process."""
+    global _database_path
+    _database_path = Path(path).expanduser().resolve() if path is not None else None
+    reset_schema_cache()
+    return _database_path
+
+
+def get_database_path() -> Path:
+    if _database_path is not None:
+        return _database_path
+    configured = os.environ.get("OPEN_ERP_DATABASE_PATH")
+    if configured and configured.strip():
+        return Path(configured).expanduser().resolve()
+    settings = DatabaseRegistry().load()
+    default = settings["default"]
+    if isinstance(default, str):
+        return Path(default).expanduser().resolve()
+    raise DatabaseError("No Open ERP database is selected. Start Open ERP and choose a database.")
+
+
+def database_backend(path: str | Path | None = None) -> str:
+    """Which database engine is in use: ``"sqlite"`` or ``"postgresql"``.
+
+    Today every database is a SQLite file, so this returns ``"sqlite"``. It is the single
+    place that will recognise a saved PostgreSQL connection once multi-user support lands,
+    so backend-aware features (like Backup Settings) already branch on it instead of
+    re-deciding for themselves.
+    """
+    return "sqlite"
+
+
+def existing_database_uri(path: str | Path, mode: str = "rw") -> str:
+    """SQLite URI that refuses to create a missing file (a plain connect would make an empty one)."""
+    text = str(Path(path)).replace("\\", "/")
+    if text.startswith("//"):
+        text = "//" + text  # UNC share: keep the URI authority empty
+    return f"file:{quote(text, safe='/:')}?mode={mode}"
+
+
+def connect_existing(path: str | Path, *, timeout: float = 30, mode: str = "rw") -> sqlite3.Connection:
+    try:
+        return sqlite3.connect(existing_database_uri(path, mode), timeout=timeout, uri=True)
+    except sqlite3.OperationalError as error:
+        if not Path(path).is_file():
+            raise DatabaseError(f"Open ERP database file does not exist: {path}") from error
+        raise
+
+
+def database_signature(path: str | Path | None = None) -> tuple[object, ...] | None:
+    """Cheap value that changes whenever any connection commits a write, or None if unknown.
+
+    Reads SQLite's file change counter (header bytes 24-27, bumped on every committed write in
+    rollback-journal mode) plus the file's stat. A WAL database does not bump the counter, so
+    then the answer is None and callers should simply reload.
+    """
+    try:
+        database_path = Path(path).expanduser().resolve() if path else get_database_path()
+        if Path(f"{database_path}-wal").exists():
+            return None
+        status = os.stat(database_path)
+        with open(database_path, "rb") as handle:
+            header = handle.read(28)
+    except (OSError, DatabaseError):
+        return None
+    if len(header) < 28:
+        return None
+    return (os.path.normcase(str(database_path)), status.st_ino, status.st_size, status.st_mtime_ns, header[24:28])
+
+
+@contextmanager
+def open_connection(path: str | Path | None = None) -> Iterator[sqlite3.Connection]:
+    database_path = Path(path).expanduser().resolve() if path else get_database_path()
+    if not database_path.is_file():
+        raise DatabaseError(f"Open ERP database file does not exist: {database_path}")
+    connection: sqlite3.Connection | None = None
+    try:
+        connection = connect_existing(database_path)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 30000")
+        yield connection
+        connection.commit()
+    except sqlite3.Error as error:
+        if connection is not None:
+            connection.rollback()
+        raise DatabaseError(str(error)) from error
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+# Backend-neutral introspection and transaction helpers. Modules call these instead of
+# querying sqlite_master / PRAGMA table_info or issuing BEGIN IMMEDIATE themselves, so the
+# PostgreSQL backend (ADR 0023) only has to implement these four functions.
+
+def table_exists(connection: Connection, name: str) -> bool:
+    """Whether a table called ``name`` exists in the connected database."""
+    return connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone() is not None
+
+
+def table_names(connection: Connection) -> set[str]:
+    """Names of all user tables (the engine's internal tables are excluded)."""
+    return {
+        row[0]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+
+
+def table_columns(connection: Connection, table: str) -> set[str]:
+    """Column names of ``table``; empty when the table does not exist."""
+    quoted = table.replace('"', '""')
+    return {row[1] for row in connection.execute(f'PRAGMA table_info("{quoted}")')}
+
+
+def begin_write(connection: Connection) -> None:
+    """Start a transaction that takes the write lock now, so concurrent writers wait up front
+    instead of failing midway (SQLite: ``BEGIN IMMEDIATE``)."""
+    connection.execute("BEGIN IMMEDIATE")
+
+
+# Schema setup runs on almost every store call. Each setup function runs once per process for a
+# given database file and schema state, then is skipped, so reads stay reads. The key includes
+# the file identity (catches a restored or replaced file), SQLite's schema cookie (bumped by any
+# DDL from any connection) and the recorded module versions, so a schema change anywhere, or an
+# older client lowering a version, triggers a fresh check.
+_ready_schemas: set[tuple[object, ...]] = set()
+_pending_schemas: dict[int, set[tuple[object, ...]]] = {}
+_schema_lock = threading.Lock()
+
+
+def _schema_identity(connection: sqlite3.Connection) -> tuple[object, ...] | None:
+    row = connection.execute("PRAGMA database_list").fetchone()
+    file_name = row[2] if row is not None else ""
+    if not file_name:
+        return None
+    try:
+        status = os.stat(file_name)
+    except OSError:
+        return None
+    cookie = connection.execute("PRAGMA schema_version").fetchone()[0]
+    try:
+        # An older client on another PC rewrites these rows with its own lower versions.
+        versions = connection.execute(
+            "SELECT group_concat(entry, ',') FROM "
+            "(SELECT module || '=' || version AS entry FROM schema_migrations ORDER BY module)"
+        ).fetchone()[0]
+    except sqlite3.OperationalError:
+        versions = None
+    return (os.path.normcase(file_name), status.st_dev, status.st_ino, cookie, versions)
+
+
+def reset_schema_cache() -> None:
+    """Forget completed schema setup, e.g. after a database file was restored in place."""
+    with _schema_lock:
+        _ready_schemas.clear()
+
+
+def schema_setup(function: Callable[..., None]) -> Callable[..., None]:
+    """Run a schema setup function atomically, and only until it has succeeded for this database.
+
+    The outermost setup call holds one ``BEGIN IMMEDIATE`` transaction, so a migration applies
+    completely or not at all, and two PCs cannot race through the same ALTER TABLE. Nested setup
+    calls join it. When the caller already has a transaction open, setup joins that one instead.
+    """
+    name = f"{function.__module__}.{function.__qualname__}"
+
+    @functools.wraps(function)
+    def wrapper(connection: sqlite3.Connection, *args: object, **kwargs: object) -> None:
+        key = (name, args, tuple(sorted(kwargs.items())))
+        identity = _schema_identity(connection)
+        if identity is not None and (identity, key) in _ready_schemas:
+            return
+        pending = _pending_schemas.get(id(connection))
+        if pending is not None:
+            function(connection, *args, **kwargs)
+            pending.add(key)
+            return
+        if connection.in_transaction:
+            # The caller owns the transaction and may roll it back, so only a run that changed
+            # nothing (the schema was already complete) can be remembered.
+            changes = connection.total_changes
+            function(connection, *args, **kwargs)
+            after = _schema_identity(connection)
+            if after is not None and after == identity and connection.total_changes == changes:
+                with _schema_lock:
+                    _ready_schemas.add((identity, key))
+            return
+        pending = _pending_schemas[id(connection)] = {key}
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            function(connection, *args, **kwargs)
+            connection.commit()
+        except BaseException:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
+        finally:
+            _pending_schemas.pop(id(connection), None)
+        identity = _schema_identity(connection)
+        if identity is not None:
+            with _schema_lock:
+                _ready_schemas.update((identity, done) for done in pending)
+
+    return wrapper
+
+
+def run_script(connection: sqlite3.Connection, script: str) -> None:
+    """Execute SQL statements one at a time.
+
+    ``executescript()`` commits any open transaction first, which would break atomic migrations.
+    """
+    statement = ""
+    for part in script.split(";"):
+        statement += part + ";"
+        if sqlite3.complete_statement(statement):
+            if _has_sql(statement):
+                connection.execute(statement)
+            statement = ""
+    if _has_sql(statement.removesuffix(";")):
+        raise DatabaseError(f"Incomplete SQL statement in schema script: {statement.strip()[:80]}")
+
+
+def _has_sql(text: str) -> bool:
+    code = "\n".join(line.split("--", 1)[0] for line in text.splitlines())
+    return bool(code.strip().strip(";").strip())
+
+
+def record_schema_version(connection: sqlite3.Connection, module: str, version: int) -> None:
+    """Record a module's schema version, writing only when it actually changes."""
+    row = connection.execute("SELECT version FROM schema_migrations WHERE module = ?", (module,)).fetchone()
+    if row is not None and row[0] == version:
+        return
+    connection.execute(
+        """
+        INSERT INTO schema_migrations (module, version, applied_at) VALUES (?, ?, ?)
+        ON CONFLICT(module) DO UPDATE SET version = excluded.version, applied_at = excluded.applied_at
+        """,
+        (module, version, datetime.now(timezone.utc).isoformat()),
+    )
+
+
+@schema_setup
+def initialize_database(connection: sqlite3.Connection) -> None:
+    """Install/update the suite metadata schema; module schemas migrate independently."""
+    version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+    if version > 1:
+        raise DatabaseError(
+            f"This database schema version ({version}) is newer than this application supports."
+        )
+    if version == 1 and has_suite_schema(connection) and connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+    ).fetchone():
+        return
+    run_script(
+        connection,
+        """
+        CREATE TABLE IF NOT EXISTS suite_metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        INSERT INTO suite_metadata (key, value) VALUES ('database_type', 'open_erp') ON CONFLICT DO NOTHING;
+        INSERT INTO suite_metadata (key, value) VALUES ('created_at', CURRENT_TIMESTAMP) ON CONFLICT DO NOTHING;
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            module TEXT PRIMARY KEY,
+            version INTEGER NOT NULL,
+            applied_at TEXT NOT NULL
+        );
+        """,
+    )
+    if version != 1:
+        connection.execute("PRAGMA user_version = 1")
+
+
+def has_suite_schema(connection: sqlite3.Connection) -> bool:
+    row = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='suite_metadata'"
+    ).fetchone()
+    if row is None:
+        return False
+    record = connection.execute(
+        "SELECT value FROM suite_metadata WHERE key='database_type'"
+    ).fetchone()
+    return record is not None and record[0] == "open_erp"
+
+
+def create_database_file(path: str | Path) -> Path:
+    database_path = Path(path).expanduser().resolve()
+    if database_path.exists():
+        raise FileExistsError(f"Database file already exists: {database_path}")
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        connection = sqlite3.connect(database_path)
+        try:
+            initialize_database(connection)
+            connection.commit()
+        finally:
+            connection.close()
+    except (OSError, sqlite3.Error, DatabaseError) as error:
+        database_path.unlink(missing_ok=True)
+        raise DatabaseError(f"Could not create Open ERP database: {error}") from error
+    return database_path
+
+
+def create_recovery_snapshot(path: str | Path | None = None) -> Path:
+    """Create a consistent database backup and JSON exports beside the selected database.
+
+    After the local snapshot is written, the saved backup policy mirrors it to any
+    configured second-drive/offsite folders and prunes expired snapshots from every
+    location. Mirror and prune problems are logged, never raised - a backup must not
+    fail because an optional copy is offline.
+    """
+    database_path = Path(path).expanduser().resolve() if path else get_database_path()
+    if not database_path.is_file():
+        raise DatabaseError(f"Open ERP database file does not exist: {database_path}")
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    snapshot_dir = database_path.parent / f"{database_path.stem}_backups" / timestamp
+    snapshot_dir.mkdir(parents=True, exist_ok=False)
+    target_temp = snapshot_dir / "database.tmp"
+    target_path = snapshot_dir / database_path.name
+    try:
+        source = connect_existing(database_path)
+        target = sqlite3.connect(target_temp)
+        try:
+            source.backup(target)
+            result = target.execute("PRAGMA integrity_check").fetchone()
+            if result is None or result[0] != "ok":
+                raise DatabaseError(f"Backup integrity check failed: {result[0] if result else 'no result'}")
+            target.commit()
+        finally:
+            target.close()
+            source.close()
+        target_temp.replace(target_path)
+        with open_connection(target_path) as connection:
+            _export_module_tables(connection, snapshot_dir)
+    except (OSError, sqlite3.Error, DatabaseError) as error:
+        shutil.rmtree(snapshot_dir, ignore_errors=True)
+        raise DatabaseError(f"Could not create recovery snapshot: {error}") from error
+    _maintain_backups(database_path, snapshot_dir)
+    return snapshot_dir
+
+
+def _maintain_backups(database_path: Path, snapshot_dir: Path) -> None:
+    """Mirror the new snapshot and prune expired ones, per the saved backup policy."""
+    try:
+        # Imported here because backup_policy imports this module at load time.
+        from .backup_policy import get_backup_policy, mirror_snapshot, prune_mirrors, prune_snapshots
+
+        policy = get_backup_policy(database_path)
+        if not policy.enabled:
+            return
+        mirror_snapshot(snapshot_dir, policy)
+        prune_snapshots(snapshot_dir.parent, policy)
+        prune_mirrors(policy)
+    except Exception:  # noqa: BLE001 - maintenance must never break a successful snapshot
+        logger.exception("Backup mirror/prune failed for %s", snapshot_dir)
+
+
+def _export_module_tables(connection: sqlite3.Connection, destination: Path) -> None:
+    modules = {
+        "suite": ("suite_metadata", "historical_import_batches"),
+        "part_builder": (
+            "part_builds",
+            "part_build_steps",
+            "part_build_expenses",
+            "operation_rate_settings",
+            "operation_rates",
+        ),
+        "quote_builder": ("quotes", "quote_quantity_tiers", "quote_service_operations",
+                          "quote_line_items", "quote_builder_settings", "historical_quote_lines",
+                          "quote_follow_ups"),
+        "po_builder": ("purchase_orders", "purchase_order_line_items", "purchase_order_line_closures",
+                       "historical_order_line_prices"),
+        "job_traveler": ("jobs", "job_travelers", "job_traveler_operation_steps",
+                         "job_purchased_component_requirements"),
+        "customer_registry": ("customers", "customer_contacts"),
+        "employee_registry": ("employees",),
+        "time_tracker": ("work_sessions",),
+        "material_certificates": ("material_certificates",),
+        "material_planner": ("material_plans", "material_plan_lines", "material_plan_bar_overrides",
+                             "material_planner_part_materials"),
+        "tooling_library": ("tooling_items", "tooling_item_suppliers", "tooling_assemblies",
+                            "tooling_assembly_components", "tooling_churn_profiles", "tooling_churn_lines",
+                            "tooling_types", "tooling_series"),
+        "invoicing": ("invoices", "invoice_line_items"),
+        "master_schedule": ("master_schedule_line_notes", "shop_board_stages", "shop_board_cards",
+                            "shop_board_steps", "shop_board_events", "shop_board_machines",
+                            "machine_name_aliases", "shop_board_assignments"),
+        "crystal_ball": ("crystal_ball_parts", "crystal_ball_history"),
+        "expense_tracker": ("expense_suppliers", "expense_categories", "expense_purchases", "expense_lines",
+                            "expense_credit_allocations"),
+        "finance": ("finance_scenarios", "finance_budget_items", "finance_adjustments", "finance_tax_mappings",
+                    "finance_bank_accounts", "finance_bank_periods", "finance_bank_imports",
+                    "finance_bank_transactions", "finance_bank_allocations", "finance_bank_events"),
+        "metrology_library": ("inspection_tools", "calibration_events", "metrology_lookup_settings",
+                              "metrology_tag_settings", "metrology_type_codes", "metrology_tag_aliases"),
+        "documents": ("record_folders", "deleted_part_folders", "document_cleanup_reminders"),
+        "company_profile": ("company_profile",),
+        "inflation": ("cpi_annual", "cpi_update_state"),
+        "access": ("access_settings", "access_roles", "access_role_permissions", "access_employee_roles",
+                   "access_employee_overrides"),
+    }
+    available = {
+        row["name"]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    exported_modules: list[str] = []
+    for module, tables in modules.items():
+        payload: dict[str, object] = {
+            "format": "open-erp-module-export-v1",
+            "module": module,
+            "exported_at": datetime.now().astimezone().isoformat(),
+            "tables": {},
+        }
+        exported_tables: dict[str, list[dict[str, object]]] = {}
+        for table in tables:
+            if table not in available:
+                continue
+            rows = connection.execute(f'SELECT * FROM "{table}"').fetchall()
+            exported_tables[table] = [dict(row) for row in rows]
+        if exported_tables:
+            payload["tables"] = exported_tables
+            if module == "master_schedule" and "machine_name_aliases" in exported_tables:
+                payload["machine_registry_version"] = 1
+            (destination / f"{module}.json").write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            exported_modules.append(module)
+    manifest = {
+        "format": "open-erp-recovery-manifest-v1",
+        "exported_at": datetime.now().astimezone().isoformat(),
+        "modules": exported_modules,
+    }
+    if "suite_metadata" in available:
+        document_root = {
+            row["key"]: row["value"]
+            for row in connection.execute(
+                "SELECT key, value FROM suite_metadata WHERE key IN (?, ?)",
+                (DOCUMENT_ROOT_ID_KEY, DOCUMENT_ROOT_NAME_KEY),
+            )
+        }
+        if document_root.get(DOCUMENT_ROOT_ID_KEY):
+            manifest["document_root"] = {
+                "root_id": document_root[DOCUMENT_ROOT_ID_KEY],
+                "name": document_root.get(DOCUMENT_ROOT_NAME_KEY, ""),
+            }
+    (destination / "manifest.json").write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )

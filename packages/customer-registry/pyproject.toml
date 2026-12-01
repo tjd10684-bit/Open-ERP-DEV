@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "customer-registry"
+version = "0.0.1"
+description = "Canonical customer and contact/address records, shared by Quote Builder, Master Schedule, and Finance instead of each module keeping its own copy."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["qms-common"]
+
+[project.scripts]
+customer-registry = "customer_registry.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

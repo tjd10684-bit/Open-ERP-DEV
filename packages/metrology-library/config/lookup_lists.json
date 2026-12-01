@@ -1,0 +1,32 @@
+{
+  "categories": [
+    "ID Micrometer",
+    "OD Micrometer",
+    "Depth Micrometer",
+    "Caliper",
+    "Indicator (Dial/Test)",
+    "Height Gauge",
+    "Gauge Block",
+    "Pin Gauge / Gauge Pin Set",
+    "Thread Gauge",
+    "Bore Gauge",
+    "Protractor / Angle Gauge",
+    "Surface Plate",
+    "Torque Wrench",
+    "Scale / Rule",
+    "Other"
+  ],
+  "manufacturers": [
+    "Mitutoyo",
+    "Starrett",
+    "Mahr",
+    "Brown & Sharpe",
+    "Fowler",
+    "Tesa (TESA Technology)",
+    "Carl Zeiss",
+    "Renishaw",
+    "Sylvac",
+    "Insize",
+    "Other"
+  ]
+}

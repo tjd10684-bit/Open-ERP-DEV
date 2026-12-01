@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "material-certificates"
+version = "0.0.1"
+description = "Shared material certificate registry and reusable PDF links."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["qms-common", "customer-registry", "reportlab==4.4.4", "pymupdf==1.26.5"]
+
+[project.optional-dependencies]
+test = ["pytest", "pymupdf==1.26.5", "zxing-cpp>=2.3", "pillow>=9"]
+
+[project.scripts]
+material-certificates = "material_certificates.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "job-traveler"
+version = "0.0.1"
+description = "Generates the shop-floor router/work-instruction document (traveler) for a Job, either standalone from a saved Part Builder part build or batch-created from a PO Builder purchase order's lines."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["customer-registry", "part-builder", "po-builder", "quote-builder", "qms-common", "openpyxl==3.1.5", "reportlab==4.4.4"]
+
+[project.scripts]
+job-traveler = "job_traveler.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+job_traveler = ["assets/*"]

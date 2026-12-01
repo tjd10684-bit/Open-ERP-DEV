@@ -1,0 +1,23 @@
+{
+    "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+    "python.terminal.activateEnvironment": true,
+    "python.analysis.extraPaths": [
+        "${workspaceFolder}\\packages\\inspection-front-end\\src",
+        "${workspaceFolder}\\packages\\metrology-library\\src",
+        "${workspaceFolder}\\packages\\master-front-end\\src",
+        "${workspaceFolder}\\packages\\part-builder\\src",
+        "${workspaceFolder}\\packages\\quote-builder\\src",
+        "${workspaceFolder}\\packages\\customer-registry\\src",
+        "${workspaceFolder}\\packages\\material-certificates\\src",
+        "${workspaceFolder}\\packages\\material-planner\\src",
+        "${workspaceFolder}\\packages\\master-schedule\\src",
+        "${workspaceFolder}\\packages\\po-builder\\src",
+        "${workspaceFolder}\\packages\\job-traveler\\src",
+        "${workspaceFolder}\\packages\\invoicing\\src",
+        "${workspaceFolder}\\packages\\crystal-ball\\src",
+        "${workspaceFolder}\\packages\\expense-tracker\\src",
+        "${workspaceFolder}\\packages\\finance\\src",
+        "${workspaceFolder}\\packages\\tooling-library\\src",
+        "${workspaceFolder}\\libs\\qms_common\\src"
+    ]
+}

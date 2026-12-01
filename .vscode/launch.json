@@ -1,0 +1,35 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Run: Master Front End (whole suite)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "master_front_end.__main__",
+            "python": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}/packages/master-front-end",
+            "justMyCode": true
+        },
+        {
+            "name": "Run: Quality Builder (standalone)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "inspection_front_end.__main__",
+            "python": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}/packages/inspection-front-end",
+            "justMyCode": true
+        },
+        {
+            "name": "Run: Metrology Library (standalone)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/packages/metrology-library/scripts/run_metrology.py",
+            "python": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}/packages/metrology-library",
+            "justMyCode": true
+        }
+    ]
+}

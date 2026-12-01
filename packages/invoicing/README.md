@@ -1,0 +1,250 @@
+# Invoicing
+
+Combines a Purchase Order's lines into an Invoice, Packing Slip, and Signature Page - one PDF,
+three views of the same frozen line items - the final step that closes out a job.
+
+**Status:** first working pass. Picks a saved PO Builder purchase order, invoices some or all of
+its lines (supporting partial shipments across more than one Invoice per PO), and generates the
+3-section PDF.
+
+See the root [README](../../README.md) for how this module fits into the overall suite, and
+[ENTITY_KEYS.md](../../libs/qms_common/ENTITY_KEYS.md) for the entity-key convention this
+module's schema follows.
+
+## What's built
+
+- **Gather Documents cleanup** - highlight unwanted saved PDF rows and use **Delete Selected
+  Documents**. A confirmation lists exact paths, defaults to No and warns about permanent
+  deletion and linked records. Only the displayed copy is deleted; other identical copies
+  remain. Packet inclusion checkboxes are separate. Category headings are not documents and
+  cannot be selected for deletion or included in a packet. Database/workbook references are not
+  automatically removed when a PDF is deleted.
+- **Scan Traveler** - scan the QR from a newly generated traveler into this field and press
+  Enter or **Use Traveler**. Uses the same traveler payload/validation as Inspection, resolves
+  the exact saved PO and line even when PO numbers repeat, and starts a new invoice through
+  the existing PO-loading workflow. Customer, PO number, addresses, default Terms and Attn
+  load normally; the scanned line is selected and Qty to Invoice uses its remaining unbilled
+  quantity, not blindly the traveler's original quantity. Review and Add to Invoice normally;
+  scanning does not add invoice lines, price, save or generate an invoice automatically.
+  Unsaved changes require discard confirmation. Invalid/unknown/out-of-sync travelers and
+  closed/missing PO lines are rejected without replacing the invoice. Uses the currently
+  selected database; camera scanning is not included.
+- **Select PO...** - pick a saved PO Builder purchase order (searchable picker, same as other
+  modules' "Open..." dialogs). Customer PO # is read-only; choose a saved PO with this button
+  or scan a traveler instead of typing a PO number manually.
+  Pickers and the loaded-order label distinguish blanket releases as `78051-R01`, etc.
+  Customer PO # remains the original customer number; generated invoices print the release
+  sequence in a separate **Release** field. Existing saved PDFs are not rewritten.
+  The PO's customer name is looked up in Customer Registry to
+  source a Bill To/Ship To address for the PDF; if no record matches, the report still prints
+  with just the customer name. On a new invoice it also pre-fills **Terms** from the
+  customer's Default Terms (else NET30) and **Attn** from its contacts: the active "Attn on
+  invoices" contact, or else the primary one. Attn is an editable header field saved with the
+  invoice (`invoices.attn`, schema version 3). When it isn't blank, it prints as
+  "Attn: Name, Title" under the customer name in each Bill To/Ship To block.
+- **Purchase Order Lines** - every line on the selected PO, showing Ordered / Already Invoiced /
+  Remaining (summed across every saved Invoice against that line, so a PO can be shipped across
+  more than one Invoice). Select a line, adjust **Qty to Invoice** down from the prefilled
+  remaining amount for a partial shipment, then **Add to Invoice**.
+- **Default price lookup** - a saved PO line Unit Price is used first, including estimates
+  entered without a quote. This is frozen onto the new invoice line and can still be changed
+  with **Edit Price Each...**. Editing the PO later never changes an existing invoice.
+  When the PO price is blank, a line's initial Price Each is looked up from a
+  saved Quote Builder quote line matching the same Customer/Part #/Revision/**the PO line's full
+  ordered quantity** (not the quantity being invoiced right now - a quoted price is tied to the
+  quantity break that was originally ordered). If no matching quote line exists (a quantity the
+  customer never had quoted, or a walk-in/verbal order), a **Price Non-Quoted Quantity** popup
+  opens instead: a cut-down Quantity & Pricing window (Qty / Markup % / Price Each / Ext Price)
+  priced from the most recent saved Quote's cost snapshot for that Customer/Part #/Revision, or
+  - if there is none - the Part Build at current rates. Pick a markup preset (the quote's own
+  tiers, High, Standard, or Low) or override the Markup % to reach the price you want, then
+  **Accept**. If neither a Quote nor a Part Build exists, the line can't be added until one does.
+  Assemblies use the same BOM policy, component quantity tiers and service minimums as Quote
+  Builder. Under **Component quantities**, the selected preset supplies component markups;
+  the manually entered Markup % overrides the assembly's own work, not every component tier.
+  Under **Commodity**, components pass through at build cost, all services use their per-piece
+  floors with service markup, and only the finished assembly's labor receives quantity markup.
+- **Invoice Lines** - the frozen (numbers-only) lines actually on this invoice: Qty Invoiced, Qty
+  Shipped (defaults to Qty Invoiced, adjustable via **Edit Qty Shipped...** for a short
+  shipment), Price Each, Ext Price, and a running Total.
+- **Edit Price Each...** - select an Invoice Line to enter an agreed unit price, such as
+  blanket-contract pricing. This overrides only that invoice line; it does not change the
+  quote, PO, or default prices. Price Each must be finite and greater than zero. The extended
+  price and total recalculate immediately; Save persists it and the report uses that price.
+- **Save** - there is no Save As action. On first save, auto-assigns an Invoice # as
+  `<CustomerCode><YYMMDD>` (the customer's Customer Registry code, or the first 3 letters of its
+  name if no record exists), adding a `-2`/`-3` suffix if that customer already has one or more
+  invoices that day. Invoice numbers are unique (case-insensitive): saving a number another
+  invoice already uses is refused, and an auto-assigned number that collides retries with the
+  next suffix. The unique index is added automatically on databases with no existing
+  duplicates; a database that already has duplicates still gets the check on save.
+  Before saving, billed quantities are rechecked against the current PO, excluding this
+  invoice when updating it. Missing PO lines or quantities that would exceed the order
+  are refused rather than creating duplicate billing. Valid partial shipments remain allowed.
+  Generate Invoice automatically saves the standard invoice filename in the customer's ERP
+  invoice folder and asks before replacing an existing PDF. A verified copy goes to
+  `Downloads\Open ERP - Invoices`, with a clickable folder link in the confirmation.
+  If the ERP folder cannot be used, a message offers Save As instead; no ERP copy is made.
+- Qty Shipped must be greater than zero, and the invoice date is stored as `YYYY-MM-DD`.
+- Loading another PO or invoice while the current one has unsaved changes asks Yes (save,
+  then continue) / No (discard) / Cancel (stay) via `qms_common.unsaved_changes`
+  (Part Builder, PO Builder, Quote Builder and Contact Registry use the same question).
+- **Generate Invoice** - the 3-page PDF: **Invoice** (Bill To, Part #/Qty/Price Each/Total Price,
+  Total Invoice), **Packing Slip** (Ship To, Qty Ordered vs. Qty Shipped), **Signature Page**
+  (Ship To, line items with price again, a Received By/Date block) - matching the Inspection/
+  Quote Builder/Job Traveler reports' visual theme (logo, company-color accent bar, gray-shaded metadata
+  table). The company name, address, phone, email and logo come from **Database > Company
+  Profile** in the main window; with no profile the letterhead is left blank. Company Color
+  controls accent bars/colored table headers, with automatically contrasting header text.
+- **Inspection reports in Gather Documents** - the checklist offers both the **Full** and
+  **Summary** inspection reports made by Inspection > Results > Generate Report; uncheck the
+  level the packet should not include.
+  Shared scanning/types live in `qms_common.document_gathering`; Job Traveler owns the
+  saved-record/packet adapters. Inspection and gathering share the read-only workbook,
+  certificate and naming contract in `qms_common.inspection_documents`.
+  Invoicing only adds saved invoice/packing-label PDFs and
+  opens the checklist, so standalone Traveler Packet does not depend on Invoicing.
+- **Calibration Records in Gather Documents** - saved batch asset-list PDFs and calibration
+  certificates referenced by actual Pass/Fail measurements are also offered (the Full report
+  already contains them; uncheck duplicates as needed). A missing separate asset list is
+  only warned about when no combined Full report exists. The batch's PO/
+  release reference must match the selected order. Unused assets and newer calibration
+  events are not substituted. Missing lists/PDFs and potentially stale lists/reports are
+  warned about; regenerate in Inspection > Results first. Attaching a PDF later to the same
+  recorded event makes it available for gathering.
+- **Packing Labels...** - creates **PNG images** and a gathering PDF for Brother QL-800 /
+  DK-2251 continuous rolls. It creates a folder named `PACKING LABELS <invoice number>`
+  in the customer's ERP invoice folder, containing `Label 001.png`, `Label 002.png`, etc.,
+  in invoice-line order. If the ERP folder cannot be used, a message offers Save As instead;
+  that exception does not create an ERP copy.
+  Images are RGB, 300 DPI (733 x 733 pixels for 62 mm, rounded to whole pixels).
+  Import the PNGs into P-touch Editor, set their printed size to **62 x 62 mm**, and use
+  appropriate printer color mode. Verify with one physical label before printing a batch.
+  A matching standard-named PDF is saved beside the image folder for Gather Documents.
+  Re-export asks before replacing the image set/PDF and removes stale labels from a longer
+  previous batch. Windows `desktop.ini` folder metadata is preserved and does not
+  block regeneration, including in the Downloads copy. Folders containing other
+  unrelated files are refused, not overwritten.
+  All labels are rendered before replacing outputs; a failed PDF replacement restores
+  the   previous image set. Saving outside the standard invoice folder prevents automatic gathering.
+  An additional convenience copy is automatically saved under the
+  Windows user's configured **Downloads / Open ERP - Packing Slips** folder (including
+  redirected Downloads locations). Each invoice has its own named subfolder with its full
+  invoice ID to prevent collisions. Batches include their images and `Packing Labels.pdf`.
+  Click the Downloads path in the confirmation to open the folder. Regenerating refreshes this copy, removing
+  old batch images; unrelated files cause a refusal rather than deletion. This is a disposable
+  convenience copy, not the managed record used by Gather Documents. If copying fails, an
+  explicit error identifies the successfully saved managed output and warns that Downloads
+  may be out of date.
+  Each page is **62 x 62 mm**, one label per current invoice line, in invoice order.
+  In **Color** mode the customer heading uses the shared Company Color (red by default);
+  the black detail table shows **PART#, QTY, PO#, DUE DATE**, with the original-color
+  Company Profile logo below. **Monochrome** mode uses black text/grid and a grayscale
+  logo. Choose the mode in **Database > Company Profile > Packing labels**; it is shared
+  through the database and applies to generated PDFs, PNGs and their Downloads copies.
+  Other reports and stored logo bytes are unchanged. Existing files must be regenerated.
+  QL-800/DK-2251 cannot reproduce arbitrary company colors; the driver controls black/red
+  conversion, so test a sample or choose Monochrome.
+  The compact heading leaves a larger logo area. White/transparent image-edge padding is
+  trimmed only in the rendered label, preserving logo proportions and the original saved logo.
+  Without a logo, the saved company name prints instead (blank if no profile).
+  The label never includes prices.
+  **QTY uses Qty Shipped**, including an edited short shipment, not the full PO quantity.
+  Due dates are read from the exact linked PO line, not matched by part number or taken from
+  the invoice's payment due date. Missing due dates print `-`; malformed dates and missing
+  PO/line links are refused. Release labels include the permanent `-R01` reference.
+  Labels can be generated before saving the invoice, without saving/changing quantities or
+  recording a shipment. The default filename is `PACKING LABELS <invoice number>.pdf`
+  (full invoice ID before numbering), alongside invoices; replacing a PDF asks first.
+  A failed render does not replace an existing output. Long fields shrink/wrap, and fields
+  too long to fit are explicitly rejected rather than clipped.
+  Open the PDF and choose the QL-800, **62 mm continuous roll / 62 mm length**,
+  **Actual Size / 100%**, **Black/Red** mode, and cut after each page. Do not use Fit to Page.
+  Driver/PDF viewer settings control physical colors, margins and cutting; print one test
+  label to verify orientation and length before printing the batch. There is no direct
+  printer integration or automatic print job. The regular three-page report is unchanged.
+  **Gather Documents...** includes saved standard-named label PDFs from that invoice folder
+  under **Packing Slips**, before Invoice. It never generates labels while gathering.
+  Files saved elsewhere or renamed are not automatically discovered by the invoice lookup.
+- **Gather Documents...** - opens the same PDF checklist used by Master Schedule, for every
+  part/revision actually on this invoice (not every line on its PO). It finds PDFs throughout
+  those revision folders, including drawings, ballooned drawings, saved inspection reports,
+  and legacy job subfolders. With an invoice PO selected, documents identifiable as belonging
+  to another PO are grouped by PO under **Other PO Documents** and start unchecked; untagged
+  inspection reports and legacy job documents with unknown PO are also grouped there as
+  **Unmatched PO** and start unchecked. Use **Show documents from other POs** to review them.
+  Shared drawings remain included. Inspection workbook links bring in material certificates
+  and attached PDFs stored within the ERP document folder; outside links are reported and
+  excluded. Moved, tagged part/job folders are supported. Related PO-folder PDFs,
+  linked job-folder PDFs (and the parent PO for a release, excluding other releases), and
+  saved quote reports with their standard filenames in the
+  customer's `QUOTES` tree are also offered. The invoice's existing standard-named PDF in
+  the customer's `INVOICES/<year>` folder is included if present. No temporary invoice is
+  generated, and an invoice PDF is not required: earlier pipeline stages can gather without
+  it. Use Generate Invoice again if a saved invoice PDF needs updating.
+  Different revisions/customers are not substituted.
+  Identical PDF contents appear once even if shared by several parts or saved with different
+  names; different documents with the same filename remain separate. Check/uncheck documents,
+  preview a row with **Open Selected PDF**, and use **Combine and Open...** to save one PDF
+  in `DOCUMENT PACKETS` under the invoice folder (one invoice), selected PO folder (multiple
+  or no invoices), or customer folder (no selected PO). A verified finished-packet copy goes
+  to `Downloads\Open ERP - Document Packets` and opens in your PDF viewer. The confirmation
+  links to its folder. Source documents are not duplicated; generated packets are excluded
+  from later gathering. All documents start checked and combine in the displayed
+  order. The checklist has expandable groups: Manufacturing Drawings, PO Attachments,
+  Travelers, Inspection Drawings, Inspection Reports, Material Certificates, Quotes,
+  Other Documents, and Invoice (last). Files are sorted by name within each group.
+  System/working files and TEMP/TMP/Temporary subfolders are excluded, including workbook
+  links to those files; numbered ballooned drawings are retained, not assumed temporary.
+  Missing folders/attachments and unreadable workbooks are explicitly reported.
+  A missing, changed, corrupt, or password-protected selected PDF prevents combining rather
+  than silently dropping it. Source documents cannot be overwritten.
+  Packets default to `300 FINANCE/DOCUMENT PACKETS` so they are not rediscovered in the part
+  folders next time. This gathers existing PDFs; it does not generate inspection/traveler/quote
+  reports that have not yet been exported, search arbitrary external folders, or print
+  spreadsheets/CAD/program files.
+- **Due / Paid** - the header shows the invoice due date (Date + the day count in Terms:
+  `NET30` -> +30 days, "Due on Receipt"/COD -> same day, otherwise `?`; not printed on the PDF).
+  The NET number wins over other numbers, so `2/10 NET 30` is due in 30 days.
+  **Mark Paid...** records the date, an optional payment method (including **Cash**, or
+  **Owner personal account** when the customer paid into the owner's personal account, which
+  Finance Reconciliation then treats as needing no bank deposit), and an
+  optional PDF/image of a check or remittance. The same dialog is used by Master Schedule.
+  Documents are copied, never moved or overwritten, into `300 FINANCE/PAYMENTS/<year>` in
+  the configured document folder; portable links are stored on the invoice (schema version 5).
+  No document folder is required for a date-only or cash payment. **Open Payment Document**
+  reopens the attachment; use **Mark Paid...** again to change the method/document or remove
+  its link. **Clear Paid** clears the date, method and document link without deleting files.
+  Payment fields are written separately from Save, so re-saving an open invoice never clears
+  a payment recorded from Master Schedule.
+  A dialog opened before another payment edit refuses to overwrite it; reopen the dialog to
+  review the current record. Editing only the date/method preserves an unchanged attachment
+  link even when its file or shared drive is unavailable. New attachments still must be available.
+  Database exports/recovery include the links; document files remain in the shared folder
+  and need to be backed up with that folder.
+- **Select PO...** hides purchase orders whose lines have all been closed in Master Schedule.
+
+## Not yet built
+
+- Linking an Invoice to the Job/Job Traveler it closes out (today it only links to the
+  Purchase Order and its lines).
+- A way to void/cancel an Invoice, distinct from just not generating its report.
+
+## Layout
+
+- `pyproject.toml` - package metadata, dependencies (`po-builder`, `quote-builder`,
+  `part-builder`, `customer-registry`, `job-traveler`, `inspection-front-end`, `qms-common`,
+  `reportlab`), and the console-script entry point.
+- `src/invoicing/invoice_model.py` - the `Invoice` and `InvoiceLineItem` dataclasses.
+- `src/invoicing/pricing.py` - cost-basis lookup and markup math for pricing a quantity that was
+  never quoted.
+- `src/invoicing/persistence.py` - `InvoiceStore` (SQLite CRUD in the shared database),
+  including `quantity_invoiced_for_line` (partial-shipment remaining-quantity tracking) and
+  `next_invoice_number` (`<CustomerCode><YYMMDD>` numbering).
+- `src/invoicing/gui.py` - `InvoicingFrame` (the screen), plus the shared `_DatePicker` and
+  searchable `_RecordPicker` dialogs.
+- `src/invoicing/report_generator.py` - builds the 3-section PDF.
+- `src/invoicing/document_packet.py` - shared part/PO/job/quote PDF discovery and checklist workflow.
+- `src/invoicing/app.py` - `build_content`/`add_menu`, used by the master front end to embed
+  this module, and by `__main__.py` to launch it standalone.
+- `tests/` - pytest test suite for this module.

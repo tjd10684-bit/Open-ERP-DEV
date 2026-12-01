@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crystal-ball"
+version = "0.0.1"
+description = "Per-part order history by year (from PO Builder plus imported history), 3-year averages, this year's pace, stock, how many to build, and top-part rankings."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["po-builder", "invoicing", "quote-builder", "qms-common", "openpyxl", "reportlab==4.4.4", "pymupdf==1.26.5"]
+
+[project.scripts]
+crystal-ball = "crystal_ball.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

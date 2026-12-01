@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "time-tracker"
+version = "0.0.1"
+description = "Manual employee work sessions and calendar totals for Open ERP."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["qms-common", "employee-registry"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,121 @@
+"""Operation-aware production status, with invoice coverage required for delivery."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+from part_builder.operation_rates import default_work_center
+
+from .schedule_model import ScheduleRow
+
+STAGES = ("New", "Material", "Saw", "Lathe", "Mill", "Outsource",
+          "Inspection", "Complete", "Delivered")
+
+
+def suggested_station(op_type: str) -> str:
+    return default_work_center(op_type)
+
+
+def estimated_minutes(value: str | float | None) -> float | None:
+    if value is None or isinstance(value, str) and not value.strip():
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError("Minutes per piece must be finite and nonnegative, or blank for unknown.") from error
+    if not math.isfinite(result) or result < 0:
+        raise ValueError("Minutes per piece must be finite and nonnegative, or blank for unknown.")
+    return result
+
+
+@dataclass(frozen=True)
+class BoardStep:
+    station: str
+    op_type: str
+    description: str
+    minutes_each: float | None = None
+    completed: bool = False
+    operation_number: int = 0
+    machine_id: str = ""  # "" = any machine of the work-center type
+
+
+@dataclass
+class BoardCard:
+    row: ScheduleRow
+    location: str = "New"
+    version: int = 0
+    source: str = ""
+    steps: list[BoardStep] = field(default_factory=list)
+    warning: str = ""
+    reviewed: bool = False
+
+    @property
+    def delivery_ready(self) -> bool:
+        return (self.reviewed and not self.warning and bool(self.steps)
+                and self.current is None and self.row.delivery_ready)
+
+    @property
+    def invoice_text(self) -> str:
+        if self.row.is_component_job:
+            return "Component job complete - not a customer PO line"
+        if self.location == "Delivered" and self.row.delivery_ready:
+            return "Delivered - full invoice coverage"
+        if self.row.delivery_ready:
+            return ("Invoice ready - eligible for delivery" if self.delivery_ready
+                    else "Invoice ready - finish/review route before delivery")
+        if self.row.invoices:
+            return f"Partially invoiced: {self.row.quantity_invoiced}/{self.row.quantity} - not eligible for delivery"
+        return "No invoice - not eligible for delivery"
+
+    @property
+    def current_index(self) -> int | None:
+        return next((i for i, step in enumerate(self.steps) if not step.completed), None)
+
+    @property
+    def current(self) -> BoardStep | None:
+        index = self.current_index
+        return None if index is None else self.steps[index]
+
+    @property
+    def can_advance(self) -> bool:
+        return self.route_ready and self.current is not None
+
+    @property
+    def route_ready(self) -> bool:
+        return (not self.warning and bool(self.steps)
+                and all(step.station and step.minutes_each is not None for step in self.steps))
+
+    @property
+    def next_location(self) -> str:
+        index = self.current_index
+        if index is None:
+            return "Complete"
+        if self.location != self.current.station:
+            return self.current.station
+        return self.steps[index + 1].station if index + 1 < len(self.steps) else "Complete"
+
+
+@dataclass
+class StationLoad:
+    here_minutes: float = 0
+    upcoming_minutes: float = 0
+    here_unknown: int = 0
+    upcoming_unknown: int = 0
+
+
+def station_loads(cards: list[BoardCard], stages: tuple[str, ...]) -> dict[str, StationLoad]:
+    loads = {stage: StationLoad() for stage in stages}
+    for card in cards:
+        for index, step in enumerate(card.steps):
+            if step.completed or step.station not in loads:
+                continue
+            here = index == card.current_index and card.location == step.station
+            load = loads[step.station]
+            if card.warning or step.minutes_each is None:
+                name = "here_unknown" if here else "upcoming_unknown"
+                setattr(load, name, getattr(load, name) + 1)
+            else:
+                name = "here_minutes" if here else "upcoming_minutes"
+                setattr(load, name, getattr(load, name) + step.minutes_each * card.row.quantity)
+    return loads

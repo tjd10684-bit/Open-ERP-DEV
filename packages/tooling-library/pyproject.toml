@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tooling-library"
+version = "0.1.0"
+description = "Tool catalog with supplier prices, tool assemblies built from it, Fusion 360 library import and bench build sheets."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["qms-common", "customer-registry", "reportlab==4.4.4"]
+
+[project.optional-dependencies]
+test = ["pytest", "pymupdf==1.26.5"]
+
+[project.scripts]
+tooling-library = "tooling_library.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

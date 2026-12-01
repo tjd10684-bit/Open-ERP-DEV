@@ -1,0 +1,6 @@
+# Store files exactly as they are (this project has both CRLF and LF files); no line-ending conversion.
+* -text
+
+# Left out of the source zips published with each release (packaging/make_source_zip.ps1): it is
+# working notes for developers, not part of the program's source.
+HANDOFF.md export-ignore
