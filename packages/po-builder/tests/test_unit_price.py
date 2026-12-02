@@ -77,12 +77,12 @@ def test_legacy_schema_migrates_prices_to_null_without_rewriting_lines(selected_
         ).fetchone()[0] == 7
 
 
-def stage_part(frame):
+def stage_part(frame, quantity="10"):
     part = PartBuild(customer="Acme", part_number="PART", revision="A")
     PartBuildStore.save(part)
     frame.customer_var.set("Acme")
     assert frame._stage_part_build_id(part.entity_id)
-    frame.line_quantity_var.set("10")
+    frame.line_quantity_var.set(quantity)
     frame.line_due_date_var.set("2026-12-01")
     return part
 
@@ -92,6 +92,105 @@ def quote(price=15, quantity=10, customer="Acme", part="PART", revision="A"):
         customer=customer, quote_number=f"Q-{price}",
         line_items=[QuoteLineItem(part_number=part, revision=revision, quantity=quantity, price_each=price)],
     ))
+
+
+def saved_blanket(price):
+    blanket = PurchaseOrder(customer="Acme", po_number="B-1", order_type="Blanket")
+    blanket.add_line_item("PART", "A", 100, "2026-12-31", unit_price=price)
+    PurchaseOrderStore.save(blanket)
+    return blanket
+
+
+def select_parent(frame, blanket):
+    frame._refresh_blanket_choices()
+    frame.blanket_var.set(next(
+        label for label, identity in frame._blanket_choices.items() if identity == blanket.entity_id
+    ))
+
+
+def test_release_inherits_blanket_price_and_freezes_each_override_independently(frame):
+    blanket = PurchaseOrder(customer="ACME", po_number="B-100", order_type="Blanket")
+    blanket.add_line_item("OTHER", "A", 100, "", unit_price=80)
+    blanket.add_line_item("PART", "B", 100, "", unit_price=90)
+    blanket.add_line_item(" part ", " a ", 100, "", unit_price=23.4567)
+    PurchaseOrderStore.save(blanket)
+    quote(price=40, quantity=10)
+    frame.order_type_var.set("Release")
+    select_parent(frame, blanket)
+    stage_part(frame, quantity="")
+    assert float(frame.line_unit_price_var.get()) == 23.4567
+
+    frame.line_quantity_var.set("10")
+    frame._add_to_po()
+    for override in ("12.3456", ""):
+        assert float(frame.line_unit_price_var.get()) == 23.4567
+        frame.line_unit_price_var.set(override)
+        frame.line_quantity_var.set("5")
+        frame.line_due_date_var.set("2026-12-10")
+        assert frame.line_unit_price_var.get() == override
+        frame._add_to_po()
+    frame.po_number_var.set("B-100")
+    frame._read_header_into_po()
+    release_id = PurchaseOrderStore.save(frame.purchase_order)
+    blanket.line_items[-1].unit_price = 17
+    PurchaseOrderStore.save(blanket)
+    assert [line.unit_price for line in PurchaseOrderStore.load(release_id).line_items] == [
+        23.4567, 12.3456, None,
+    ]
+
+
+def test_changing_parent_or_order_type_refreshes_the_staged_price(frame):
+    free = saved_blanket(0)
+    priced = saved_blanket(27)
+    quote(15)
+    stage_part(frame)
+    frame.order_type_var.set("Release")
+    select_parent(frame, priced)
+    assert float(frame.line_unit_price_var.get()) == 27
+    select_parent(frame, free)
+    assert float(frame.line_unit_price_var.get()) == 0
+    frame.customer_var.set("Other")
+    assert frame.line_unit_price_var.get() == ""
+    frame.customer_var.set("Acme")
+    frame.order_type_var.set("Standard")
+    assert float(frame.line_unit_price_var.get()) == 15
+    frame.order_type_var.set("Release")
+    assert float(frame.line_unit_price_var.get()) == 0
+    frame.blanket_var.set("")
+    assert float(frame.line_unit_price_var.get()) == 15
+
+
+def test_unpriced_blanket_tries_its_quantity_quote_then_the_release_quote(frame):
+    blanket = saved_blanket(None)
+    earlier = PurchaseOrder(customer="Acme", order_type="Release", blanket_order_id=blanket.entity_id)
+    earlier.add_line_item("PART", "A", 5, "", unit_price=99)
+    PurchaseOrderStore.save(earlier)
+    quote(15, quantity=10)
+    stage_part(frame)
+    frame.order_type_var.set("Release")
+    select_parent(frame, blanket)
+    assert float(frame.line_unit_price_var.get()) == 15
+    frame.line_quantity_var.set("5")
+    assert frame.line_unit_price_var.get() == ""
+
+    quote(24.75, quantity=100)
+    frame.blanket_var.set("")
+    select_parent(frame, blanket)
+    frame.line_quantity_var.set("10")
+    assert float(frame.line_unit_price_var.get()) == 24.75
+
+
+def test_restored_blanket_override_survives_entering_the_release_quantity(frame):
+    blanket = saved_blanket(50)
+    frame.order_type_var.set("Release")
+    select_parent(frame, blanket)
+    stage_part(frame, quantity="")
+    frame.line_unit_price_var.set("41.25")
+    draft = json.loads(json.dumps(frame.session_draft()))
+    frame.order_type_var.set("Standard")
+    frame.session_restore(draft)
+    frame.line_quantity_var.set("10")
+    assert frame.line_unit_price_var.get() == "41.25"
 
 
 def test_quote_autofill_manual_override_and_changed_lookup(frame):

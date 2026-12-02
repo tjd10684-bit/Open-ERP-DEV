@@ -91,11 +91,15 @@ module's schema follows.
   the Add PO Line panel.
 - **Add PO Line** - labels sit above the aligned Part #, Revision, Quantity and Due Date inputs;
   Revision and Quantity use matching compact widths.
-  **Unit Price**, above Due Date, is optional. An exact customer/part/revision/ordered-quantity
-  match fills it from the most recently saved quote. Override it or clear it before adding
-  the line; changing customer, part, revision or quantity refreshes the quote lookup.
-  Without a quote it stays blank for an optional estimate. Prices must be finite and
-  nonnegative; blank means unknown, not zero. Added prices are frozen, not linked to future quotes.
+  **Unit Price**, above Due Date, is optional. On a Release, selecting the parent Blanket
+  and matching customer, part and revision fills it without waiting for the release quantity.
+  PO Builder uses the first priced matching blanket line in PO order: its saved unit price,
+  or a quote for that line's original quantity. Without a blanket price, the usual lookup
+  uses the most recently saved quote matching the customer, part, revision and ordered quantity.
+  If neither has a price, the field stays blank; earlier releases' overrides are not reused.
+  Override or clear the price before adding. Changing the release quantity keeps a blanket-based
+  override; for quantity-based quotes it refreshes the lookup. Prices must be finite and
+  nonnegative; blank means unknown, not zero. Added prices are frozen, not linked to later changes.
   With a part build staged, enter a Quantity and a Due Date (required; use
   **Choose...** for a date picker, or type `YYYY-MM-DD` directly), then **Add to PO** to freeze
   that Part #/Revision/Quantity/Due Date as a new row in **PO Lines**. The same part can be

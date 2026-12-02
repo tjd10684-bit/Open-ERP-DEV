@@ -755,11 +755,18 @@ customer's number really ends that way, or cancel. It only asks again if the
 Customer PO # is changed.
 
 Optional unit prices
-Unit Price sits above Due Date in Add PO Line. An exact customer, part, revision
-and ordered-quantity quote match fills it automatically. You can override it,
-or leave it blank when no price is known. Changing any of those lookup fields
-refreshes the suggested price. Add to PO freezes the entered price for that line;
-later quote changes do not rewrite it.
+Unit Price sits above Due Date in Add PO Line. On a Release, pick the Parent
+Blanket and load the matching part and revision. The price fills in even before
+you enter the release quantity. For example, if the blanket is for 100 pieces at
+$18.75 each, releasing 10 pieces still defaults to $18.75 each. You can override
+or clear that price; changing the release quantity won't undo your choice.
+
+PO Builder uses the first matching blanket line with a saved price or a quote
+for that line's original quantity. If none is priced, it looks for an exact
+customer, part, revision and release-quantity quote, not an earlier release's
+override. Standard and Blanket orders use the ordinary ordered-quantity quote
+lookup. With no match, enter a price or leave it blank. Add to PO freezes the
+entered price for that line; later blanket or quote changes do not rewrite it.
 
 Select an existing PO line and use Edit Unit Price... to enter, change or clear
 its price, then Save. This keeps its traveler and invoice links intact. Prices

@@ -205,12 +205,12 @@ Shown: example PO EX-PO-002.
 "button:Add Documents..." = { what = "Copy files into the PO's folder (drag-and-drop also works)." }
 "button:Open" = { what = "Open the selected document." }
 "button:Remove Selected..." = { what = "Remove the selected documents (asks first)." }
-"button:Load Part Build..." = { what = "Pick the part for a new line. The latest quoted price is looked up automatically.", links = "Part Builder, Quote Builder." }
+"button:Load Part Build..." = { what = "Pick the part for a new line. A release checks its parent blanket for the price first; otherwise Unit Price looks for a quote at the quantity you enter.", links = "Part Builder, Quote Builder." }
 "button:Choose...#2" = { label = "Line due date", what = "Due date for the new line. Required." }
 "button:Add to PO" = { what = "Add the loaded part as a PO line." }
 "list:Part #" = { label = "PO lines", what = "The order's lines: part, quantity, price and due date.", links = "Each line is one job on the Master Schedule and in Job Builder." }
 "button:Remove" = { what = "Remove the selected line." }
-"button:Edit Unit Price..." = { what = "Override the price on the selected line (when the PO price differs from the quote)." }
+"button:Edit Unit Price..." = { what = "Enter, change or clear the selected line's price without changing its source blanket or quote." }
 
 [[page]]
 module = "po_builder"
@@ -234,7 +234,7 @@ Shown: example release EX-BL-001-R02.
 [page.items]
 "button:Save" = { what = "Save the release. The first save gives it the next release number for its blanket (R01, R02, ...); later saves keep it. If the Customer PO # already ends in a release reference such as -R02, Save offers to keep just the customer's PO number.", links = "The release reference appears on the Master Schedule, Board, travelers, inspection jobs, Invoice Builder and packing labels." }
 "list:Part #" = { label = "Release lines", what = "The quantities and due dates being called off the blanket. Each part/revision must be on the blanket, and all releases together cannot exceed the blanket total.", links = "Master Schedule > Blankets shows what has been released and what remains." }
-"button:Load Part Build..." = { what = "Pick a part that is on the parent blanket for a new release line." }
+"button:Load Part Build..." = { what = "Pick the matching blanket part and revision to fill Unit Price. Use the suggested price, override it or clear it. Entering a smaller release quantity won't undo a blanket-price override." }
 
 [[page]]
 module = "job_traveler"

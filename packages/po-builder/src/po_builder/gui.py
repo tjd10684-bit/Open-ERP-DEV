@@ -8,6 +8,7 @@ it records what was ordered, including an optional quoted or estimated unit pric
 from __future__ import annotations
 
 import calendar
+import sqlite3
 import tkinter as tk
 from datetime import date, datetime
 from pathlib import Path
@@ -25,6 +26,7 @@ from qms_common.folder_actions import offer_folder_move, resolve_record_folder
 from qms_common.gui_helpers import center_window
 from qms_common.save_shortcut import SaveButton
 from qms_common.number_input import positive_whole_number
+from qms_common.part_stock import part_key
 from qms_common.record_picker import RecordPicker as _RecordPicker
 from qms_common.search_field import RecordSearch, SearchField, searchable_combobox
 from qms_common.record_folders import PURCHASE_ORDER
@@ -47,6 +49,28 @@ from .po_model import (
 
 def _to_int(text: str, label: str) -> int:
     return positive_whole_number(text, label)
+
+
+def _quoted_unit_price(customer: str, part: str, revision: str, quantity: int) -> str | None:
+    match = QuoteStore.find_line_item(customer, part, revision, quantity)
+    return str(match["price_each"]) if match is not None else None
+
+
+def _blanket_unit_price(blanket_id: str, customer: str, part: str, revision: str) -> str | None:
+    """Use the first priced matching parent line in PO order, as on the Blankets tab."""
+    blanket = PurchaseOrderStore.load(blanket_id)
+    if blanket is None or blanket.order_type != "Blanket":
+        raise ValueError("The selected parent is no longer a saved Blanket. Select another parent.")
+    key = part_key(customer, part, revision)
+    for line in blanket.line_items:
+        if part_key(blanket.customer, line.part_number, line.revision) != key:
+            continue
+        if line.unit_price is not None:
+            return str(line.unit_price)
+        price = _quoted_unit_price(blanket.customer, line.part_number, line.revision, line.quantity)
+        if price is not None:
+            return price
+    return None
 
 
 class _DatePicker:
@@ -126,9 +150,10 @@ class POBuilderFrame(ttk.Frame):
         self._last_auto_loaded_po_id: str | None = None
         self._pending_customer_files: list[Path] = []
         self._restoring_price = False
-        self._unit_price_context = None
+        self._unit_price_context: tuple[tuple[str, ...], str | None] | None = None
         self._build_ui()
-        for variable in (self.customer_var, self.part_number_var, self.revision_var, self.line_quantity_var):
+        for variable in (self.customer_var, self.part_number_var, self.revision_var, self.line_quantity_var,
+                         self.order_type_var, self.blanket_var):
             variable.trace_add("write", self._refresh_unit_price)
         register_file_drop(self, self._documents, include_children=True)
         self.scroll_area.bind_wheel()
@@ -258,8 +283,9 @@ class POBuilderFrame(ttk.Frame):
         self.line_unit_price_entry = ttk.Entry(price_frame, textvariable=self.line_unit_price_var, width=14)
         self.line_unit_price_entry.pack(side=tk.LEFT)
         Tooltip(self.line_unit_price_entry,
-                "Optional price per piece. An exact customer/part/revision/quantity quote fills it in. "
-                "Override or clear it before Add to PO. Changing those lookup fields refreshes the price.")
+                "A Release uses the matching parent Blanket line's price, or its original-quantity quote. "
+                "Otherwise an exact customer/part/revision/quantity quote fills it in. "
+                "Override or clear the price before Add to PO.")
 
         self.part_number_var = tk.StringVar()
         self.revision_var = tk.StringVar()
@@ -339,14 +365,17 @@ class POBuilderFrame(ttk.Frame):
     # Header <-> model sync
     # ==================================================
 
+    def _selected_blanket_id(self) -> str:
+        if self.order_type_var.get() != "Release":
+            return ""
+        return self._blanket_choices.get(self.blanket_var.get(), "")
+
     def _read_header_into_po(self) -> None:
         self.purchase_order.po_number = self.po_number_var.get().strip()
         self.purchase_order.customer = self.customer_var.get().strip()
         self.purchase_order.date_received = self.date_received_var.get().strip()
         self.purchase_order.order_type = self.order_type_var.get()
-        self.purchase_order.blanket_order_id = (
-            self._blanket_choices.get(self.blanket_var.get(), "") if self.order_type_var.get() == "Release" else ""
-        )
+        self.purchase_order.blanket_order_id = self._selected_blanket_id()
 
     def _write_header_from_po(self) -> None:
         self.po_number_var.set(self.purchase_order.po_number)
@@ -405,32 +434,40 @@ class POBuilderFrame(ttk.Frame):
         self.line_unit_price_var.set("")
 
     def _price_context(self) -> tuple[str, str, str, str]:
-        return tuple(variable.get().strip() for variable in (
-            self.customer_var, self.part_number_var, self.revision_var, self.line_quantity_var,
-        ))
+        return (self._selected_blanket_id(), self.customer_var.get().strip(),
+                self.part_number_var.get().strip() if self._staged_part_build_id else "",
+                self.revision_var.get().strip())
 
     def _refresh_unit_price(self, *_args) -> None:
         if self._restoring_price:
             return
         context = self._price_context()
-        if context == self._unit_price_context:
+        quantity_text = self.line_quantity_var.get().strip()
+        # A blanket price (and any manual override of it) doesn't depend on release quantity.
+        if self._unit_price_context in ((context, None), (context, quantity_text)):
             return
-        self._unit_price_context = context
+        self._unit_price_context = (context, quantity_text)
         self.line_unit_price_var.set("")
-        customer, part, revision, quantity_text = context
-        if not customer or not part or not self._staged_part_build_id:
+        blanket_id, customer, part, revision = context
+        if not customer or not part:
             return
         try:
-            quantity = _to_int(quantity_text, "Quantity")
-        except (ValueError, OverflowError):
+            if blanket_id:
+                price = _blanket_unit_price(blanket_id, customer, part, revision)
+                if price is not None:
+                    self._unit_price_context = (context, None)
+                    self.line_unit_price_var.set(price)
+                    return
+            try:
+                quantity = _to_int(quantity_text, "Quantity")
+            except (ValueError, OverflowError):
+                return
+            price = _quoted_unit_price(customer, part, revision, quantity)
+        except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
+            messagebox.showerror("PO Unit Price", f"Could not look up unit price:\n{error}", parent=self)
             return
-        try:
-            match = QuoteStore.find_line_item(customer, part, revision, quantity)
-        except (RuntimeError, OSError, ValueError) as error:
-            messagebox.showerror("PO Unit Price", f"Could not look up quoted price:\n{error}", parent=self)
-            return
-        if match is not None:
-            self.line_unit_price_var.set(str(match["price_each"]))
+        if price is not None:
+            self.line_unit_price_var.set(price)
 
     def _edit_unit_price(self) -> None:
         selection = self.line_items_tree.selection()
@@ -533,9 +570,9 @@ class POBuilderFrame(ttk.Frame):
             part_build_id=self._staged_part_build_id,
             unit_price=unit_price,
         )
+        self._unit_price_context = None
         self.line_quantity_var.set("")
         self.line_due_date_var.set("")
-        self.line_unit_price_var.set("")
         self._refresh_line_items()
 
     def _refresh_line_items(self) -> None:
@@ -724,6 +761,7 @@ class POBuilderFrame(ttk.Frame):
             "purchase_order": jsonable(self.purchase_order),
             "fields": read_variables(self._session_variables()),
             "staged_part_build_id": self._staged_part_build_id,
+            "blanket_price_applies": self._unit_price_context == (self._price_context(), None),
             "pending_customer_files": [str(path) for path in self._pending_customer_files],
         }
 
@@ -745,7 +783,9 @@ class POBuilderFrame(ttk.Frame):
             write_variables(self._session_variables(), draft.get("fields", {}))
         finally:
             self._restoring_price = False
-        self._unit_price_context = self._price_context()
+        context = self._price_context()
+        quantity = None if context[0] and draft.get("blanket_price_applies") else self.line_quantity_var.get().strip()
+        self._unit_price_context = (context, quantity)
         self._refresh_line_items()
         self._refresh_customer_documents()
         self._saved_snapshot = None
