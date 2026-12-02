@@ -1,6 +1,7 @@
 import struct
 import sqlite3
 import zlib
+from io import BytesIO
 
 import pytest
 
@@ -88,14 +89,17 @@ def test_legacy_profile_loads_defaults_and_migrates_without_losing_logo(tmp_path
     assert profile.name == "Legacy Shop"
     assert profile.report_color == "#D71920"
     assert profile.packing_label_mode == "Color"
+    assert profile.application_icon == b""
     profile.report_color = "#12abEF"
     profile.packing_label_mode = "Monochrome"
     profile.logo = tiny_png()
+    profile.application_icon = icon_png()
     save_company_profile(profile, path)
     loaded = load_company_profile(path)
     assert loaded.report_color == "#12ABEF"
     assert loaded.packing_label_mode == "Monochrome"
     assert loaded.logo == tiny_png()
+    assert loaded.application_icon == profile.application_icon
     save_company_profile(loaded, path)
     assert load_company_profile(path) == loaded
 
@@ -119,3 +123,45 @@ def test_invalid_print_settings_do_not_replace_saved_profile(tmp_path, settings)
     with pytest.raises(ValueError):
         save_company_profile(CompanyProfile(**settings), path)
     assert load_company_profile(path) == saved
+
+
+def icon_png(size=(256, 256)) -> bytes:
+    from PIL import Image
+
+    output = BytesIO()
+    Image.new("RGBA", size, (0, 200, 80, 128)).save(output, format="PNG")
+    return output.getvalue()
+
+
+def test_application_icon_is_shared_by_the_database_but_separate_from_report_logo(tmp_path):
+    first = create_database_file(tmp_path / "first.sqlite3")
+    second = create_database_file(tmp_path / "second.sqlite3")
+    profile = CompanyProfile(name="Example", logo=tiny_png(), application_icon=icon_png())
+    save_company_profile(profile, first)
+    assert load_company_profile(first) == profile
+    assert load_company_profile(second).application_icon == b""
+    profile.application_icon = b""
+    save_company_profile(profile, first)
+    assert load_company_profile(first).logo == tiny_png()
+    assert load_company_profile(first).application_icon == b""
+
+
+@pytest.mark.parametrize("data", [b"not an image", b"\x89PNG\r\n\x1a\nbroken", icon_png((128, 256))])
+def test_invalid_application_icon_does_not_replace_saved_profile(tmp_path, data):
+    path = create_database_file(tmp_path / "suite.sqlite3")
+    saved = CompanyProfile(name="Original", application_icon=icon_png())
+    save_company_profile(saved, path)
+    with pytest.raises(ValueError, match="application icon"):
+        save_company_profile(CompanyProfile(name="Changed", application_icon=data), path)
+    assert load_company_profile(path) == saved
+
+
+def test_corrupt_saved_icon_is_reported_without_breaking_letterhead(tmp_path, caplog):
+    path = create_database_file(tmp_path / "suite.sqlite3")
+    save_company_profile(CompanyProfile(name="Example", logo=tiny_png()), path)
+    with database.open_connection(path) as connection:
+        connection.execute("UPDATE company_profile SET application_icon='not valid base64'")
+    profile = load_company_profile(path)
+    assert profile.name == "Example" and profile.logo == tiny_png()
+    assert profile.application_icon == b""
+    assert "Could not load the company application icon" in caplog.text

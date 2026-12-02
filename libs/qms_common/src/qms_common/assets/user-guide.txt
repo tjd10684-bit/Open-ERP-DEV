@@ -227,9 +227,21 @@ At startup choose Example Database... to open the sample shop. If an older examp
 exists, you may open it or replace it with fresh sample records. Replacement discards
 edits to the example database; it does not replace your production database.
 
-The example includes five builds: obsolete EX-100 A, current EX-100 B, EX-200 A
+New examples move their fictional business dates forward when opened, once per date.
+Unfinished seeded production remains due today or later, including component jobs.
+Record identities, quantities, prices, practice notes and production/review state are
+preserved. Deliberately late invoice, quote and calibration examples retain their
+relative ages so you can practice those warnings. Dates do not roll at midnight while
+the app stays open, and manually entered overdue dates remain possible.
+Only explicitly marked new examples participate; a filename never opts a real database
+in. Older examples need an explicit replacement to get this behavior. External files,
+saved drafts, audit timestamps and reference-catalog prices/dates are not rewritten.
+
+The example includes nine builds: obsolete EX-100 A, current EX-100 B, EX-200 A
 (repeat lathe visits and tooling wear), EX-300 C (anodize service minimums), and
-EX-400 A (plate yield and purchased inserts). Six quotes show quantity tiers,
+EX-400 A (plate yield and purchased inserts), plus EX-510 (a spacer carrier) and
+EX-500/501/502 (nested assemblies with the three assembly pricing policies).
+Nine quotes show quantity tiers,
 salesperson work contacts, lead times and a manual price override. EX-Q-004 shows
 a No Quote line with a reason. The Quotes tab has overdue, due-soon, Won, Lost
 and No response examples; EX-Q-004 remains unsent.
@@ -245,8 +257,11 @@ Other records include current-format Metrology tags and an overdue instrument,
 three years of part history/stock, material plans with a
 purchase-bar-length override, purchasing/engineering contacts, active/former employees,
 hourly/annual pay, daily shifts plus an overnight session crossing last month's end,
-categorized expenses and monthly/annual/hourly finance budgets. A December 16 NET45
-blanket remainder illustrates expected payments crossing into the next year.
+categorized expenses and monthly/annual/hourly finance budgets. The NET45 blanket
+remainder is due 64 days after the example's current date anchor.
+EX-PO-005 shows three assembly lines, nested internal component jobs and different
+readiness states. Finance includes an owner-funded purchase, a partly applied supplier
+credit, and CSV-only interim activity with unknown opening/closing balances.
 
 The shop/customer/employee/order data is fictional. Tooling also includes an approved
 October 26, 2026 reference snapshot: 159 collets, 422 drills, 628 reamers and 1,241
@@ -271,6 +286,23 @@ Keep your original artwork somewhere safe so you can edit or restore it later.
 The Logo area previews the saved or newly chosen image with its type and file size.
 The preview fits proportionally on white; it does not crop or alter your artwork.
 It is an image preview, not an exact preview of every report's logo placement.
+
+Custom application icon
+Company Profile has a separate Application icon setting for the running program and
+its dialogs. Use company logo... crops the current report logo, or Choose image...
+opens another PNG/JPEG under 5 MB (up to 25 million pixels).
+Drag the square over the part you want and adjust Crop size. The 16, 32 and 64 pixel
+previews show how readable it will be at small sizes. Center crop resets the selection.
+A crop of at least 256 x 256 pixels is recommended; smaller crops may look soft.
+Transparent PNG images work well. Open ERP sizes the icon automatically and keeps
+transparency, without changing your original image or the full logo used on reports.
+Use crop returns to Company Profile; Save applies and stores it. Cancel leaves the
+saved profile and running icon unchanged. Use default followed by Save restores the
+standard Open ERP icon. Save and Cancel stay visible if the profile fields need scrolling.
+The custom icon follows the company database, including recovery backups. It applies
+after opening that database; other computers see it when they next open the app.
+The database chooser, installed program file, installer, desktop and Start-menu
+shortcuts keep Open ERP's standard icon.
 
 Which documents change
 The Company Profile logo is used by quotes, invoices, packing slips, job travelers,
@@ -401,6 +433,10 @@ and if its folder no longer matches, Open ERP offers to rename it. For a new
 revision of a part already quoted or ordered, use New Part Build so the old
 revision keeps its history. Session timeout saves valid changes or keeps a
 recoverable draft.
+
+If the part changed after you opened it, Save or a lifecycle change is refused rather
+than overwriting newer work. Keep a note of your edits, reload the saved part and
+reapply them. Update every computer to 0.2.17 or later before relying on this protection.
 
 Ordered build steps
 The list shows Op #, Op Type, Description, Total Min., $/Min, Line Charge and

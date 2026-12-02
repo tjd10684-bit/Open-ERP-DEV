@@ -64,6 +64,34 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.2.17
+
+- **To Do repair.** Multiple due lines on one PO no longer interrupt startup or Refresh
+  with "Item ... already exists", so invoice and quote reminders finish loading. Each PO
+  line remains separate and opens its parent order.
+- **Calendar.** The **PO Due / Invoice Due / Quotes** pill switches between production,
+  expected payments and open, sent quotes on their next follow-up date. Quotes support
+  customer/search filters, hover details and right-click follow-up/open actions, respecting
+  salesperson permissions. Shop Floor does not load or expose quotes.
+- **Company application icon.** Under **Database > Company Profile**, use the report logo
+  or another PNG/JPEG, drag/resize a square crop and check small-icon previews before Save.
+  The original artwork and report logo stay unchanged. The icon is shared by the company
+  database and used by running windows/dialogs; installed EXE/shortcut branding stays standard.
+- **Refreshed examples.** New sample databases include nested assemblies with all three
+  pricing policies, component jobs/readiness, owner-funded purchases, a supplier credit and
+  CSV-only interim bank activity. Their fictional timeline moves forward when opened, keeping
+  unfinished seeded production from aging into overdue work. Real and older unmarked databases
+  are never opted in automatically. To get the new examples, back up practice work, then choose
+  **Example Database...** at startup and replace the old sample copy.
+- **Safer Part Builder edits.** A stale editor cannot silently overwrite a newer save or
+  status change. Reload the part and reapply the changes when a conflict is reported.
+- **PostgreSQL groundwork only.** Connection targets, credential-vault support and driver
+  adapters are included for future development. SQLite remains the supported production
+  backend; there is no server picker or production migration in this release.
+- Updated user guide and guided tour. Back up first and update every PC: the database gains
+  optional company-icon and Part Builder edit-version columns. Older clients do not enforce
+  the new stale-edit protection.
+
 ### Version 0.2.16
 
 - **Assemblies.** Part Builder has a new **Sub Component** step: link a saved part and a

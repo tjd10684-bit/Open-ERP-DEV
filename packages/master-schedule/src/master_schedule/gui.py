@@ -34,9 +34,9 @@ from .blanket_traveler import (
     save_to_downloads,
     validate_run_quantity,
 )
-from .calendar_view import DueGroup, ScheduleCalendar
+from .calendar_view import QUOTES, CalendarEntry, QuoteReminder, ScheduleCalendar
 from .board_view import ShopBoard
-from .quotes_view import QuotesView
+from .quotes_view import ALL_OPEN, QuotesView, filter_quotes, needs_follow_up
 from .schedule_model import (
     ALL_STATUSES,
     BLANKET,
@@ -207,6 +207,7 @@ class MasterScheduleFrame(ttk.Frame):
         self._on_open_quote = on_open_quote
         self._on_show_crystal_ball = on_show_crystal_ball
         self._all_rows: list[ScheduleRow] = []
+        self._quote_records: list[dict[str, str]] = []
         self._blankets: list[BlanketLine] = []
         self._stock_error = False
         self._sort_column = "due"
@@ -343,10 +344,15 @@ class MasterScheduleFrame(ttk.Frame):
             style="Hint.TLabel",
         ).pack(side=tk.RIGHT)
         self._update_buttons()
-        self.quotes_view = QuotesView(self.notebook, self._on_open_quote, self._quotes_due_changed)
+        self.quotes_view = QuotesView(
+            self.notebook, self._on_open_quote, self._quotes_due_changed, on_records=self._quotes_refreshed,
+        )
         self.notebook.add(self.quotes_view, text="Quotes")
-        self.calendar_view = ScheduleCalendar(self.notebook, self._show_calendar_context)
+        self.calendar_view = ScheduleCalendar(
+            self.notebook, self._show_calendar_context, show_quotes=not self._limited,
+        )
         self.notebook.add(self.calendar_view, text="Calendar")
+        self.calendar_view.mode_var.trace_add("write", lambda *_: self._update_summary(date.today()))
         self.board_view = ShopBoard(self.notebook, self.refresh, self._board_open_job)
         self.notebook.add(self.board_view, text="Board")
         if self._limited:
@@ -357,6 +363,32 @@ class MasterScheduleFrame(ttk.Frame):
 
     def _quotes_due_changed(self, count: int) -> None:
         self.notebook.tab(self.quotes_view, text=f"Quotes ({count} due)" if count else "Quotes")
+
+    def _quotes_refreshed(self, records: list[dict[str, str]]) -> None:
+        self._quote_records = [] if self._limited else records
+        self._update_customer_choices()
+        self.calendar_view.set_quotes(self._visible_quotes())
+        self._update_summary(date.today())
+
+    def _update_customer_choices(self) -> None:
+        customers = {row.customer for row in self._all_rows if row.customer}
+        customers.update(record["customer"] for record in self._visible_quotes(customer="", search="")
+                         if record["customer"])
+        choices = (_ANY, *sorted(customers, key=str.casefold))
+        self.customer_combo.configure(values=choices)
+        if self.customer_var.get() not in choices:
+            self.customer_var.set(_ANY)
+
+    def _visible_quotes(self, *, customer: str | None = None, search: str | None = None) -> list[dict[str, str]]:
+        customer = self.customer_var.get() if customer is None else customer
+        return filter_quotes(
+            self._quote_records, status=ALL_OPEN, customer="" if customer == _ANY else customer,
+            search=self.search_var.get() if search is None else search,
+        )
+
+    def _quotes_calendar_active(self) -> bool:
+        return (not self._limited and self.notebook.select() == str(self.calendar_view)
+                and self.calendar_view.mode_var.get() == QUOTES)
 
     def _board_open_job(self, row: ScheduleRow) -> None:
         if self._on_open_job is None:
@@ -473,13 +505,11 @@ class MasterScheduleFrame(ttk.Frame):
         except (RuntimeError, OSError, DatabaseError):
             self._stock_error = True
             pass  # Stock columns stay blank; the rest of the tab still works.
-        customers = sorted({row.customer for row in self._all_rows if row.customer}, key=str.casefold)
-        self.customer_combo.configure(values=(_ANY, *customers))
-        if self.customer_var.get() not in (_ANY, *customers):
-            self.customer_var.set(_ANY)
-        self._populate()
         if not self._limited:
             self.quotes_view.refresh()
+        else:
+            self._update_customer_choices()
+        self._populate()
 
     def _visible_rows(self, *, search: str | None = None,
                       source_rows: list[ScheduleRow] | None = None) -> list[ScheduleRow]:
@@ -498,6 +528,11 @@ class MasterScheduleFrame(ttk.Frame):
         return sorted(rows, key=lambda row: _sort_value(row, self._sort_column, today), reverse=self._sort_reverse)
 
     def _search_records(self, query: str) -> list[SearchResult]:
+        if self._quotes_calendar_active():
+            return matching_records(
+                query, [dict(record, id=record["quote_id"]) for record in self._visible_quotes(search="")],
+                value_key="quote_number", label_keys=("quote_number", "customer", "parts", "salesperson"),
+            )
         records = [
             dict(id=row.line_id, po=row.display_number, part=row.part_number, revision=row.revision,
                  customer=row.customer, status=row.status, billing=row.billing_status,
@@ -516,6 +551,15 @@ class MasterScheduleFrame(ttk.Frame):
         )
 
     def _pick_record(self, result: SearchResult) -> None:
+        if self._quotes_calendar_active():
+            records = {record["quote_id"]: record for record in self._visible_quotes(search="")}
+            if result.id not in records:
+                raise ValueError("This quote no longer matches the filters. Refresh and search again.")
+            reminder = QuoteReminder(records[result.id])
+            if reminder.due is not None:
+                self.calendar_view.month = reminder.due.replace(day=1)
+            self.search_var.set(result.value)
+            return
         if not any(row.id == result.id for row in self._search_records("")):
             raise ValueError("This schedule record no longer matches the filters. Refresh and search again.")
         self.search_var.set(result.value)
@@ -677,7 +721,8 @@ class MasterScheduleFrame(ttk.Frame):
         invoice_rows.extend(row for row in self._all_rows if row.line_id not in visible_ids
                             and row.closed and row.invoices and not row.unpaid_invoices)
         self.calendar_view.set_rows(rows,
-                                    invoice_rows=self._visible_rows(source_rows=invoice_rows))
+                                    invoice_rows=self._visible_rows(source_rows=invoice_rows),
+                                    quote_records=self._visible_quotes())
         if self.notebook.select() == str(self.board_view) or (
             self.board_view._display is not None and self.board_view._display.winfo_exists()
         ):
@@ -860,6 +905,11 @@ class MasterScheduleFrame(ttk.Frame):
         refit_scroll_area(self.summary_label)
 
     def _write_summary(self, today: date) -> None:
+        if self._quotes_calendar_active():
+            records = self._visible_quotes()
+            due = sum(needs_follow_up(record, today) for record in records)
+            self.summary_label.configure(text=f"{len(records)} open quote follow-ups   |   {due} reminders due")
+            return
         if hasattr(self, "board_view") and self.notebook.select() == str(self.board_view):
             self.summary_label.configure(
                 text="Production follows the board; billing is separate. Invoice-ready cards have a finished, "
@@ -1113,7 +1163,17 @@ class MasterScheduleFrame(ttk.Frame):
             menu.add_command(label=label, command=selected_action(command), state="disabled" if disabled else "normal")
         return menu
 
-    def _show_calendar_context(self, group: DueGroup, event: tk.Event) -> None:
+    def _show_calendar_context(self, group: CalendarEntry, event: tk.Event) -> None:
+        if isinstance(group, QuoteReminder):
+            if self._limited:
+                return
+            identity = group.record["quote_id"]
+            menu = tk.Menu(self, tearoff=False)
+            menu.add_command(label="Follow-up...", command=lambda: self.quotes_view.open_follow_up(identity))
+            if self._on_open_quote is not None:
+                menu.add_command(label="Open in Quote Builder...", command=lambda: self.quotes_view.open_quote(identity))
+            self._popup_menu(menu, event)
+            return
         invoices = ([item.invoice for item in group.invoice_items if item.invoice is not None]
                     if group.invoice_items else [invoice for row in group.rows for invoice in row.invoices])
         if len(group.rows) == 1:

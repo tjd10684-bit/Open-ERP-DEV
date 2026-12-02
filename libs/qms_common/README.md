@@ -2,6 +2,16 @@
 
 Shared infrastructure and conventions for the Open ERP modules.
 
+## Database backend groundwork
+
+SQLite remains the supported production backend. The PostgreSQL target, OS credential-vault
+store and connection/row/placeholder adapter are development groundwork, not a complete server
+mode. There is no server picker or production migration yet; schema migrations, SQL dialects,
+file-based workflows and multi-user transaction invariants still need end-to-end implementation
+and validation. See [ADR 0023](../../docs/adr/0023-postgresql-multi-user-backend.md).
+Server registry entries contain only non-secret fields and an OS-vault credential reference;
+passwords must not be written into JSON. Part Builder already rejects stale edits on SQLite.
+
 ## Shared user guide
 
 `user_guide.show_user_guide(parent, topic="")` provides the searchable, read-only viewer
@@ -125,6 +135,10 @@ in the shared database. One company color drives report accent bars/colored head
 remain independent. Packing-label mode affects generated label PDFs/PNGs, not other
 reports or original logo bytes. Legacy schemas/exports default to red/Color; saves migrate
 columns additively and recovery preserves both settings.
+An optional `application_icon` stores a separately validated 256 x 256 PNG for the app's
+windows, not reports. It is embedded in the same row, travels with recovery snapshots, and
+defaults to empty for older databases. Cropping and applying it belong to the master front
+end; original report-logo bytes are never replaced by the icon crop.
 
 The letterhead and print settings occupy one row. Reports read the shared profile;
 a blank profile prints without a letterhead.
@@ -168,6 +182,13 @@ using a stable, module-specific settings key. Only the displayed columns move; r
 and existing heading commands keep their column IDs. Right-click a heading to reset the
 current layout. For a table that switches schemas, call `layout.show(key, visible_columns)`
 for each view. Pass `footer=totals_tree` to keep a separate totals row in the same order.
+
+## Pill view switches
+
+`pill_switch.PillSwitch(parent, variable, options)` provides the shared themed segmented
+control. Pass two or more distinct labels and a StringVar initialized to one of them.
+Click selects a segment, Left/Right moves one segment without wrapping, and Space cycles.
+Listen to the variable for view changes; selecting the current segment does not fire a change.
 
 ## Shelf stock counts
 

@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import __version__
 from .access import ADMIN_PERMISSION, FULL_ACCESS, Access
+from .application_icon import apply_company_icon
 from .backup_dialog import show_backup_settings
 from .company_profile_dialog import CompanyProfileDialog
 from .diagnostics import about_text, log_dir, logger
@@ -54,6 +55,7 @@ class MasterShell:
     def __init__(self, root: tk.Tk, access: Access = FULL_ACCESS) -> None:
         self.root = root
         self.access = access
+        apply_company_icon(root)
         # Only the modules this employee may use get a sidebar row.
         self._modules = [entry for entry in MODULES if access.module_allowed(entry.module_id)]
         if not self._modules:

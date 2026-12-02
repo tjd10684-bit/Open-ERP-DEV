@@ -185,21 +185,38 @@ Existing example copies are not silently upgraded or overwritten. Choose **Examp
 at startup and request a fresh copy to get updated seed records (this discards edits to the
 example database only). The live database and its files are not read when building examples.
 
+New examples carry an explicit example-timeline marker and date anchor. Whenever the main
+Open ERP app opens one, it moves the fictional business dates by the days since the previous
+opening, once per date. PO, component-job and traveler due dates move together, as do invoice
+and payment dates, expenses/credits, bank periods/activity, quote follow-ups, shifts, calibration
+dates and stock checks. Forecast years and budget months stay current. Record IDs, quantities,
+prices, practice edits, Board progress and current bank matches/reviews are preserved; an
+already-stale route or changed match is not cleared. A failed refresh rolls back as a unit.
+
+All unfinished seeded production is due today or later, including nested components, and
+the blanket is due 64 days after the timeline anchor rather than on a fixed December date.
+The deliberately late invoice, quote follow-up and calibration examples retain their relative
+ages to demonstrate those warnings. Dates refresh on **opening**, not at midnight while the
+app stays open; manually entering a past due date can still demonstrate overdue production.
+Audit timestamps, imported-file identities, external documents/drafts and the historical
+reference-tooling catalog are not rewritten. Older unmarked examples need one explicit reset.
+A filename such as `Example.sqlite3` alone never enables date changes in a real database.
+
 | Module | What to explore |
 |---|---|
-| Part Builder | Five builds: EX-100 A (obsolete) / B (active), EX-200 A, EX-300 C, EX-400 A. Bar and plate yield inputs, purchased components, flat costs, linked non-value-add expenses, charge-only/note steps, repeat Turn/Mill/Turn routing, work-center override and part-linked tooling wear. |
-| Quote Builder | Six quotes with 25/50/100 tiers, frozen costs, employee salesperson/work contacts and lead times. EX-Q-003 demonstrates anodize minimum job/per-piece costs and a manual price override; unsent EX-Q-004 includes a No Quote line with a reason. Follow-ups: EX-Q-001 Won, EX-Q-002 Open with a late reminder, EX-Q-003 Open due in two days, EX-Q-005 Lost, and EX-Q-006 No response. No notes files (the example has no document folder). |
-| PO Builder | Four Standard orders, a 300-piece Blanket and two numbered Releases (60 + 40). Saved prices coexist with EX-PO-004's deliberately unknown price at quantity 37. |
-| Job Builder | Six linked jobs/travelers with frozen operations and instructions. EX-PO-004 intentionally has no traveler; charge-only pricing steps are not printed as production work. |
+| Part Builder | Nine builds: EX-100 A (obsolete) / B (active), EX-200 A, EX-300 C, EX-400 A, EX-510 spacer-carrier subassembly, and EX-500/501/502 mounting assemblies using Component quantities / Assembly quantity / Commodity pricing. The same spacer is made separately for the carrier and its parent. Bar and plate yield, purchased hardware, flat costs, linked expenses, charge/note steps, repeat Turn/Mill/Turn routing, work-center override and part-linked tooling wear. |
+| Quote Builder | Nine quotes with 25/50/100 tiers, frozen costs, employee salesperson/work contacts and lead times. EX-Q-003 demonstrates anodize minimum job/per-piece costs and a manual price override; unsent EX-Q-004 includes a No Quote line with a reason. EX-Q-007/008/009 freeze the three assembly pricing policies. Follow-ups: EX-Q-001 Won, EX-Q-002 Open with a late reminder, EX-Q-003 Open due in two days, EX-Q-005 Lost, and EX-Q-006 No response. No notes files (the example has no document folder). |
+| PO Builder | Five Standard orders, a 300-piece Blanket and two numbered Releases (60 + 40). EX-PO-005 has three assembly lines. Saved prices coexist with EX-PO-004's deliberately unknown price at quantity 37. |
+| Job Builder | Eighteen linked jobs/travelers, including nine internal component jobs. Nested components have scaled quantities and dates five days before their parent, plus one explicit date override. Purchased hardware shows Received and awaiting receipt. EX-PO-004 intentionally has no traveler; charge-only pricing and Sub Component steps are not printed as production operations. |
 | Invoice Builder | Paid/closed, fully invoiced/unpaid and partially shipped/billed examples, with check payment and outstanding balances. |
-| Master Schedule / Board | New/provisional, Material, Saw, Lathe, Complete and Delivered cards; reviewed routes, completion/history and repeat visits. One paid/delivered line is closed; use Show closed to see it. Delivered cards require Show delivered on the board. The Quotes tab lists five sent quotes (one late, one due soon, and Won, Lost and No response examples). |
+| Master Schedule / Board | New/provisional, Material, Saw, Lathe, Inspection, Complete and Delivered cards; reviewed routes, completion/history and repeat visits. Expand EX-PO-005 in By PO for the assembly hierarchy, internal billing and 2-of-5, 4-of-5 and 5-of-5 readiness. Components have independent progress without adding billable revenue. One paid/delivered line is closed; use Show closed to see it. Delivered cards require Show delivered on the board. The Quotes tab lists five sent quotes (one late, one due soon, and Won, Lost and No response examples). |
 | Machine Capacity | Saw, two lathes, VMC and inspection bench, varied weekday/hour availability plus a disabled spare VMC. Complete source-route estimates contribute to load even before the first move; Material/Outsource capacity remains explicitly unconfigured. |
-| Crystal Ball | Five customer/part/revision identities with three previous years of quantity/revenue, checked stock and current orders for projections, rankings and forecasting. |
+| Crystal Ball | Nine customer/part/revision identities with three previous years of quantity/revenue, checked stock and current orders for projections, rankings and forecasting. |
 | Material Planner | Five open bar-stock lines tied to orders/releases, certificate metadata and a 144-inch purchase-length override. Blanket parent is not double-counted and the plate order is not misrepresented as bar stock. |
 | Contact Registry / Sales | Three customers with purchasing and engineering contacts, three suppliers and NET30/45/60 terms. Sales can select those customers; folders and contact documents are created only on user action, not by the seed. |
 | Employee Registry / Time Tracker | Three active employees and one former employee; hourly/annual pay, personal/work contacts and emergency details. Split daily shifts and an overnight inspection session across the previous month boundary. |
-| Expense Tracker | Seven fictional purchases across multiple categories, quantity/flat-price lines, tax and shipping. No receipts are attached. |
-| Finance | Actuals/receivables, partial billing, unpriced work, monthly/annual/hourly budgets and a one-off adjustment. The 200-piece blanket remainder due December 16 with NET45 forecasts into the next January. An "Example Checking" account has a reviewed earlier statement and a current one showing every bank entry state: matched (including one grouped payment and one to an expense dated before the statement), partial, changed source, unresolved, each classification, amount-only suggestions, and excluded pending activity. One older deposit lies outside both statements. No bank files are attached. |
+| Expense Tracker | Nine fictional purchases and one supplier credit across multiple categories, quantity/flat-price lines, tax and shipping. EX-BILL-008 is owner-paid; EX-CREDIT-001 applies $30 of a $50 credit to EX-BILL-009, leaving $20 available. No receipts are attached. |
+| Finance | Actuals/receivables, partial billing, unpriced work, monthly/annual/hourly budgets and a one-off adjustment. The 200-piece blanket remainder has NET45 terms. "Example Checking" has a reviewed earlier statement and a current one with matched (including grouped and outside-period sources), partial, changed source, unresolved, classification and suggested-match examples, plus excluded pending activity. One older deposit lies outside both statements. "Example CSV-only Checking" demonstrates native PNC activity in an interim period with unknown balances, not false zero balances. No bank files are attached. |
 | Tooling Library | Eight fictional items, a holder/collet/cutter assembly and a saved wear profile linked to EX-200, plus **159 collets, 422 drills and 628 reamers** copied with **1,241 supplier-price rows** from the owner-approved October 26, 2026 catalog snapshot. Dimensions, series, links, pack quantities, prices and price dates are retained; record IDs are new. |
 | Metrology Library | Four fictional instruments with current `EX-TYPE-NUMBER` asset tags, shared-list categories, ranges and calibration dates, including one overdue instrument. |
 | Material Certificates / Inspection | One metadata-only material certificate. No certificate PDF, drawings, inspection plans or results are generated by normal Example Database setup. These file-backed demonstrations remain deferred. |
@@ -207,7 +224,8 @@ example database only). The live database and its files are not read when buildi
 The reference tooling snapshot is bundled in `assets/example-tooling-catalog.json` and works
 offline; it is **not** a live synchronization or current-price guarantee. Only the approved
 catalog categories and supplier-price rows were copied, not customer orders, employee data,
-tool assemblies or other live shop records. The existing `build_example_inspection` helper is
+tool assemblies or other live shop records. The guided-tour builder uses these same assembly
+records rather than adding a second tour-only assembly. The existing `build_example_inspection` helper is
 still available for isolated tour/document generation, but normal example setup does not call it.
 Backup/restore covers the records, not any external files a tester later adds.
 
@@ -261,6 +279,23 @@ Changing the profile affects regenerated documents, not PDFs/images already save
 The logo area previews the saved or newly chosen image, proportionally fitted on white
 without changing the stored artwork. Choose/Clear updates it immediately; Save commits
 the change and Cancel leaves the database unchanged.
+
+**Application icon** is separate from the report logo. **Use company logo...** starts
+from the current logo (including an unsaved replacement), or **Choose image...** accepts
+a PNG/JPEG under 5 MB and up to 25 million pixels. Drag the square and adjust **Crop size**
+while viewing 16/32/64-pixel previews, then choose **Use crop**. A cropped area of at least
+256 x 256 pixels is recommended; smaller images are accepted with a quality notice.
+Open ERP stores a 256 x 256 PNG, retaining transparency and discarding image metadata.
+Neither the source file nor the report logo is modified. Cancelling either dialog
+discards its pending change; **Use default** removes the custom icon on Save.
+
+The icon is stored with the company profile and included in recovery snapshots. Save
+updates the running app and existing/future dialogs; later launches use it after the
+company database opens. The database chooser, installed executable, installer and
+desktop/Start-menu shortcuts keep the standard Open ERP branding. Other already-running
+computers pick up the saved icon when they reopen the app. A corrupt saved icon is logged
+and falls back to the default without breaking reports. Profile fields scroll on short
+windows while Save/Cancel remain visible.
 
 **Company Color > Choose...** sets one shared color for report accent bars and colored
 table headers (default `#D71920`). Header lettering automatically uses black or white for

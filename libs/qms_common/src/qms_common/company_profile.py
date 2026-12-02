@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -17,7 +18,10 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from .database import open_connection, schema_setup, table_columns, table_exists
+
+logger = logging.getLogger(__name__)
 MAX_LOGO_BYTES = 5 * 1024 * 1024
+APPLICATION_ICON_SIZE = 256
 DEFAULT_COMPANY_COLOR = "#D71920"
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _JPEG_SIGNATURE = b"\xff\xd8\xff"
@@ -32,6 +36,7 @@ class CompanyProfile:
     logo: bytes = b""
     report_color: str = DEFAULT_COMPANY_COLOR
     packing_label_mode: str = "Color"
+    application_icon: bytes = b""
 
     def validate_print_settings(self) -> None:
         if not re.fullmatch(r"#[0-9A-Fa-f]{6}", self.report_color):
@@ -85,6 +90,36 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         connection.execute(
             "ALTER TABLE company_profile ADD COLUMN packing_label_mode TEXT NOT NULL DEFAULT 'Color'"
         )
+    if "application_icon" not in columns:
+        connection.execute("ALTER TABLE company_profile ADD COLUMN application_icon TEXT NOT NULL DEFAULT ''")
+
+
+def validate_application_icon(data: bytes) -> None:
+    if not data:
+        return
+    from PIL import Image
+
+    if len(data) > MAX_LOGO_BYTES:
+        raise ValueError("The application icon is too large. Create it with the icon crop tool.")
+    try:
+        with Image.open(BytesIO(data)) as image:
+            if image.format != "PNG" or image.size != (APPLICATION_ICON_SIZE, APPLICATION_ICON_SIZE):
+                raise ValueError("The application icon must be a 256 x 256 PNG. Use the icon crop tool.")
+            image.load()
+    except (OSError, Image.DecompressionBombError) as error:
+        raise ValueError("The application icon is not a readable PNG image.") from error
+
+
+def _decode_application_icon(text: str) -> bytes:
+    if not text:
+        return b""
+    try:
+        data = base64.b64decode(text.encode("ascii"), validate=True)
+        validate_application_icon(data)
+        return data
+    except (binascii.Error, UnicodeEncodeError, ValueError) as error:
+        logger.warning("Could not load the company application icon; using the default icon: %s", error)
+        return b""
 
 
 def _decode_logo(text: str) -> bytes:
@@ -139,6 +174,7 @@ def load_company_profile(database_path: str | Path | None = None) -> CompanyProf
         logo=_decode_logo(row["logo"]),
         report_color=row["report_color"] if "report_color" in row.keys() else DEFAULT_COMPANY_COLOR,
         packing_label_mode=row["packing_label_mode"] if "packing_label_mode" in row.keys() else "Color",
+        application_icon=_decode_application_icon(row["application_icon"]) if "application_icon" in row.keys() else b"",
     )
     profile.validate_print_settings()
     return profile
@@ -146,6 +182,7 @@ def load_company_profile(database_path: str | Path | None = None) -> CompanyProf
 
 def save_company_profile(profile: CompanyProfile, database_path: str | Path | None = None) -> None:
     profile.validate_print_settings()
+    validate_application_icon(profile.application_icon)
     if profile.logo and not logo_kind(profile.logo):
         raise ValueError("The logo must be a PNG or JPEG image.")
     if len(profile.logo) > MAX_LOGO_BYTES:
@@ -154,15 +191,18 @@ def save_company_profile(profile: CompanyProfile, database_path: str | Path | No
         profile.name.strip(), profile.address.strip(), profile.phone.strip(), profile.email.strip(),
         base64.b64encode(profile.logo).decode("ascii") if profile.logo else "",
         profile.report_color.upper(), profile.packing_label_mode,
+        base64.b64encode(profile.application_icon).decode("ascii") if profile.application_icon else "",
     )
     with open_connection(database_path) as connection:
         ensure_schema(connection)
         connection.execute(
-            """INSERT INTO company_profile (id, name, address, phone, email, logo, report_color, packing_label_mode)
-            VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+            """INSERT INTO company_profile
+                (id, name, address, phone, email, logo, report_color, packing_label_mode, application_icon)
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET name = excluded.name, address = excluded.address,
                 phone = excluded.phone, email = excluded.email, logo = excluded.logo,
-                report_color = excluded.report_color, packing_label_mode = excluded.packing_label_mode""",
+                report_color = excluded.report_color, packing_label_mode = excluded.packing_label_mode,
+                application_icon = excluded.application_icon""",
             values,
         )
 

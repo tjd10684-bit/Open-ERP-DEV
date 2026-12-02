@@ -51,13 +51,14 @@ from tooling_library.churn import ChurnProfile, WearLine
 from tooling_library.churn_store import ChurnProfileStore
 from inspection_tools import asset_tags, db as metrology_db
 from inspection_tools.reference_data import DEFAULT_CATEGORIES, DEFAULT_MANUFACTURERS, seed_lists
-from expense_tracker.expense_model import ExpenseLine, Purchase
+from expense_tracker.expense_model import CreditAllocation, ExpenseLine, OWNER_FUNDS, Purchase
 from expense_tracker.persistence import ExpenseStore
 from employee_registry.persistence import Employee, EmployeeStore
 from time_tracker.persistence import SessionStore, WorkSession
 from finance.finance_model import Adjustment
 from finance.persistence import ScenarioStore
-from finance.reconciliation import ReconciliationStore, parse_statement
+from finance.reconciliation import ReconciliationStore, parse_interim_statement, parse_statement
+from .example_dates import EXAMPLE_ANCHOR, EXAMPLE_MARKER, TIMELINE_VERSION
 TOOLING_CATALOG_PATH = Path(__file__).resolve().parent / "assets" / "example-tooling-catalog.json"
 
 
@@ -252,7 +253,7 @@ def _orders(builds: list[PartBuild], quotes: list[Quote], today: date) -> list[P
         po_number="EX-BL-001", customer=build.customer, order_type="Blanket",
         date_received=today.isoformat(),
     )
-    blanket.add_line_item(build.part_number, build.revision, 300, date(today.year, 12, 16).isoformat(),
+    blanket.add_line_item(build.part_number, build.revision, 300, (today + timedelta(days=64)).isoformat(),
                           build.entity_id, unit_price=quotes[0].line_items[2].price_each)
     PurchaseOrderStore.save(blanket)
     orders.append(blanket)
@@ -339,6 +340,26 @@ def _materials(orders: list[PurchaseOrder], certificate: Certificate) -> None:
     MaterialPlanStore.save(plan)
 
 
+def _board_progress(line_id: str, completed: int | None = 0, delivered: bool = False) -> None:
+    def card() -> BoardCard:
+        return next(c for c in BoardStore.load(ScheduleStore.load_rows())[1] if c.row.line_id == line_id)
+
+    current = card()
+    source, steps, warning = BoardStore.proposal(current)
+    if warning:
+        raise ValueError(f"Example route cannot be reviewed: {warning}")
+    steps = [replace(step, minutes_each=0) if step.station == "Material" else step for step in steps]
+    BoardStore.review(current, source, steps)
+    BoardStore.advance(card())
+    if completed is None:
+        current = card()
+        BoardStore.advance(current, through=len(current.steps) - 1)
+    elif completed:
+        BoardStore.advance(card(), through=completed - 1)
+    if delivered:
+        BoardStore.relocate(card(), "Delivered")
+
+
 def _schedule(orders: list[PurchaseOrder]) -> None:
     line = orders[0].line_items[1]
     ScheduleStore.set_comment(line.entity_id, "Fictional stock delivery expected next week")
@@ -356,9 +377,6 @@ def _schedule(orders: list[PurchaseOrder]) -> None:
         existing = MachineStore.find(machine.name)
         CapacityStore.save(replace(machine, entity_id=existing.entity_id) if existing else machine)
 
-    def card(line_id: str) -> BoardCard:
-        return next(c for c in BoardStore.load(ScheduleStore.load_rows())[1] if c.row.line_id == line_id)
-
     # Keep the plate provisional; finished releases can wait for invoicing in Complete.
     for line_id, completed, delivered in (
         (orders[0].line_items[0].entity_id, None, True),
@@ -368,25 +386,93 @@ def _schedule(orders: list[PurchaseOrder]) -> None:
         (orders[4].line_items[0].entity_id, 1, False),
         (orders[5].line_items[0].entity_id, None, False),
     ):
-        current = card(line_id)
-        source, steps, warning = BoardStore.proposal(current)
-        if warning:
-            raise ValueError(f"Example route cannot be reviewed: {warning}")
-        # Material procurement isn't machine time; enter an explicit known zero.
-        steps = [
-            replace(step, minutes_each=0) if step.station == "Material" else step
-            for step in steps
-        ]
-        BoardStore.review(current, source, steps)
-        BoardStore.advance(card(line_id))
-        if completed is None:
-            current = card(line_id)
-            BoardStore.advance(current, through=len(current.steps) - 1)
-        elif completed:
-            BoardStore.advance(card(line_id), through=completed - 1)
-        if delivered:
-            BoardStore.relocate(card(line_id), "Delivered")
+        _board_progress(line_id, completed, delivered)
     PurchaseOrderStore.set_line_closed(orders[0].line_items[0].entity_id, True)
+
+
+def _assemblies(
+    spacer: PartBuild, customer: Customer, rates: OperationRates, today: date, salesperson: Employee,
+) -> list[PartBuild]:
+    sub_step = OperationLine(op_type="Sub Component", description="Fit two actuator spacers")
+    hardware = OperationLine(op_type="Purchase Component", description="Retaining clips")
+    carrier = PartBuild(
+        customer=customer.name, part_number="EX-510", revision="A", description="Spacer carrier subassembly",
+        operation_lines=[
+            sub_step, hardware,
+            OperationLine(op_type="Assemble", description="Fit spacers and retaining clips", total_minutes=6),
+            OperationLine(op_type="Inspect", description="Check spacer alignment", total_minutes=2),
+        ],
+        expense_lines=[
+            PartExpense(component_build_id=spacer.entity_id, component_quantity=2,
+                        linked_operation_id=sub_step.entity_id),
+            PartExpense(package_quantity=100, assembly_quantity=2, cost_per_package=18,
+                        linked_operation_id=hardware.entity_id),
+        ],
+    )
+    carrier.sync_non_value_add_expenses(rates)
+    PartBuildStore.save(carrier)
+    builds = [carrier]
+    order = PurchaseOrder(po_number="EX-PO-005", customer=customer.name, date_received=today.isoformat())
+    for index, policy in enumerate(("component_quantities", "assembly_quantity", "commodity")):
+        carrier_step = OperationLine(op_type="Sub Component", description="Install spacer carrier")
+        spacer_step = OperationLine(op_type="Sub Component", description="Fit two additional spacers")
+        screws = OperationLine(op_type="Purchase Component", description="Mounting screws")
+        build = PartBuild(
+            customer=customer.name, part_number=f"EX-{500 + index}", revision="A",
+            description=f"Actuator mounting assembly - {policy.replace('_', ' ')} pricing",
+            assembly_pricing_policy=policy,
+            operation_lines=[
+                carrier_step, spacer_step, screws,
+                OperationLine(op_type="Assemble", description="Assemble and torque mounting unit", total_minutes=10),
+                OperationLine(op_type="Inspect", description="Final assembly fit check", total_minutes=3),
+            ],
+            expense_lines=[
+                PartExpense(component_build_id=carrier.entity_id, component_quantity=1,
+                            linked_operation_id=carrier_step.entity_id),
+                PartExpense(component_build_id=spacer.entity_id, component_quantity=2,
+                            linked_operation_id=spacer_step.entity_id),
+                PartExpense(package_quantity=100, assembly_quantity=4, cost_per_package=25,
+                            linked_operation_id=screws.entity_id),
+            ],
+        )
+        build.sync_non_value_add_expenses(rates)
+        PartBuildStore.save(build)
+        builds.append(build)
+        quote = Quote(
+            customer=customer.name, customer_code=customer.customer_code, quote_number=f"EX-Q-{7 + index:03d}",
+            date_requested=(today - timedelta(days=7)).isoformat(), requested_by=customer.contacts[0].name,
+            salesperson_id=salesperson.entity_id, lead_time_weeks=6,
+            quantity_tiers=[QuantityTier(quantity=q, markup_percent=m) for q, m in ((25, 35), (50, 25), (100, 18))],
+        )
+        quote.stage_part_build(build, rates)
+        for quantity in (25, 50, 100):
+            quote.add_line_item(quantity)
+        QuoteStore.save(quote)
+        order.add_line_item(
+            build.part_number, build.revision, 25, (today + timedelta(days=45 + index * 7)).isoformat(),
+            build.entity_id, unit_price=quote.line_items[0].price_each,
+        )
+    PurchaseOrderStore.save(order)
+    for index, (build, line) in enumerate(zip(builds[1:], order.line_items)):
+        tree = build_job_tree(
+            build, line.quantity, line.due_date, order.customer, order.po_number, order.entity_id, line.entity_id,
+            due_date_overrides={(spacer.entity_id,): (today + timedelta(days=30)).isoformat()} if index == 0 else {},
+        )
+        tree.purchased_requirements[0].received = index != 1
+        tree.children[0].purchased_requirements[0].received = index != 0
+        save_job_tree(tree)
+        _board_progress(line.entity_id)
+        _board_progress(tree.children[0].job.entity_id, 0 if index == 0 else None)
+        _board_progress(tree.children[0].children[0].job.entity_id, 2 if index == 0 else None)
+        _board_progress(tree.children[1].job.entity_id, None)
+        ScheduleStore.set_comment(
+            line.entity_id, "Nested assembly: expand By PO to see internal component jobs and readiness.",
+        )
+        ScheduleStore.set_comment(
+            tree.children[1].job.entity_id,
+            "Made separately from the same spacer used inside the carrier; internal, not billed.",
+        )
+    return builds
 
 
 def _projections(builds: list[PartBuild], today: date) -> None:
@@ -514,6 +600,29 @@ def _expenses(today: date) -> None:
             lines=[ExpenseLine(category_id=categories[cat], description=description,
                                pricing_mode="Flat Amount", quantity=None, price=Decimal(price))],
         ))
+    owner_paid = Purchase(
+        supplier_id=suppliers["Contoso Supply"], expense_date=(today - timedelta(days=2)).isoformat(),
+        reference="EX-BILL-008", paid_from=OWNER_FUNDS, notes="Fictional shop supplies paid personally by the owner",
+        lines=[ExpenseLine(category_id=categories["OFFICE"], description="Shop first-aid supplies",
+                           quantity=Decimal(1), price=Decimal("45"))],
+    )
+    ExpenseStore.save(owner_paid)
+    purchase = Purchase(
+        supplier_id=suppliers["Initech Tooling"], expense_date=(today - timedelta(days=6)).isoformat(),
+        reference="EX-BILL-009", lines=[ExpenseLine(
+            category_id=categories["TOOLING"], description="Replacement cutters", quantity=Decimal(2), price=Decimal("50"),
+        )],
+    )
+    ExpenseStore.save(purchase)
+    ExpenseStore.save(Purchase(
+        supplier_id=purchase.supplier_id, expense_date=(today - timedelta(days=3)).isoformat(),
+        reference="EX-CREDIT-001", kind="Supplier Credit", notes="Fictional returned cutter; partly applied",
+        lines=[ExpenseLine(category_id=categories["TOOLING"], description="Returned cutter",
+                           quantity=Decimal(1), price=Decimal("50"))],
+        credit_allocations=[CreditAllocation(
+            purchase.entity_id, Decimal("30"), "Applied to Purchase", (today - timedelta(days=1)).isoformat(),
+        )],
+    ))
 
 
 def _bank(today: date) -> None:
@@ -609,6 +718,18 @@ def _bank(today: date) -> None:
     classify(prior, "OWNER CAPITAL TRANSFER", 80, "Owner Contribution", "Owner invested money in the business")
     classify(prior, "LOAN PAYMENT", 62, "Loan Principal", "Principal on the example equipment loan")
     ReconciliationStore.review(prior, ReconciliationStore.report(prior)["hash"])
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "Example current activity.csv"
+        with path.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["Date", "Description", "Withdrawals", "Deposits", "Category"])
+            writer.writerow([today.strftime("%m/%d/%Y"), "SHOP SUPPLIES", "-18.00", "", ""])
+        interim_account = ReconciliationStore.add_account("Example CSV-only Checking", "Checking")
+        interim = ReconciliationStore.save_period(
+            interim_account, (today - timedelta(days=7)).isoformat(), today.isoformat(),
+            "", "", "In-progress activity; statement balances not yet available", interim=True,
+        )
+        ReconciliationStore.import_csv(interim_account, parse_interim_statement(path), path.name, period_id=interim)
 
 
 def _people(today: date) -> Employee:
@@ -688,6 +809,7 @@ def build_example_database(path: str | Path, today: date | None = None) -> Path:
         operations = [OperationRate(**row, work_center=default_work_center(str(row["name"])))
                       for row in DEFAULT_OPERATIONS]
         operations.append(OperationRate("Inspect", shop_rate_ratio=0.8, work_center="Inspection", routing_minutes=1))
+        operations.append(OperationRate("Assemble", shop_rate_ratio=1.0, work_center="Inspection", routing_minutes=1))
         operations = [
             replace(op, is_service=True, min_charge=150, min_cost=1.5)
             if op.name == "Finish - Anodize" else op for op in operations
@@ -706,11 +828,17 @@ def build_example_database(path: str | Path, today: date | None = None) -> Path:
         certificate = _certificates(today)
         _schedule(orders)
         _materials(orders, certificate)
+        builds.extend(_assemblies(builds[1], contacts[0], rates, today, salesperson))
         _projections(builds, today)
         _metrology(today)
         _expenses(today)
         _bank(today)
         _finance(today)
+        with database.open_connection() as connection:
+            connection.executemany(
+                "INSERT INTO suite_metadata(key,value) VALUES (?,?)",
+                [(EXAMPLE_MARKER, TIMELINE_VERSION), (EXAMPLE_ANCHOR, today.isoformat())],
+            )
     except Exception:
         target.unlink(missing_ok=True)
         raise

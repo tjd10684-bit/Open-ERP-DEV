@@ -13,6 +13,7 @@ from uuid import uuid4
 from qms_common.customer_links import ensure_customer_link
 from qms_common.database import (
     DatabaseError,
+    StaleRecordError,
     initialize_database,
     open_connection,
     record_schema_version,
@@ -25,7 +26,7 @@ from .operation_rates import _ensure_operation_rates_schema, validate_work_cente
 from .part_model import ExpenseLine, OperationLine, PartBuild
 from tooling_library.churn import ChurnProfile
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 @schema_setup
@@ -41,7 +42,8 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             description TEXT NOT NULL DEFAULT '',
             customer TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            edit_version TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS part_builds_lookup_idx
             ON part_builds (part_number, revision, updated_at);
@@ -97,6 +99,8 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE part_builds ADD COLUMN customer TEXT NOT NULL DEFAULT ''")
     if "tooling_churn_json" not in existing_columns:
         connection.execute("ALTER TABLE part_builds ADD COLUMN tooling_churn_json TEXT NOT NULL DEFAULT '[]'")
+    if "edit_version" not in existing_columns:
+        connection.execute("ALTER TABLE part_builds ADD COLUMN edit_version TEXT NOT NULL DEFAULT ''")
     for name, definition in (
         ("assembly_pricing_policy", "TEXT NOT NULL DEFAULT 'component_quantities'"),
         ("status", "TEXT NOT NULL DEFAULT 'Active' CHECK (status IN ('Active', 'Obsolete'))"),
@@ -238,6 +242,7 @@ class PartBuildStore:
             status_changed_at=record["status_changed_at"],
             status_changed_by=record["status_changed_by"],
             status_reason=record["status_reason"],
+            loaded_version=record["edit_version"],
             tooling_churn=[ChurnProfile.from_dict(profile) for profile in json.loads(record["tooling_churn_json"])],
             operation_lines=[
                 OperationLine(
@@ -303,40 +308,71 @@ class PartBuildStore:
             with open_connection() as connection:
                 ensure_schema(connection)
                 previous = connection.execute(
-                    "SELECT created_at FROM part_builds WHERE id = ?", (entity_id,)
+                    "SELECT created_at, edit_version FROM part_builds WHERE id = ?", (entity_id,)
                 ).fetchone()
+                if previous is not None and not as_new:
+                    if part_build.loaded_version is None:
+                        raise StaleRecordError(
+                            "This part build was not loaded from the database. Reload it before saving."
+                        )
+                    if previous["edit_version"] != part_build.loaded_version:
+                        raise StaleRecordError(
+                            "This part build changed after you opened it. Reload it and reapply your changes."
+                        )
                 created_at = previous["created_at"] if previous else now
-                connection.execute(
-                    """
-                    INSERT INTO part_builds
-                        (id, part_number, revision, description, customer, tooling_churn_json, created_at, updated_at,
-                         status, status_changed_at, status_changed_by, status_reason, assembly_pricing_policy)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(id) DO UPDATE SET
-                        part_number = excluded.part_number,
-                        revision = excluded.revision,
-                        description = excluded.description,
-                        customer = excluded.customer,
-                        tooling_churn_json = excluded.tooling_churn_json,
-                        assembly_pricing_policy = excluded.assembly_pricing_policy,
-                        updated_at = excluded.updated_at
-                    """,
-                    (
-                        entity_id,
-                        part_build.part_number.strip(),
-                        part_build.revision.strip(),
-                        part_build.description.strip(),
-                        part_build.customer.strip(),
-                        json.dumps([profile.to_dict() for profile in part_build.tooling_churn]),
-                        created_at,
-                        now,
-                        part_build.status,
-                        part_build.status_changed_at,
-                        part_build.status_changed_by,
-                        part_build.status_reason,
-                        part_build.assembly_pricing_policy,
-                    ),
+                edit_version = str(uuid4())
+                values = (
+                    entity_id,
+                    part_build.part_number.strip(),
+                    part_build.revision.strip(),
+                    part_build.description.strip(),
+                    part_build.customer.strip(),
+                    json.dumps([profile.to_dict() for profile in part_build.tooling_churn]),
+                    created_at,
+                    now,
+                    part_build.status,
+                    part_build.status_changed_at,
+                    part_build.status_changed_by,
+                    part_build.status_reason,
+                    part_build.assembly_pricing_policy,
+                    edit_version,
                 )
+                if previous is None or as_new:
+                    connection.execute(
+                        """
+                        INSERT INTO part_builds
+                            (id, part_number, revision, description, customer, tooling_churn_json,
+                             created_at, updated_at, status, status_changed_at, status_changed_by,
+                             status_reason, assembly_pricing_policy, edit_version)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        values,
+                    )
+                else:
+                    cursor = connection.execute(
+                        """
+                        UPDATE part_builds SET
+                            part_number=?, revision=?, description=?, customer=?, tooling_churn_json=?,
+                            updated_at=?, assembly_pricing_policy=?, edit_version=?
+                        WHERE id=? AND edit_version=?
+                        """,
+                        (
+                            part_build.part_number.strip(),
+                            part_build.revision.strip(),
+                            part_build.description.strip(),
+                            part_build.customer.strip(),
+                            json.dumps([profile.to_dict() for profile in part_build.tooling_churn]),
+                            now,
+                            part_build.assembly_pricing_policy,
+                            edit_version,
+                            entity_id,
+                            part_build.loaded_version,
+                        ),
+                    )
+                    if cursor.rowcount != 1:
+                        raise StaleRecordError(
+                            "This part build changed after you opened it. Reload it and reapply your changes."
+                        )
                 replace(part_build, entity_id=entity_id).component_requirements(
                     lambda key: PartBuildStore.load(key, connection=connection)
                 )
@@ -409,6 +445,7 @@ class PartBuildStore:
         except sqlite3.Error as error:
             raise DatabaseError(f"Could not save part build: {error}") from error
         part_build.entity_id = entity_id
+        part_build.loaded_version = edit_version
         for name in ("status", "status_changed_at", "status_changed_by", "status_reason"):
             setattr(part_build, name, lifecycle[name])
         if as_new:
@@ -423,16 +460,42 @@ class PartBuildStore:
         return entity_id
 
     @staticmethod
-    def set_status(entity_id: str, status: str, reason: str = "") -> None:
+    def set_status(
+        entity_id: str,
+        status: str,
+        reason: str = "",
+        expected_version: str | None = None,
+    ) -> None:
         if status not in ("Active", "Obsolete"):
             raise ValueError("Part status must be Active or Obsolete.")
         with open_connection() as connection:
             ensure_schema(connection)
+            current = connection.execute(
+                "SELECT edit_version FROM part_builds WHERE id=?",
+                (entity_id,),
+            ).fetchone()
+            if current is None:
+                raise ValueError("This part build no longer exists in the database.")
+            if expected_version is not None and current["edit_version"] != expected_version:
+                raise StaleRecordError(
+                    "This part build changed after you opened it. Reload it before changing status."
+                )
+            updated_at = datetime.now(timezone.utc).isoformat()
             changed = connection.execute(
                 """UPDATE part_builds SET status=?, status_changed_at=?, status_changed_by=?,
-                   status_reason=?, updated_at=? WHERE id=?""",
-                (status, datetime.now(timezone.utc).isoformat(), getpass.getuser(), reason.strip(),
-                 datetime.now(timezone.utc).isoformat(), entity_id),
+                   status_reason=?, updated_at=?, edit_version=? WHERE id=? AND edit_version=?""",
+                (
+                    status,
+                    updated_at,
+                    getpass.getuser(),
+                    reason.strip(),
+                    updated_at,
+                    str(uuid4()),
+                    entity_id,
+                    current["edit_version"],
+                ),
             )
             if changed.rowcount != 1:
-                raise ValueError("This part build no longer exists in the database.")
+                raise StaleRecordError(
+                    "This part build changed while its status was being updated. Reload and try again."
+                )

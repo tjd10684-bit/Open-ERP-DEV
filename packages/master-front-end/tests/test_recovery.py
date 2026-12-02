@@ -716,10 +716,15 @@ def test_invalid_shared_cpi_exports_fail_without_leaving_a_partial_database(tmp_
 
 @pytest.mark.parametrize("legacy", [False, True])
 def test_company_print_settings_survive_recovery_with_legacy_defaults(tmp_path, legacy):
+    from io import BytesIO
+    from PIL import Image
     from qms_common.company_profile import CompanyProfile, load_company_profile, save_company_profile
 
     source = create_database_file(tmp_path / "source.sqlite3")
-    profile = CompanyProfile(name="Shop", report_color="#1234CD", packing_label_mode="Monochrome")
+    image = BytesIO()
+    Image.new("RGBA", (256, 256), (0, 200, 80, 128)).save(image, format="PNG")
+    profile = CompanyProfile(name="Shop", report_color="#1234CD", packing_label_mode="Monochrome",
+                             application_icon=image.getvalue())
     save_company_profile(profile, source)
     snapshot = create_recovery_snapshot(source)
     if legacy:
@@ -728,6 +733,7 @@ def test_company_print_settings_survive_recovery_with_legacy_defaults(tmp_path, 
         for row in exported["tables"]["company_profile"]:
             row.pop("report_color")
             row.pop("packing_label_mode")
+            row.pop("application_icon")
         export_path.write_text(json.dumps(exported), encoding="utf-8")
     target = restore_database_from_exports(tmp_path / "restored.sqlite3", snapshot)
     assert load_company_profile(target) == (CompanyProfile(name="Shop") if legacy else profile)

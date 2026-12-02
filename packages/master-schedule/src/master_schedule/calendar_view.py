@@ -1,4 +1,4 @@
-"""Compact PO/due-date groups over the existing filtered schedule rows."""
+"""Monthly PO, invoice and quote follow-up calendars."""
 
 from __future__ import annotations
 
@@ -10,9 +10,11 @@ from datetime import date
 from tkinter import ttk
 
 from invoicing.invoice_model import invoice_due_date
+from qms_common.pill_switch import PillSwitch
 from qms_common.theme import add_theme_listener, palette
 from qms_common.tooltip import Tooltip
 
+from .quotes_view import ALL_OPEN, QUOTE_COLOR_ROLES, filter_quotes, quote_tag, when_text
 from .schedule_model import (
     DUE_SOON_DAYS, SCHEDULE_COLOR_ROLES,
     TAG_CLOSED, TAG_DONE, TAG_INVOICE_SOON, TAG_LATE, InvoiceRef, ScheduleRow, highest_priority_tag,
@@ -20,6 +22,21 @@ from .schedule_model import (
 
 PO_DUE = "PO Due"
 INVOICE_DUE = "Invoice Due"
+QUOTES = "Quotes"
+
+_SCHEDULE_HINT = (
+    "PO lines and component jobs grouped by due date. Hover for details; right-click for actions. "
+    "Scroll within a busy day to see every PO. Invoice Due: dark green = paid and closed; "
+    "bright green = paid; bright red = overdue / out of sync; orange = due today through 5 days. "
+    "Beyond 5 days retains existing colors. Closed paid entries included automatically. "
+    "Projections use customer terms, then NET30."
+)
+_QUOTES_HINT = (
+    "Open, sent quotes on their next follow-up date. Hover for customer, parts and salesperson; "
+    "right-click for Follow-up or Quote Builder. Red = reminder late; amber = due within 3 days. "
+    "Search and Customer apply; Production, Billing and Show closed do not. "
+    "Won, Lost, No response and unsent quotes are not shown."
+)
 
 
 @dataclass
@@ -157,14 +174,58 @@ def group_due_rows(rows: list[ScheduleRow], mode: str = PO_DUE) -> list[DueGroup
     ))
 
 
+@dataclass
+class QuoteReminder:
+    record: dict[str, str]
+
+    @property
+    def due(self) -> date | None:
+        return _due_date(self.record["follow_up_date"])
+
+    @property
+    def label(self) -> str:
+        return self.record["quote_number"] or "(No quote number)"
+
+    @property
+    def details(self) -> str:
+        record = self.record
+        return "\n".join((
+            self.label,
+            f"Customer: {record['customer']}",
+            f"Part(s): {record['parts']}",
+            f"Salesperson: {record['salesperson'] or '(No salesperson)'}",
+            f"Sent: {record['sent_date']}",
+            f"Next reminder: {record['follow_up_date'] if self.due else 'Missing or invalid reminder date'}",
+            f"Status: {record['status']}",
+            when_text(record, date.today()),
+            "Right-click for follow-up and quote actions.",
+        ))
+
+    def color(self, colors: dict[str, str]) -> str:
+        return colors[QUOTE_COLOR_ROLES.get(quote_tag(self.record, date.today()), "fg")]
+
+
+def quote_reminders(records: list[dict[str, str]]) -> list[QuoteReminder]:
+    return sorted(
+        (QuoteReminder(record) for record in filter_quotes(records, status=ALL_OPEN) if record["sent_date"]),
+        key=lambda item: (item.due or date.max, item.label.casefold(), item.record["quote_id"]),
+    )
+
+
+CalendarEntry = DueGroup | QuoteReminder
+
+
 class ScheduleCalendar(ttk.Frame):
-    def __init__(self, parent: tk.Misc, on_context: Callable[[DueGroup, tk.Event], None]):
+    def __init__(
+        self, parent: tk.Misc, on_context: Callable[[CalendarEntry, tk.Event], None], *, show_quotes: bool = True,
+    ):
         super().__init__(parent)
         self.on_context = on_context
         self.month = date.today().replace(day=1)
-        self.groups: list[DueGroup] = []
+        self.groups: list[CalendarEntry] = []
         self.rows: list[ScheduleRow] = []
         self.invoice_rows: list[ScheduleRow] = []
+        self.quote_records: list[dict[str, str]] = []
         self.tooltips: list[Tooltip] = []
         self.day_lists: dict[date, tk.Listbox] = {}
         nav = ttk.Frame(self)
@@ -175,14 +236,12 @@ class ScheduleCalendar(ttk.Frame):
         ttk.Button(nav, text=">", width=4, command=lambda: self.move_month(1)).pack(side=tk.LEFT)
         ttk.Button(nav, text="Today", command=self.today).pack(side=tk.LEFT, padx=8)
         self.mode_var = tk.StringVar(self, PO_DUE)
-        for mode in (PO_DUE, INVOICE_DUE):
-            ttk.Radiobutton(nav, text=mode, variable=self.mode_var, value=mode,
-                            command=self._change_mode).pack(side=tk.LEFT, padx=5)
-        ttk.Label(self, text="PO lines and component jobs grouped by due date. Hover for details; right-click for actions. "
-                  "Scroll within a busy day to see every PO. Invoice Due: dark green = paid and closed; "
-                  "bright green = paid; bright red = overdue / out of sync; orange = due today through 5 days. "
-                  "Beyond 5 days retains existing colors. Closed paid entries included automatically. "
-                  "Projections use customer terms, then NET30.", style="Hint.TLabel",
+        modes = (PO_DUE, INVOICE_DUE, QUOTES) if show_quotes else (PO_DUE, INVOICE_DUE)
+        self.mode_switch = PillSwitch(nav, self.mode_var, modes)
+        self.mode_switch.pack(side=tk.LEFT, padx=5)
+        self.mode_var.trace_add("write", lambda *_: self._change_mode())
+        self.hint_var = tk.StringVar(self, _SCHEDULE_HINT)
+        ttk.Label(self, textvariable=self.hint_var, style="Hint.TLabel",
                   wraplength=700).pack(anchor=tk.W, pady=(0, 6))
         self.grid_frame = ttk.Frame(self)
         self.grid_frame.pack(fill=tk.BOTH, expand=True)
@@ -191,12 +250,30 @@ class ScheduleCalendar(ttk.Frame):
         # The first draw waits for set_rows; after that, redraw in the new colors.
         add_theme_listener(self, lambda _colors: self.render() if self.grid_frame.winfo_children() else None)
 
-    def set_rows(self, rows: list[ScheduleRow], *, invoice_rows: list[ScheduleRow] | None = None) -> None:
+    def set_rows(
+        self, rows: list[ScheduleRow], *, invoice_rows: list[ScheduleRow] | None = None,
+        quote_records: list[dict[str, str]] | None = None,
+    ) -> None:
         self.rows = rows
         self.invoice_rows = rows if invoice_rows is None else invoice_rows
-        self.groups = group_due_rows(self.invoice_rows if self.mode_var.get() == INVOICE_DUE else rows,
-                                     self.mode_var.get())
+        if quote_records is not None:
+            self.quote_records = quote_records
+        if self.mode_var.get() == QUOTES:
+            self.groups = list(quote_reminders(self.quote_records))
+            self.hint_var.set(_QUOTES_HINT)
+            self.undated_frame.configure(text="Undated / invalid reminder dates")
+        else:
+            self.groups = list(group_due_rows(
+                self.invoice_rows if self.mode_var.get() == INVOICE_DUE else rows, self.mode_var.get(),
+            ))
+            self.hint_var.set(_SCHEDULE_HINT)
+            self.undated_frame.configure(text="Undated / invalid due dates")
         self.render()
+
+    def set_quotes(self, records: list[dict[str, str]]) -> None:
+        self.quote_records = records
+        if self.mode_var.get() == QUOTES:
+            self._change_mode()
 
     def _change_mode(self) -> None:
         self.set_rows(self.rows, invoice_rows=self.invoice_rows)
@@ -211,7 +288,7 @@ class ScheduleCalendar(ttk.Frame):
             self.month = date(year, index + 1, 1)
             self.render()
 
-    def _list(self, parent: ttk.Frame, groups: list[DueGroup], height: int) -> tk.Listbox:
+    def _list(self, parent: ttk.Frame, groups: list[CalendarEntry], height: int) -> tk.Listbox:
         colors = palette()
         parent.rowconfigure(0, weight=1)
         parent.columnconfigure(0, weight=1)

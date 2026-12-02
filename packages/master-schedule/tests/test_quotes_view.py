@@ -1,16 +1,19 @@
 import tkinter as tk
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from employee_registry.persistence import Employee, EmployeeStore
 from master_schedule import quotes_view
+from master_schedule.calendar_view import QUOTES, quote_reminders
 from master_schedule.gui import MasterScheduleFrame
 from master_schedule.quotes_view import (
     ALL, ALL_OPEN, NEEDS_FOLLOW_UP, NO_SALESPERSON, QuotesView, filter_quotes, visible_to, when_text,
 )
 from qms_common import database
 from qms_common.administrator import set_administrator, set_signed_in_employee
+from qms_common.theme import palette
 from quote_builder.followup import FollowUpStore
 from quote_builder.persistence import QuoteStore
 from quote_builder.quote_model import Quote, QuoteLineItem
@@ -221,7 +224,187 @@ def test_master_schedule_has_a_quotes_tab_with_the_due_count(data, tk_root):
     assert frame.notebook.tab(frame.quotes_view, "text") == "Quotes (1 due)"
 
 
-def test_the_shop_floor_limited_view_has_no_quotes_tab(data, tk_root):
+def test_the_shop_floor_limited_view_has_no_quotes_tab_or_calendar_data(data, tk_root, monkeypatch):
+    monkeypatch.setattr(FollowUpStore, "list_sent", lambda: pytest.fail("Shop Floor must not load quotes"))
     frame = MasterScheduleFrame(tk_root, limited=True)
     visible = [frame.notebook.tab(tab, "text") for tab in frame.notebook.tabs() if frame.notebook.tab(tab, "state") != "hidden"]
     assert visible == ["Calendar", "Board"]
+    switch = frame.calendar_view.mode_switch
+    labels = [switch.itemcget(item, "text") for item in switch.find_all() if switch.type(item) == "text"]
+    assert labels == ["PO Due", "Invoice Due"]
+    assert frame.calendar_view.quote_records == []
+
+
+def test_quote_calendar_keeps_duplicate_numbers_separate_and_invalid_dates_visible():
+    duplicate = dict(record("Q-1", due="2026-11-09"), quote_id="another-quote", customer="Other Co")
+    reminders = quote_reminders(RECORDS + [
+        duplicate, record("undated", due=""), record("invalid", due="bad"),
+        record("unsent", sent=""),
+    ])
+    assert len(reminders) == 6
+    repeated = [item for item in reminders if item.label == "Q-1"]
+    assert {item.record["quote_id"] for item in repeated} == {"id-Q-1", "another-quote"}
+    assert all(item.due == date(2026, 11, 9) for item in repeated)
+    assert {item.label for item in reminders if item.due is None} == {"undated", "invalid"}
+    assert all("Missing or invalid reminder date" in item.details for item in reminders if item.due is None)
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_quotes_pill_displays_future_reminders_with_shared_filters_details_and_colors(data, tk_root, theme):
+    from qms_common.theme import LIGHT, apply_theme
+
+    frame = MasterScheduleFrame(tk_root)
+    frame.pack(fill=tk.BOTH, expand=True)
+    tk_root.attributes("-alpha", 0)
+    tk_root.geometry("1100x850")
+    tk_root.deiconify()
+    view = frame.calendar_view
+    frame.notebook.select(view)
+    try:
+        apply_theme(tk_root, theme)
+        tk_root.update()
+        switch = view.mode_switch
+        switch.event_generate("<Button-1>", x=switch.winfo_width() * 5 // 6, y=switch.winfo_height() // 2)
+        tk_root.update()
+        assert view.mode_var.get() == QUOTES
+        assert {item.label for item in view.groups} == {"Q-1", "Q-2", "Q-3", "Q-5"}
+        assert rows(frame.quotes_view) == ["Q-1", "Q-5"]
+        assert frame.summary_label.cget("text") == "4 open quote follow-ups   |   2 reminders due"
+        assert "Production, Billing and Show closed do not" in view.hint_var.get()
+        colors = palette()
+        assert {item.label: item.color(colors) for item in view.groups} == {
+            "Q-1": colors["warning"], "Q-2": colors["purchase_stock"],
+            "Q-3": colors["fg"], "Q-5": colors["warning"],
+        }
+
+        frame.status_var.set("CLOSED")
+        frame.billing_var.set("PAID")
+        frame.show_closed_var.set(True)
+        frame.refresh()
+        assert len(view.groups) == 4
+        frame.customer_var.set("Beta Inc")
+        frame.search_var.set("brkt-9")
+        frame.refresh()
+        assert frame.customer_var.get() == "Beta Inc"
+        assert [item.label for item in view.groups] == ["Q-3"]
+        suggestions = frame._search_records("q-3")
+        assert [item.id for item in suggestions] == [data[0]["later"].entity_id]
+        frame._pick_record(suggestions[0])
+        tk_root.update()
+        due = date.today() + timedelta(days=20)
+        assert frame.notebook.select() == str(view)
+        assert view.month == due.replace(day=1)
+        listing = view.day_lists[due]
+        assert listing.get(0, tk.END) == ("Q-3",)
+        assert listing.itemcget(0, "foreground") == colors["fg"]
+        _, y, _, height = listing.bbox(0)
+        listing.event_generate("<Motion>", x=5, y=y + height // 2)
+        tk_root.update()
+        details = next(tip.text for tip in view.tooltips if "Q-3" in tip.text)
+        for expected in ("Customer: Beta Inc", "Part(s): BRKT-9", "Salesperson: Sam Cole",
+                         f"Next reminder: {due}", "in 20 days"):
+            assert expected in details
+        assert frame.summary_label.cget("text") == "1 open quote follow-ups   |   0 reminders due"
+    finally:
+        apply_theme(tk_root, LIGHT)
+
+
+def test_calendar_context_targets_a_future_quote_and_follow_up_changes_refresh_both_views(data, tk_root, monkeypatch):
+    opened, launched, menus = [], [], []
+    monkeypatch.setattr(quotes_view, "open_follow_up",
+                        lambda parent, quote_id, on_change=None: opened.append((quote_id, on_change)))
+    frame = MasterScheduleFrame(tk_root, on_open_quote=launched.append)
+    frame.pack(fill=tk.BOTH, expand=True)
+    tk_root.attributes("-alpha", 0)
+    tk_root.geometry("1100x850")
+    tk_root.deiconify()
+    view = frame.calendar_view
+    view.mode_var.set(QUOTES)
+    frame.notebook.select(view)
+    future = next(item for item in view.groups if item.label == "Q-3")
+    view.month = future.due.replace(day=1)
+    view.render()
+    tk_root.update()
+    monkeypatch.setattr(frame, "_popup_menu", lambda menu, event: menus.append(menu))
+    listing = view.day_lists[future.due]
+    _, y, _, height = listing.bbox(0)
+    listing.event_generate("<Button-3>", x=5, y=y + height // 2)
+    tk_root.update()
+    menu = menus[-1]
+    assert [menu.entrycget(index, "label") for index in range(menu.index(tk.END) + 1)] == [
+        "Follow-up...", "Open in Quote Builder...",
+    ]
+    identity = data[0]["later"].entity_id
+    assert identity not in frame.quotes_view.tree.get_children()
+    menu.invoke(0)
+    menu.invoke(1)
+    assert opened == [(identity, frame.quotes_view.refresh)] and launched == [identity]
+    due = date.today()
+    FollowUpStore.save(identity, sent_date=future.record["sent_date"], follow_up_date=due.isoformat(), status="Open")
+    opened[-1][1]()
+    assert next(item for item in view.groups if item.record["quote_id"] == identity).due == due
+    assert identity in frame.quotes_view.tree.get_children()
+    assert frame.notebook.tab(frame.quotes_view, "text") == "Quotes (3 due)"
+    assert view.day_lists[future.due].size() == 0
+    FollowUpStore.save(identity, sent_date=future.record["sent_date"], follow_up_date="", status="Won")
+    opened[-1][1]()
+    assert identity not in frame.quotes_view.tree.get_children()
+    assert all(item.record["quote_id"] != identity for item in view.groups)
+    assert frame.notebook.tab(frame.quotes_view, "text") == "Quotes (2 due)"
+
+
+def test_calendar_actions_without_a_host_do_not_offer_quote_builder(data, tk_root, monkeypatch):
+    frame = MasterScheduleFrame(tk_root)
+    frame.calendar_view.mode_var.set(QUOTES)
+    menus = []
+    monkeypatch.setattr(frame, "_popup_menu", lambda menu, event: menus.append(menu))
+    frame._show_calendar_context(frame.calendar_view.groups[0], SimpleNamespace(x_root=0, y_root=0))
+    menu = menus[-1]
+    assert [menu.entrycget(index, "label") for index in range(menu.index(tk.END) + 1)] == ["Follow-up..."]
+
+
+def test_calendar_customer_choices_search_and_actions_respect_salesperson_access(data, tk_root, monkeypatch):
+    quotes, dana, _ = data
+    launched, opened, errors = [], [], []
+    set_signed_in_employee(tk_root, dana.entity_id, dana.name)
+    set_administrator(tk_root, False)
+    monkeypatch.setattr(quotes_view, "open_follow_up", lambda *args, **kw: opened.append(args))
+    monkeypatch.setattr(quotes_view.messagebox, "showerror", lambda *args, **kw: errors.append(args))
+    frame = MasterScheduleFrame(tk_root, on_open_quote=launched.append)
+    view = frame.calendar_view
+    view.mode_var.set(QUOTES)
+    frame.notebook.select(view)
+    assert {item.label for item in view.groups} == {"Q-1", "Q-2"}
+    assert "Beta Inc" not in frame.customer_combo.cget("values")
+    assert frame._search_records("Q-3") == [] and frame._search_records("BRKT") == []
+    frame.quotes_view.open_follow_up(quotes["later"].entity_id)
+    frame.quotes_view.open_quote(quotes["later"].entity_id)
+    assert launched == opened == [] and len(errors) == 2
+    set_administrator(tk_root, True)
+    frame.refresh()
+    assert len(view.groups) == 4 and "Beta Inc" in frame.customer_combo.cget("values")
+    set_administrator(tk_root, False)
+    frame.quotes_view.open_follow_up(quotes["later"].entity_id)
+    assert opened == [] and len(errors) == 3
+    frame.refresh()
+    assert {item.label for item in view.groups} == {"Q-1", "Q-2"}
+    assert "Beta Inc" not in frame.customer_combo.cget("values")
+
+
+def test_quote_load_failure_clears_the_calendar_and_reports_the_error(data, tk_root, monkeypatch):
+    from qms_common.database import DatabaseError
+
+    frame = MasterScheduleFrame(tk_root)
+    view = frame.calendar_view
+    view.mode_var.set(QUOTES)
+    assert len(view.groups) == 4
+    errors = []
+
+    def fail():
+        raise DatabaseError("example read failure")
+
+    monkeypatch.setattr(FollowUpStore, "list_sent", fail)
+    monkeypatch.setattr(quotes_view.messagebox, "showerror", lambda *args, **kw: errors.append(args))
+    frame.quotes_view.refresh()
+    assert view.groups == []
+    assert len(errors) == 1 and "example read failure" in errors[0][1]

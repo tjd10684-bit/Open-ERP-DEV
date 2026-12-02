@@ -267,6 +267,7 @@ class PartBuild:
     status_changed_by: str = ""
     status_reason: str = ""
     assembly_pricing_policy: str = "component_quantities"
+    loaded_version: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.assembly_pricing_policy not in ASSEMBLY_PRICING_POLICIES:
@@ -507,6 +508,7 @@ class PartBuild:
             status_changed_at=str(data.get("status_changed_at", "")),
             status_changed_by=str(data.get("status_changed_by", "")),
             status_reason=str(data.get("status_reason", "")),
+            loaded_version=data.get("loaded_version"),
             tooling_churn=[ChurnProfile.from_dict(profile) for profile in data.get("tooling_churn", [])],
             operation_lines=[
                 OperationLine(

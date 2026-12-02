@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-01
+Last updated: 2026-12-02
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -26,13 +26,18 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- Latest release: **0.2.16** (2026-12-01). The version lives in
+- Release version: **0.2.17** (2026-12-02). The version lives in
   `packages/master-front-end/src/master_front_end/__init__.py`. This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
 - Tags `v0.2.0` to `v0.2.16` belong to the earlier history; their source zips are on the Downloads
-  releases. The next release (0.2.17) is the first to be tagged here.
-- Full test suite: **3,059 passed, 5 failed**. The five failures are long-standing Windows Tk
+  releases. Version 0.2.17 is the first release tagged here.
+- Version 0.2.17 includes the multi-line PO To Do repair, quote-follow-up calendar and pill
+  switch, rolling fictional example dates and expanded examples, cropped company window
+  icons, and Part Builder stale-edit checks. PostgreSQL connections/credentials/adapters
+  are groundwork only: SQLite is still the supported production backend, with no server
+  picker or verified migration. Bundled dependency extras now receive licence notices.
+- Full test suite: **3,118 passed, 5 failed** (2026-12-02). The five failures are long-standing Windows Tk
   menu-index assertions (`unknown option "-label"` / `"-menu"`), not regressions:
   - `master-front-end/tests/test_diagnostics.py::test_window_title_and_help_menu_show_version`
   - `master-front-end/tests/test_folder_cleanup.py::test_monthly_banner_and_manual_menu_are_wired_and_review_dismisses_reminder`
@@ -60,6 +65,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - [ ] Measurement modules, on a PC with the hardware: test an in-app module update end to end
   (**Help > Check for Updates...** offering U-WAVE 0.2.1), collect logs for a receiver that is slow
   to wake and a Bluetooth link that drops quickly, and check two-gauge measurements on real gauges.
+- [ ] Owner: photograph a completed material tag (3D-printed tag with its material label and tag
+  tie) and add the picture to the wiki's **Hardware and Accessories** page, section "Material tags
+  and tag ties". Wiki pages live in their own git repository, `Open-ERP-DEV.wiki.git`.
+- Version 0.2.17 release preparation corrects `README.txt` in the Downloads support-files
+  zip: the STEP models measure about 2.6 x 4.4 in (66 x 111 mm), fitting the 62 x 88 mm material
+  label without trimming. Model/layout files are unchanged; their legacy filenames are retained.
 - [ ] Low priority: `diagnostics.install_error_handler` opens one modal dialog per occurrence of a
   repeating exception.
 - [ ] Before a wider public release: choose a new project name ("OpenERP" was Odoo's former name)

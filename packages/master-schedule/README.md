@@ -267,13 +267,14 @@ Snapshots are screen-local, not a persistent cache or a replacement for Drive-sy
 
 ## Calendar
 
-The **Calendar** tab is a Sunday-first monthly view of the same schedule rows, using
-their PO-line due dates. Previous/next month and Today navigate without changing orders.
-Search, Customer, Status and Billing apply to both Schedule and Calendar.
+The **Calendar** tab is a Sunday-first monthly view with **PO Due**, **Invoice Due** and
+**Quotes** modes. It starts with the same schedule rows, using their PO-line due dates.
+Previous/next month and Today navigate without changing orders or quotes.
+Search, Customer, Production and Billing apply to Schedule and the PO/invoice calendars.
 Show closed applies normally to PO Due; Invoice Due also includes closed lines whose
 linked invoices are all paid, even with Show closed off.
 
-Each day shows **only PO/release numbers**, once per order identity and distinct due
+In the PO/invoice modes, each day shows **only PO/release numbers**, once per order identity and distinct due
 date. Multiple parts due that day share one entry; different due dates show the same PO
 on their respective days. Orders with identical printed numbers remain separate using
 their UUIDs, and release references retain their numbered suffixes.
@@ -295,9 +296,13 @@ distinct invoices are linked (an invoice shared by multiple lines appears only o
 In **PO Due**, it uses invoices linked to the visible grouped lines. In **Invoice Due**,
 it uses only actual invoices represented on the clicked date; projected-only entries
 disable the action. Individual line submenus retain their normal invoice actions.
-This is a read-only view of existing due dates; change dates in PO Builder.
+PO due dates are read-only here; change them in PO Builder.
 
-### PO Due / Invoice Due
+### PO Due / Invoice Due / Quotes
+
+Use the **PO Due / Invoice Due / Quotes** pill toggle beside Today, matching Schedule's
+By Job / By PO control. Click a segment, or focus it and use Left/Right to move between
+segments; Space cycles through them.
 
 **PO Due** retains the original calendar. **Invoice Due** places actual invoices using
 their saved invoice date plus their saved payment terms. Multiple invoices on a PO can
@@ -325,6 +330,29 @@ more than five days out retain their existing colors. In mixed groups, unpaid ur
 takes precedence over paid entries; a projection never counts as paid. Traveler
 out-of-sync warnings retain first priority (bright red), with explicit hover details.
 The same distinctions are supported in both light and dark themes.
+
+### Quote follow-ups
+
+**Quotes** displays each open, sent quote on its **next reminder date**, including future
+reminders that are not yet visible in the Quotes tab's default Needs follow-up filter.
+Won, Lost, No response and unsent quotes are excluded. Entries show quote numbers; duplicate
+numbers remain separate by quote ID. Missing/invalid reminder dates appear in the undated
+area rather than being dropped.
+
+Hover for customer, parts, salesperson, sent date and reminder details. Colors match the
+Quotes tab: red for late reminders, amber for today through three days ahead, and normal text
+for later reminders. Right-click for **Follow-up...** and, when the host permits it,
+**Open in Quote Builder...**. Saving a follow-up refreshes both views: rescheduling moves the
+entry and closing the quote removes it. Refresh also reloads the reminder list.
+
+The shared **Search** and **Customer** filters apply; Production, Billing and Show closed do
+not hide or include quote reminders. Quote-only customers are available in Customer. Search
+suggestions use quote number, customer, parts and salesperson; choosing one stays on Calendar
+and moves to its reminder month. The footer shows matching open follow-ups and reminders due,
+not production totals.
+
+Salesperson visibility matches the Quotes tab, including customer choices and search
+suggestions. The restricted Shop Floor calendar has no Quotes segment and does not load quotes.
 
 ## Linked blankets and releases
 

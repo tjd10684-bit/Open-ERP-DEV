@@ -60,10 +60,10 @@ def test_migration_defaults_old_parts_to_active_without_losing_costs(shop):
     with database.open_connection() as connection:
         assert connection.execute(
             "SELECT version FROM schema_migrations WHERE module='part_builder'",
-        ).fetchone()[0] == 9
+        ).fetchone()[0] == 10
 
 
-def test_retire_reactivate_stale_save_and_round_trip(shop):
+def test_retire_reactivate_rejects_stale_save_and_round_trip(shop):
     build, _db = shop
     PartBuildStore.set_status(build.entity_id, "Obsolete", "Superseded by revision B")
     retired = PartBuildStore.load(build.entity_id)
@@ -72,6 +72,10 @@ def test_retire_reactivate_stale_save_and_round_trip(shop):
     assert PartBuildStore.list_summaries(include_obsolete=False) == []
     assert PartBuildStore.find_id(build.customer, build.part_number, build.revision) == build.entity_id
     build.description = "Saved from an older open window"
+    with pytest.raises(ValueError, match="changed after you opened it"):
+        PartBuildStore.save(build)
+    build = PartBuildStore.load(build.entity_id)
+    build.description = "Saved after reloading the retired part"
     PartBuildStore.save(build)
     assert build.is_obsolete
     assert PartBuildStore.load(build.entity_id).status_reason == "Superseded by revision B"
@@ -82,6 +86,27 @@ def test_retire_reactivate_stale_save_and_round_trip(shop):
     assert restored.operation_lines == retired.operation_lines
     with pytest.raises(ValueError):
         PartBuildStore.set_status(build.entity_id, "Deleted")
+
+
+def test_status_change_rejects_a_stale_editor(shop):
+    build, _db = shop
+    first_editor = PartBuildStore.load(build.entity_id)
+    stale_editor = PartBuildStore.load(build.entity_id)
+    PartBuildStore.set_status(
+        build.entity_id,
+        "Obsolete",
+        "Replaced",
+        expected_version=first_editor.loaded_version,
+    )
+
+    with pytest.raises(ValueError, match="changed after you opened it"):
+        PartBuildStore.set_status(
+            build.entity_id,
+            "Active",
+            expected_version=stale_editor.loaded_version,
+        )
+
+    assert PartBuildStore.load(build.entity_id).status == "Obsolete"
 
 
 def test_assembly_new_work_checks_retired_components(screen, monkeypatch):

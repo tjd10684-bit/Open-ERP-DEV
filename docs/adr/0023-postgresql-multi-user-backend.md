@@ -1,6 +1,6 @@
 # ADR 0023: PostgreSQL multi-user backend via a bilingual data-access layer
 
-**Status:** Proposed
+**Status:** Accepted, implementation in progress
 **Date:** 2026-10-31
 
 ## Context
@@ -36,8 +36,11 @@ and not translating queries at runtime.
 
 **Finding the database at first run.** The picker gains "Connect to a server database..."
 beside Browse/Create. The user enters host, port (default 5432), database name, username and
-password once; the app tests the connection and saves it as a connection entry in
-`databases.json` alongside file entries, then opens straight to it like a recent file.
+password once; the app tests the connection and saves the non-secret connection settings as a
+connection entry in `databases.json` alongside file entries, then opens straight to it like a
+recent file. Passwords must be stored in the operating-system credential vault, never in the
+JSON registry, logs or error messages. If a secure vault is unavailable, the app must ask for
+the password again rather than persist it in plaintext.
 One-time server setup (install PostgreSQL, create the database and a restricted login, allow
 the shop network) is a separate admin task done once by whoever runs the server.
 
@@ -47,6 +50,24 @@ branch on it. Backup Settings is the first: on SQLite it shows the retention/mir
 (ADR 0005 snapshots); on PostgreSQL it explains that backups are server-managed
 (`pg_dump` / WAL archiving) and directs the user to IT or the server.
 
+**Concurrent edits.** A save based on a stale copy must be rejected on both backends rather
+than silently overwriting another user's changes. Editors must be able to explain the conflict
+and let the user reload/reconcile. Backend transactions must also preserve read-check-write
+invariants such as invoice quantities and asset-tag allocation; atomic transactions alone are
+not sufficient under PostgreSQL's default isolation level.
+
+**Numeric compatibility.** PostgreSQL floating-point columns use `DOUBLE PRECISION` where
+SQLite currently uses `REAL`, preserving the existing binary64 storage and Python-float behavior.
+An exact `NUMERIC`/`Decimal` money model is a separate, explicit migration rather than an
+implicit backend-dependent change.
+
+**Files and backups.** Customer documents use the configured shared Document Folder, not a path
+derived from the server database. Drafts for PostgreSQL are private local per-user files; SQLite
+drafts retain their existing database-adjacent location. PostgreSQL uses server-managed backups.
+Before a destructive action that previously made a local snapshot, the app must clearly ask the
+user to confirm that server backups are configured; it must not claim to have made an application
+snapshot.
+
 ## Consequences
 
 - A database-abstraction layer behind `qms_common.database` is required so the same module
@@ -55,11 +76,16 @@ branch on it. Backup Settings is the first: on SQLite it shows the retention/mir
   statements, `sqlite_master` / `information_schema`, `sqlite3.connect` / file URIs, and
   file-copy backups. Parameter placeholders (`?` vs `%s`) and auto-increment differ and are
   handled in the layer.
-- **Concurrency is a product decision, not a translation.** Multi-user means two people can
-  save the same record at once; the app must choose conflict behavior (last-write-wins, a
-  prompt, optimistic locking). No adapter can decide this automatically.
+- **Concurrency is a product decision, not a translation.** Stale edits are rejected on both
+  backends. Multi-row business invariants additionally need explicit locking or serializable
+  transactions with retry behavior on PostgreSQL.
 - Backups move to the server for PostgreSQL (scheduled, point-in-time, scriptable offsite).
-  The SQLite snapshot/mirror mechanism (ADR 0005) remains the single-user story.
+  The SQLite snapshot/mirror mechanism (ADR 0005) remains the single-user story. Destructive
+  actions that previously took a SQLite snapshot confirm the PostgreSQL server-backup policy.
+- PostgreSQL customer documents use the shared document root; unsaved drafts remain local to
+  each user.
+- Server passwords never enter `databases.json`; they are held in the OS credential vault or
+  requested again if secure persistence is unavailable.
 - The single-writer warning in the picker is removed only after concurrency is handled.
 - SQLite remains fully supported for single-user installs; PostgreSQL is additive, not a
   replacement.

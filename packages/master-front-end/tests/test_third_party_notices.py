@@ -21,7 +21,7 @@ def test_every_bundled_component_has_a_notice_with_its_licence_text(generator):
     assert problems == []
     for component in ("Python ", "Tcl/Tk", "PyInstaller", "Microsoft Visual C++ Runtime", "PyMuPDF", "pillow",
                       "reportlab", "openpyxl", "python-docx", "lxml", "tkinterdnd2", "et_xmlfile",
-                      "typing_extensions", "charset-normalizer"):
+                      "typing_extensions", "charset-normalizer", "psycopg", "psycopg-binary", "keyring"):
         assert component in text
     # PyMuPDF ships no licence text of its own; its entry points at Open ERP's AGPL LICENSE file.
     assert "The full text of the AGPL-3.0 is the LICENSE file in this folder" in text
@@ -49,6 +49,23 @@ def test_only_third_party_software_is_listed_not_the_suites_own_packages(generat
 
 def test_notices_are_the_same_every_time(generator):
     assert generator.build_notices()[0] == generator.build_notices()[0]
+
+
+def test_transitive_extras_are_included_even_after_a_plain_dependency_was_visited(generator, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    manifest = tmp_path / "pyproject.toml"
+    manifest.write_text('[project]\nname="suite"\ndependencies=["app", "driver"]\n', encoding="utf-8")
+    dependencies = {
+        "app": ["driver[binary]"],
+        "driver": ["core", 'driver-binary; extra == "binary"', 'docs-only; extra == "docs"'],
+        "core": [],
+        "driver-binary": ["core", 'unsupported; python_version < "3"'],
+    }
+    monkeypatch.setattr(generator, "suite_projects", lambda repo: {"suite": manifest})
+    monkeypatch.setattr(generator.metadata, "distribution",
+                        lambda name: SimpleNamespace(requires=dependencies[name]))
+    assert set(generator.bundled_distributions(tmp_path)) == {"app", "driver", "core", "driver-binary"}
 
 
 def test_a_component_without_licence_text_is_reported_so_the_build_fails(generator, monkeypatch, tmp_path):

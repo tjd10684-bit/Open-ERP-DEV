@@ -61,6 +61,10 @@ module's schema should follow as persistence is built out.
   remain editable in place. Save updates only the opened record; it does not merge or delete
   other builds. Creating a new duplicate or changing another build to a conflicting identity
   is still blocked (ignoring case and surrounding whitespace).
+  - Saves and lifecycle changes check the version loaded by the editor. If another window
+    has changed the record, the stale write is refused; reload and reapply your changes.
+    Part Builder schema v10 adds an edit-version token, carried in drafts and recovery.
+    Update every client before relying on this protection; older clients do not check it.
 
 - **Default routing time** - Manage Operation Rates shows **Default Routing Min/Piece**
   beside **Work Center Type**. Select an operation and use **Work Center...** to edit both.

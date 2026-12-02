@@ -83,23 +83,23 @@ def test_every_database_module_has_fictional_records(example):
     assert all(c.contacts and c.contacts[0].is_primary for c in contacts)
     assert all(c.email.endswith("@example.com") and "555-01" in c.phone for c in contacts)
     builds = [PartBuildStore.load(row["id"]) for row in PartBuildStore.list_summaries()]
-    assert len(builds) == 5
+    assert len(builds) == 9
     assert all(b.operation_lines and b.expense_lines for b in builds)
     assert {b.revision for b in builds if b.part_number == "EX-100"} == {"A", "B"}
     quotes = [QuoteStore.load(row["id"]) for row in QuoteStore.list_summaries()]
-    assert len(quotes) == 6
+    assert len(quotes) == 9
     assert all(len(q.quantity_tiers) == len(q.line_items) == 3 and q.part_build_id for q in quotes)
     assert all(q.part_cost_snapshot > 0 and not q.part_build_path for q in quotes)
     orders = [PurchaseOrderStore.load(row["id"]) for row in PurchaseOrderStore.list_summaries()]
-    assert len(orders) == 7 and sum(len(o.line_items) for o in orders) == 8
+    assert len(orders) == 8 and sum(len(o.line_items) for o in orders) == 11
     line_ids = {
         line.entity_id for order in orders for line in order.line_items
         if order.order_type != "Blanket" and order.po_number != "EX-PO-004"
     }
     jobs = [JobStore.load(row["id"]) for row in JobStore.list_summaries()]
     travelers = [JobTravelerStore.load(row["id"]) for row in JobTravelerStore.list_summaries()]
-    assert len(jobs) == len(travelers) == 6
-    assert {job.purchase_order_line_item_id for job in jobs} == line_ids
+    assert len(jobs) == len(travelers) == 18
+    assert {job.purchase_order_line_item_id for job in jobs if not job.parent_job_id} == line_ids
     assert {t.job_id for t in travelers} == {j.entity_id for j in jobs}
     assert all(t.operation_steps for t in travelers)
     invoices = [InvoiceStore.load(row["id"]) for row in InvoiceStore.list_summaries()]
@@ -115,10 +115,10 @@ def test_every_database_module_has_fictional_records(example):
     assert all(line.max_cut_in > 0 and line.bar_length_in > 0 for line in plans[0].lines)
     assert any(line.certificate_id == records[0].entity_id for line in plans[0].lines)
     schedule = ScheduleStore.load_rows(include_closed=True)
-    assert len(schedule) == 8
+    assert len(schedule) == 11
     assert any(row.status == "NEW" and row.comment for row in schedule)
     projections = CrystalBallStore.load_parts()
-    assert len(projections) == 5
+    assert len(projections) == 9
     assert all(part.stock and part.stock_checked and part.quantity(TODAY.year - 1) > 0
                for part in projections)
     items = ToolingStore.items()
@@ -151,7 +151,7 @@ def test_every_database_module_has_fictional_records(example):
     }
     assert all(tool.asset_tag.split("-")[1] == codes[tool.category] for tool in tools)
     purchases = ExpenseStore.all_purchases()
-    assert len(purchases) == 7 and sum(len(p.lines) for p in purchases) == 11
+    assert len(purchases) == 10 and sum(len(p.lines) for p in purchases) == 14
     assert all(p.total > 0 and not p.receipt for p in purchases)
     assert len({line.category_id for p in purchases for line in p.lines}) >= 4
     scenarios = [ScenarioStore.load(row["id"]) for row in ScenarioStore.list_summaries()]
@@ -212,7 +212,7 @@ def test_example_bank_account_shows_every_entry_state(example):
     from finance.reconciliation import ReconciliationStore
     from finance.reconciliation_board_model import load_board
 
-    [account] = ReconciliationStore.accounts()
+    account = next(a for a in ReconciliationStore.accounts() if a["name"] == "Example Checking")
     current, prior = ReconciliationStore.periods(account["id"])
     report = ReconciliationStore.report(current["id"])
     assert report["difference"] == 0 and not report["changed"]
@@ -292,16 +292,16 @@ def test_example_board_capacity_blankets_and_forecast_are_consistent(example):
     remaining = next(row for row in rows if row.order_type == "Blanket")
     assert remaining.quantity - remaining.released_quantity - remaining.quantity_invoiced == 200
     assert remaining.terms == "NET45"
-    assert remaining.due_date == f"{TODAY.year}-12-16"
+    assert remaining.due_date == (TODAY + timedelta(days=64)).isoformat()
     unpriced = next(row for row in rows if row.part_number == "EX-400")
     assert unpriced.unit_price is None and not unpriced.closed
     assert sum(row.closed for row in rows) == 1
     assert {row.billing_status for row in rows} >= {"PAID", "PARTIAL", "INVOICED", "NOT INVOICED"}
     stages, cards = BoardStore.load(ScheduleStore.load_rows())
-    assert len(cards) == 6
+    assert len(cards) == 18
     assert {c.location for c in cards} >= {"New", "Material", "Saw", "Lathe", "Complete", "Delivered"}
     reviewed = [c for c in cards if c.reviewed]
-    assert len(reviewed) == 5 and all(not c.warning for c in reviewed)
+    assert len(reviewed) == 17 and all(not c.warning for c in reviewed)
     delivered = next(c for c in cards if c.location == "Delivered")
     assert all(s.completed for s in delivered.steps)
     assert sum(i.quantity for i in delivered.row.invoices) == delivered.row.quantity
@@ -383,10 +383,183 @@ def test_example_builds_at_year_boundaries_without_external_files(tmp_path, monk
     session = SessionStore.list_sessions(inspector.entity_id, last_month_end, today)[0]
     assert session.start[:10] == last_month_end.isoformat()
     assert session.end[:10] == (last_month_end + timedelta(days=1)).isoformat()
+    rows = ScheduleStore.load_rows(include_components=True)
+    assert not any(row.is_late(today) for row in rows)
+    assert all(date.fromisoformat(row.due_date) >= today for row in rows if not row.is_finished)
     with database.open_connection() as connection:
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
         assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert list(tmp_path.iterdir()) == [target]
+
+
+def test_example_nested_assemblies_show_pricing_readiness_and_internal_jobs(example):
+    orders = [PurchaseOrderStore.load(row["id"]) for row in PurchaseOrderStore.list_summaries()]
+    order = next(o for o in orders if o.po_number == "EX-PO-005")
+    quotes = [QuoteStore.load(row["id"]) for row in QuoteStore.list_summaries()]
+    assembly_quotes = [q for q in quotes if q.part_number in {"EX-500", "EX-501", "EX-502"}]
+    assert {q.assembly_pricing_policy for q in assembly_quotes} == {
+        "component_quantities", "assembly_quantity", "commodity",
+    }
+    assert all(line.assembly_pricing_snapshot["policy"] == quote.assembly_pricing_policy
+               for quote in assembly_quotes for line in quote.line_items)
+    assert len({quote.line_items[0].price_each for quote in assembly_quotes}) == 3
+    rows = [r for r in ScheduleStore.load_rows(include_components=True) if r.purchase_order_id == order.entity_id]
+    assert len(rows) == 12
+    roots = [r for r in rows if not r.is_component_job]
+    assert len(roots) == 3 and all(r.quantity == 25 and r.component_count == 5 for r in roots)
+    assert {r.components_ready for r in roots} == {2, 4, 5}
+    components = [r for r in rows if r.is_component_job]
+    assert all(r.billing_status == "INTERNAL" and r.unit_price is None for r in components)
+    spacers = [r for r in components if r.part_number == "EX-100"]
+    assert len(spacers) == 6 and all(r.quantity == 50 for r in spacers)
+    assert len({r.parent_job_id for r in spacers}) == 6
+    assert not any(r.traveler_out_of_sync or r.is_late(TODAY) for r in rows)
+    jobs = [JobStore.load(r.job_id) for r in components]
+    assert sum(job.due_date_override for job in jobs) == 1
+    for row in rows:
+        job = JobStore.load(row.job_id)
+        [traveler] = JobTravelerStore.list_for_job(job.entity_id)
+        assert traveler.due_date == job.due_date == row.due_date
+        assert not any(step.op_type == "Sub Component" for step in traveler.operation_steps)
+    assert len([r for r in load_data().orders if r.purchase_order_id == order.entity_id]) == 3
+
+
+def test_example_finance_includes_interim_activity_owner_funds_and_supplier_credit(example):
+    from expense_tracker.expense_model import OWNER_FUNDS
+    from finance.reconciliation import ReconciliationStore, is_interim
+
+    account = next(a for a in ReconciliationStore.accounts() if a["name"] == "Example CSV-only Checking")
+    [period] = ReconciliationStore.periods(account["id"])
+    report = ReconciliationStore.report(period["id"])
+    assert is_interim(period) and report["difference"] is None
+    assert period["opening"] == period["closing"] == ""
+    assert len(report["entries"]) == 1 and report["entries"][0]["balance_kind"] == "unverified"
+    purchases = {p.reference: p for p in ExpenseStore.all_purchases()}
+    assert purchases["EX-BILL-008"].paid_from == OWNER_FUNDS
+    credit = purchases["EX-CREDIT-001"]
+    assert credit.kind == "Supplier Credit" and credit.signed_total == -50
+    assert credit.credit_allocations[0].purchase_id == purchases["EX-BILL-009"].entity_id
+    assert ExpenseStore.credit_status(credit.entity_id)["remaining"] == 20
+
+
+@pytest.mark.parametrize("when", [TODAY + timedelta(days=1), date(2027, 1, 1), date(2028, 2, 29), TODAY - timedelta(days=5)])
+def test_example_timeline_refresh_preserves_progress_matches_and_edits(example, when):
+    from finance.reconciliation import ReconciliationStore
+    from master_front_end.example_dates import refresh_example_dates
+
+    days = when - TODAY
+    before_rows = ScheduleStore.load_rows(include_closed=True, include_components=True)
+    chosen = next(r for r in before_rows if not r.closed and not r.is_component_job)
+    ScheduleStore.set_comment(chosen.line_id, "My practice note")
+    cards = BoardStore.load(before_rows)[1]
+    progress = {c.row.line_id: (c.location, c.steps, BoardStore.history(c)) for c in cards}
+    periods = [p for a in ReconciliationStore.accounts() for p in ReconciliationStore.periods(a["id"])]
+    states = {p["id"]: [(e["id"], e["status"], e["amount"]) for e in ReconciliationStore.report(p["id"])["entries"]]
+              for p in periods}
+    with database.open_connection() as connection:
+        shifts = [tuple(r) for r in connection.execute("SELECT id,start,end FROM work_sessions ORDER BY id")]
+        paid = connection.execute("SELECT id,date,paid_date FROM invoices WHERE paid_date!=''").fetchone()
+        price = connection.execute(
+            "SELECT id,price_date FROM tooling_item_suppliers WHERE item_id IN "
+            "(SELECT id FROM tooling_items WHERE manufacturer_part NOT LIKE 'EX-T-%') LIMIT 1"
+        ).fetchone()
+    assert refresh_example_dates(example, today=when)
+    rows = ScheduleStore.load_rows(include_closed=True, include_components=True)
+    assert {r.line_id for r in rows} == {r.line_id for r in before_rows}
+    assert next(r for r in rows if r.line_id == chosen.line_id).comment == "My practice note"
+    original = {r.line_id: r for r in before_rows}
+    for row in rows:
+        assert date.fromisoformat(row.due_date) == date.fromisoformat(original[row.line_id].due_date) + days
+        prior = original[row.line_id]
+        assert (row.quantity, row.unit_price, row.billing_status, row.readiness) == (
+            prior.quantity, prior.unit_price, prior.billing_status, prior.readiness,
+        )
+        assert not row.traveler_out_of_sync and not row.is_late(when)
+    after_cards = BoardStore.load(rows)[1]
+    assert all(not c.warning for c in after_cards)
+    assert {c.row.line_id: (c.location, c.steps, BoardStore.history(c)) for c in after_cards} == progress
+    for period in periods:
+        report = ReconciliationStore.report(period["id"])
+        assert [(e["id"], e["status"], e["amount"]) for e in report["entries"]] == states[period["id"]]
+        assert not report["changed"]
+        assert report["difference"] == (None if period["opening"] == "" else 0)
+    with database.open_connection() as connection:
+        for identity, start, end in shifts:
+            row = connection.execute("SELECT start,end FROM work_sessions WHERE id=?", (identity,)).fetchone()
+            assert row["start"] == (date.fromisoformat(start[:10]) + days).isoformat() + start[10:]
+            assert row["end"] == (date.fromisoformat(end[:10]) + days).isoformat() + end[10:]
+        updated = connection.execute("SELECT date,paid_date FROM invoices WHERE id=?", (paid["id"],)).fetchone()
+        assert updated["date"] == (date.fromisoformat(paid["date"]) + days).isoformat()
+        assert updated["paid_date"] == (date.fromisoformat(paid["paid_date"]) + days).isoformat()
+        assert connection.execute(
+            "SELECT price_date FROM tooling_item_suppliers WHERE id=?", (price["id"],),
+        ).fetchone()[0] == price["price_date"]
+        assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+    scenario = ScenarioStore.load(ScenarioStore.list_summaries()[0]["id"])
+    assert (scenario.year, scenario.start_month, scenario.adjustments[0].month) == (when.year, when.month, when.month)
+    assert all(part.quantity(when.year - 1) > 0 for part in CrystalBallStore.load_parts())
+    before = example.read_bytes()
+    assert not refresh_example_dates(example, today=when)
+    assert example.read_bytes() == before
+    assert refresh_example_dates(example, today=when + timedelta(days=1))
+    assert not any(row.is_late(when + timedelta(days=1)) for row in ScheduleStore.load_rows(include_components=True))
+
+
+def test_example_refresh_does_not_hide_preexisting_stale_routes_or_reviews(example):
+    from finance.reconciliation import ReconciliationStore
+    from master_front_end.example_dates import refresh_example_dates
+
+    card = next(c for c in BoardStore.load(ScheduleStore.load_rows())[1] if c.reviewed)
+    account = next(a for a in ReconciliationStore.accounts() if a["name"] == "Example Checking")
+    prior = ReconciliationStore.periods(account["id"])[-1]
+    with database.open_connection() as connection:
+        connection.execute("UPDATE job_travelers SET due_date='2026-10-01' WHERE job_id IN "
+                           "(SELECT id FROM jobs WHERE purchase_order_line_item_id=?)", (card.row.line_id,))
+        connection.execute("UPDATE finance_bank_periods SET notes='Edited after review' WHERE id=?", (prior["id"],))
+    assert ReconciliationStore.report(prior["id"])["changed"]
+    assert refresh_example_dates(example, today=TODAY + timedelta(days=10))
+    assert ReconciliationStore.report(prior["id"])["changed"]
+    refreshed = next(c for c in BoardStore.load(ScheduleStore.load_rows())[1] if c.row.line_id == card.row.line_id)
+    assert refreshed.warning and refreshed.source == card.source
+
+
+def test_example_refresh_rolls_back_all_dates_on_failure(example, monkeypatch):
+    from master_front_end import example_dates
+
+    before = example.read_bytes()
+    def broken(*args):
+        raise ValueError("Invalid example import dates")
+    monkeypatch.setattr(example_dates, "_shift_import_dates", broken)
+    with pytest.raises(database.DatabaseError, match="no dates were changed"):
+        example_dates.refresh_example_dates(example, today=TODAY + timedelta(days=3))
+    assert example.read_bytes() == before
+
+
+def test_startup_refreshes_marked_example_but_never_an_unmarked_database(example, tmp_path, monkeypatch):
+    from master_front_end import __main__ as startup, example_dates
+
+    class LaterDate(date):
+        @classmethod
+        def today(cls):
+            return TODAY + timedelta(days=120)
+    monkeypatch.setattr(example_dates, "date", LaterDate)
+    monkeypatch.setattr(startup, "refresh_cpi", lambda *a, **k: None)
+    startup._prepare_database(example)
+    assert not any(r.is_late(LaterDate.today()) for r in ScheduleStore.load_rows(include_components=True))
+    with database.open_connection(example) as connection:
+        assert connection.execute(
+            "SELECT value FROM suite_metadata WHERE key=?", (example_dates.EXAMPLE_ANCHOR,),
+        ).fetchone()[0] == LaterDate.today().isoformat()
+
+    unmarked = database.create_database_file(tmp_path / "Example.sqlite3")
+    before = unmarked.read_bytes()
+    assert not example_dates.refresh_example_dates(unmarked, today=LaterDate.today())
+    assert unmarked.read_bytes() == before
+    with database.open_connection(example) as connection:
+        connection.execute("DELETE FROM suite_metadata WHERE key=?", (example_dates.EXAMPLE_MARKER,))
+    before = example.read_bytes()
+    assert not example_dates.refresh_example_dates(example, today=TODAY + timedelta(days=240))
+    assert example.read_bytes() == before
 
 
 def test_missing_reference_catalog_fails_without_leaving_partial_database(tmp_path, monkeypatch):

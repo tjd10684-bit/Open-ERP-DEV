@@ -1,7 +1,9 @@
 # PostgreSQL server setup for Open ERP (multi-user)
 
-> **Status: draft.** Open ERP's PostgreSQL support is planned, not yet implemented (see
-> `docs/adr/0023-postgresql-multi-user-backend.md`). This document is the setup and
+> **Status: draft, not available for production.** Connection/credential/driver groundwork
+> exists, but the server picker, full schema/SQL support and verified migration are not
+> implemented. SQLite remains the supported backend (see
+> `docs/adr/0023-postgresql-multi-user-backend.md`). This document describes the planned setup and
 > administration guide for whoever runs the always-on server. It will be validated on a
 > reference setup with multiple clients and a real restore before the feature ships.
 
@@ -38,16 +40,19 @@ database picker (see "Connecting a client" at the end).
 Do **not** let the application connect as the `postgres` superuser. Create a dedicated
 database and a login that owns only that database.
 
-Connect with `psql` as `postgres`, then:
+Connect with `psql` as `postgres`, then create the restricted login and make it the database
+owner. Open ERP runs its schema migrations as this role, so it must own the application
+database (or be granted equivalent schema-creation rights):
 
 ```sql
-CREATE DATABASE open_erp;
 CREATE USER open_erp_app WITH PASSWORD 'a-strong-random-password';
-GRANT ALL PRIVILEGES ON DATABASE open_erp TO open_erp_app;
+CREATE DATABASE open_erp OWNER open_erp_app;
 ```
 
-`open_erp_app` is the account Open ERP uses. It can read and write the `open_erp` database
-and nothing else. Keep the `postgres` superuser for administration only.
+`open_erp_app` is the account Open ERP uses. It owns only the `open_erp` database; keep the
+`postgres` superuser for administration only. Use a unique random password and store it in a
+password manager. The application stores it in the operating-system credential vault, not in
+its JSON connection registry.
 
 ## 3. Allow the shop's network to connect
 

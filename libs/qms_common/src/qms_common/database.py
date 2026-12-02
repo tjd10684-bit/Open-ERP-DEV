@@ -15,16 +15,21 @@ from pathlib import Path
 from typing import Callable, Iterator
 from urllib.parse import quote
 
+from .database_adapter import PostgreSQLConnection, connect_postgresql
+from .database_targets import PostgreSQLCredentialStore, PostgreSQLTarget
 
 class DatabaseError(RuntimeError):
     """An Open ERP database operation failed."""
 
 
+class StaleRecordError(ValueError):
+    """A record changed after the current editor loaded it."""
+
+
 logger = logging.getLogger(__name__)
 
-# Backend-neutral names for the connection type and its error, so modules can annotate and
-# catch without importing sqlite3. Today both are SQLite; when PostgreSQL support lands these
-# become the abstraction the bilingual layer provides (ADR 0023).
+# Shared names for the connection type and its error, so modules can annotate and catch without
+# importing a driver directly. PostgreSQL exceptions are adapted to the same catch contract.
 Connection = sqlite3.Connection
 DatabaseDriverError = sqlite3.Error
 
@@ -64,7 +69,23 @@ class DatabaseRegistry:
             raise DatabaseError("Saved database preferences contain an invalid default path.")
         if not isinstance(databases, list) or not all(isinstance(item, str) for item in databases):
             raise DatabaseError("Saved database preferences contain an invalid database list.")
-        return {"default": default, "databases": databases}
+        result: dict[str, object] = {"default": default, "databases": databases}
+        if "servers" in settings:
+            servers = settings["servers"]
+            if not isinstance(servers, list) or not all(isinstance(item, dict) for item in servers):
+                raise DatabaseError("Saved database preferences contain an invalid server list.")
+            try:
+                for server in servers:
+                    if "password" in server or "dsn" in server:
+                        raise ValueError("server passwords and DSNs must not be stored in JSON")
+                    credential_id = server.get("credential_id")
+                    if not isinstance(credential_id, str) or not credential_id.startswith("postgresql:"):
+                        raise ValueError("server entry has an invalid credential reference")
+                    PostgreSQLTarget.from_dict(server)
+            except (KeyError, TypeError, ValueError) as error:
+                raise DatabaseError(f"Saved database preferences contain an invalid server: {error}") from error
+            result["servers"] = servers
+        return result
 
     def remember(self, path: str | Path) -> None:
         database_path = str(Path(path).expanduser().resolve())
@@ -73,7 +94,10 @@ class DatabaseRegistry:
         assert isinstance(databases, list)
         databases = [item for item in databases if Path(item) != Path(database_path)]
         databases.insert(0, database_path)
-        self._save({"default": database_path, "databases": databases[:20]})
+        updated: dict[str, object] = {"default": database_path, "databases": databases[:20]}
+        if "servers" in settings:
+            updated["servers"] = settings["servers"]
+        self._save(updated)
 
     def forget(self, path: str | Path) -> None:
         database_path = str(Path(path).expanduser().resolve())
@@ -83,8 +107,43 @@ class DatabaseRegistry:
         databases = [item for item in databases if Path(item) != Path(database_path)]
         default = settings["default"]
         if default == database_path:
-            default = databases[0] if databases else None
-        self._save({"default": default, "databases": databases})
+            servers = settings.get("servers", [])
+            assert isinstance(servers, list)
+            default = databases[0] if databases else (
+                servers[0].get("credential_id") if servers else None
+            )
+        updated = {"default": default, "databases": databases}
+        if "servers" in settings:
+            updated["servers"] = settings["servers"]
+        self._save(updated)
+
+    def remember_server(self, target: PostgreSQLTarget) -> None:
+        settings = self.load()
+        servers = settings.get("servers", [])
+        assert isinstance(servers, list)
+        entry = target.to_dict()
+        servers = [item for item in servers if item.get("credential_id") != target.id]
+        servers.insert(0, entry)
+        settings["default"] = target.id
+        settings["servers"] = servers[:20]
+        self._save(settings)
+
+    def forget_server(self, target: PostgreSQLTarget) -> None:
+        settings = self.load()
+        servers = settings.get("servers", [])
+        assert isinstance(servers, list)
+        servers = [item for item in servers if item.get("credential_id") != target.id]
+        default = settings["default"]
+        if default == target.id:
+            databases = settings["databases"]
+            assert isinstance(databases, list)
+            default = databases[0] if databases else (
+                servers[0].get("credential_id") if servers else None
+            )
+        settings["default"] = default
+        settings["servers"] = servers
+        PostgreSQLCredentialStore().delete(target.credential_id)
+        self._save(settings)
 
     def _save(self, settings: dict[str, object]) -> None:
         try:
@@ -94,18 +153,22 @@ class DatabaseRegistry:
             raise DatabaseError(f"Could not save database preferences: {error}") from error
 
 
-_database_path: Path | None = None
+DatabaseTarget = Path | PostgreSQLTarget
+_database_path: DatabaseTarget | None = None
 
 
-def configure_database(path: str | Path | None) -> Path | None:
-    """Set the suite-wide database path for this process."""
+def configure_database(path: str | Path | PostgreSQLTarget | None) -> DatabaseTarget | None:
+    """Set the suite-wide SQLite file or PostgreSQL target for this process."""
     global _database_path
-    _database_path = Path(path).expanduser().resolve() if path is not None else None
+    if isinstance(path, PostgreSQLTarget):
+        _database_path = path
+    else:
+        _database_path = Path(path).expanduser().resolve() if path is not None else None
     reset_schema_cache()
     return _database_path
 
 
-def get_database_path() -> Path:
+def get_database_target() -> DatabaseTarget:
     if _database_path is not None:
         return _database_path
     configured = os.environ.get("OPEN_ERP_DATABASE_PATH")
@@ -114,19 +177,39 @@ def get_database_path() -> Path:
     settings = DatabaseRegistry().load()
     default = settings["default"]
     if isinstance(default, str):
+        if default.startswith("postgresql:"):
+            servers = settings.get("servers", [])
+            assert isinstance(servers, list)
+            for server in servers:
+                if server.get("credential_id") == default:
+                    assert isinstance(server, dict)
+                    return PostgreSQLTarget.from_dict(server)
+            raise DatabaseError("The selected PostgreSQL connection is missing from saved preferences.")
         return Path(default).expanduser().resolve()
     raise DatabaseError("No Open ERP database is selected. Start Open ERP and choose a database.")
 
 
-def database_backend(path: str | Path | None = None) -> str:
+def get_database_path() -> Path:
+    """Return the selected SQLite file path; PostgreSQL targets have no local file path."""
+    target = get_database_target()
+    if isinstance(target, PostgreSQLTarget):
+        raise DatabaseError("The selected database is PostgreSQL and has no local database file path.")
+    return target
+
+
+def database_backend(path: str | Path | PostgreSQLTarget | None = None) -> str:
     """Which database engine is in use: ``"sqlite"`` or ``"postgresql"``.
 
-    Today every database is a SQLite file, so this returns ``"sqlite"``. It is the single
-    place that will recognise a saved PostgreSQL connection once multi-user support lands,
-    so backend-aware features (like Backup Settings) already branch on it instead of
-    re-deciding for themselves.
+    Backend-aware features should use this instead of inferring the engine from a path or
+    connection string.
     """
-    return "sqlite"
+    target = path if path is not None else _database_path
+    if target is None:
+        try:
+            target = get_database_target()
+        except DatabaseError:
+            return "sqlite"
+    return "postgresql" if isinstance(target, PostgreSQLTarget) else "sqlite"
 
 
 def existing_database_uri(path: str | Path, mode: str = "rw") -> str:
@@ -146,7 +229,7 @@ def connect_existing(path: str | Path, *, timeout: float = 30, mode: str = "rw")
         raise
 
 
-def database_signature(path: str | Path | None = None) -> tuple[object, ...] | None:
+def database_signature(path: str | Path | PostgreSQLTarget | None = None) -> tuple[object, ...] | None:
     """Cheap value that changes whenever any connection commits a write, or None if unknown.
 
     Reads SQLite's file change counter (header bytes 24-27, bumped on every committed write in
@@ -154,6 +237,10 @@ def database_signature(path: str | Path | None = None) -> tuple[object, ...] | N
     then the answer is None and callers should simply reload.
     """
     try:
+        if isinstance(path, PostgreSQLTarget) or (
+            path is None and isinstance(_database_path, PostgreSQLTarget)
+        ):
+            return None
         database_path = Path(path).expanduser().resolve() if path else get_database_path()
         if Path(f"{database_path}-wal").exists():
             return None
@@ -168,8 +255,34 @@ def database_signature(path: str | Path | None = None) -> tuple[object, ...] | N
 
 
 @contextmanager
-def open_connection(path: str | Path | None = None) -> Iterator[sqlite3.Connection]:
-    database_path = Path(path).expanduser().resolve() if path else get_database_path()
+def open_connection(
+    path: str | Path | PostgreSQLTarget | None = None,
+) -> Iterator[sqlite3.Connection | PostgreSQLConnection]:
+    target = path if isinstance(path, PostgreSQLTarget) else (
+        Path(path).expanduser().resolve() if path is not None else get_database_target()
+    )
+    if isinstance(target, PostgreSQLTarget):
+        password = PostgreSQLCredentialStore().load(target.credential_id)
+        if password is None:
+            raise DatabaseError(
+                "The PostgreSQL password is not available in the operating-system credential vault. "
+                "Reconnect and enter the password again."
+            )
+        connection = connect_postgresql(target, password)
+        try:
+            yield connection
+            connection.commit()
+        except sqlite3.Error:
+            connection.rollback()
+            raise
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+        return
+
+    database_path = target
     if not database_path.is_file():
         raise DatabaseError(f"Open ERP database file does not exist: {database_path}")
     connection: sqlite3.Connection | None = None

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from master_schedule.calendar_view import INVOICE_DUE, PO_DUE, group_due_rows, invoice_due_items
+from master_schedule.calendar_view import INVOICE_DUE, PO_DUE, QUOTES, group_due_rows, invoice_due_items
 from master_schedule.gui import MasterScheduleFrame
 from master_schedule.schedule_model import SCHEDULE_COLOR_ROLES, InvoiceRef, ScheduleRow
 from qms_common import database
@@ -99,6 +99,64 @@ def test_calendar_matches_filters_closed_and_undated(frame):
     assert view.groups[0].label == "PO-CLOSED"
     frame.customer_var.set("Nobody")
     assert view.groups == []
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_calendar_pill_switch_click_and_keys_change_due_dates_without_reloading(frame, monkeypatch, theme):
+    from qms_common.pill_switch import PillSwitch
+    from qms_common.theme import LIGHT, apply_theme
+
+    root = frame.winfo_toplevel()
+    view = frame.calendar_view
+    entry = next(r for r in frame._all_rows if r.part_number == "PART-2")
+    entry.invoices = [invoice(qty=entry.quantity)]
+    frame.search_var.set("PART-2")
+    root.attributes("-alpha", 0)
+    root.geometry("1000x700")
+    root.deiconify()
+    frame.notebook.select(view)
+    try:
+        apply_theme(root, theme)
+        root.update()
+        switch = view.mode_switch
+        assert isinstance(switch, PillSwitch)
+        assert switch.cget("background") == frame.view_switch.cget("background") == palette()["bg"]
+        assert view.mode_var.get() == PO_DUE
+        assert view.day_lists[date(2026, 10, 20)].get(0, tk.END) == ("PO-100",)
+        monkeypatch.setattr("master_schedule.gui.ScheduleStore.load_rows",
+                            lambda **kw: pytest.fail("Changing calendar mode must not reload the schedule"))
+
+        switch.event_generate("<Button-1>", x=switch.winfo_width() // 2, y=switch.winfo_height() // 2)
+        root.update()
+        assert view.mode_var.get() == INVOICE_DUE
+        assert view.day_lists[date(2026, 10, 20)].size() == 0
+        assert view.day_lists[date(2026, 10, 31)].get(0, tk.END) == ("PO-100",)
+        assert view.groups[0].invoice_items[0].invoice is entry.invoices[0]
+
+        switch.focus_force()
+        root.update()
+        for key, mode, due in (
+            ("<Left>", PO_DUE, date(2026, 10, 20)),
+            ("<Left>", PO_DUE, date(2026, 10, 20)),
+            ("<Right>", INVOICE_DUE, date(2026, 10, 31)),
+            ("<Right>", QUOTES, None),
+            ("<Right>", QUOTES, None),
+            ("<Left>", INVOICE_DUE, date(2026, 10, 31)),
+            ("<space>", QUOTES, None),
+            ("<space>", PO_DUE, date(2026, 10, 20)),
+        ):
+            switch.event_generate(key)
+            root.update()
+            assert view.mode_var.get() == mode
+            if mode == QUOTES:
+                assert view.groups == []
+            else:
+                assert len(view.groups) == 1 and view.groups[0].due == due
+                assert view.groups[0].rows == [entry]
+        assert view.month == date(2026, 10, 1)
+        assert frame.search_var.get() == "PART-2"
+    finally:
+        apply_theme(root, LIGHT)
 
 
 def test_po_view_groups_by_identity_and_keeps_whole_order_progress_under_filters(frame):
@@ -957,7 +1015,6 @@ def test_closed_paid_invoice_visible_without_changing_shared_filters(frame):
     assert not frame.tree.exists(closed.line_id)
     assert not any(closed in group.rows for group in view.groups)
     view.mode_var.set(INVOICE_DUE)
-    view._change_mode()
     group = next(group for group in view.groups if closed in group.rows)
     assert group.color(palette()) == palette()["calendar_paid_closed"]
     closed.invoices[0].paid_date = ""
@@ -990,7 +1047,6 @@ def test_closed_paid_invoice_visible_without_changing_shared_filters(frame):
     frame.show_closed_var.set(False)
     frame.refresh()
     view.mode_var.set(PO_DUE)
-    view._change_mode()
     assert view.groups == []
 
 
@@ -1003,13 +1059,11 @@ def test_toggle_and_today_highlight(frame):
     assert label.cget("background") == palette()["select_bg"]
     assert label.cget("foreground") == palette()["select_fg"]
     view.mode_var.set(INVOICE_DUE)
-    view._change_mode()
     assert all(group.invoice_items for group in view.groups)
     frame.search_var.set("PART-2")
     assert len(view.groups) == 1
     assert view.groups[0].rows[0].part_number == "PART-2"
     view.mode_var.set(PO_DUE)
-    view._change_mode()
     assert view.groups[0].due == date(2026, 10, 20)
 
 

@@ -28,20 +28,12 @@ from qms_common.measurement_modules.host import start_measurement_modules, stop_
 from qms_common.theme import apply_saved_theme
 from . import __version__
 from .access import FULL_ACCESS, Access, ensure_schema as ensure_access_schema, sign_in
+from .application_icon import set_window_icon as _set_window_icon
 from .diagnostics import install_error_handler, log_exception, logger, setup_logging
 from .example_setup import create_example_database, example_database_path, register_example_on_first_run
+from .example_dates import refresh_example_dates
 from .shell import MasterShell
 from .recovery import recover_database_dialog
-
-
-def _set_window_icon(root: tk.Tk) -> None:
-    icon = Path(__file__).resolve().parent / "assets" / "open_erp.ico"
-    if sys.platform == "win32" and icon.is_file():
-        try:
-            # ``default`` also applies the icon to every dialog this window opens.
-            root.iconbitmap(default=str(icon))
-        except tk.TclError:
-            logger.warning("Could not load window icon %s", icon)
 
 
 def _prepare_database(database_path: Path) -> None:
@@ -59,6 +51,7 @@ def _prepare_database(database_path: Path) -> None:
             ensure_schema(connection)
     OperationRates().load()
     ReferenceData(database_path).load()
+    refresh_example_dates(database_path)
     refresh_cpi(database_path, force=True)
 
 

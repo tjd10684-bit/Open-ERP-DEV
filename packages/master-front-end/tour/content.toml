@@ -20,6 +20,9 @@ This tour follows the job pipeline in order: Part > Quote > PO > Job > Quality B
 the planning reports (Crystal Ball, Material Planner), the business operations modules (employees, time, contacts, Sales,
 expenses and finance) and finally Quality & Tooling (gauges, material certificates and the tool library).
 The next page is a quick reference for Save and the Quality Builder pedal shortcuts.
+Database > Company Profile also offers a separate application icon: use the existing logo or another
+PNG/JPEG, crop a square with small-icon previews, then Save. Reports and installed shortcuts keep their
+existing artwork. New example databases refresh their fictional dates when opened; real databases never do.
 """
 [page.items]
 "sidebar" = { label = "Module list", what = "Click a module to open it. Modules are grouped as Job Pipeline (the steps every job goes through, in order), Planning & Reports, Business Operations and Quality & Tooling. Unsaved work in a module is kept while you switch." }
@@ -81,7 +84,7 @@ a saved part build. Shown: example part EX-200.
 "menu:Part Builder" = { label = "Part Builder menu", what = "Manage operation (work center) rates, show obsolete parts in part searches, and delete a part build." }
 "button:New Part Build" = { what = "Start a blank part build. If the open build has unsaved changes you are asked to save them first: Yes saves then continues, No discards them, Cancel goes back." }
 "button:Open..." = { what = "Search saved part builds by customer, part number or revision and open one." }
-"button:Save" = { what = "Save the part build (Ctrl+S). Saving an open build updates that build, even if you changed its revision. For a new revision of a part already quoted or ordered, use New Part Build so the old revision keeps its history.", links = "Quote Builder and PO Builder load saved part builds with Load Part Build...; Quality Builder uses its drawing and plan." }
+"button:Save" = { what = "Save the part build (Ctrl+S). Saving an open build updates that build, even if you changed its revision. If another editor changed it, reload and reapply your changes instead of overwriting newer work. For a new revision of a part already quoted or ordered, use New Part Build so the old revision keeps its history.", links = "Quote Builder and PO Builder load saved part builds with Load Part Build...; Quality Builder uses its drawing and plan." }
 "button:Documents..." = { what = "Open the part revision's documents window: its folder tree (DRAWINGS, PROGRAMS, INSPECTION PLAN, JOBS) with Add Files..., Open and Show in Explorer. Save the build first." }
 "button:Mark Obsolete..." = { what = "Retire this revision with a reason. Obsolete parts are hidden from quote and PO searches but kept for history." }
 "list:Modified" = { label = "Drawings", what = "Drawings and files attached to this part. Double-click to open." }
@@ -109,7 +112,8 @@ Additional Expenses: Select Part... picks the component's build and revision and
 Nested assemblies work. Assembly pricing at the bottom chooses how Quote Builder prices it: Component quantities
 (each component is marked up for its total quantity), Assembly quantity (one markup for all labor) or Commodity
 (components pass through at cost and only the assembly's own labor is marked up). The same links make the component
-jobs when an order for the assembly is saved in Job Builder. Shown: example assembly EX-500, two EX-100 spacers on one EX-200 boss.
+jobs when an order for the assembly is saved in Job Builder. Shown: example assembly EX-500, with an EX-510 carrier
+containing two EX-100 spacers, two more separately made spacers, and purchased hardware.
 """
 [page.items]
 "list:Op #" = { label = "Routing", what = "The assembly's steps. Each Sub Component step stands for a whole saved part; its row in Additional Expenses holds the link and the quantity per assembly." }
@@ -258,7 +262,7 @@ module = "job_traveler"
 title = "Job Builder: Assembly Components"
 section = "Job Pipeline"
 prepare = "assembly_job"
-select = [{ list = "Type", row = ["Manufactured", "EX-200"] }]
+select = [{ list = "Type", row = ["Manufactured", "EX-510"] }]
 partial = true
 intro = """
 For an assembly line, Job Builder adds an Assembly Components tree: every manufactured component job with its quantity and
@@ -445,7 +449,7 @@ to take them off the main view.
 "tab:Schedule" = { what = "The list of open PO lines." }
 "tab:Blankets" = { what = "Blanket orders and what remains on them." }
 "tab:Quotes" = { what = "Sent quotes and when to follow up on them." }
-"tab:Calendar" = { what = "Month view of due dates and expected payments." }
+"tab:Calendar" = { what = "Month view of production due dates, expected payments and quote follow-ups." }
 "tab:Board" = { what = "The shop board: one card per job, moved through its route." }
 "check:Show closed" = { what = "Include closed lines (hidden by default)." }
 "button:Refresh" = { what = "Reload from the database (picks up changes from other PCs)." }
@@ -457,6 +461,8 @@ to take them off the main view.
 "button:Close Line" = { what = "Take a finished, paid line off the main view. The reminder can be hidden for the rest of the session." }
 "button:Reopen Line" = { what = "Bring a closed line back (turn on Show closed to find it)." }
 "button:Reset Column Order" = { what = "Put the columns back in their default order. Drag a column heading to move it; each view remembers its own order for your Windows account." }
+"option:By Job" = { what = "One flat list of jobs, including internal component work." }
+"option:By PO" = { what = "Group lines and nested component jobs under expandable purchase-order rows." }
 
 [[page]]
 module = "master_schedule"
@@ -513,13 +519,32 @@ title = "Calendar"
 section = "Master Schedule"
 tabs = ["Calendar"]
 ignore = ["menu:Master Schedule", "tab:Schedule", "tab:Blankets", "tab:Quotes", "tab:Calendar", "tab:Board", "check:Show closed", "button:Refresh"]
-intro = "A month view of what is due to ship, or of when money is expected in."
+intro = "A month view of what is due to ship, when money is expected in, or when to follow up on quotes. Use the three-part pill to switch views; Left/Right moves between options and Space cycles."
 [page.items]
 "button:<" = { what = "Previous month." }
 "button:>" = { what = "Next month." }
 "button:Today" = { what = "Back to the current month." }
 "option:PO Due" = { what = "Show PO line due dates." }
 "option:Invoice Due" = { what = "Show invoice due dates. Uninvoiced quantities are projected using the customer's terms (NET30 if none)." }
+"option:Quotes" = { what = "Show open, sent quotes on their next reminder date, including future reminders. Won, Lost, No response and unsent quotes are excluded." }
+
+[[page]]
+module = "master_schedule"
+title = "Calendar: Quote Follow-ups"
+section = "Master Schedule"
+tabs = ["Calendar"]
+prepare = "quote_calendar"
+partial = true
+intro = """
+The Quotes pill shows each open, sent quote on its next reminder date. Hover for customer, parts and salesperson;
+right-click for Follow-up... or Open in Quote Builder.... Red reminders are late; amber reminders are due within
+three days. Search and Customer filter this view; Production, Billing and Show closed do not.
+Salespeople see their own quotes, administrators see all, and Shop Floor does not expose this view.
+"""
+[page.items]
+"option:PO Due" = { what = "Return to production due dates." }
+"option:Invoice Due" = { what = "Show actual and projected invoice due dates." }
+"option:Quotes" = { what = "Show open quote reminders, independent of the Quotes tab's Needs follow-up filter. Changing a follow-up refreshes both views." }
 
 [[page]]
 module = "master_schedule"

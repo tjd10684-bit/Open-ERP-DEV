@@ -33,6 +33,7 @@ COLUMNS = (
     ("status", "Status", 105, tk.CENTER),
 )
 TAG_LATE, TAG_SOON, TAG_CLOSED = "late", "soon", "closed"
+QUOTE_COLOR_ROLES = {TAG_LATE: "warning", TAG_SOON: "purchase_stock", TAG_CLOSED: "note"}
 
 
 def days_until(due: str, today: date) -> int | None:
@@ -55,6 +56,12 @@ def when_text(record: dict[str, str], today: date) -> str:
 
 def needs_follow_up(record: dict[str, str], today: date) -> bool:
     return record["status"] == OPEN and bool(record["follow_up_date"]) and record["follow_up_date"] <= today.isoformat()
+
+
+def quote_tag(record: dict[str, str], today: date) -> str:
+    days = days_until(record["follow_up_date"], today)
+    return (TAG_CLOSED if record["status"] != OPEN else TAG_LATE if days is not None and days < 0
+            else TAG_SOON if days is not None and days <= SOON_DAYS else "")
 
 
 def visible_to(records: Sequence[dict[str, str]], *, only_salesperson: str | None) -> list[dict[str, str]]:
@@ -98,10 +105,12 @@ class QuotesView(ttk.Frame):
     def __init__(
         self, parent: tk.Misc, on_open_quote: Callable[[str], None] | None = None,
         on_count: Callable[[int], None] | None = None,
+        *, on_records: Callable[[list[dict[str, str]]], None] | None = None,
     ) -> None:
         super().__init__(parent, padding=(0, 8, 0, 0))
         self._on_open_quote = on_open_quote
         self._on_count = on_count
+        self._on_records = on_records
         self._records: list[dict[str, str]] = []
         self._names: dict[str, str] = {}
         self._sort_column = "due"
@@ -183,6 +192,8 @@ class QuotesView(ttk.Frame):
         if self._on_count is not None:
             today = date.today()
             self._on_count(sum(needs_follow_up(record, today) for record in self._records))
+        if self._on_records is not None:
+            self._on_records(self._records)
 
     def _update_choices(self) -> None:
         restricted = self._only_salesperson() is not None
@@ -227,9 +238,7 @@ class QuotesView(ttk.Frame):
         self.tree.delete(*self.tree.get_children())
         shown = self.visible_records()
         for record in shown:
-            days = days_until(record["follow_up_date"], today)
-            tag = (TAG_CLOSED if record["status"] != OPEN else TAG_LATE if days is not None and days < 0
-                   else TAG_SOON if days is not None and days <= SOON_DAYS else "")
+            tag = quote_tag(record, today)
             self.tree.insert("", tk.END, iid=record["quote_id"], tags=(tag,) if tag else (), values=(
                 record["quote_number"], record["customer"], record["parts"], record["salesperson"],
                 record["sent_date"], record["follow_up_date"], when_text(record, today), record["status"],
@@ -251,9 +260,8 @@ class QuotesView(ttk.Frame):
         self._populate()
 
     def _apply_colors(self, colors: dict[str, str]) -> None:
-        self.tree.tag_configure(TAG_LATE, foreground=colors["warning"])
-        self.tree.tag_configure(TAG_SOON, foreground=colors["purchase_stock"])
-        self.tree.tag_configure(TAG_CLOSED, foreground=colors["note"])
+        for tag, role in QUOTE_COLOR_ROLES.items():
+            self.tree.tag_configure(tag, foreground=colors[role])
 
     # -- actions ------------------------------------------------------------------------
 
@@ -276,12 +284,28 @@ class QuotesView(ttk.Frame):
     def open_selected_follow_up(self):
         identity = self.selected_id()
         if identity:
-            return open_follow_up(self, identity, on_change=self.refresh)
+            return self.open_follow_up(identity)
         return None
+
+    def open_follow_up(self, identity: str):
+        if not self._can_open(identity):
+            return None
+        return open_follow_up(self, identity, on_change=self.refresh)
+
+    def _can_open(self, identity: str) -> bool:
+        if any(record["quote_id"] == identity
+               for record in visible_to(self._records, only_salesperson=self._only_salesperson())):
+            return True
+        messagebox.showerror("Quotes", "This quote is no longer available to you. Refresh the list.", parent=self)
+        return False
 
     def open_selected_quote(self) -> None:
         identity = self.selected_id()
-        if identity and self._on_open_quote is not None:
+        if identity:
+            self.open_quote(identity)
+
+    def open_quote(self, identity: str) -> None:
+        if self._on_open_quote is not None and self._can_open(identity):
             try:
                 self._on_open_quote(identity)
             except (DatabaseError, OSError, RuntimeError, ValueError) as error:

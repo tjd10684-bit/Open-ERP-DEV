@@ -498,6 +498,36 @@ def test_part_build_store_can_update_and_save_as_a_distinct_record(selected_data
     assert len(PartBuildStore.list_summaries()) == 2
 
 
+def test_stale_part_build_save_is_rejected_without_overwriting_header_or_steps(selected_database):
+    part_build = PartBuild(
+        part_number="STALE-1",
+        description="Original",
+        operation_lines=[OperationLine(description="Original step")],
+    )
+    entity_id = PartBuildStore.save(part_build)
+    first_editor = PartBuildStore.load(entity_id)
+    stale_editor = PartBuildStore.load(entity_id)
+    assert first_editor is not None
+    assert stale_editor is not None
+
+    first_editor.description = "Saved by first editor"
+    first_editor.operation_lines[0].description = "First editor step"
+    PartBuildStore.save(first_editor)
+    stale_editor.revision = "B"
+    stale_editor.operation_lines[0].description = "Stale editor step"
+
+    from qms_common.database import StaleRecordError
+
+    with pytest.raises(StaleRecordError, match="changed after you opened it"):
+        PartBuildStore.save(stale_editor)
+
+    saved = PartBuildStore.load(entity_id)
+    assert saved is not None
+    assert saved.description == "Saved by first editor"
+    assert saved.revision == ""
+    assert saved.operation_lines[0].description == "First editor step"
+
+
 def test_part_build_store_preserves_customer(selected_database):
     part_build = PartBuild(part_number="ABC-123", revision="A", customer="Acme Co")
 

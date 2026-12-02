@@ -1699,7 +1699,12 @@ class PartBuilderFrame(ttk.Frame):
         if reason is None:
             return
         try:
-            PartBuildStore.set_status(self.current_build_id, status, reason)
+            PartBuildStore.set_status(
+                self.current_build_id,
+                status,
+                reason,
+                expected_version=self.part_build.loaded_version,
+            )
             self._load_part_build(self.current_build_id)
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Part Lifecycle", str(error), parent=self)

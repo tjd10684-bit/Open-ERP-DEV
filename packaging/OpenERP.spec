@@ -21,6 +21,8 @@ SUITE_PACKAGES = [
 ]
 
 hiddenimports = ["fitz", "pymupdf", "tkinterdnd2", "openpyxl"]
+hiddenimports += collect_submodules("psycopg")
+hiddenimports += collect_submodules("keyring.backends")
 # reportlab loads barcode symbologies by name at runtime, so PyInstaller cannot see them.
 hiddenimports += collect_submodules("reportlab.graphics.barcode")
 datas = []

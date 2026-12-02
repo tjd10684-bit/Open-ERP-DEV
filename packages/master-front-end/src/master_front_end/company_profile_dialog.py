@@ -1,4 +1,4 @@
-"""Database > Company Profile: the letterhead (name, address, contact details, logo) on reports."""
+"""Database > Company Profile: report branding and a separate application window icon."""
 
 from __future__ import annotations
 
@@ -16,16 +16,19 @@ from qms_common.company_profile import (
     read_logo_file,
     save_company_profile,
 )
-from qms_common.database import get_database_path
+from qms_common.database import DatabaseError, get_database_path
 from qms_common.gui_helpers import center_window
+from qms_common.report_widgets import ScrollableTab
 from qms_common.save_shortcut import SaveButton
 from qms_common.theme import theme_menu
 
 from .user_guide import show_user_guide
+from .application_icon import set_window_icon
+from .icon_crop_dialog import IconCropDialog
 
 _INTRO = (
-    "Printed at the top of quotes, invoices, job travelers and inspection reports. "
-    "Saved in the database, so every computer uses the same letterhead."
+    "Company details and logo are printed on quotes, invoices, job travelers and inspection reports. "
+    "The optional application icon is separate. Saved in the database and shared by every computer."
 )
 
 
@@ -35,14 +38,16 @@ class CompanyProfileDialog:
         self.database_path = Path(database_path) if database_path else get_database_path()
         profile = load_company_profile(self.database_path)
         self.logo = profile.logo
+        self.application_icon = profile.application_icon
         self.saved = False
 
         self.window = tk.Toplevel(parent)
         self.window.title("Company Profile")
         self.window.transient(parent)
-        self.window.resizable(False, False)
-        frame = ttk.Frame(self.window, padding=16)
-        frame.pack(fill=tk.BOTH, expand=True)
+        self.window.resizable(False, True)
+        self.body = ScrollableTab(self.window, padding=16)
+        self.body.pack(fill=tk.BOTH, expand=True)
+        frame = self.body.content
         frame.columnconfigure(1, weight=1)
 
         ttk.Label(frame, text=_INTRO, wraplength="4.6i", justify=tk.LEFT, style="Hint.TLabel").grid(
@@ -114,11 +119,36 @@ class CompanyProfileDialog:
                      state="readonly", width=18).grid(row=8, column=1, sticky=tk.W, pady=3)
         ttk.Label(frame, text="Monochrome uses black text and a grayscale logo. Shared by this database.",
                   wraplength="4i", style="Hint.TLabel").grid(row=9, column=1, sticky=tk.W)
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=10, column=0, columnspan=2, sticky=tk.E, pady=(14, 0))
-        SaveButton(buttons, text="Save", command=self.save).pack(side=tk.LEFT)
-        ttk.Button(buttons, text="Cancel", command=self.window.destroy).pack(side=tk.LEFT, padx=(6, 0))
+
+        ttk.Label(frame, text="Application icon").grid(row=10, column=0, sticky=tk.NW, pady=(12, 3))
+        icon_row = ttk.Frame(frame)
+        icon_row.grid(row=10, column=1, sticky=tk.EW, pady=(12, 3))
+        self.icon_var = tk.StringVar(self.window)
+        self._icon_image: ImageTk.PhotoImage | None = None
+        self.icon_preview = ttk.Label(icon_row, textvariable=self.icon_var, compound=tk.TOP)
+        self.icon_preview.pack(side=tk.LEFT, padx=(0, 12))
+        icon_buttons = ttk.Frame(icon_row)
+        icon_buttons.pack(side=tk.LEFT)
+        self.use_logo_button = ttk.Button(icon_buttons, text="Use company logo...", command=self.use_logo_for_icon)
+        self.use_logo_button.pack(anchor=tk.W, pady=2)
+        ttk.Button(icon_buttons, text="Choose image...", command=self.choose_icon).pack(anchor=tk.W, pady=2)
+        ttk.Button(icon_buttons, text="Use default", command=self.clear_icon).pack(anchor=tk.W, pady=2)
+        ttk.Label(frame, text="PNG/JPEG up to 5 MB. Crop and preview before saving; 256 pixels or larger is best.\n"
+                  "Shared by this database. Changes app windows and dialogs, not installed shortcuts or reports.",
+                  wraplength="4i", style="Hint.TLabel").grid(row=11, column=1, sticky=tk.W)
+        self._show_icon_status()
+        buttons = ttk.Frame(self.window, padding=(16, 0, 16, 12))
+        buttons.pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Button(buttons, text="Cancel", command=self.window.destroy).pack(side=tk.RIGHT, padx=(6, 0))
+        self.save_button = SaveButton(buttons, text="Save", command=self.save)
+        self.save_button.pack(side=tk.RIGHT)
         self.window.bind("<Escape>", lambda _event: self.window.destroy())
+        self.body.bind_wheel()
+        self.window.update_idletasks()
+        width = frame.winfo_reqwidth() + 20
+        height = min(680, frame.winfo_reqheight() + buttons.winfo_reqheight())
+        self.window.geometry(f"{width}x{height}")
+        self.window.minsize(width, 400)
         center_window(self.window, parent)
         self.name_entry.focus_set()
 
@@ -141,6 +171,58 @@ class CompanyProfileDialog:
                 self.logo_preview.configure(image=self._logo_image)
         else:
             self.logo_var.set("No logo")
+        if hasattr(self, "use_logo_button"):
+            self.use_logo_button.state(["!disabled"] if self.logo else ["disabled"])
+
+    def _show_icon_status(self) -> None:
+        self._icon_image = None
+        self.icon_preview.configure(image="")
+        self.icon_var.set("Custom icon" if self.application_icon else "Default Open ERP icon")
+        if self.application_icon:
+            with Image.open(BytesIO(self.application_icon)) as image:
+                self._icon_image = ImageTk.PhotoImage(image.resize((64, 64), Image.Resampling.LANCZOS),
+                                                     master=self.window)
+            self.icon_preview.configure(image=self._icon_image)
+        self.use_logo_button.state(["!disabled"] if self.logo else ["disabled"])
+
+    def _crop_icon(self, data: bytes) -> bool:
+        try:
+            result = IconCropDialog(self.window, data).show()
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Application Icon", str(error), parent=self.window)
+            return False
+        if result is None:
+            return False
+        self.application_icon = result
+        self._show_icon_status()
+        return True
+
+    def use_logo_for_icon(self) -> None:
+        if self.logo:
+            self._crop_icon(self.logo)
+        else:
+            messagebox.showinfo("Application Icon", "Choose a company logo first, or use Choose image.",
+                                parent=self.window)
+
+    def set_icon_file(self, path: str | Path) -> bool:
+        try:
+            data = read_logo_file(path)
+        except ValueError as error:
+            messagebox.showerror("Application Icon", str(error), parent=self.window)
+            return False
+        return self._crop_icon(data)
+
+    def choose_icon(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self.window, title="Choose Application Icon Image",
+            filetypes=[("Images", "*.png *.jpg *.jpeg"), ("All files", "*.*")],
+        )
+        if path:
+            self.set_icon_file(path)
+
+    def clear_icon(self) -> None:
+        self.application_icon = b""
+        self._show_icon_status()
 
     def _preview_image(self, data: bytes) -> ImageTk.PhotoImage:
         with Image.open(BytesIO(data)) as original:
@@ -196,14 +278,18 @@ class CompanyProfileDialog:
             logo=self.logo,
             report_color=self.report_color_var.get(),
             packing_label_mode=self.label_mode_var.get(),
+            application_icon=self.application_icon,
         )
 
     def save(self) -> bool:
         try:
             save_company_profile(self.profile(), self.database_path)
-        except (ValueError, RuntimeError) as error:
+        except (DatabaseError, OSError, ValueError, RuntimeError) as error:
             messagebox.showerror("Company Profile", f"Could not save the company profile:\n{error}", parent=self.window)
             return False
         self.saved = True
+        if not set_window_icon(self.parent._root(), self.application_icon):
+            messagebox.showwarning("Company Profile", "The profile was saved, but its window icon could not be applied. "
+                                   "Check the application log and try reopening Open ERP.", parent=self.window)
         self.window.destroy()
         return True

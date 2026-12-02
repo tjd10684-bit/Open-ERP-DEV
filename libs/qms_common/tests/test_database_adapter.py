@@ -1,0 +1,299 @@
+import json
+import sqlite3
+
+import keyring
+import pytest
+
+from qms_common.database_adapter import (
+    HybridRow,
+    connect_postgresql,
+    hybrid_row_factory,
+    qmark_to_pyformat,
+    sqlite_error,
+)
+from qms_common.database_targets import (
+    CredentialStoreError,
+    PostgreSQLCredentialStore,
+    PostgreSQLTarget,
+)
+from qms_common import database
+
+
+def test_qmark_adapter_ignores_literals_comments_and_postgresql_dollar_quotes():
+    sql = """SELECT ?, '?', "?", $$ ? $$, $body$ ? $body$ -- ?
+              /* ? */ WHERE value = ?"""
+
+    assert qmark_to_pyformat(sql) == """SELECT %s, '?', "?", $$ ? $$, $body$ ? $body$ -- ?
+              /* ? */ WHERE value = %s"""
+
+
+def test_qmark_adapter_does_not_change_postgresql_json_operators():
+    assert qmark_to_pyformat("SELECT payload ?| array['a', 'b'] WHERE id = ?") == (
+        "SELECT payload ?| array['a', 'b'] WHERE id = %s"
+    )
+
+
+def test_hybrid_row_supports_sqlite_access_and_mapping_conversion():
+    row = HybridRow(("id", "name"), (4, "Example"))
+
+    assert row[0] == 4
+    assert row["name"] == "Example"
+    assert dict(row) == {"id": 4, "name": "Example"}
+
+
+@pytest.mark.parametrize(
+    ("sqlstate", "expected"),
+    [
+        ("23505", sqlite3.IntegrityError),
+        ("23503", sqlite3.IntegrityError),
+        ("22003", sqlite3.DataError),
+        ("40001", sqlite3.OperationalError),
+        ("08006", sqlite3.OperationalError),
+        ("42601", sqlite3.DatabaseError),
+    ],
+)
+def test_postgresql_errors_map_to_existing_sqlite_error_contract(sqlstate, expected):
+    class DriverError(Exception):
+        pass
+
+    error = DriverError("database failure")
+    error.sqlstate = sqlstate
+
+    mapped = sqlite_error(error)
+
+    assert isinstance(mapped, expected)
+    assert str(mapped) == "database failure"
+
+
+def test_postgresql_target_registry_data_does_not_contain_password():
+    target = PostgreSQLTarget("db.example.test", "open_erp", "open_erp_app")
+    stored = target.to_dict()
+
+    assert stored["credential_id"] == target.id
+    assert "password" not in stored
+    assert "secret" not in json.dumps(stored).lower()
+    assert PostgreSQLTarget.from_dict(stored) == target
+
+
+def test_postgresql_target_rejects_invalid_port_and_ssl_mode():
+    with pytest.raises(ValueError, match="port"):
+        PostgreSQLTarget("db.example.test", "open_erp", "open_erp_app", port=70000)
+    with pytest.raises(ValueError, match="SSL"):
+        PostgreSQLTarget("db.example.test", "open_erp", "open_erp_app", sslmode="unknown")
+
+
+def test_credential_store_saves_and_loads_password_only_through_keyring(monkeypatch):
+    values = {}
+    monkeypatch.setattr(keyring, "set_password", lambda service, account, password:
+                        values.__setitem__((service, account), password))
+    monkeypatch.setattr(keyring, "get_password", lambda service, account:
+                        values.get((service, account)))
+    target = PostgreSQLTarget("db.example.test", "open_erp", "open_erp_app")
+    store = PostgreSQLCredentialStore()
+
+    credential_id = store.save(target, "not-written-to-json")
+
+    assert credential_id == target.id
+    assert store.load(credential_id) == "not-written-to-json"
+    assert all("not-written-to-json" not in str(key) for key in values)
+
+
+def test_credential_store_surfaces_vault_failures_without_plaintext_fallback(monkeypatch):
+    def fail(*_args):
+        raise RuntimeError("vault unavailable")
+
+    monkeypatch.setattr(keyring, "set_password", fail)
+    target = PostgreSQLTarget("db.example.test", "open_erp", "open_erp_app")
+
+    with pytest.raises(CredentialStoreError, match="operating-system credential vault"):
+        PostgreSQLCredentialStore().save(target, "never-persist-this")
+
+
+def test_credential_store_delete_ignores_missing_entry(monkeypatch):
+    monkeypatch.setattr(
+        keyring,
+        "delete_password",
+        lambda *_args: (_ for _ in ()).throw(keyring.errors.PasswordDeleteError()),
+    )
+
+    PostgreSQLCredentialStore().delete("postgresql:test")
+
+
+def test_database_registry_keeps_server_settings_and_selects_the_default(monkeypatch, tmp_path):
+    registry = database.DatabaseRegistry(tmp_path / "databases.json")
+    target = PostgreSQLTarget("db.example.test", "open_erp", "open_erp_app")
+    monkeypatch.setattr(keyring, "set_password", lambda *_args: None)
+    monkeypatch.setattr(keyring, "delete_password", lambda *_args: None)
+    credential_id = PostgreSQLCredentialStore().save(target, "vault-only-password")
+    assert credential_id == target.id
+
+    registry.remember_server(target)
+    registry.remember(tmp_path / "local.sqlite3")
+
+    saved = registry.settings_path.read_text(encoding="utf-8")
+    assert "vault-only-password" not in saved
+    settings = registry.load()
+    assert settings["default"] == str((tmp_path / "local.sqlite3").resolve())
+    assert settings["servers"] == [target.to_dict()]
+
+    registry.remember_server(target)
+    settings = registry.load()
+    assert settings["default"] == target.id
+    assert settings["servers"] == [target.to_dict()]
+    monkeypatch.setattr(database, "DatabaseRegistry", lambda: registry)
+    monkeypatch.setattr(database, "_database_path", None)
+    monkeypatch.delenv("OPEN_ERP_DATABASE_PATH", raising=False)
+    assert database.get_database_target() == target
+
+    registry.forget_server(target)
+    assert registry.load()["default"] == str((tmp_path / "local.sqlite3").resolve())
+
+
+def test_database_registry_rejects_plaintext_server_passwords(tmp_path):
+    settings = tmp_path / "databases.json"
+    settings.write_text(
+        json.dumps(
+            {
+                "default": "postgresql:test",
+                "databases": [],
+                "servers": [
+                    {
+                        "host": "db.example.test",
+                        "database": "open_erp",
+                        "username": "open_erp_app",
+                        "credential_id": "postgresql:test",
+                        "password": "do-not-read",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(database.DatabaseError, match="must not be stored in JSON"):
+        database.DatabaseRegistry(settings).load()
+
+
+def test_postgresql_connection_uses_separate_fields_and_hybrid_rows(monkeypatch):
+    import psycopg
+
+    calls = {}
+
+    class DriverConnection:
+        autocommit = False
+
+        class Info:
+            transaction_status = 0
+
+        info = Info()
+
+    def connect(**kwargs):
+        calls.update(kwargs)
+        return DriverConnection()
+
+    monkeypatch.setattr(psycopg, "connect", connect)
+    target = PostgreSQLTarget("db.example.test", "open_erp", "open_erp_app")
+
+    connection = connect_postgresql(target, "vault-only-password")
+
+    assert calls == {
+        "host": "db.example.test",
+        "port": 5432,
+        "dbname": "open_erp",
+        "user": "open_erp_app",
+        "password": "vault-only-password",
+        "sslmode": "prefer",
+        "row_factory": hybrid_row_factory,
+    }
+    assert connection.in_transaction is False
+
+
+def test_postgresql_connection_adapts_placeholders_and_row_access():
+    class Cursor:
+        rowcount = 1
+
+        def fetchone(self):
+            return HybridRow(("id", "name"), (4, "Example"))
+
+    class DriverConnection:
+        def execute(self, statement, parameters):
+            self.call = (statement, parameters)
+            return Cursor()
+
+        def cursor(self):
+            raise AssertionError("execute() should use the connection's execute method")
+
+    driver = DriverConnection()
+    connection = database.PostgreSQLConnection(driver)
+    row = connection.execute("SELECT * FROM widgets WHERE id = ?", (4,)).fetchone()
+
+    assert driver.call == ("SELECT * FROM widgets WHERE id = %s", (4,))
+    assert row[0] == 4
+    assert row["name"] == "Example"
+
+
+def test_hybrid_row_factory_uses_cursor_column_names():
+    class Column:
+        def __init__(self, name):
+            self.name = name
+
+    class Cursor:
+        description = (Column("id"), Column("label"))
+
+    factory = hybrid_row_factory(Cursor())
+    row = factory((1, "Example"))
+
+    assert row[0] == 1
+    assert row["label"] == "Example"
+
+
+def test_open_connection_routes_postgresql_targets_without_a_local_file(monkeypatch):
+    class FakeConnection:
+        committed = False
+        rolled_back = False
+        closed = False
+
+        def commit(self):
+            self.committed = True
+
+        def rollback(self):
+            self.rolled_back = True
+
+        def close(self):
+            self.closed = True
+
+    target = PostgreSQLTarget("db.example.test", "open_erp", "open_erp_app")
+    fake_connection = FakeConnection()
+    monkeypatch.setattr(keyring, "get_password", lambda *_args: "vault-password")
+    monkeypatch.setattr(
+        database, "connect_postgresql",
+        lambda received, password: fake_connection
+        if received == target and password == "vault-password"
+        else pytest.fail("Unexpected PostgreSQL connection arguments"),
+    )
+    previous_target = database._database_path
+
+    try:
+        database.configure_database(target)
+        assert database.database_backend() == "postgresql"
+        with database.open_connection() as connection:
+            assert connection is fake_connection
+        assert fake_connection.committed
+        assert fake_connection.closed
+        with pytest.raises(database.DatabaseError, match="no local database file path"):
+            database.get_database_path()
+    finally:
+        database.configure_database(previous_target)
+
+
+def test_open_connection_refuses_postgresql_without_vault_secret(monkeypatch):
+    target = PostgreSQLTarget("db.example.test", "open_erp", "open_erp_app")
+    monkeypatch.setattr(keyring, "get_password", lambda *_args: None)
+    monkeypatch.setattr(
+        database, "connect_postgresql",
+        lambda *_args: pytest.fail("Must not connect without a vault password"),
+    )
+
+    with pytest.raises(database.DatabaseError, match="password is not available"):
+        with database.open_connection(target):
+            pass

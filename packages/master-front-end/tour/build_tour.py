@@ -24,7 +24,7 @@ import re
 import sys
 import tempfile
 import tomllib
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -98,66 +98,6 @@ def _first(rows: list[dict], **match) -> dict:
     raise SystemExit(f"Example record not found: {match}")
 
 
-def _add_assembly_example(today: date) -> None:
-    """Add one assembly order to the disposable copy of the example database.
-
-    The shipped example database has no assembly, so the Sub Component, assembly pricing,
-    Assembly Components and Schedule component screens get theirs here (tour only).
-    """
-    from job_traveler.persistence import save_job_tree
-    from job_traveler.traveler_factory import build_job_tree
-    from part_builder.operation_rates import OperationRates
-    from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
-    from part_builder.persistence import PartBuildStore
-    from po_builder.persistence import PurchaseOrderStore
-    from po_builder.po_model import PurchaseOrder
-    from quote_builder.persistence import QuoteStore
-    from quote_builder.quote_model import QuantityTier, Quote
-
-    rates = OperationRates()
-    summaries = PartBuildStore.list_summaries()
-    boss = PartBuildStore.load(_first(summaries, part_number="EX-200")["id"])
-    spacer = PartBuildStore.load(_first(summaries, part_number="EX-100", revision="B")["id"])
-    assembly = PartBuild(
-        customer=boss.customer, part_number="EX-500", revision="A",
-        description="Actuator assembly - boss with two spacers",
-        operation_lines=[
-            OperationLine(op_type="Hand Work", description="Press spacers onto the boss", total_minutes=6),
-            OperationLine(op_type="Inspect", description="Final inspection of the assembly", total_minutes=2),
-        ],
-    )
-    for component, quantity in ((boss, 1), (spacer, 2)):
-        step = OperationLine(op_type="Sub Component")
-        assembly.operation_lines.insert(len(assembly.operation_lines) - 2, step)
-        assembly.expense_lines.append(ExpenseLine(
-            name="Sub Component", linked_operation_id=step.entity_id,
-            component_build_id=component.entity_id, component_quantity=quantity,
-        ))
-    assembly.sync_non_value_add_expenses(rates)
-    PartBuildStore.save(assembly)
-
-    base = QuoteStore.load(_first(QuoteStore.list_summaries(), quote_number="EX-Q-002")["id"])
-    quote = Quote(
-        customer=base.customer, customer_code=base.customer_code, quote_number="EX-Q-007",
-        date_requested=base.date_requested, requested_by=base.requested_by,
-        salesperson_id=base.salesperson_id, lead_time_weeks=6,
-        quantity_tiers=[QuantityTier(quantity=q, markup_percent=m) for q, m in ((20, 35), (50, 25), (100, 18))],
-    )
-    quote.stage_part_build(assembly, rates)
-    for quantity in (20, 50):
-        quote.add_line_item(quantity)
-    QuoteStore.save(quote)
-
-    order = PurchaseOrder(po_number="EX-PO-005", customer=assembly.customer, date_received=today.isoformat())
-    order.add_line_item("EX-500", "A", 20, (today + timedelta(days=14)).isoformat(), assembly.entity_id,
-                        unit_price=quote.line_items[0].price_each)
-    PurchaseOrderStore.save(order)
-    line = order.line_items[0]
-    save_job_tree(build_job_tree(
-        assembly, line.quantity, line.due_date, order.customer, order.po_number, order.entity_id, line.entity_id,
-    ))
-
-
 class Harvester:
     def __init__(self, folder: Path):
         import tkinter as tk
@@ -169,7 +109,6 @@ class Harvester:
 
         database = build_example_database(folder / "Tour Example.sqlite3", today=date.today())
         configure_database(database)
-        _add_assembly_example(date.today())
         # Settings are isolated, so the default document-root registry is disposable too.
         self.inspection_job = build_example_inspection(folder / "Tour Documents", today=date.today())
         # The example document folder makes the monthly cleanup reminder due; acknowledge it like a user would
@@ -294,7 +233,7 @@ class Harvester:
             quote = _first(QuoteStore.list_summaries(), quote_number="EX-Q-007")
             frame = next(w for w in _walk(self.shell._containers["quote_builder"]) if isinstance(w, QuoteBuilderFrame))
             frame._open_quote_id(quote["id"])
-            frame.line_item_quantity_var.set("20")
+            frame.line_item_quantity_var.set("25")
             frame._refresh_line_item_preview()
         elif name == "assembly_job":
             from po_builder.persistence import PurchaseOrderStore
@@ -308,6 +247,12 @@ class Harvester:
             frame.schedule_view.set("By PO")
             self.settle(400)
             frame._expand_orders(True)
+        elif name == "quote_calendar":
+            from master_schedule.calendar_view import QUOTES
+            from master_schedule.gui import MasterScheduleFrame
+            frame = next(w for w in _walk(self.shell._containers["master_schedule"])
+                         if isinstance(w, MasterScheduleFrame))
+            frame.calendar_view.mode_var.set(QUOTES)
         elif name == "schedule_row":
             from tkinter import ttk
             tree = next(w for w in _walk(self.shell._containers["master_schedule"])
@@ -384,6 +329,7 @@ class Harvester:
     def controls(self) -> list[dict]:
         """Every visible button, check box, tab, list and canvas, in window coordinates."""
         from tkinter import ttk
+        from qms_common.pill_switch import PillSwitch
 
         tk = self.tk
         left, top = self.root.winfo_rootx(), self.root.winfo_rooty()
@@ -410,6 +356,10 @@ class Harvester:
                 add("check", widget.cget("text"), x, y, w, h)
             elif isinstance(widget, (ttk.Radiobutton, tk.Radiobutton)):
                 add("option", widget.cget("text"), x, y, w, h)
+            elif isinstance(widget, PillSwitch):
+                for index, label in enumerate(widget._labels):
+                    add("option", label, x + 1 + index * widget._segment_width, y + 1,
+                        widget._segment_width, widget._height)
             elif isinstance(widget, (ttk.Menubutton, tk.Menubutton)):
                 add("menu", widget.cget("text"), x, y, w, h)
             elif isinstance(widget, ttk.Treeview):

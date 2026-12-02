@@ -52,22 +52,31 @@ def suite_projects(repo: Path = REPO) -> dict[str, Path]:
 
 
 def bundled_distributions(repo: Path = REPO) -> dict[str, metadata.Distribution]:
-    """Every installed third-party distribution the suite needs at run time (extras are left out)."""
+    """Every runtime distribution, including dependencies of explicitly requested extras."""
     suite = suite_projects(repo)
     queue = []
     for path in suite.values():
-        queue += tomllib.loads(path.read_text(encoding="utf-8"))["project"].get("dependencies", [])
+        queue += [(dependency, {""}) for dependency in
+                  tomllib.loads(path.read_text(encoding="utf-8"))["project"].get("dependencies", [])]
     found: dict[str, metadata.Distribution] = {}
+    expanded: dict[str, set[str]] = {}
     while queue:
-        requirement = Requirement(queue.pop())
+        dependency, contexts = queue.pop()
+        requirement = Requirement(dependency)
         name = canonicalize_name(requirement.name)
-        if name in suite or name in found:
+        if name in suite:
             continue
-        if requirement.marker is not None and not requirement.marker.evaluate({"extra": ""}):
+        if requirement.marker is not None and not any(
+            requirement.marker.evaluate({"extra": extra}) for extra in contexts
+        ):
             continue
-        distribution = metadata.distribution(name)
-        found[name] = distribution
-        queue += distribution.requires or []
+        new_contexts = ({""} | requirement.extras) - expanded.get(name, set())
+        if not new_contexts:
+            continue
+        expanded.setdefault(name, set()).update(new_contexts)
+        if name not in found:
+            found[name] = metadata.distribution(name)
+        queue += [(child, new_contexts) for child in found[name].requires or []]
     return found
 
 
