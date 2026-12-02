@@ -94,6 +94,8 @@ The window is not modal: drag it aside, click the main window and keep working, 
 bring it back from the To Do button at the right end of the menu ribbon (which also
 refreshes it). Select an item and click Open... (or double-click it) to see it in its
 builder; the main window comes to the front and the To Do window stays open.
+Each due PO line has its own row, even when several lines share the same PO number,
+part and due date. Opening any of those rows opens their parent purchase order.
 Refresh reloads the lists after you fix something. Print... makes a one-page PDF of the
 same lists and opens it so you can print or save it. Close hides the window. Tick
 "Don't show again today" to skip the startup pop-up for the rest of the day on this

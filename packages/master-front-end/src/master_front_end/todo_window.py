@@ -51,6 +51,7 @@ class TodoWindow:
         self._frames: dict[str, ttk.LabelFrame] = {}
         self._scrolls: dict[str, ttk.Scrollbar] = {}
         self._rows: dict[str, int] = {}
+        self._record_ids: dict[str, tuple[str, str]] = {}
         self._empty_labels: dict[str, ttk.Label] = {}
         self.message_var = tk.StringVar(self.window)
         self.date_var = tk.StringVar(self.window)
@@ -155,6 +156,7 @@ class TodoWindow:
             self.message_label.grid()
         else:
             self.message_label.grid_remove()
+        self._record_ids.clear()
         for section in summary.sections:
             tree = self.trees[section.key]
             tree.delete(*tree.get_children())
@@ -162,7 +164,9 @@ class TodoWindow:
             for item in section.items:
                 days = item.days_left(summary.today)
                 tag = TAG_LATE if days < 0 else TAG_SOON if days <= SOON_DAYS else ""
-                tree.insert("", tk.END, iid=f"{section.key}:{item.record_id}", tags=(tag,) if tag else (),
+                identity = f"{section.key}:{item.item_id or item.record_id}"
+                self._record_ids[identity] = (section.key, item.record_id)
+                tree.insert("", tk.END, iid=identity, tags=(tag,) if tag else (),
                             values=item.values(section.key, summary.today))
             empty = self._empty_labels[section.key]
             if section.items:
@@ -181,10 +185,10 @@ class TodoWindow:
     # -- actions ------------------------------------------------------------------------
 
     def _selected(self) -> tuple[str, str] | None:
-        for key, tree in self.trees.items():
+        for tree in self.trees.values():
             selection = tree.selection()
             if selection:
-                return key, selection[0].split(":", 1)[1]
+                return self._record_ids[selection[0]]
         return None
 
     def open_selected(self, key: str | None = None) -> None:

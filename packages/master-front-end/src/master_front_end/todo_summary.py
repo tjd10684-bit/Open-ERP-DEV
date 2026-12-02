@@ -149,6 +149,7 @@ class TodoItem:
     detail: str
     extra: str
     due: date
+    item_id: str = ""  # Separate display identity when several items open the same record.
 
     def days_left(self, today: date) -> int:
         return (self.due - today).days
@@ -219,7 +220,9 @@ def po_items(rows: list[ScheduleRow], today: date, days: int) -> tuple[TodoItem,
         if due is None or due > limit:
             continue
         part = f"{row.part_number} Rev {row.revision}" if row.revision.strip() else row.part_number
-        items.append(TodoItem(row.purchase_order_id, row.display_number, row.customer, part, str(row.quantity), due))
+        items.append(TodoItem(
+            row.purchase_order_id, row.display_number, row.customer, part, str(row.quantity), due, item_id=row.line_id,
+        ))
     return _sorted(items)
 
 

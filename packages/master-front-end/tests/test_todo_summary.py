@@ -208,6 +208,39 @@ def test_empty_window_shows_an_all_clear_message(selected_database, tk_root):
     window.close()
 
 
+def test_multiple_po_lines_do_not_block_startup_or_refresh_and_open_the_parent_po(selected_database, tk_root, monkeypatch):
+    from master_front_end import todo_summary
+
+    due = date.today().isoformat()
+    quote_record = _seed_quote(due)
+    invoice = unpaid(date_text=(date.today() - timedelta(days=30)).isoformat())
+    rows = [line("100", due, invoices=[invoice]),
+            line("100", due, line_id="second-line", invoices=[invoice])]
+    monkeypatch.setattr(todo_summary.ScheduleStore, "load_rows", lambda: rows)
+    opened = []
+    window = todo_window.show_todo(
+        tk_root, include_billing=True, automatic=True, open_record=lambda *args: opened.append(args),
+    )
+    po_tree = window.trees[PO]
+    assert len(po_tree.get_children()) == 2
+    assert len(window.trees[INVOICE].get_children()) == 1
+    assert window.trees[QUOTE].get_children() == (f"quote:{quote_record.entity_id}",)
+
+    for identity in po_tree.get_children():
+        po_tree.selection_set(identity)
+        window.open_selected()
+    assert opened == [(PO, "po-100"), (PO, "po-100")]
+
+    window.refresh()
+    assert len(po_tree.get_children()) == 2
+    assert len(window.trees[INVOICE].get_children()) == 1
+    assert window.trees[QUOTE].get_children() == (f"quote:{quote_record.entity_id}",)
+    window.trees[QUOTE].selection_set(f"quote:{quote_record.entity_id}")
+    window.open_selected()
+    assert opened[-1] == (QUOTE, quote_record.entity_id)
+    window.close()
+
+
 def test_shop_floor_window_has_no_invoice_or_quote_section(selected_database, tk_root):
     window = todo_window.show_todo(tk_root, include_billing=False)
     assert set(window.trees) == {PO}
