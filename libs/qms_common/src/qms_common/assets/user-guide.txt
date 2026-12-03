@@ -427,12 +427,22 @@ saved builds: type in Search or click a heading to sort, then double-click or
 Open. Check Show obsolete to include retired builds. Opening another build also
 asks first if the build on screen has unsaved changes.
 Save refuses a second build with the same customer, part number and revision
-(ignoring capitals); open the existing build instead. There is no Save As or
-copy: changing Part #, Revision or Customer and saving changes the open build,
-and if its folder no longer matches, Open ERP offers to rename it. For a new
-revision of a part already quoted or ordered, use New Part Build so the old
-revision keeps its history. Session timeout saves valid changes or keeps a
-recoverable draft.
+(ignoring capitals); open the existing build instead. Changing Part #, Revision
+or Customer and pressing Save changes the open build, and if its folder no
+longer matches, Open ERP offers to rename it. For a new revision of a part
+already quoted or ordered, use New Part Build or Save As so the old revision
+keeps its history. Session timeout saves valid changes or keeps a recoverable
+draft.
+
+Save As (part families): right-click Save and choose Save As... Enter the new
+Part # and Revision. The customer, description, build steps, expenses, tooling
+churn and assembly settings are copied, including unsaved edits; the original
+saved build is not changed and the screen switches to the new Active build.
+Save As never overwrites an existing customer/part/revision. Copy
+manufacturing drawings is off by default; tick it to copy the original build's
+drawings into the new part's folder. Other documents and inspection plans are
+not copied. If the drawing copy fails, the new build is still saved: use Add
+Drawings... on it rather than making another copy.
 
 If the part changed after you opened it, Save or a lifecycle change is refused rather
 than overwriting newer work. Keep a note of your edits, reload the saved part and

@@ -8,11 +8,11 @@ import pytest
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
 from part_builder import lifecycle
-from part_builder.folders import ensure_part_build_folder
+from part_builder.folders import customer_drawings, ensure_part_build_folder
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
 from qms_common import database, document_store
-from qms_common.record_folders import PART_BUILD, get_record_folder
+from qms_common.record_folders import PART_BUILD, get_record_folder, locate_record_folder
 
 
 @pytest.fixture
@@ -46,6 +46,175 @@ def screen(shop, monkeypatch):
     assert frame._load_part_build(shop[0].entity_id)
     yield frame, errors, infos
     root.destroy()
+
+
+@pytest.mark.parametrize("copy_drawings", [False, True])
+def test_save_as_copies_current_build_with_independent_ids_and_optional_drawings(screen, tmp_path, copy_drawings):
+    frame, errors, _infos = screen
+    original = PartBuildStore.load(frame.current_build_id)
+    root = document_store.setup_document_root(tmp_path / "Documents")
+    folder = ensure_part_build_folder(root, original)
+    drawing = folder / "DRAWINGS" / "drawing.pdf"
+    drawing.write_bytes(b"%PDF fictional drawing")
+    plan = folder / "INSPECTION PLAN" / "plan.xlsx"
+    plan.write_bytes(b"fictional inspection plan")
+    CustomerStore.save(Customer(name="Fictional Fabrication", customer_code="FFC"))
+    frame.customer_var.set("Fictional Fabrication")
+    frame.description_var.set("Family variant with current edits")
+    step = OperationLine(op_type="Purchase Stock")
+    frame.part_build.operation_lines.append(step)
+    frame.part_build.expense_lines.append(ExpenseLine(
+        name="Stock", cost=3, linked_operation_id=step.entity_id,
+    ))
+    assert frame._save_part_build_as("P-11", "B", copy_drawings)
+    copied = PartBuildStore.load(frame.current_build_id)
+    assert copied.entity_id != original.entity_id
+    assert (copied.part_number, copied.revision, copied.customer) == ("P-11", "B", "Fictional Fabrication")
+    assert copied.description == "Family variant with current edits"
+    assert [line.op_type for line in copied.operation_lines] == ["Mill", "Purchase Stock"]
+    assert copied.expense_lines[0].name == "Material"
+    assert copied.expense_lines[-1].cost == 3
+    assert copied.expense_lines[0].cost == original.expense_lines[0].cost
+    assert copied.expense_lines[-1].linked_operation_id == copied.operation_lines[-1].entity_id
+    assert copied.operation_lines[-1].entity_id != step.entity_id
+    assert copied.operation_lines[0].entity_id != original.operation_lines[0].entity_id
+    assert copied.expense_lines[0].entity_id != original.expense_lines[0].entity_id
+    assert PartBuildStore.load(original.entity_id) == original
+    assert frame.part_number_var.get() == "P-11" and frame.revision_var.get() == "B"
+    assert not frame.has_unsaved_changes()
+    assert drawing.read_bytes() == b"%PDF fictional drawing"
+    new_folder = locate_record_folder(root, PART_BUILD, copied.entity_id)
+    if copy_drawings:
+        assert customer_drawings(root, copied.entity_id)[0].read_bytes() == drawing.read_bytes()
+        assert list((new_folder / "INSPECTION PLAN").iterdir()) == []
+    else:
+        assert new_folder is None
+        assert customer_drawings(root, copied.entity_id) is None
+    assert not errors
+
+
+def test_save_as_dialog_defaults_drawings_off_and_cancel_keeps_edits(screen, monkeypatch):
+    from part_builder.gui import _PartBuildSaveAsDialog
+
+    frame, errors, _infos = screen
+    frame.description_var.set("Unsaved family notes")
+    before = frame._session_snapshot()
+    calls = []
+    monkeypatch.setattr(tk.Toplevel, "wait_window", lambda self: None)
+    dialog = _PartBuildSaveAsDialog(
+        frame, frame.part_number_var.get(), frame.revision_var.get(), True,
+        lambda *args: calls.append(args) or True,
+    )
+    assert not dialog.copy_drawings.get()
+    dialog.part_number.set("Cancelled part")
+    dialog.revision.set("C")
+    form = dialog._dialog.winfo_children()[0]
+    actions = form.winfo_children()[-1]
+    cancel = next(child for child in actions.winfo_children() if child.cget("text") == "Cancel")
+    cancel.invoke()
+    assert not calls
+    assert frame._session_snapshot() == before
+    assert len(PartBuildStore.list_summaries()) == 1
+    assert not errors
+
+
+def test_save_button_menu_opens_save_as_and_failed_submission_keeps_dialog_inputs(screen, monkeypatch):
+    frame, errors, _infos = screen
+    windows = []
+    monkeypatch.setattr(tk.Toplevel, "wait_window", lambda window: windows.append(window))
+    frame.save_menu.invoke("Save As...")
+    dialog = windows[0]
+    form = dialog.winfo_children()[0]
+    entries = [child for child in form.winfo_children() if child.winfo_class() == "TEntry"]
+    actions = form.winfo_children()[-1]
+    save = next(child for child in actions.winfo_children() if child.cget("text") == "Save As")
+    save.invoke()  # The initial identity already exists; keep the form open to correct it.
+    assert dialog.winfo_exists()
+    assert entries[0].get() == "P-10" and entries[1].get() == "A"
+    assert "already exists" in errors[-1][1]
+    entries[0].delete(0, tk.END)
+    entries[0].insert(0, "P-11")
+    entries[1].delete(0, tk.END)
+    entries[1].insert(0, "B")
+    save.invoke()
+    assert not dialog.winfo_exists()
+    assert (frame.part_number_var.get(), frame.revision_var.get()) == ("P-11", "B")
+    assert len(PartBuildStore.list_summaries()) == 2
+
+
+def test_save_as_rejects_duplicate_and_failed_save_without_changing_original_or_edits(screen, monkeypatch):
+    frame, errors, _infos = screen
+    original = PartBuildStore.load(frame.current_build_id)
+    frame.description_var.set("Keep these edits")
+    before = frame._session_snapshot()
+    assert not frame._save_part_build_as(" p-10 ", " a ", False)
+    assert "already exists" in errors[-1][1]
+    assert not frame._save_part_build_as("", "B", False)
+    assert "Part # is required" in errors[-1][1]
+
+    def fail(*args, **kwargs):
+        raise database.DatabaseError("Database unavailable")
+
+    monkeypatch.setattr(PartBuildStore, "save", fail)
+    assert not frame._save_part_build_as("P-11", "B", False)
+    assert "Database unavailable" in errors[-1][1]
+    assert frame.current_build_id == original.entity_id
+    assert frame._session_snapshot() == before
+    assert PartBuildStore.load(original.entity_id) == original
+    assert len(PartBuildStore.list_summaries()) == 1
+
+
+def test_save_as_copy_without_drawings_fails_before_creating_build(screen, tmp_path):
+    frame, errors, _infos = screen
+    document_store.setup_document_root(tmp_path / "Documents")
+    original_id = frame.current_build_id
+    assert not frame._save_part_build_as("P-11", "B", True)
+    assert "No manufacturing drawings" in errors[-1][1]
+    assert frame.current_build_id == original_id
+    assert len(PartBuildStore.list_summaries()) == 1
+
+
+@pytest.mark.parametrize("failure_stage", ["folder", "file"])
+def test_save_as_drawing_failure_reports_saved_build_and_does_not_duplicate(
+    screen, tmp_path, monkeypatch, failure_stage,
+):
+    frame, errors, _infos = screen
+    root = document_store.setup_document_root(tmp_path / "Documents")
+    folder = ensure_part_build_folder(root, frame.part_build)
+    (folder / "DRAWINGS" / "drawing.pdf").write_bytes(b"%PDF fictional drawing")
+    warnings = []
+    monkeypatch.setattr(messagebox, "showwarning", lambda *args, **kwargs: warnings.append(args))
+
+    def fail(*args, **kwargs):
+        raise document_store.DocumentStoreError("Drawing destination unavailable")
+
+    target = ("part_builder.gui.ensure_part_build_folder_by_id" if failure_stage == "folder"
+              else "qms_common.documents.copy_into_folder")
+    monkeypatch.setattr(target, fail)
+    assert frame._save_part_build_as("P-11", "B", True)
+    assert PartBuildStore.load(frame.current_build_id).part_number == "P-11"
+    assert len(PartBuildStore.list_summaries()) == 2
+    assert "new part build was saved" in warnings[0][1]
+    assert "Drawing destination unavailable" in warnings[0][1]
+    assert not errors
+
+
+def test_save_as_from_obsolete_build_creates_active_copy_and_normal_save_updates_it(screen):
+    frame, errors, _infos = screen
+    original_id = frame.current_build_id
+    PartBuildStore.set_status(original_id, "Obsolete", "Superseded")
+    frame._load_part_build(original_id)
+    assert frame._save_part_build_as("P-11", "B", False)
+    new_id = frame.current_build_id
+    assert frame.part_build.status == "Active" and not frame.part_build.status_reason
+    assert not frame.part_build.status_changed_at and not frame.part_build.status_changed_by
+    frame.description_var.set("Updated copied build")
+    frame.save_button.invoke()
+    assert frame.current_build_id == new_id
+    assert PartBuildStore.load(new_id).description == "Updated copied build"
+    assert PartBuildStore.load(original_id).is_obsolete
+    assert len(PartBuildStore.list_summaries()) == 2
+    assert not errors
 
 
 def test_migration_defaults_old_parts_to_active_without_losing_costs(shop):

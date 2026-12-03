@@ -64,6 +64,16 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.2.19
+
+- **Part Builder Save As.** Right-click **Save** and choose **Save As...** to copy the open
+  build's customer, description, build steps, expenses, tooling churn and assembly settings
+  (including unsaved edits) to a new part number and revision, for quoting families of
+  similar parts. The original build is unchanged; the copy is saved as Active. An existing
+  customer/part/revision is never overwritten. **Copy manufacturing drawings** is off by
+  default; other documents and inspection plans are not copied.
+- Updated user guide and guided tour text. No database changes; PCs can update in any order.
+
 ### Version 0.2.18
 
 - **Blanket release prices.** In PO Builder, a **Release** line for a selected **Parent

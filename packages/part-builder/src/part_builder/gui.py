@@ -23,6 +23,7 @@ import json
 import math
 import tkinter as tk
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import replace
 from functools import wraps
 from datetime import datetime
@@ -45,6 +46,7 @@ from qms_common.report_widgets import refit_scroll_area
 from qms_common.session import jsonable, read_variables, write_variables
 from qms_common.unsaved_changes import confirm_unsaved_changes
 from qms_common.theme import add_theme_listener
+from qms_common.tooltip import Tooltip
 
 from .operation_rates import (
     PURCHASE_COMPONENT_OP_TYPE,
@@ -1302,6 +1304,56 @@ def open_manage_operation_rates_dialog(parent: tk.Misc) -> None:
     dialog.wait_window()
 
 
+class _PartBuildSaveAsDialog:
+    def __init__(
+        self, parent: tk.Misc, part_number: str, revision: str, has_saved_source: bool,
+        save: Callable[[str, str, bool], bool],
+    ) -> None:
+        dialog = tk.Toplevel(parent)
+        self._dialog = dialog
+        dialog.title("Save Part Build As")
+        dialog.transient(parent)
+        dialog.resizable(False, False)
+        form = ttk.Frame(dialog, padding=16)
+        form.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(
+            form, text="Copy the current customer, description, build steps and expenses.\n"
+            "The original part build will not be changed.",
+        ).grid(row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 12))
+        self.part_number = tk.StringVar(dialog, value=part_number)
+        self.revision = tk.StringVar(dialog, value=revision)
+        self.copy_drawings = tk.BooleanVar(dialog, value=False)
+        ttk.Label(form, text="New Part #").grid(row=1, column=0, sticky=tk.W, padx=(0, 12), pady=4)
+        part_entry = ttk.Entry(form, textvariable=self.part_number, width=32)
+        part_entry.grid(row=1, column=1, sticky=tk.EW, pady=4)
+        ttk.Label(form, text="New Revision").grid(row=2, column=0, sticky=tk.W, padx=(0, 12), pady=4)
+        ttk.Entry(form, textvariable=self.revision, width=32).grid(row=2, column=1, sticky=tk.EW, pady=4)
+        ttk.Checkbutton(
+            form, text="Copy manufacturing drawings to the new part/revision",
+            variable=self.copy_drawings, state="normal" if has_saved_source else "disabled",
+        ).grid(row=3, column=0, columnspan=2, sticky=tk.W, pady=(12, 0))
+        ttk.Label(
+            form, text="Off by default. Other documents and inspection plans are not copied.",
+            style="Hint.TLabel",
+        ).grid(row=4, column=0, columnspan=2, sticky=tk.W, pady=(4, 12))
+
+        def submit() -> None:
+            if save(self.part_number.get().strip(), self.revision.get().strip(), self.copy_drawings.get()):
+                dialog.destroy()
+
+        actions = ttk.Frame(form)
+        actions.grid(row=5, column=0, columnspan=2, sticky=tk.E)
+        ttk.Button(actions, text="Cancel", command=dialog.destroy).pack(side=tk.RIGHT)
+        SaveButton(actions, text="Save As", command=submit).pack(side=tk.RIGHT, padx=(0, 8))
+        dialog.bind("<Return>", lambda _event: submit())
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        center_window(dialog, parent)
+        dialog.grab_set()
+        part_entry.focus_set()
+        part_entry.selection_range(0, tk.END)
+        dialog.wait_window()
+
+
 class PartBuilderFrame(ttk.Frame):
     """The Part Builder tab: Part Info, Operations, and Additional Expenses - describing how a
     part is built and its part-specific costs, independent of customer/quantity pricing."""
@@ -1331,7 +1383,12 @@ class PartBuilderFrame(ttk.Frame):
         toolbar.pack(fill=tk.X, pady=(0, 12))
         ttk.Button(toolbar, text="New Part Build", command=self._new_part_build).pack(side=tk.LEFT)
         ttk.Button(toolbar, text="Open...", command=self._open_part_build).pack(side=tk.LEFT, padx=(8, 0))
-        SaveButton(toolbar, text="Save", command=self._save_part_build).pack(side=tk.LEFT, padx=(8, 0))
+        self.save_button = SaveButton(toolbar, text="Save", command=self._save_part_build)
+        self.save_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.save_menu = tk.Menu(self.save_button, tearoff=False)
+        self.save_menu.add_command(label="Save As...", command=self._save_as_part_build)
+        self.save_button.bind("<Button-3>", self._show_save_menu)
+        Tooltip(self.save_button, "Save this part build (Ctrl+S). Right-click for Save As...")
         ttk.Button(toolbar, text="Documents...", command=self._documents).pack(side=tk.LEFT, padx=(8, 0))
         self.file_label = ttk.Label(toolbar, text="(unsaved part build)", style="Hint.TLabel")
         self.file_label.pack(side=tk.RIGHT, padx=(0, 12))
@@ -2165,22 +2222,77 @@ class PartBuilderFrame(ttk.Frame):
     def _save_part_build(self) -> None:
         self._write_to(as_new=self.current_build_id is None)
 
+    def _show_save_menu(self, event) -> str:
+        try:
+            self.save_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.save_menu.grab_release()
+        return "break"
+
+    def _save_as_part_build(self) -> None:
+        _PartBuildSaveAsDialog(
+            self, self.part_number_var.get(), self.revision_var.get(),
+            self.current_build_id is not None, self._save_part_build_as,
+        )
+
+    def _save_part_build_as(self, part_number: str, revision: str, copy_drawings: bool) -> bool:
+        self._read_header_into_part_build()
+        candidate = deepcopy(self.part_build)
+        candidate.part_number = part_number
+        candidate.revision = revision
+        candidate.status = "Active"
+        candidate.status_changed_at = ""
+        candidate.status_changed_by = ""
+        candidate.status_reason = ""
+        drawings: list[Path] = []
+        root: Path | None = None
+        if copy_drawings:
+            try:
+                root = current_document_root()
+                drawings = customer_drawings(root, self.current_build_id or "") or []
+                if not drawings:
+                    raise ValueError("No manufacturing drawings are on file for the original build. "
+                                     "Uncheck Copy manufacturing drawings to save without them.")
+                part_build_target(root, candidate)
+            except (RuntimeError, OSError, ValueError) as error:
+                messagebox.showerror("Save Part Build As", str(error), parent=self)
+                return False
+        if not self._write_to(as_new=True, candidate=candidate):
+            return False
+        if root is not None:
+            try:
+                folder = ensure_part_build_folder_by_id(root, self.part_build.entity_id)
+                results = add_documents(folder, drawings, folder / DRAWINGS_FOLDER)
+                if any(item.error for item in results):
+                    raise DocumentStoreError(describe_added(results, folder))
+            except (RuntimeError, OSError, ValueError) as error:
+                messagebox.showwarning(
+                    "Save Part Build As",
+                    f"The new part build was saved, but some or all drawings could not be copied:\n{error}\n\n"
+                    "Use Add Drawings on this new build to finish; do not create another copy.",
+                    parent=self,
+                )
+            self._refresh_drawings()
+        return True
+
     def _build_label(self) -> str:
         customer_prefix = f"{self.part_build.customer} - " if self.part_build.customer.strip() else ""
         return f"{customer_prefix}{self.part_build.part_number} Rev {self.part_build.revision} [{self.part_build.entity_id[:8]}]"
 
-    def _write_to(self, as_new: bool = False) -> None:
-        self._read_header_into_part_build()
-        self.part_build.sync_non_value_add_expenses(self.rates)
-        if not self.part_build.part_number.strip():
+    def _write_to(self, as_new: bool = False, candidate: PartBuild | None = None) -> bool:
+        if candidate is None:
+            self._read_header_into_part_build()
+        build = candidate if candidate is not None else self.part_build
+        build.sync_non_value_add_expenses(self.rates)
+        if not build.part_number.strip():
             messagebox.showerror("Save Part Build", "Part # is required before saving.", parent=self)
-            return
+            return False
         try:
             def identity(customer: str, part_number: str, revision: str) -> tuple[str, str, str]:
                 return customer.strip().casefold(), part_number.strip().casefold(), revision.strip().casefold()
 
             build_identity = identity(
-                self.part_build.customer, self.part_build.part_number, self.part_build.revision
+                build.customer, build.part_number, build.revision
             )
             summaries = PartBuildStore.list_summaries()
             saved_identity = next(
@@ -2198,10 +2310,16 @@ class PartBuilderFrame(ttk.Frame):
                     "A part build already exists for this customer, part number and revision. "
                     "Open that part build and use Save to update it; no duplicate was saved."
                 )
-            self.current_build_id = PartBuildStore.save(self.part_build, as_new=as_new)
+            build_id = PartBuildStore.save(build, as_new=as_new)
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Save Part Build", f"Could not save part build:\n{error}", parent=self)
-            return
+            return False
+        self.part_build = build
+        self.current_build_id = build_id
+        if candidate is not None:
+            self._write_header_from_part_build()
+            self._refresh_operations()
+            self._refresh_expenses()
         self.file_label.configure(text=self._build_label())
         if not as_new:
             part_build = self.part_build
@@ -2210,6 +2328,7 @@ class PartBuilderFrame(ttk.Frame):
         self._refresh_drawings()
         self._refresh_lifecycle()
         self._set_session_saved()
+        return True
 
     def _documents(self, files=()):
         title = "Part Documents"

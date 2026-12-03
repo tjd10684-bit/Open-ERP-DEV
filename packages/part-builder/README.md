@@ -66,6 +66,16 @@ module's schema should follow as persistence is built out.
     Part Builder schema v10 adds an edit-version token, carried in drafts and recovery.
     Update every client before relying on this protection; older clients do not check it.
 
+- **Save As for part families** - right-click **Save** and choose **Save As...**. Enter the
+  new part number and revision; the current customer, description, build steps, expenses,
+  tooling churn and assembly settings are copied, including unsaved edits. The original
+  saved build is unchanged, and the editor switches to the new independent, Active build.
+  An existing customer/part/revision cannot be overwritten by Save As.
+  **Copy manufacturing drawings** is off by default; enable it to copy only the original
+  build's stored drawings into the new revision folder. Source files are never changed;
+  inspection plans and other documents are not copied. A drawing-copy failure explicitly
+  reports that the new build was saved and lets you finish with **Add Drawings...**.
+
 - **Default routing time** - Manage Operation Rates shows **Default Routing Min/Piece**
   beside **Work Center Type**. Select an operation and use **Work Center...** to edit both.
   Kanban uses this time when a matching Part Build step has no positive minutes; positive
@@ -274,7 +284,7 @@ neither workflow imports the other's implementation. Checks and deletion safegua
   can be searched in the database-backed Open dialog. The Open dialog's list shows Customer
   alongside Part #, Revision, Description, and Last Saved; a search box filters by Part # or
   Customer, and clicking any column header sorts by it (e.g. to group every part build by
-  Customer). There is no Save As action. A new build with the same customer, part number
+  Customer). Right-click **Save** for **Save As...** (see above). A new build with the same customer, part number
   and revision (case-insensitive) is refused; open the existing record to edit it. Changing
   an existing build to another saved build's identity is also refused. No duplicate records
   are automatically merged. Recovery snapshots also export the module's tables as readable JSON.
