@@ -64,6 +64,17 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.2.18
+
+- **Blanket release prices.** In PO Builder, a **Release** line for a selected **Parent
+  Blanket** now fills **Unit Price** from the matching blanket line (same customer, part and
+  revision): its saved price, or else the quote for the blanket's original quantity. If the
+  blanket has no price, the usual quote lookup for the release quantity applies, or the box
+  stays blank. Earlier release overrides are never copied. The price can still be typed over or
+  cleared; with a blanket price, changing the release quantity keeps that choice. Lines already
+  added keep their price.
+- Updated user guide and guided tour text. No database changes; PCs can update in any order.
+
 ### Version 0.2.17
 
 - **To Do repair.** Multiple due lines on one PO no longer interrupt startup or Refresh

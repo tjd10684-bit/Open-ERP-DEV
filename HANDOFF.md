@@ -26,19 +26,23 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- Release version: **0.2.17** (2026-12-02). The version lives in
+- Release version: **0.2.18** (2026-12-02). The version lives in
   `packages/master-front-end/src/master_front_end/__init__.py`. This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
 - Tags `v0.2.0` to `v0.2.16` belong to the earlier history; their source zips are on the Downloads
   releases. Version 0.2.17 is the first release tagged here.
+- Version 0.2.18 fills a blanket release line's PO Builder unit price from its parent blanket
+  (saved line price, else the blanket-quantity quote, else the release-quantity quote). No
+  database change.
 - Version 0.2.17 includes the multi-line PO To Do repair, quote-follow-up calendar and pill
   switch, rolling fictional example dates and expanded examples, cropped company window
   icons, and Part Builder stale-edit checks. PostgreSQL connections/credentials/adapters
   are groundwork only: SQLite is still the supported production backend, with no server
   picker or verified migration. Bundled dependency extras now receive licence notices.
-- Full test suite: **3,118 passed, 5 failed** (2026-12-02). The five failures are long-standing Windows Tk
-  menu-index assertions (`unknown option "-label"` / `"-menu"`), not regressions:
+- Full test suite: **3,127 passed, 0 failed** (2026-12-02, 0.2.18 release). The 0.2.17 run had
+  five long-standing Windows Tk menu-index failures (`unknown option "-label"` / `"-menu"`), not
+  regressions; they passed in this run, so they depend on the environment:
   - `master-front-end/tests/test_diagnostics.py::test_window_title_and_help_menu_show_version`
   - `master-front-end/tests/test_folder_cleanup.py::test_monthly_banner_and_manual_menu_are_wired_and_review_dismisses_reminder`
   - `master-front-end/tests/test_session_timeout.py::test_session_timeout_setting_applies_to_the_running_timer`
