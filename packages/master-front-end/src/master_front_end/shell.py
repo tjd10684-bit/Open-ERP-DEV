@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import tkinter as tk
 import os
+import queue
 import sqlite3
+import threading
 import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -55,6 +57,11 @@ class MasterShell:
     def __init__(self, root: tk.Tk, access: Access = FULL_ACCESS) -> None:
         self.root = root
         self.access = access
+        self._agent_api_server = None
+        self._agent_api_actions: queue.Queue | None = None
+        self._agent_api_poll_id: str | None = None
+        # Set on the Tk thread while a person reviews an assistant step edit; read by API threads.
+        self._agent_api_review_open = False
         apply_company_icon(root)
         # Only the modules this employee may use get a sidebar row.
         self._modules = [entry for entry in MODULES if access.module_allowed(entry.module_id)]
@@ -304,6 +311,9 @@ class MasterShell:
         database_menu.add_command(label="Document Inbox...", command=self._show_document_inbox)
         database_menu.add_command(label="Folder Cleanup...", command=self._show_folder_cleanup)
         database_menu.add_separator()
+        if self.access.module_allowed("master_schedule"):
+            database_menu.add_command(label="Agent API...", command=self._show_agent_api)
+            database_menu.add_separator()
         database_menu.add_command(label="Company Profile...", command=self._show_company_profile)
         database_menu.add_command(label="Session Timeout...", command=self._change_session_timeout)
         database_menu.add_command(label="Unsaved Drafts...", command=self.show_drafts)
@@ -570,6 +580,196 @@ class MasterShell:
         if minutes is not None:
             messagebox.showinfo("Session Timeout", f"Open ERP will now close after {minutes} idle minutes.", parent=self.root)
 
+    def _show_agent_api(self) -> None:
+        from master_schedule.agent_api import AgentApiServer
+        from qms_common.database import get_database_target
+        from .agent_api_dialog import show_agent_api_dialog
+
+        if self._agent_api_server is None:
+            if not self.access.module_allowed("master_schedule"):
+                messagebox.showerror(
+                    "Agent API Unavailable",
+                    "Your Open ERP permissions do not allow Master Schedule access.",
+                    parent=self.root,
+                )
+                return
+            if "master_schedule" not in self._built_module_ids:
+                messagebox.showinfo(
+                    "Open Master Schedule First",
+                    "Open Master Schedule once, then return here to enable the Agent API. "
+                    "This lets Open ERP prepare its schedule tables through the normal workflow.",
+                    parent=self.root,
+                )
+                return
+            try:
+                database_path = get_database_target()
+                if not isinstance(database_path, Path):
+                    raise ValueError("The Agent API currently supports local SQLite databases only.")
+            except (RuntimeError, ValueError) as error:
+                messagebox.showerror("Agent API Unavailable", str(error), parent=self.root)
+                return
+            approved = messagebox.askyesno(
+                "Enable Agent API?",
+                "This will expose sanitized job, schedule and Part Builder routing queries to one "
+                "paired assistant on this computer. The assistant may also request opening a saved "
+                "part in Part Builder, or propose a build-step edit that you review in Part Builder's "
+                "Edit Build Step dialog. Nothing is saved unless you click Save in Part Builder. "
+                "After you approve it in the assistant's chat, the assistant may also add open PO "
+                "lines to this week's Material Planner plan, which Open ERP saves directly. "
+                "It may also read Contact Registry names, emails and phone numbers, and show a saved "
+                "quote or invoice PDF in File Explorer so you can attach it to an email. "
+                "Billing fields are not exposed.\n\n"
+                f"Current database:\n{database_path}\n\n"
+                "Open ERP cannot verify that this is a training snapshot. Continue only if this is "
+                "the database you intend the assistant to read.",
+                parent=self.root,
+            )
+            if not approved:
+                return
+            try:
+                self._agent_api_actions = queue.Queue(maxsize=10)
+                self._agent_api_server = AgentApiServer(
+                    database_path,
+                    self.access,
+                    open_part=self._queue_agent_api_part_open,
+                    edit_step=self._queue_agent_api_step_edit,
+                    add_plan_lines=self._queue_agent_api_plan_lines,
+                    show_document=self._queue_agent_api_document,
+                )
+                self._schedule_agent_api_action_poll()
+            except (OSError, sqlite3.Error, RuntimeError, ValueError) as error:
+                self._agent_api_actions = None
+                messagebox.showerror("Agent API Unavailable", str(error), parent=self.root)
+                return
+
+        show_agent_api_dialog(self.root, self._agent_api_server, self.stop_agent_api)
+
+    def _queue_agent_api_part_open(self, request: dict[str, str]) -> bool:
+        return bool(self._run_agent_api_ui_action({**request, "action": "open_part"}, 120).get("opened"))
+
+    def _queue_agent_api_step_edit(self, request: dict) -> bool:
+        # A person reviews the step in a dialog, so allow far longer than plain navigation.
+        return bool(self._run_agent_api_ui_action({**request, "action": "edit_step"}, 600).get("staged"))
+
+    def _queue_agent_api_plan_lines(self, request: dict) -> dict:
+        return dict(self._run_agent_api_ui_action({**request, "action": "add_plan_lines"}, 120)["plan"])
+
+    def _queue_agent_api_document(self, request: dict) -> dict:
+        return dict(self._run_agent_api_ui_action({**request, "action": "show_document"}, 120)["document"])
+
+    def _run_agent_api_ui_action(self, request: dict, timeout: float) -> dict[str, object]:
+        actions = self._agent_api_actions
+        if actions is None:
+            raise TimeoutError("Open ERP is not accepting navigation requests.")
+        if self._agent_api_review_open:
+            # Queued requests cannot run until that modal dialog closes, so say so now instead of waiting.
+            raise TimeoutError(
+                "Open ERP is still waiting for you to finish reviewing the assistant's step edit. "
+                "Click Save or Cancel in the open Open ERP window, then ask again."
+            )
+        completed = threading.Event()
+        result: dict[str, object] = {}
+        try:
+            actions.put_nowait((request, completed, result))
+        except queue.Full as error:
+            raise TimeoutError("Open ERP is busy with other navigation requests.") from error
+        if not completed.wait(timeout=timeout):
+            result["cancelled"] = True
+            completed.set()
+            raise TimeoutError("Open ERP did not complete the request in time; check the Open ERP window.")
+        if "error" in result:
+            if isinstance(result["error"], (ValueError, PermissionError, OSError, sqlite3.Error)):
+                raise result["error"]
+            raise RuntimeError(str(result["error"]))
+        return result
+
+    def _schedule_agent_api_action_poll(self) -> None:
+        if self._agent_api_server is not None and self._agent_api_poll_id is None:
+            self._agent_api_poll_id = self.root.after(50, self._process_agent_api_actions)
+
+    def _process_agent_api_actions(self) -> None:
+        self._agent_api_poll_id = None
+        actions = self._agent_api_actions
+        if actions is None:
+            return
+        for _ in range(10):
+            try:
+                request, completed, result = actions.get_nowait()
+            except queue.Empty:
+                break
+            if completed.is_set():
+                continue
+            try:
+                from qms_common.database import get_database_target
+
+                from .module_registry import (
+                    add_lines_to_material_plan, open_part_build, review_part_build_step_edit, show_saved_document_pdf,
+                )
+
+                if request.get("action") in ("add_plan_lines", "show_document"):
+                    server = self._agent_api_server
+                    target = get_database_target()
+                    if server is None or not isinstance(target, Path) or target.resolve() != server.database_path:
+                        raise ValueError("Open ERP's database changed after the Agent API started; restart the API.")
+                if request.get("action") == "show_document":
+                    result["document"] = show_saved_document_pdf(request["kind"], request["record_id"])
+                elif request.get("action") == "add_plan_lines":
+                    result["plan"] = add_lines_to_material_plan(
+                        request["week_of"], request["line_refs"], request["material"], request["notes"],
+                    )
+                elif request.get("action") == "edit_step":
+                    self._agent_api_review_open = True
+                    try:
+                        result["staged"] = review_part_build_step_edit(
+                            request["customer"],
+                            request["part_number"],
+                            request["revision"],
+                            request["part_build_id"],
+                            request["position"],
+                            request["current"],
+                            request["changes"],
+                        )
+                    finally:
+                        self._agent_api_review_open = False
+                else:
+                    result["opened"] = open_part_build(
+                        request["customer"],
+                        request["part_number"],
+                        request["revision"],
+                        request["part_build_id"],
+                    )
+            except (ValueError, PermissionError, OSError, sqlite3.Error) as error:
+                result["error"] = error
+            except Exception as error:
+                result["error"] = str(error)
+                logger.exception("Could not complete a UI request from the Agent API")
+            finally:
+                completed.set()
+        self._schedule_agent_api_action_poll()
+
+    def stop_agent_api(self) -> None:
+        server, self._agent_api_server = self._agent_api_server, None
+        if server is not None:
+            try:
+                server.stop()
+            except Exception:  # noqa: BLE001 - a failed stop must not leave a hidden, half-closed window.
+                logger.exception("Could not stop the Open ERP Agent API cleanly")
+        if self._agent_api_poll_id is not None:
+            try:
+                self.root.after_cancel(self._agent_api_poll_id)
+            except tk.TclError:
+                pass
+            self._agent_api_poll_id = None
+        actions, self._agent_api_actions = self._agent_api_actions, None
+        if actions is not None:
+            while True:
+                try:
+                    _request, completed, result = actions.get_nowait()
+                except queue.Empty:
+                    break
+                result["error"] = "The Open ERP Agent API was stopped."
+                completed.set()
+
     def show_todo(self, automatic: bool = False) -> None:
         """Open the To Do summary. ``automatic`` is the startup call, which never interrupts startup."""
         if not self.access.module_allowed("master_schedule"):
@@ -637,6 +837,7 @@ class MasterShell:
         return True
 
     def _cancel_backup(self) -> None:
+        self.stop_agent_api()
         self.update_checker.stop()
         self.cpi_updater.stop()
         if self._cleanup_after_id is not None:

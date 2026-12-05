@@ -86,17 +86,22 @@ def _to_float(text: str, label: str) -> float:
 class _OperationLineDialog:
     """Add/Edit dialog for one ordered build-step row."""
 
-    def __init__(self, parent: tk.Misc, rates: OperationRates, line: OperationLine | None = None) -> None:
+    def __init__(
+        self, parent: tk.Misc, rates: OperationRates, line: OperationLine | None = None, title: str = "",
+        instructions: str = "",
+    ) -> None:
         self.result: OperationLine | None = None
         self._rates = rates
         self._line = line
 
         dialog = tk.Toplevel(parent)
         self._dialog = dialog
-        dialog.title("Edit Build Step" if line else "Add Build Step")
+        dialog.title(title or ("Edit Build Step" if line else "Add Build Step"))
         dialog.transient(parent)
         dialog.resizable(False, False)
 
+        if instructions:
+            ttk.Label(dialog, text=instructions, wraplength=420, padding=(16, 16, 16, 0)).pack(fill=tk.X)
         form = ttk.Frame(dialog, padding=16)
         form.pack(fill=tk.BOTH, expand=True)
         form.columnconfigure(1, weight=1)
@@ -161,6 +166,10 @@ class _OperationLineDialog:
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
         center_window(dialog, parent)
         dialog.grab_set()
+        if instructions:
+            # Requested from another app, so Open ERP is usually behind the chat window.
+            dialog.lift()
+            dialog.focus_force()
         self.op_type.focus_set()
         dialog.wait_window()
 
@@ -1933,6 +1942,50 @@ class PartBuilderFrame(ttk.Frame):
         self.part_build.operation_lines[index] = result
         self._refresh_operations()
 
+    def review_operation_edit(self, position: int, current: dict[str, str], changes: dict) -> bool:
+        """Show a proposed step edit in the normal Edit Build Step dialog; only Save writes it.
+
+        ``current`` is the step's Op Type and description as the proposer read them, so a step
+        that changed (or unsaved work on this screen) is never overwritten. Returns False when
+        the reviewer cancels.
+        """
+        index = position - 1
+        lines = self.part_build.operation_lines
+        if not 0 <= index < len(lines):
+            raise ValueError(f"Build step {position} no longer exists.")
+        line = lines[index]
+        if (line.op_type, line.description) != (current["op_type"], current["description"]):
+            raise ValueError(f"Build step {position} changed since it was read; read the steps again.")
+        op_type = changes.get("op_type", line.op_type).strip()
+        if "op_type" in changes and op_type and op_type.casefold() not in {
+            name.casefold() for name in self.rates.get_step_names()
+        }:
+            raise ValueError(f"{op_type!r} is not an Op Type in Operation Rates.")
+        proposed = replace(line, **{**changes, "op_type": op_type})
+        row = str(index)
+        self.op_tree.selection_set(row)
+        self.op_tree.focus(row)
+        self.op_tree.see(row)
+        result = _OperationLineDialog(
+            self,
+            self.rates,
+            proposed,
+            title="Review Assistant's Step Edit",
+            instructions=(
+                f"The assistant proposes this change to step {position} and is waiting for you. "
+                "Click Save to put it on the Part Builder screen, or Cancel to discard it. "
+                "Then click Save in Part Builder to keep it."
+            ),
+        ).result
+        if result is None:
+            return False
+        lines[index] = result
+        self._refresh_operations()
+        self.op_tree.selection_set(row)
+        self.op_tree.focus(row)
+        self.op_tree.see(row)
+        return True
+
     def _remove_operation(self) -> None:
         index = self._selected_operation_index()
         if index is None:
@@ -2189,7 +2242,15 @@ class PartBuilderFrame(ttk.Frame):
             return False
         return self._load_part_build(entity_id)
 
-    def open_part_for(self, customer: str, part_number: str, revision: str, part_build_id: str = "") -> bool:
+    def open_part_for(
+        self,
+        customer: str,
+        part_number: str,
+        revision: str,
+        part_build_id: str = "",
+        *,
+        require_existing: bool = False,
+    ) -> bool:
         """Show the build for a part, or start a new one with its Part Info filled in.
 
         Used by Master Schedule's "Open in Part Builder..." so a part with no build method can go
@@ -2199,6 +2260,8 @@ class PartBuilderFrame(ttk.Frame):
         """
         try:
             if part_build_id and PartBuildStore.load(part_build_id) is None:
+                if require_existing:
+                    raise RuntimeError("The selected saved part build no longer exists.")
                 part_build_id = ""
             entity_id = part_build_id or PartBuildStore.find_id(customer, part_number, revision)
         except (RuntimeError, OSError, ValueError) as error:

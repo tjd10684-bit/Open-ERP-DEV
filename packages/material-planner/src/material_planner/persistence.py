@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import NamedTuple
 
 from material_certificates.persistence import ensure_schema as ensure_certificate_schema
@@ -336,6 +336,77 @@ def lines_from_purchase_order(purchase_order_id: str) -> list[PlanLine]:
             stock_description=stock.stock_description, stock_note=stock.stock_note,
         ))
     return lines
+
+
+def weekly_plan_name(day: date) -> str:
+    """The standard weekly plan name, e.g. "2026-49 Material List" (ISO year and week)."""
+    year, week, _ = day.isocalendar()
+    return f"{year}-{week:02d} Material List"
+
+
+def add_order_lines_to_plan(
+    plan_name: str, line_refs: list[tuple[str, str]], *, material: str = "", notes: str = "",
+) -> dict[str, object]:
+    """Add chosen open PO lines to the saved plan with this name, creating it if needed, and save.
+
+    ``line_refs`` are (purchase order id, line item id) pairs. Lines are built exactly like
+    "Add from PO"; lines already planned, closed, or double counting a planned blanket are skipped.
+    """
+    plan_name = " ".join(plan_name.split())
+    if not plan_name:
+        raise ValueError("Enter a plan name.")
+    with open_connection() as connection:
+        ensure_schema(connection)
+        ids = [row["id"] for row in connection.execute(
+            "SELECT id FROM material_plans WHERE name = ? COLLATE NOCASE", (plan_name,)
+        ).fetchall()]
+    if len(ids) > 1:
+        raise ValueError(f"More than one saved plan is named {plan_name}; rename one in Material Planner first.")
+    plan = MaterialPlanStore.load(ids[0]) if ids else MaterialPlan(name=plan_name)
+    material = " ".join(material.split())
+    planned_lines = {line.source_line_id for line in plan.lines if line.source_line_id}
+    planned_orders = {line.source_order_id for line in plan.lines if line.source_order_id}
+    added: list[PlanLine] = []
+    skipped: list[dict[str, str]] = []
+    order_lines: dict[str, dict[str, PlanLine]] = {}
+    for order_id, line_id in line_refs:
+        if line_id in planned_lines:
+            skipped.append({"line_id": line_id, "reason": "already in this plan"})
+            continue
+        order = PurchaseOrderStore.load(order_id)
+        if order is None:
+            skipped.append({"line_id": line_id, "reason": "the purchase order is no longer saved"})
+            continue
+        if order.order_type == "Release" and order.blanket_order_id in planned_orders:
+            skipped.append({
+                "line_id": line_id,
+                "reason": "its blanket PO is already in this plan; adding it would count its parts twice",
+            })
+            continue
+        if order_id not in order_lines:
+            order_lines[order_id] = {line.source_line_id: line for line in lines_from_purchase_order(order_id)}
+        line = order_lines[order_id].get(line_id)
+        if line is None:
+            skipped.append({"line_id": line_id, "reason": "the line is closed or no longer on the order"})
+            continue
+        if material:
+            line.material = material
+        plan.lines.append(line)
+        added.append(line)
+        planned_lines.add(line_id)
+    notes = " ".join(notes.split())
+    if notes and notes not in plan.notes:
+        plan.notes = f"{plan.notes.strip()} {notes}".strip()
+    if added:
+        MaterialPlanStore.save(plan)
+    return {
+        "plan_id": plan.entity_id,
+        "plan_name": plan.name,
+        "created": bool(added) and not ids,
+        "saved": bool(added),
+        "added": added,
+        "skipped": skipped,
+    }
 
 
 def check_order_can_be_added(plan: MaterialPlan, summary: dict[str, str]) -> None:

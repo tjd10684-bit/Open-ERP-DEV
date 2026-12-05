@@ -163,6 +163,7 @@ class ScheduleRow:
     job_status: str = ""
     component_count: int = 0
     components_ready: int = 0
+    job_count: int = 0
 
     @property
     def readiness(self) -> str:

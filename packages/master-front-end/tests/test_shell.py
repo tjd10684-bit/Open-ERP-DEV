@@ -6,6 +6,9 @@ headless CI pipeline.
 """
 
 import tkinter as tk
+import queue
+import threading
+import time
 import pytest
 
 from master_front_end.module_registry import GROUPS, MODULES
@@ -68,6 +71,43 @@ def test_part_builder_is_the_first_module():
     """Part Builder must be first, since MasterShell opens on the first module in MODULES."""
     assert MODULES[0].module_id == "part_builder"
     assert MODULES[0].label == "Part Builder"
+
+
+def test_agent_api_part_navigation_runs_on_the_ui_thread(monkeypatch):
+    from master_front_end import module_registry
+
+    shell = object.__new__(MasterShell)
+    shell._agent_api_actions = queue.Queue(maxsize=10)
+    shell._agent_api_server = None
+    shell._agent_api_poll_id = None
+    shell._agent_api_review_open = False
+    request = {
+        "part_build_id": "build-1",
+        "customer": "Acme",
+        "part_number": "P-10",
+        "revision": "B",
+    }
+    ui_thread_id = threading.get_ident()
+    calls = []
+    monkeypatch.setattr(
+        module_registry,
+        "open_part_build",
+        lambda *args: calls.append((threading.get_ident(), args)) or True,
+    )
+    result = []
+    worker = threading.Thread(target=lambda: result.append(shell._queue_agent_api_part_open(request)))
+    worker.start()
+    deadline = time.monotonic() + 5
+    while shell._agent_api_actions.empty() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not shell._agent_api_actions.empty()
+
+    shell._process_agent_api_actions()
+    worker.join(timeout=3)
+
+    assert not worker.is_alive()
+    assert result == [True]
+    assert calls == [(ui_thread_id, ("Acme", "P-10", "B", "build-1"))]
 
 
 def test_ctrl_s_saves_active_builder_without_saving_hidden_edits():
@@ -270,6 +310,97 @@ def test_close_hides_the_window_before_the_slow_recovery_snapshot(monkeypatch):
         monkeypatch.setattr(root, "destroy", lambda: destroyed.append(True))
         shell._close()
         assert states == ["withdrawn"] and destroyed
+    finally:
+        tk.Tk.destroy(root)
+
+
+@pytest.mark.parametrize("close_path", ["normal", "timeout"])
+def test_close_stops_agent_api_and_pending_navigation_before_window_destruction(monkeypatch, close_path):
+    import socket
+
+    from master_schedule.agent_api import AgentApiServer
+
+    root = tk.Tk()
+    shell = None
+    try:
+        shell = MasterShell(root)
+        server = AgentApiServer(database.get_database_path(), shell.access)
+        shell._agent_api_server = server
+        token = server._pair({"code": server.pairing_code})["access_token"]
+        shell._agent_api_actions = queue.Queue()
+        completed = threading.Event()
+        result = {}
+        shell._agent_api_actions.put(({}, completed, result))
+        shell._schedule_agent_api_action_poll()
+
+        def verify_stopped():
+            with pytest.raises(OSError):
+                socket.create_connection(("127.0.0.1", server.port), timeout=1)
+            assert not server._authorized(f"Bearer {token}")
+            assert shell._agent_api_server is None
+            assert shell._agent_api_poll_id is None
+            assert shell._agent_api_actions is None
+            assert completed.is_set() and "stopped" in result["error"]
+
+        if close_path == "normal":
+            destroyed = []
+
+            def destroy():
+                verify_stopped()
+                destroyed.append(True)
+
+            monkeypatch.setattr(root, "destroy", destroy)
+            shell._finish_close()
+            assert destroyed == [True]
+        else:
+            shell.session_timeout.before_close()
+            verify_stopped()
+    finally:
+        if shell is not None:
+            shell.stop_agent_api()
+        tk.Tk.destroy(root)
+
+
+def test_cancelled_close_keeps_agent_api_running(monkeypatch):
+    import socket
+
+    from master_schedule.agent_api import AgentApiServer
+
+    root = tk.Tk()
+    shell = None
+    try:
+        shell = MasterShell(root)
+        server = AgentApiServer(database.get_database_path(), shell.access)
+        shell._agent_api_server = server
+        monkeypatch.setattr(shell, "_confirm_close", lambda **_kwargs: False)
+
+        shell._close()
+
+        assert shell._agent_api_server is server
+        with socket.create_connection(("127.0.0.1", server.port), timeout=1):
+            pass
+    finally:
+        if shell is not None:
+            shell.stop_agent_api()
+        root.destroy()
+
+
+def test_close_finishes_when_agent_api_stop_fails(monkeypatch):
+    class FailingServer:
+        def stop(self):
+            raise OSError("socket already gone")
+
+    root = tk.Tk()
+    try:
+        shell = MasterShell(root)
+        shell._agent_api_server = FailingServer()
+        destroyed = []
+        monkeypatch.setattr(root, "destroy", lambda: destroyed.append(True))
+
+        shell._finish_close()
+
+        assert destroyed == [True]
+        assert shell._agent_api_server is None
     finally:
         tk.Tk.destroy(root)
 
@@ -722,6 +853,289 @@ def test_master_schedule_open_in_part_builder_loads_or_starts_the_build(tmp_path
         root.destroy()
 
 
+def test_agent_api_opens_the_exact_saved_part_in_part_builder(tmp_path, monkeypatch):
+    import json
+    import queue
+    import threading
+    import time
+    from urllib.request import Request, urlopen
+
+    from master_front_end.access import Access
+    from part_builder.part_model import OperationLine, PartBuild
+    from part_builder.persistence import PartBuildStore
+    from qms_common import database as suite_database
+    from qms_common.database import create_database_file
+    from master_schedule.agent_api import AgentApiServer
+
+    database_path = create_database_file(tmp_path / "erp.sqlite3")
+    monkeypatch.setattr(suite_database, "_database_path", database_path)
+    build = PartBuild(
+        part_number="P-10",
+        revision="B",
+        customer="Acme",
+        operation_lines=[OperationLine(op_type="Saw", description="Cut to 1.0 in.")],
+    )
+    PartBuildStore.save(build, as_new=True)
+
+    root = tk.Tk()
+    shell = None
+    server = None
+    try:
+        shell = MasterShell(root)
+        shell._agent_api_actions = queue.Queue(maxsize=10)
+        server = AgentApiServer(database_path, Access(), open_part=shell._queue_agent_api_part_open)
+        shell._agent_api_server = server
+        shell._schedule_agent_api_action_poll()
+        pair_request = Request(
+            f"http://127.0.0.1:{server.port}/v1/pair",
+            data=json.dumps({"code": server.pairing_code}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(pair_request, timeout=5) as paired_response:
+            paired = json.loads(paired_response.read())
+        request_payload = {
+            "build_ref": build.entity_id,
+            "part_number": "P-10",
+            "revision": "B",
+            "customer": "Acme",
+        }
+        response = []
+        failures = []
+
+        def request_open() -> None:
+            request = Request(
+                f"http://127.0.0.1:{server.port}/v1/parts/open",
+                data=json.dumps(request_payload).encode(),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {paired['access_token']}",
+                },
+                method="POST",
+            )
+            try:
+                with urlopen(request, timeout=5) as result:
+                    response.append(json.loads(result.read()))
+            except Exception as error:
+                failures.append(error)
+
+        worker = threading.Thread(target=request_open)
+        worker.start()
+        deadline = time.monotonic() + 5
+        while worker.is_alive() and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.01)
+        worker.join(timeout=1)
+
+        assert not worker.is_alive()
+        assert not failures
+        assert response == [{
+            "opened": True,
+            "cancelled": False,
+            "part_number": "P-10",
+            "revision": "B",
+            "customer": "Acme",
+        }]
+        part_builder = shell._containers["part_builder"].winfo_children()[0]
+        assert shell._active_module_id == "part_builder"
+        assert part_builder.current_build_id == build.entity_id
+        assert part_builder.part_build.operation_lines[0].description == "Cut to 1.0 in."
+    finally:
+        if shell is not None:
+            shell.stop_agent_api()
+        elif server is not None:
+            server.stop()
+        root.destroy()
+
+
+def test_agent_api_step_edit_is_reviewed_in_part_builder_and_left_unsaved(tmp_path, monkeypatch):
+    from part_builder import gui as part_builder_gui
+    from part_builder.part_model import OperationLine, PartBuild
+    from part_builder.persistence import PartBuildStore
+
+    build = PartBuild(
+        part_number="P-10", revision="B", customer="Acme",
+        operation_lines=[
+            OperationLine(op_type="Saw", description="Cut to 1.0 in.", total_minutes=2),
+            OperationLine(op_type="Mill", description="Mill flats", total_minutes=5),
+        ],
+    )
+    PartBuildStore.save(build, as_new=True)
+    reviewed = []
+    shell = None
+
+    class Reviewer:
+        def __init__(self, parent, rates, line=None, title="", instructions=""):
+            # Another request while the review is open must get a clear answer, not wait silently.
+            try:
+                shell._queue_agent_api_part_open({"part_build_id": build.entity_id})
+                busy = None
+            except TimeoutError as error:
+                busy = str(error)
+            reviewed.append((line, title, parent.op_tree.selection(), instructions, busy))
+            self.result = line
+
+    monkeypatch.setattr(part_builder_gui, "_OperationLineDialog", Reviewer)
+    root = tk.Tk()
+    try:
+        shell = MasterShell(root)
+        shell._agent_api_actions = queue.Queue(maxsize=10)
+        request = {
+            "part_build_id": build.entity_id, "customer": "Acme", "part_number": "P-10", "revision": "B",
+            "position": 2,
+            "current": {"op_type": "Mill", "description": "Mill flats"},
+            "changes": {"description": "Mill both flats", "total_minutes": 7.5},
+        }
+
+        def run_on_worker(payload):
+            outcome = []
+
+            def call():
+                try:
+                    outcome.append(shell._queue_agent_api_step_edit(payload))
+                except Exception as error:  # noqa: BLE001 - the test inspects the raised error.
+                    outcome.append(error)
+
+            worker = threading.Thread(target=call)
+            worker.start()
+            deadline = time.monotonic() + 5
+            while shell._agent_api_actions.empty() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            shell._process_agent_api_actions()
+            worker.join(timeout=3)
+            assert not worker.is_alive()
+            return outcome[0]
+
+        assert run_on_worker(request) is True
+        part_builder = shell._containers["part_builder"].winfo_children()[0]
+        line, title, selection, instructions, busy = reviewed[0]
+        assert (line.description, line.total_minutes, line.entity_id) == (
+            "Mill both flats", 7.5, build.operation_lines[1].entity_id,
+        )
+        assert "Review" in title and selection == ("1",)
+        assert "Save in Part Builder" in instructions
+        assert busy is not None and "still waiting for you" in busy
+        assert shell._agent_api_review_open is False
+        assert part_builder.part_build.operation_lines[1].description == "Mill both flats"
+        assert part_builder.has_unsaved_changes()
+        assert PartBuildStore.load(build.entity_id).operation_lines[1].description == "Mill flats"
+
+        stale = run_on_worker(request)
+        assert isinstance(stale, ValueError) and "changed since it was read" in str(stale)
+        assert len(reviewed) == 1
+    finally:
+        if shell is not None:
+            shell.stop_agent_api()
+        root.destroy()
+
+
+def test_agent_api_plan_lines_save_and_show_without_replacing_unsaved_work(tmp_path):
+    from datetime import date
+    from types import SimpleNamespace
+
+    from material_planner.model import MaterialPlan
+    from material_planner.persistence import MaterialPlanStore
+    from po_builder.persistence import PurchaseOrderStore
+    from po_builder.po_model import PurchaseOrder
+    from qms_common.database import get_database_target
+
+    order = PurchaseOrder(po_number="9002", customer="Acme")
+    order.add_line_item("P-10", "B", 3, "2026-12-20")
+    PurchaseOrderStore.save(order)
+    root = tk.Tk()
+    shell = None
+    try:
+        shell = MasterShell(root)
+        shell._agent_api_actions = queue.Queue(maxsize=10)
+        shell._agent_api_server = SimpleNamespace(database_path=get_database_target().resolve())
+        request = {
+            "week_of": date(2026, 12, 4), "line_refs": [(order.entity_id, order.line_items[0].entity_id)],
+            "material": "", "notes": "",
+        }
+
+        def run_on_worker():
+            outcome = []
+
+            def call():
+                try:
+                    outcome.append(shell._queue_agent_api_plan_lines(request))
+                except Exception as error:  # noqa: BLE001 - the test inspects the raised error.
+                    outcome.append(error)
+
+            worker = threading.Thread(target=call)
+            worker.start()
+            deadline = time.monotonic() + 5
+            while shell._agent_api_actions.empty() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            shell._process_agent_api_actions()
+            worker.join(timeout=3)
+            assert not worker.is_alive()
+            return outcome[0]
+
+        shell.open_module("material_planner")
+        planner = shell._containers["material_planner"].winfo_children()[0]
+        planner.name.set("2026-49 material list")
+        refused = run_on_worker()
+        assert isinstance(refused, ValueError) and "unsaved changes to 2026-49 Material List" in str(refused)
+        assert MaterialPlanStore.list_summaries() == []
+
+        planner.display(MaterialPlan(), persisted=False)
+        shell.open_module("part_builder")
+        result = run_on_worker()
+        assert result["saved"] and result["shown"] and shell._active_module_id == "material_planner"
+        assert planner.persisted and planner.plan.name == "2026-49 Material List"
+        assert len(planner.plan.lines) == 1 and not planner.has_unsaved_changes()
+
+        shell._agent_api_server = SimpleNamespace(database_path=tmp_path / "other.sqlite3")
+        moved = run_on_worker()
+        assert isinstance(moved, ValueError) and "database changed" in str(moved)
+    finally:
+        if shell is not None:
+            shell._agent_api_server = None
+            shell.stop_agent_api()
+        root.destroy()
+
+
+def test_saved_quote_pdf_is_selected_in_file_explorer_without_creating_folders(tmp_path, monkeypatch):
+    import os
+
+    from customer_registry.customer_model import Customer
+    from customer_registry.folders import ensure_quotes_folder
+    from customer_registry.persistence import CustomerStore
+    from master_front_end import module_registry
+    from qms_common import documents
+    from qms_common.document_store import setup_document_root
+    from quote_builder.persistence import QuoteStore
+    from quote_builder.quote_model import Quote
+
+    shown = []
+    monkeypatch.setattr(documents, "show_in_file_manager", shown.append)
+    root = setup_document_root(tmp_path / "ERP")
+    CustomerStore.save(Customer(name="Acme", customer_code="ACM"))
+    CustomerStore.save(Customer(name="Beta", customer_code="BET"))
+    quote = Quote(customer="Acme", quote_number="Q-1")
+    QuoteStore.save(quote)
+    other = Quote(customer="Beta", quote_number="Q-2")
+    QuoteStore.save(other)
+    old = ensure_quotes_folder(root, "Acme", 2025) / "QUOTE Q-1.pdf"
+    new = ensure_quotes_folder(root, "Acme", 2026) / "QUOTE Q-1.pdf"
+    for path in (old, new):
+        path.write_bytes(b"%PDF")
+    os.utime(old, (1, 1))
+    (new.parent / "~$working").mkdir()
+    (new.parent / "~$working" / "QUOTE Q-1.pdf").write_bytes(b"%PDF")
+
+    result = module_registry.show_saved_document_pdf("quote", quote.entity_id)
+    assert result == {"found": True, "file_name": "QUOTE Q-1.pdf", "path": str(new), "other_copies": 1}
+    assert shown == [new]
+
+    missing = module_registry.show_saved_document_pdf("quote", other.entity_id)
+    assert not missing["found"] and missing["file_name"] == "QUOTE Q-2.pdf"
+    assert not any((root / "100 CUSTOMERS").glob("BET*")) and shown == [new]
+    with pytest.raises(ValueError):
+        module_registry.show_saved_document_pdf("quote", "missing")
+
+
 def test_material_planner_opens_part_in_part_builder_and_picks_up_the_fix(tmp_path, monkeypatch):
     from part_builder.part_model import ExpenseLine, PartBuild
     from part_builder.persistence import PartBuildStore
@@ -777,9 +1191,9 @@ def test_database_menu_offers_document_folder_actions():
             for index in range(database_menu.index("end") + 1)
             if database_menu.type(index) == "command"
         ]
-        assert labels[-10:] == [
+        assert labels[-11:] == [
             "Document Folder...", "Open Document Folder", "Document Inbox...",
-            "Folder Cleanup...",
+            "Folder Cleanup...", "Agent API...",
             "Company Profile...", "Session Timeout...", "Unsaved Drafts...",
             "Users & Permissions...", "Backup Settings...", "To Do Settings...",
         ]

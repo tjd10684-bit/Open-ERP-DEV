@@ -9,6 +9,7 @@ shell startup, since some modules (Metrology) need to prompt for a database conn
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from functools import partial
 from tkinter import Menu, Widget, messagebox, ttk
 from typing import Callable, Optional
@@ -86,7 +87,9 @@ def _build_material_certificates(parent: Widget) -> None:
 def _build_material_planner(parent: Widget) -> None:
     from material_planner.gui import MaterialPlannerFrame
 
-    MaterialPlannerFrame(parent, on_open_part=_open_in_part_builder).pack(fill="both", expand=True)
+    frame = MaterialPlannerFrame(parent, on_open_part=_open_in_part_builder)
+    _content["material_planner"] = frame
+    frame.pack(fill="both", expand=True)
 
 
 def _build_tooling_library(parent: Widget) -> None:
@@ -329,13 +332,122 @@ def _open_in_po_builder(purchase_order_id: str) -> None:
     frame.open_po_id(purchase_order_id)
 
 
-def _open_in_part_builder(customer: str, part_number: str, revision: str, part_build_id: str) -> None:
+def open_part_build(customer: str, part_number: str, revision: str, part_build_id: str) -> bool:
+    """Open one saved Part Builder build through its existing unsaved-work confirmation."""
+    if not _access.module_allowed("part_builder"):
+        raise PermissionError("You don't have access to Part Builder.")
+    return _open_in_part_builder(customer, part_number, revision, part_build_id, require_existing=True)
+
+
+def review_part_build_step_edit(
+    customer: str,
+    part_number: str,
+    revision: str,
+    part_build_id: str,
+    position: int,
+    current: dict[str, str],
+    changes: dict,
+) -> bool:
+    """Open a saved build and show a proposed step edit for review; nothing is saved here."""
+    if not open_part_build(customer, part_number, revision, part_build_id):
+        return False
+    frame = _content.get("part_builder")
+    if frame is None:
+        raise RuntimeError("The Part Builder screen did not initialize.")
+    return bool(frame.review_operation_edit(position, current, changes))
+
+
+def add_lines_to_material_plan(
+    week_of: date, line_refs: list[tuple[str, str]], material: str = "", notes: str = "",
+) -> dict:
+    """Save chosen PO lines into that week's standard plan, then show it in Material Planner when safe.
+
+    Refuses while Material Planner holds unsaved changes to the same plan, so neither copy is lost.
+    """
+    from material_planner.persistence import add_order_lines_to_plan, weekly_plan_name
+
+    if not _access.module_allowed("material_planner"):
+        raise PermissionError("You don't have access to Material Planner.")
+    plan_name = weekly_plan_name(week_of)
+    frame = _content.get("material_planner")
+    if frame is not None and frame.has_unsaved_plan_named(plan_name):
+        raise ValueError(
+            f"Material Planner has unsaved changes to {plan_name}. Save or discard them there, then ask again."
+        )
+    result = add_order_lines_to_plan(plan_name, line_refs, material=material, notes=notes)
+    shown = False
+    if result["saved"] and _jump("material_planner"):
+        frame = _content.get("material_planner")
+        shown = frame is not None and bool(frame.show_saved_plan(str(result["plan_id"])))
+    return {**result, "shown": shown}
+
+
+def show_saved_document_pdf(kind: str, record_id: str) -> dict:
+    """Select a saved quote or invoice's generated PDF in File Explorer; creates and generates nothing.
+
+    Looks where Quote Builder and Invoice Builder save it: ``<customer>/QUOTES`` or ``INVOICES``,
+    under the file name they generate.
+    """
+    import os
+    from pathlib import Path
+
+    from customer_registry.folders import customer_by_name, customer_folder_relative
+    from qms_common.document_gathering import is_working_file
+    from qms_common.document_store import DocumentStoreError, current_document_root
+    from qms_common.documents import show_in_file_manager
+
+    if kind == "quote":
+        from quote_builder.persistence import QuoteStore as store
+        from quote_builder.report_generator import default_report_filename
+
+        module_id, label, folder_name = "quote_builder", "Quote Builder", "QUOTES"
+    elif kind == "invoice":
+        from invoicing.persistence import InvoiceStore as store
+        from invoicing.report_generator import default_report_filename
+
+        module_id, label, folder_name = "invoicing", "Invoice Builder", "INVOICES"
+    else:
+        raise ValueError("kind must be quote or invoice.")
+    if not _access.module_allowed(module_id):
+        raise PermissionError(f"You don't have access to {label}.")
+    record = store.load(record_id)
+    if record is None:
+        raise ValueError(f"The saved {kind} no longer exists.")
+    file_name = default_report_filename(record)
+    try:
+        root = current_document_root().resolve()
+        folder = root.joinpath(*customer_folder_relative(root, customer_by_name(record.customer)).parts) / folder_name
+    except DocumentStoreError as error:
+        raise ValueError(str(error)) from error
+    matches: list[Path] = []
+    if folder.is_dir():
+        for directory, subfolders, files in os.walk(folder):
+            subfolders[:] = [name for name in subfolders if not is_working_file(Path(name))]
+            matches.extend(Path(directory) / name for name in files if name.casefold() == file_name.casefold())
+    if not matches:
+        return {"found": False, "file_name": file_name, "folder": str(folder)}
+    path = max(matches, key=lambda item: item.stat().st_mtime)
+    show_in_file_manager(path)
+    return {"found": True, "file_name": path.name, "path": str(path), "other_copies": len(matches) - 1}
+
+
+def _open_in_part_builder(
+    customer: str,
+    part_number: str,
+    revision: str,
+    part_build_id: str,
+    *,
+    require_existing: bool = False,
+) -> bool:
     """Open in Part Builder from Master Schedule or Material Planner: show the part's build, or start a new one."""
     if not _jump("part_builder"):
-        return
+        return False
     frame = _content.get("part_builder")
-    if frame is not None:
-        frame.open_part_for(customer, part_number, revision, part_build_id)
+    if frame is None:
+        raise RuntimeError("The Part Builder screen did not initialize.")
+    return bool(frame.open_part_for(
+        customer, part_number, revision, part_build_id, require_existing=require_existing,
+    ))
 
 
 def _deliver_in_invoice_builder(purchase_order_id: str, line_id: str) -> None:

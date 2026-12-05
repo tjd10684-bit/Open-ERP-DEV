@@ -87,7 +87,7 @@ def board_connection(*, write: bool = False):
 
 
 def component_schedule_rows(
-    connection: sqlite3.Connection, root_rows: list[ScheduleRow],
+    connection: sqlite3.Connection, root_rows: list[ScheduleRow], *, include_comments: bool = True,
 ) -> list[ScheduleRow]:
     roots = {row.line_id: row for row in root_rows if row.has_job and not row.is_component_job
              and not row.is_blanket_balance}
@@ -113,7 +113,8 @@ def component_schedule_rows(
                     GROUP BY c.line_id,c.location
                 )
                 SELECT child.*,d.root_line_id,d.root_job_id,parent.part_number AS parent_part_number,
-                       note.comment,progress.location,progress.steps,progress.unfinished
+                       {"note.comment" if include_comments else "''"} AS comment,
+                       progress.location,progress.steps,progress.unfinished
                 FROM descendants d JOIN jobs child ON child.id=d.job_id
                 LEFT JOIN jobs parent ON parent.id=child.parent_job_id
                 LEFT JOIN master_schedule_line_notes note ON note.purchase_order_line_item_id=child.id
@@ -135,6 +136,7 @@ def component_schedule_rows(
                 due_date=item["due_date"], has_job=True, closed=root.closed, order_type=root.order_type,
                 blanket_order_id=root.blanket_order_id, blanket_po_number=root.blanket_po_number,
                 release_number=root.release_number, line_number=root.line_number,
+                job_count=1,
                 is_component_job=True, job_id=item["id"], parent_job_id=item["parent_job_id"],
                 root_line_id=root.line_id, assembly_part_number=root.part_number,
                 parent_part_number=item["parent_part_number"] or "",
@@ -175,17 +177,23 @@ class ScheduleStore:
     @staticmethod
     def load_rows(
         include_closed: bool = False, *, connection: sqlite3.Connection | None = None,
-        include_components: bool = False,
+        include_components: bool = False, prepare: bool = True, include_financials: bool = True,
+        include_comments: bool = True, include_traveler_sync: bool = True,
     ) -> list[ScheduleRow]:
-        """Financial callers get PO lines only; production views opt into internal jobs."""
+        """Financial callers get PO lines only; production views opt into internal jobs.
+
+        ``prepare=False`` is for callers that supply a read-only connection to a database
+        already prepared by Open ERP. It deliberately skips schema setup and migrations.
+        ``include_financials=False`` avoids reading prices, quotes, customer terms, or invoices.
+        ``include_comments=False`` and ``include_traveler_sync=False`` avoid unrelated note and
+        traveler/build comparison data.
+        """
         with nullcontext(connection) if connection is not None else open_connection() as connection:
-            ensure_schema(connection)
-            ensure_customer_schema(connection)
-            line_rows = connection.execute(
-                """
-                SELECT li.id, li.purchase_order_id, li.position, li.part_number, li.revision, li.quantity, li.part_build_id,
-                       li.due_date, li.unit_price, po.po_number, po.customer, po.order_type, po.blanket_order_id, po.release_number,
-                       parent.po_number AS blanket_po_number,
+            if prepare:
+                ensure_schema(connection)
+                ensure_customer_schema(connection)
+            financial_columns = """
+                       li.unit_price,
                        (SELECT qli.price_each FROM quote_line_items qli
                         JOIN quotes q ON q.id=qli.quote_id
                         WHERE (q.customer=TRIM(po.customer) COLLATE NOCASE OR q.customer_id=po.customer_id)
@@ -199,7 +207,14 @@ class ScheduleStore:
                            (SELECT c.default_terms FROM customers c
                             WHERE TRIM(po.customer)<>'' AND c.name=TRIM(po.customer) COLLATE NOCASE
                             ORDER BY c.updated_at DESC LIMIT 1)
-                       ) AS customer_terms
+                       ) AS customer_terms,
+            """ if include_financials else ""
+            line_rows = connection.execute(
+                f"""
+                SELECT li.id, li.purchase_order_id, li.position, li.part_number, li.revision, li.quantity, li.part_build_id,
+                       li.due_date, {financial_columns}
+                       po.po_number, po.customer, po.order_type, po.blanket_order_id, po.release_number,
+                       parent.po_number AS blanket_po_number
                 FROM purchase_order_line_items li
                 JOIN purchase_orders po ON po.id = li.purchase_order_id
                 LEFT JOIN purchase_orders parent ON parent.id=po.blanket_order_id
@@ -217,10 +232,13 @@ class ScheduleStore:
                 "SELECT id,purchase_order_line_item_id FROM jobs WHERE purchase_order_line_item_id != ''"
             ):
                 jobs_by_line.setdefault(job["purchase_order_line_item_id"], []).append(job["id"])
-            mismatch_ids = out_of_sync_lines(connection)
+            mismatch_ids = out_of_sync_lines(connection) if include_traveler_sync else set()
+            note_fields = "purchase_order_line_item_id, manual_status, comment" if include_comments else (
+                "purchase_order_line_item_id, manual_status"
+            )
             notes = {
                 row["purchase_order_line_item_id"]: row
-                for row in connection.execute("SELECT * FROM master_schedule_line_notes")
+                for row in connection.execute(f"SELECT {note_fields} FROM master_schedule_line_notes")
             }
             progress = {row["line_id"]: row for row in connection.execute(
                 """SELECT c.line_id,c.location,COUNT(s.position) AS steps,
@@ -229,28 +247,29 @@ class ScheduleStore:
                    GROUP BY c.line_id,c.location"""
             )}
             invoices_by_line: dict[str, list[InvoiceRef]] = {}
-            for row in connection.execute(
-                """
-                SELECT il.purchase_order_line_item_id, il.quantity_invoiced, il.price_each,
-                       i.id, i.invoice_number, i.date, i.terms, i.paid_date
-                FROM invoice_line_items il
-                JOIN invoices i ON i.id = il.invoice_id
-                JOIN purchase_order_line_items pl ON pl.id=il.purchase_order_line_item_id
-                    AND pl.purchase_order_id=i.purchase_order_id
-                WHERE il.purchase_order_line_item_id != ''
-                """
-            ):
-                invoices_by_line.setdefault(row["purchase_order_line_item_id"], []).append(
-                    InvoiceRef(
-                        invoice_id=row["id"],
-                        invoice_number=row["invoice_number"],
-                        date=row["date"],
-                        terms=row["terms"],
-                        paid_date=row["paid_date"] or "",
-                        quantity=int(row["quantity_invoiced"]),
-                        price_each=float(row["price_each"]),
+            if include_financials:
+                for row in connection.execute(
+                    """
+                    SELECT il.purchase_order_line_item_id, il.quantity_invoiced, il.price_each,
+                           i.id, i.invoice_number, i.date, i.terms, i.paid_date
+                    FROM invoice_line_items il
+                    JOIN invoices i ON i.id = il.invoice_id
+                    JOIN purchase_order_line_items pl ON pl.id=il.purchase_order_line_item_id
+                        AND pl.purchase_order_id=i.purchase_order_id
+                    WHERE il.purchase_order_line_item_id != ''
+                    """
+                ):
+                    invoices_by_line.setdefault(row["purchase_order_line_item_id"], []).append(
+                        InvoiceRef(
+                            invoice_id=row["id"],
+                            invoice_number=row["invoice_number"],
+                            date=row["date"],
+                            terms=row["terms"],
+                            paid_date=row["paid_date"] or "",
+                            quantity=int(row["quantity_invoiced"]),
+                            price_each=float(row["price_each"]),
+                        )
                     )
-                )
 
             rows: list[ScheduleRow] = []
             released_by_part = {}
@@ -281,6 +300,7 @@ class ScheduleStore:
                     ScheduleRow(
                         line_id=line["id"],
                         line_number=line["position"] + 1,
+                        job_count=len(jobs_by_line.get(line["id"], [])),
                         purchase_order_id=line["purchase_order_id"],
                         po_number=line["po_number"],
                         customer=line["customer"],
@@ -293,10 +313,10 @@ class ScheduleStore:
                         part_build_id=line["part_build_id"] or "",
                         traveler_out_of_sync=line["id"] in mismatch_ids,
                         manual_status=note["manual_status"] if note else "",
-                        comment=note["comment"] if note else "",
+                        comment=note["comment"] if include_comments and note else "",
                         closed=closed,
-                        po_unit_price=line["unit_price"],
-                        quoted_price=None if invoices or line["unit_price"] is not None else (
+                        po_unit_price=line["unit_price"] if include_financials else None,
+                        quoted_price=None if not include_financials or invoices or line["unit_price"] is not None else (
                             None if line["quoted_price"] is None else float(line["quoted_price"])
                         ),
                         invoices=invoices,
@@ -305,14 +325,14 @@ class ScheduleStore:
                         blanket_po_number=line["blanket_po_number"] or "",
                         released_quantity=released,
                         release_number=line["release_number"],
-                        terms=line["customer_terms"] or "",
+                        terms=(line["customer_terms"] or "") if include_financials else "",
                         board_location=progress[line["id"]]["location"] if line["id"] in progress else "",
                         board_has_steps=bool(progress[line["id"]]["steps"]) if line["id"] in progress else False,
                         board_unfinished=bool(progress[line["id"]]["unfinished"]) if line["id"] in progress else True,
                     )
                 )
             if include_components:
-                rows.extend(component_schedule_rows(connection, rows))
+                rows.extend(component_schedule_rows(connection, rows, include_comments=include_comments))
         return rows
 
     @staticmethod

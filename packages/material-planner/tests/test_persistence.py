@@ -1,12 +1,13 @@
 import sqlite3
+from datetime import date
 
 import pytest
 
 from material_certificates.persistence import Certificate, CertificateStore
 from material_planner.model import MaterialPlan, PlanLine, material_totals
 from material_planner.persistence import (
-    MaterialPlanStore, check_order_can_be_added, lines_from_purchase_order, part_builder_stock,
-    refresh_from_part_builder,
+    MaterialPlanStore, add_order_lines_to_plan, check_order_can_be_added, lines_from_purchase_order,
+    part_builder_stock, refresh_from_part_builder, weekly_plan_name,
 )
 from po_builder.persistence import PurchaseOrderStore
 from qms_common import database
@@ -114,6 +115,26 @@ def test_blanket_and_its_release_cannot_both_be_planned(orders):
     released = MaterialPlan(lines=lines_from_purchase_order(release.entity_id))
     with pytest.raises(ValueError, match="count those parts twice"):
         check_order_can_be_added(released, summary(blanket))
+
+
+def test_weekly_plan_name_uses_the_iso_week_and_year():
+    assert weekly_plan_name(date(2026, 12, 4)) == "2026-49 Material List"
+    assert weekly_plan_name(date(2027, 1, 1)) == "2026-53 Material List"
+    assert weekly_plan_name(date(2027, 1, 5)) == "2027-01 Material List"
+
+
+def test_adding_order_lines_skips_a_release_of_a_planned_blanket(orders):
+    blanket, release, standard = orders
+    plan = MaterialPlan(name="2026-49 Material List", lines=lines_from_purchase_order(blanket.entity_id))
+    MaterialPlanStore.save(plan)
+    result = add_order_lines_to_plan("2026-49 material list", [
+        (release.entity_id, release.line_items[0].entity_id),
+        (standard.entity_id, standard.line_items[1].entity_id),
+    ])
+    assert result["saved"] and not result["created"] and result["plan_id"] == plan.entity_id
+    assert [line.part_number for line in result["added"]] == ["SHORT"]
+    assert "count its parts twice" in result["skipped"][0]["reason"]
+    assert len(MaterialPlanStore.load(plan.entity_id).lines) == 4
 
 
 def test_save_load_remembers_materials_and_cascades_delete(orders):

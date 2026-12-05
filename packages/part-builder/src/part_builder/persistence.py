@@ -204,9 +204,13 @@ class PartBuildStore:
         return max(candidates, key=lambda summary: summary.get("updated_at") or "")["id"]
 
     @staticmethod
-    def load(entity_id: str, *, connection: sqlite3.Connection | None = None) -> PartBuild | None:
+    def load(
+        entity_id: str, *, connection: sqlite3.Connection | None = None, prepare: bool = True,
+    ) -> PartBuild | None:
+        """``prepare=False`` skips schema setup so an already-prepared read-only connection works."""
         with open_connection() if connection is None else nullcontext(connection) as connection:
-            ensure_schema(connection)
+            if prepare:
+                ensure_schema(connection)
             record = connection.execute(
                 "SELECT * FROM part_builds WHERE id = ?",
                 (entity_id,),

@@ -20,6 +20,60 @@ Customer terms used for planning prefer the PO's permanent Contact Registry cust
 falling back to a case-insensitive name match only when that link has no matching customer.
 A linked customer's blank terms remain blank rather than borrowing another customer's terms.
 
+## Agent API
+
+The optional Agent API lets a paired assistant query saved jobs and production
+schedule data from the database already open in Open ERP. Open **Master Schedule** once, then
+choose **Database > Agent API...** and confirm the displayed database is the intended training
+snapshot. The API does not verify that a database is a snapshot; do not enable it for a live
+database.
+
+Open ERP starts a temporary listener on this computer only. Pair one client with the one-time
+code shown in the API window. The client can filter by customer, part, revision, work center,
+status and due date, or group counts by status. It can also read a part's saved Part Builder
+steps and bar/plate stock sizing (requires Part Builder permission), loaded through Part
+Builder's own loader without prices, charges or costs. Results follow Master Schedule's existing
+production status rules and omit prices, invoice/payment details, employee/pay data, comments and
+document paths. Component jobs require Job Traveler permission. Queries use the existing
+schedule store on a SQLite read-only connection; the API does not run schema setup or migrations.
+Open Master Schedule first so its normal workflow has prepared the schedule tables.
+
+Edgar can also request **Open in Part Builder** for an exact build it just read. The navigation is
+run on Open ERP's UI thread and uses Part Builder's existing `open_part_for` flow. Edgar asks for
+tool approval, and Part Builder still asks before discarding unsaved changes. This only changes
+the visible screen; it does not edit the part. Part Builder permission is required.
+
+Edgar can also **propose a build-step edit** (description, Op Type, Total Min. or work-center
+override of an existing step). The API checks the request against the saved build and the step's
+current Op Type and description, then on the UI thread opens the build through the same flow,
+selects the step and shows Part Builder's normal Edit Build Step dialog filled in with the
+proposal. The person can adjust or cancel it. The API never writes to the database: an accepted
+edit stays as unsaved work until the person clicks **Save**, which runs Part Builder's usual
+validation and edit-version conflict check. Prices and line charges cannot be proposed, and steps
+cannot be added, removed or moved. Open ERP waits up to 10 minutes for the review.
+
+Edgar can also **add open PO lines to this week's Material Planner plan** ("YYYY-WW Material
+List", created if needed; Material Planner permission). Lines are built like **Add from PO**, with
+max cut and bar length from each part's Part Builder bar stock entry, and the plan is saved
+directly after the person approves in chat. Nothing is saved if any line is missing, closed or
+ambiguous, or if Material Planner has unsaved changes to that plan.
+
+For email drafting, the API can **look up Contact Registry emails and phone numbers** (Contact
+Registry permission; addresses are omitted) and **show a saved quote or invoice PDF**: it finds
+the newest saved PDF in the customer's QUOTES or INVOICES folder and selects it in File Explorer
+(Quote Builder or Invoicing permission). This returns the PDF's path and creates nothing. Open ERP
+does not send email.
+
+Open ERP's pre-close cleanup stops the API, revokes pairing access and cancels pending navigation
+before destroying the window. This applies to normal exit, update exit and idle timeout; cancelling
+a normal close leaves the API running.
+
+The pairing expires after 10 minutes, the paired session after 30 minutes idle, and closing or
+stopping the API revokes access. This local API and Open ERP's module permissions are not an
+OS-level security boundary: other software running as the same Windows user can access files and
+process memory. Query results are sent to the client's selected AI model. The protocol and
+client library are documented in the separate Open ERP Agent SDK repository.
+
 Search matches linked invoice numbers as well as part, PO, customer, comment and status.
 It matches any invoice on a line, not just the latest displayed invoice. Customer,
 production and billing filters still apply; enable **Show closed** to find closed lines.

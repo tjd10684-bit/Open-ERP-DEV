@@ -445,6 +445,27 @@ class MaterialPlannerFrame(ttk.Frame):
             self.plans_tree.selection_remove(*self.plans_tree.selection())
             self.display(MaterialPlan(), persisted=False)
 
+    def has_unsaved_plan_named(self, name: str) -> bool:
+        """True while unsaved on-screen work is for the saved or new plan called ``name``."""
+        if not self.has_unsaved_changes():
+            return False
+        name = " ".join(name.split()).casefold()
+        if " ".join(self.name.get().split()).casefold() == name:
+            return True
+        if not self.persisted:
+            return False
+        saved = next((row for row in MaterialPlanStore.list_summaries() if row["id"] == self.plan.entity_id), None)
+        return saved is not None and " ".join(str(saved["name"]).split()).casefold() == name
+
+    def show_saved_plan(self, plan_id: str) -> bool:
+        """Show a plan saved outside this screen; unsaved on-screen work is never replaced."""
+        if self.has_unsaved_changes():
+            self.refresh_plans()
+            return False
+        self.display(MaterialPlanStore.load(plan_id), persisted=True)
+        self.refresh_plans()
+        return True
+
     def save(self) -> bool:
         plan = self.collect()
         try:

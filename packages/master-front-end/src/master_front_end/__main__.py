@@ -270,6 +270,7 @@ def main() -> None:
     try:
         root.mainloop()
     finally:
+        shell.stop_agent_api()
         stop_measurement_modules()
 
 
