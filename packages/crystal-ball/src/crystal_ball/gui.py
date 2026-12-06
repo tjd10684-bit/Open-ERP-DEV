@@ -88,6 +88,7 @@ class CrystalBallFrame(ttk.Frame):
         self._parts: list[PartRecord] = []
         self._schedule_keys: dict[tuple[str, str, str], str] = {}
         self._schedule_source = ""
+        self._schedule_origin = "Master Schedule"
         self._previous_filters: tuple[str, str, bool, bool] | None = None
         self._populate_after: str | None = None
         # Rankings (1) and Forecasting (2) are only rebuilt while showing; others catch up when picked.
@@ -141,8 +142,9 @@ class CrystalBallFrame(ttk.Frame):
         self.schedule_banner = ttk.Frame(self)
         self.schedule_notice = ttk.Label(self.schedule_banner, text="", wraplength=680, justify=tk.LEFT)
         self.schedule_notice.pack(side=tk.LEFT)
-        ttk.Button(self.schedule_banner, text="Clear Schedule Filter", command=self.clear_schedule_filter).pack(
-            side=tk.LEFT, padx=8)
+        self.schedule_filter_button = ttk.Button(self.schedule_banner, text="Clear Schedule Filter",
+                                                 command=self.clear_schedule_filter)
+        self.schedule_filter_button.pack(side=tk.LEFT, padx=8)
 
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill=tk.BOTH, expand=True)
@@ -613,7 +615,10 @@ class CrystalBallFrame(ttk.Frame):
         except ValueError:
             return date.today().year
 
-    def show_schedule_parts(self, parts: list[tuple[str, str, str]], source: str) -> None:
+    def show_schedule_parts(
+        self, parts: list[tuple[str, str, str]], source: str, *, origin: str = "Master Schedule",
+    ) -> int:
+        """Limit Projections to these customer/part/revision triples; returns how many are in Crystal Ball."""
         if not parts:
             raise ValueError("Select at least one schedule line or PO.")
         if self._previous_filters is None:
@@ -624,6 +629,9 @@ class CrystalBallFrame(ttk.Frame):
             for customer, number, rev in parts
         }
         self._schedule_source = source
+        self._schedule_origin = origin
+        self.schedule_filter_button.configure(
+            text="Clear Schedule Filter" if origin == "Master Schedule" else "Clear Filter")
         self.notebook.select(0)
         self.search_var.set("")
         self.show_inactive_var.set(True)
@@ -638,6 +646,7 @@ class CrystalBallFrame(ttk.Frame):
             self.tree.focus(children[0])
             self.tree.see(children[0])
             self._show_detail()
+        return len(self._parts) if self._schedule_keys else 0
 
     def clear_schedule_filter(self) -> None:
         if self._previous_filters is None:
@@ -659,7 +668,7 @@ class CrystalBallFrame(ttk.Frame):
                 self._parts = [part for part in self._parts if part.key in self._schedule_keys]
                 found = {part.key for part in self._parts}
                 missing = [label for key, label in self._schedule_keys.items() if key not in found]
-                notice = (f"From Master Schedule ({self._schedule_source}): "
+                notice = (f"From {self._schedule_origin} ({self._schedule_source}): "
                           f"{len(found)} of {len(self._schedule_keys)} part revisions found.")
                 if missing:
                     notice += " Not in Crystal Ball: " + "; ".join(missing[:3])
@@ -670,7 +679,8 @@ class CrystalBallFrame(ttk.Frame):
             messagebox.showerror("Crystal Ball", f"Could not load part history:\n{error}", parent=self)
             self._parts = []
             if self._schedule_keys:
-                self.schedule_notice.configure(text=f"From Master Schedule ({self._schedule_source}): could not load parts.")
+                self.schedule_notice.configure(
+                    text=f"From {self._schedule_origin} ({self._schedule_source}): could not load parts.")
         customers_by_key: dict[str, str] = {}
         for part in self._parts:
             if part.customer.strip():

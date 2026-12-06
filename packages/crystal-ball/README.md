@@ -23,6 +23,10 @@ that have no Crystal Ball record; a missing record or blank stock is not a zero 
 filter also limits Rankings and Forecasting until **Clear Schedule Filter** restores the
 previous Search, Customer, inactive and shortage filters.
 
+Edgar can apply the same filter to a list of parts, for example groups of parts customers
+keep ordering together (found by `ordered_together.py`). Its banner reads "From Edgar" and
+the button is **Clear Filter**.
+
 A fixed totals row beneath the Projections table sums only the filtered parts, including
 rows outside the current vertical viewport. It stays visible while scrolling and follows
 horizontal scrolling and column resizing. All numeric columns are totaled; unknown stock

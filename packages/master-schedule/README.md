@@ -64,6 +64,26 @@ the newest saved PDF in the customer's QUOTES or INVOICES folder and selects it 
 (Quote Builder or Invoicing permission). This returns the PDF's path and creates nothing. Open ERP
 does not send email.
 
+To show where an answer lives, Edgar can also **switch the window to a module**, through the
+same `open_module` path the sidebar uses. The API offers only sidebar modules the signed-in
+employee can use, never Employee Registry, and the module's own permission is checked again. It
+opens no record and changes nothing; unsaved work in other modules stays on screen.
+
+Edgar can also **open a saved PO, quote or invoice** in its builder, or a customer PO line in Job
+Builder, through the same helpers the To Do window and Master Schedule drill-downs use. The API
+resolves the number read-only and rejects ambiguous matches with the choices; the builder's
+permission is checked and it still asks before discarding unsaved work. Nothing is changed.
+
+For forecasting questions, Edgar can find **parts ordered together**: groups of one customer's parts
+that recur on the same PO (or are due the same day) at least a few times within recent years,
+computed read-only by `crystal_ball.ordered_together`. He can then **show a list of parts in Crystal
+Ball**, using the same Projections filter as Master Schedule's Show in Crystal Ball; the banner says
+"From Edgar" and Clear Filter restores the previous view. He can also **read Crystal Ball numbers**
+(`crystal_ball.parts`): the Projections row values for up to 50 parts (stock and when it was counted,
+yearly quantities, average, pace, delta, short and order cadence), read-only and computed with
+Crystal Ball's own `PartRecord` math. Prices and revenue are left out. All three need Crystal Ball
+permission.
+
 Open ERP's pre-close cleanup stops the API, revokes pairing access and cancels pending navigation
 before destroying the window. This applies to normal exit, update exit and idle timeout; cancelling
 a normal close leaves the API running.

@@ -52,6 +52,9 @@ EASTER_EGG_URL = (
     "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ&start_radio=1&pp=ygUIcmlja3JvbGygBwE%3D"
 )
 
+# Modules a paired assistant may never switch the window to, even when the employee can open them.
+AGENT_API_HIDDEN_MODULES = frozenset({"employee_registry"})
+
 
 class MasterShell:
     def __init__(self, root: tk.Tk, access: Access = FULL_ACCESS) -> None:
@@ -618,6 +621,10 @@ class MasterShell:
                 "lines to this week's Material Planner plan, which Open ERP saves directly. "
                 "It may also read Contact Registry names, emails and phone numbers, and show a saved "
                 "quote or invoice PDF in File Explorer so you can attach it to an email. "
+                "It may also switch this window to any module you can use, except Employee Registry, "
+                "and open a saved PO, quote, invoice or Job Builder line there; each builder still asks "
+                "before discarding unsaved work. It may read which parts customers order together and "
+                "limit Crystal Ball's Projections to a list of parts. "
                 "Billing fields are not exposed.\n\n"
                 f"Current database:\n{database_path}\n\n"
                 "Open ERP cannot verify that this is a training snapshot. Continue only if this is "
@@ -635,6 +642,10 @@ class MasterShell:
                     edit_step=self._queue_agent_api_step_edit,
                     add_plan_lines=self._queue_agent_api_plan_lines,
                     show_document=self._queue_agent_api_document,
+                    open_module=self._queue_agent_api_module_open,
+                    modules=self._agent_api_modules(),
+                    open_record=self._queue_agent_api_record_open,
+                    show_crystal_ball=self._queue_agent_api_crystal_ball,
                 )
                 self._schedule_agent_api_action_poll()
             except (OSError, sqlite3.Error, RuntimeError, ValueError) as error:
@@ -656,6 +667,21 @@ class MasterShell:
 
     def _queue_agent_api_document(self, request: dict) -> dict:
         return dict(self._run_agent_api_ui_action({**request, "action": "show_document"}, 120)["document"])
+
+    def _agent_api_modules(self) -> dict[str, str]:
+        return {
+            entry.module_id: entry.label for entry in self._modules
+            if entry.module_id not in AGENT_API_HIDDEN_MODULES
+        }
+
+    def _queue_agent_api_module_open(self, module_id: str) -> bool:
+        return bool(self._run_agent_api_ui_action({"action": "open_module", "module": module_id}, 120).get("opened"))
+
+    def _queue_agent_api_record_open(self, request: dict) -> bool:
+        return bool(self._run_agent_api_ui_action({**request, "action": "open_record"}, 120).get("opened"))
+
+    def _queue_agent_api_crystal_ball(self, request: dict) -> dict:
+        return dict(self._run_agent_api_ui_action({**request, "action": "show_crystal_ball"}, 120)["crystal_ball"])
 
     def _run_agent_api_ui_action(self, request: dict, timeout: float) -> dict[str, object]:
         actions = self._agent_api_actions
@@ -703,15 +729,26 @@ class MasterShell:
                 from qms_common.database import get_database_target
 
                 from .module_registry import (
-                    add_lines_to_material_plan, open_part_build, review_part_build_step_edit, show_saved_document_pdf,
+                    add_lines_to_material_plan, open_part_build, open_saved_record, review_part_build_step_edit,
+                    show_assistant_parts_in_crystal_ball, show_saved_document_pdf,
                 )
 
-                if request.get("action") in ("add_plan_lines", "show_document"):
+                if request.get("action") in ("add_plan_lines", "show_document", "open_record", "show_crystal_ball"):
                     server = self._agent_api_server
                     target = get_database_target()
                     if server is None or not isinstance(target, Path) or target.resolve() != server.database_path:
                         raise ValueError("Open ERP's database changed after the Agent API started; restart the API.")
-                if request.get("action") == "show_document":
+                if request.get("action") == "open_module":
+                    result["opened"] = self.open_module(request["module"])
+                elif request.get("action") == "open_record":
+                    result["opened"] = open_saved_record(
+                        request["kind"], request["record_id"], request.get("line_id", ""),
+                    )
+                elif request.get("action") == "show_crystal_ball":
+                    result["crystal_ball"] = show_assistant_parts_in_crystal_ball(
+                        [tuple(part) for part in request["parts"]], request["label"],
+                    )
+                elif request.get("action") == "show_document":
                     result["document"] = show_saved_document_pdf(request["kind"], request["record_id"])
                 elif request.get("action") == "add_plan_lines":
                     result["plan"] = add_lines_to_material_plan(

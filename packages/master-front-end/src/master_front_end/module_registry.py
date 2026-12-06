@@ -274,62 +274,77 @@ def _build_master_schedule(parent: Widget) -> MenuBuilder:
     return partial(add_menu, dialog_parent=parent)
 
 
-def _open_in_quote_builder(quote_id: str) -> None:
+def _open_in_quote_builder(quote_id: str) -> bool:
     """Master Schedule's Quotes tab: switch to Quote Builder with the saved quote loaded."""
     if _open_module is None:
         raise RuntimeError("Quote navigation is not connected to the shell.")
     if not _jump("quote_builder"):
-        return
+        return False
     frame = _content.get("quote_builder")
     if frame is None:
         raise RuntimeError("The Quote Builder screen did not initialize.")
-    frame.open_quote_id(quote_id)
+    return bool(frame.open_quote_id(quote_id))
 
 
-def open_todo_record(kind: str, record_id: str) -> None:
-    """The To Do window: show a PO, invoice or quote in its builder, if this employee may open it."""
-    opener, module_id, label = {
+def _record_opener(kind: str) -> tuple[Callable[[str], bool], str, str]:
+    return {
         "po": (_open_in_po_builder, "po_builder", "PO Builder"),
         "invoice": (_open_existing_invoice, "invoicing", "Invoice Builder"),
         "quote": (_open_in_quote_builder, "quote_builder", "Quote Builder"),
     }[kind]
+
+
+def open_todo_record(kind: str, record_id: str) -> None:
+    """The To Do window: show a PO, invoice or quote in its builder, if this employee may open it."""
+    opener, module_id, label = _record_opener(kind)
     if not _access.module_allowed(module_id):
         raise ValueError(f"You don't have access to {label}.")
     opener(record_id)
 
 
-def _open_existing_invoice(invoice_id: str) -> None:
+def open_saved_record(kind: str, record_id: str, line_id: str = "") -> bool:
+    """Show a saved PO, quote or invoice, or a PO line in Job Builder, through each builder's discard prompt."""
+    if kind == "job":
+        opener, module_id, label = partial(_open_in_job_builder, line_id=line_id), "job_traveler", "Job Builder"
+    else:
+        opener, module_id, label = _record_opener(kind)
+    if not _access.module_allowed(module_id):
+        raise PermissionError(f"You don't have access to {label}.")
+    return bool(opener(record_id))
+
+
+def _open_existing_invoice(invoice_id: str) -> bool:
     """Master Schedule's "Open Invoice...": switch to Invoice Builder with a saved invoice loaded."""
     if _open_module is None:
         raise RuntimeError("Invoice navigation is not connected to the shell.")
     if not _jump("invoicing"):
-        return
+        return False
     frame = _content.get("invoicing")
     if frame is None:
         raise RuntimeError("The Invoice Builder screen did not initialize.")
-    frame.open_invoice_id(invoice_id)
+    return bool(frame.open_invoice_id(invoice_id))
 
 
-def _open_in_job_builder(purchase_order_id: str, line_id: str) -> None:
+def _open_in_job_builder(purchase_order_id: str, line_id: str) -> bool:
     if _open_module is None:
         raise RuntimeError("Job navigation is not connected to the shell.")
     if not _jump("job_traveler"):
-        return
+        return False
     frame = _content.get("job_traveler")
     if frame is None:
         raise RuntimeError("Job Builder did not initialize.")
-    frame.open_po_line(purchase_order_id, line_id)
+    return bool(frame.open_po_line(purchase_order_id, line_id))
 
 
-def _open_in_po_builder(purchase_order_id: str) -> None:
+def _open_in_po_builder(purchase_order_id: str) -> bool:
     if _open_module is None:
         raise RuntimeError("PO navigation is not connected to the shell.")
     if not _jump("po_builder"):
-        return
+        return False
     frame = _content.get("po_builder")
     if frame is None:
         raise RuntimeError("The PO Builder screen did not initialize.")
-    frame.open_po_id(purchase_order_id)
+    return bool(frame.open_po_id(purchase_order_id))
 
 
 def open_part_build(customer: str, part_number: str, revision: str, part_build_id: str) -> bool:
@@ -468,15 +483,31 @@ def _build_crystal_ball(parent: Widget) -> MenuBuilder:
     return partial(add_menu, dialog_parent=parent, frame=frame)
 
 
-def _show_crystal_ball_parts(parts: list[tuple[str, str, str]], source: str) -> None:
+def _crystal_ball_frame():
     from crystal_ball.gui import CrystalBallFrame
 
     if not _jump("crystal_ball"):
-        return
+        return None
     frame = _content.get("crystal_ball")
     if not isinstance(frame, CrystalBallFrame):
         raise RuntimeError("Crystal Ball did not initialize.")
-    frame.show_schedule_parts(parts, source)
+    return frame
+
+
+def _show_crystal_ball_parts(parts: list[tuple[str, str, str]], source: str) -> None:
+    frame = _crystal_ball_frame()
+    if frame is not None:
+        frame.show_schedule_parts(parts, source)
+
+
+def show_assistant_parts_in_crystal_ball(parts: list[tuple[str, str, str]], source: str) -> dict:
+    """Edgar: limit Crystal Ball's Projections to these parts, with the same banner Master Schedule uses."""
+    if not _access.module_allowed("crystal_ball"):
+        raise PermissionError("You don't have access to Crystal Ball.")
+    frame = _crystal_ball_frame()
+    if frame is None:
+        return {"opened": False, "found": 0}
+    return {"opened": True, "found": frame.show_schedule_parts(parts, source, origin="Edgar")}
 
 
 def _build_metrology(parent: Widget) -> Optional[MenuBuilder]:

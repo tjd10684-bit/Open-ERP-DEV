@@ -16,8 +16,9 @@ from qms_common.database import configure_database, create_database_file, open_c
 
 from master_schedule.persistence import ensure_schema
 from master_schedule.agent_api import (
-    AgentApiServer, CAPABILITIES, SESSION_IDLE_SECONDS, add_material_plan_lines, open_part_build,
-    propose_part_step_edit, query_contacts, query_jobs, query_part_operations, show_saved_document,
+    AgentApiServer, CAPABILITIES, SESSION_IDLE_SECONDS, add_material_plan_lines, open_erp_module, open_part_build,
+    open_saved_record, propose_part_step_edit, query_contacts, query_crystal_ball_parts, query_jobs, query_ordered_together,
+    query_part_operations, show_crystal_ball_parts, show_saved_document,
 )
 
 
@@ -315,6 +316,218 @@ def test_part_open_route_is_authenticated_and_advertised(schedule_database):
         assert "parts.open" in paired["capabilities"]
         _, result = _post(server, "/v1/parts/open", request, paired["access_token"])
         assert result["opened"] and len(opened) == 1
+    finally:
+        server.stop()
+
+
+_MODULES = {"material_planner": "Material Planner", "finance": "Finance"}
+
+
+def test_module_open_accepts_offered_modules_by_id_or_label_and_checks_permission(schedule_database):
+    opened = []
+
+    def open_module(module_id):
+        opened.append(module_id)
+        return True
+
+    result = open_erp_module(Access(), {"module": " Material Planner "}, open_module, _MODULES)
+    assert result == {"module": "material_planner", "label": "Material Planner", "opened": True}
+    assert open_erp_module(Access(), {"module": "FINANCE"}, open_module, _MODULES)["module"] == "finance"
+    with pytest.raises(ValueError, match="finance, material_planner"):
+        open_erp_module(Access(), {"module": "employee_registry"}, open_module, _MODULES)
+    with pytest.raises(ValueError):
+        open_erp_module(Access(), {"module": "finance", "record": "1"}, open_module, _MODULES)
+    with pytest.raises(PermissionError, match="Finance"):
+        open_erp_module(Access(permissions=frozenset({"master_schedule"})), {"module": "finance"}, open_module, _MODULES)
+    assert opened == ["material_planner", "finance"]
+
+
+def test_module_open_route_is_authenticated_and_advertised(schedule_database):
+    opened = []
+    server = AgentApiServer(
+        schedule_database, Access(), open_module=lambda module_id: opened.append(module_id) or True, modules=_MODULES,
+    )
+    try:
+        with pytest.raises(HTTPError) as error:
+            _post(server, "/v1/modules/open", {"module": "finance"})
+        assert error.value.code == 401
+        _, paired = _post(server, "/v1/pair", {"code": server.pairing_code})
+        assert "modules.open" in paired["capabilities"]
+        _, result = _post(server, "/v1/modules/open", {"module": "finance"}, paired["access_token"])
+        assert result["opened"] and opened == ["finance"]
+    finally:
+        server.stop()
+
+
+def test_record_open_resolves_pos_releases_and_job_lines_without_guessing(schedule_database):
+    _plan_orders()
+    opened = []
+
+    def open_record(request):
+        opened.append(request)
+        return True
+
+    blanket = open_saved_record(schedule_database, Access(), {"kind": "po", "number": "9001"}, open_record)
+    assert (blanket["order_type"], blanket["module"], blanket["opened"]) == ("Blanket", "PO Builder", True)
+    release = open_saved_record(schedule_database, Access(), {"kind": "po", "number": "9001", "release_number": 2},
+                                open_record)
+    assert release["release_number"] == 2 and opened[1]["record_id"] != opened[0]["record_id"]
+
+    with pytest.raises(ValueError, match="more than one line.*release 1.*release 2"):
+        open_saved_record(schedule_database, Access(), {"kind": "job", "number": "9001"}, open_record)
+    job = open_saved_record(schedule_database, Access(),
+                            {"kind": "job", "number": "9002", "part_number": "other", "revision": "a"}, open_record)
+    assert (job["line_number"], job["part_number"], job["module"]) == (2, "OTHER", "Job Builder")
+    assert set(opened[-1]) == {"kind", "record_id", "line_id"} and opened[-1]["kind"] == "job"
+
+    with pytest.raises(ValueError, match="No saved PO '9001' for 'Other Co'"):
+        open_saved_record(schedule_database, Access(), {"kind": "po", "number": "9001", "customer": "Other Co"},
+                          open_record)
+    for bad in ({"kind": "expense", "number": "1"}, {"kind": "po"}, {"kind": "quote", "number": "1", "line_number": 1},
+                {"kind": "job", "number": "9002", "line_number": 0}, {"kind": "po", "number": "9001", "sql": "1"}):
+        with pytest.raises(ValueError):
+            open_saved_record(schedule_database, Access(), bad, open_record)
+    with pytest.raises(PermissionError, match="Job Builder"):
+        open_saved_record(schedule_database, Access(permissions=frozenset({"master_schedule"})),
+                          {"kind": "job", "number": "9002"}, open_record)
+    assert len(opened) == 3
+
+    kept = open_saved_record(schedule_database, Access(), {"kind": "po", "number": "9002"}, lambda _request: False)
+    assert not kept["opened"] and "unsaved work" in kept["next_step"]
+
+
+def test_record_open_shows_the_newest_quote_and_route_is_authenticated(schedule_database):
+    from quote_builder.persistence import QuoteStore
+    from quote_builder.quote_model import Quote
+
+    QuoteStore.save(Quote(customer="Acme Tooling", quote_number="Q-9", part_number="P1", revision="A"))
+    newer = Quote(customer="Acme Tooling", quote_number="Q-9", part_number="P2", revision="A")
+    QuoteStore.save(newer)
+    opened = []
+    server = AgentApiServer(schedule_database, Access(), open_record=lambda request: opened.append(request) or True)
+    try:
+        with pytest.raises(HTTPError) as error:
+            _post(server, "/v1/records/open", {"kind": "quote", "number": "Q-9"})
+        assert error.value.code == 401
+        _, paired = _post(server, "/v1/pair", {"code": server.pairing_code})
+        assert "records.open" in paired["capabilities"]
+        _, result = _post(server, "/v1/records/open", {"kind": "quote", "number": "q-9"}, paired["access_token"])
+        assert result["opened"] and result["module"] == "Quote Builder" and result["customer"] == "Acme Tooling"
+        assert opened == [{"kind": "quote", "record_id": newer.entity_id}]
+    finally:
+        server.stop()
+
+
+def _save_orders_together():
+    def save(number, due, *parts, customer="Sampleton"):
+        order = PurchaseOrder(po_number=number, customer=customer)
+        for part in parts:
+            order.add_line_item(part, "A", 2, due)
+        PurchaseOrderStore.save(order)
+
+    for index, due in enumerate(("2024-03-01", "2025-06-01", "2026-11-01")):
+        save(f"T-{index}", due, "SAW-100", "BRACKET")
+        save(f"S-{index}", due, "PLATE")
+        save(f"U-{index}", due, "SPACER")
+    save("T-OLD", "2022-01-01", "SAW-100", "BRACKET")
+    save("T-X", "2026-10-01", "SAW-100", "BRACKET", customer="Other Co")
+
+
+def test_ordered_together_counts_recent_repeat_orders_by_due_date(schedule_database):
+    _save_orders_together()
+    today = lambda: date(2026, 12, 4)  # noqa: E731
+
+    result = query_ordered_together(schedule_database, Access(), {}, today=today)
+    assert result["due_from"] == "2023-12-04" and result["total"] == 1
+    group = result["groups"][0]
+    assert group["customer"] == "Sampleton" and group["times"] == 3 and group["last_due_date"] == "2026-11-01"
+    assert group["parts"] == [{"part_number": "BRACKET", "revision": "A"}, {"part_number": "SAW-100", "revision": "A"}]
+    assert group["orders"] == ["T-2", "T-1", "T-0"]
+    assert query_ordered_together(schedule_database, Access(), {"years": 5, "min_orders": 4}, today=today)["total"] == 1
+
+    by_day = query_ordered_together(schedule_database, Access(), {"together": "due_date", "pairs_only": True}, today=today)
+    assert by_day["total"] == 6 and "due date" in by_day["definition"]
+    assert query_ordered_together(schedule_database, Access(), {"part_number": "plate"}, today=today)["total"] == 0
+    for bad in ({"years": 0}, {"min_orders": 1}, {"together": "week"}, {"pairs_only": "yes"}, {"sql": "1"}):
+        with pytest.raises(ValueError):
+            query_ordered_together(schedule_database, Access(), bad, today=today)
+    with pytest.raises(PermissionError, match="Crystal Ball"):
+        query_ordered_together(schedule_database, Access(permissions=frozenset({"master_schedule"})), {})
+
+
+def test_crystal_ball_parts_are_validated_and_routes_are_authenticated(schedule_database):
+    _save_orders_together()
+    shown = []
+
+    def show(request):
+        shown.append(request)
+        return {"opened": True, "found": 1}
+
+    parts = [{"customer": "Sampleton", "part_number": "SAW-100", "revision": "A"},
+             {"customer": "sampleton", "part_number": "saw-100", "revision": "a"},
+             {"customer": "Sampleton", "part_number": "NEW", "revision": ""}]
+    result = show_crystal_ball_parts(Access(), {"parts": parts, "label": " ordered together "}, show)
+    assert (result["requested"], result["found"]) == (2, 1) and "1 are not in Crystal Ball" in result["next_step"]
+    assert shown[0]["label"] == "ordered together" and shown[0]["parts"][0] == ["Sampleton", "SAW-100", "A"]
+    for bad in ({"parts": []}, {"parts": [{"customer": "", "part_number": "P", "revision": ""}]},
+                {"parts": [{"part_number": "P", "revision": ""}]}, {"parts": parts, "label": ""}, {"label": "x"}):
+        with pytest.raises(ValueError):
+            show_crystal_ball_parts(Access(), bad, show)
+    with pytest.raises(PermissionError):
+        show_crystal_ball_parts(Access(permissions=frozenset({"master_schedule"})), {"parts": parts}, show)
+
+    server = AgentApiServer(schedule_database, Access(), show_crystal_ball=show)
+    try:
+        with pytest.raises(HTTPError) as error:
+            _post(server, "/v1/parts/ordered-together", {})
+        assert error.value.code == 401
+        _, paired = _post(server, "/v1/pair", {"code": server.pairing_code})
+        assert {"parts.ordered_together", "crystal_ball.show_parts"} <= set(paired["capabilities"])
+        _, together = _post(server, "/v1/parts/ordered-together", {"years": 10}, paired["access_token"])
+        assert together["groups"][0]["times"] >= 3
+        _, result = _post(server, "/v1/crystal-ball/show-parts", {"parts": parts[:1]}, paired["access_token"])
+        assert result["opened"] and shown[-1]["label"] == "assistant"
+    finally:
+        server.stop()
+
+
+def test_crystal_ball_part_numbers_match_projections_without_prices(schedule_database):
+    from crystal_ball.persistence import CrystalBallStore
+
+    _save_orders_together()
+    CrystalBallStore.set_stock("Sampleton", "SAW-100", "A", 1, date(2026, 11, 30))
+    CrystalBallStore.set_history("Sampleton", "SAW-100", "A", 2023, 10, 999.0)
+    today = lambda: date(2026, 12, 4)  # noqa: E731
+
+    both = query_crystal_ball_parts(schedule_database, Access(), {"parts": [{"part_number": " saw-100 "}]}, today=today)
+    assert [part["customer"] for part in both["parts"]] == ["Other Co", "Sampleton"]
+    result = query_crystal_ball_parts(
+        schedule_database, Access(),
+        {"parts": [{"part_number": "SAW-100", "revision": "a", "customer": "sampleton"}, {"part_number": "NOPE"}]},
+        today=today,
+    )
+    part = result["parts"][0]
+    assert (part["stock"], part["stock_checked"]) == (1, "2026-11-30")
+    assert part["quantities"] == {"2022": 2, "2023": 10, "2024": 2, "2025": 2, "2026": 2}
+    assert (part["average"], part["pace"], part["short"]) == (5, 2, 2)
+    assert result["not_found"] == [{"part_number": "NOPE"}] and "999" not in json.dumps(result)
+    assert query_crystal_ball_parts(schedule_database, Access(), {"parts": [{"part_number": "PLATE"}]},
+                                    today=today)["parts"][0]["stock"] is None
+    for bad in ({}, {"parts": []}, {"parts": [{"revision": "A"}]}, {"parts": [{"part_number": " "}]},
+                {"parts": [{"part_number": "P"}], "year": "2026"}, {"parts": [{"part_number": "P", "price": "1"}]}):
+        with pytest.raises(ValueError):
+            query_crystal_ball_parts(schedule_database, Access(), bad)
+    with pytest.raises(PermissionError, match="Crystal Ball"):
+        query_crystal_ball_parts(schedule_database, Access(permissions=frozenset({"master_schedule"})),
+                                 {"parts": [{"part_number": "SAW-100"}]})
+
+    server = AgentApiServer(schedule_database, Access())
+    try:
+        _, paired = _post(server, "/v1/pair", {"code": server.pairing_code})
+        assert "crystal_ball.parts" in paired["capabilities"]
+        _, routed = _post(server, "/v1/crystal-ball/parts", {"parts": [{"part_number": "SAW-100"}]},
+                          paired["access_token"])
+        assert len(routed["parts"]) == 2
     finally:
         server.stop()
 

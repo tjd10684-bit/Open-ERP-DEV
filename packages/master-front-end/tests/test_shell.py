@@ -853,6 +853,37 @@ def test_master_schedule_open_in_part_builder_loads_or_starts_the_build(tmp_path
         root.destroy()
 
 
+def test_agent_api_opens_offered_modules_but_never_employee_registry():
+    root = tk.Tk()
+    shell = None
+    try:
+        shell = MasterShell(root)
+        modules = shell._agent_api_modules()
+        assert "employee_registry" not in modules
+        assert modules["material_planner"] == "Material Planner"
+        assert set(modules) == {entry.module_id for entry in MODULES} - {"employee_registry"}
+
+        shell._agent_api_actions = queue.Queue(maxsize=10)
+        shell._agent_api_server = object()
+        shell._schedule_agent_api_action_poll()
+        results = []
+        worker = threading.Thread(target=lambda: results.append(shell._queue_agent_api_module_open("material_planner")))
+        worker.start()
+        deadline = time.monotonic() + 5
+        while worker.is_alive() and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.01)
+        worker.join(timeout=1)
+
+        assert results == [True]
+        assert shell._active_module_id == "material_planner"
+    finally:
+        if shell is not None:
+            shell._agent_api_server = None
+            shell.stop_agent_api()
+        root.destroy()
+
+
 def test_agent_api_opens_the_exact_saved_part_in_part_builder(tmp_path, monkeypatch):
     import json
     import queue
@@ -1089,6 +1120,77 @@ def test_agent_api_plan_lines_save_and_show_without_replacing_unsaved_work(tmp_p
         shell._agent_api_server = SimpleNamespace(database_path=tmp_path / "other.sqlite3")
         moved = run_on_worker()
         assert isinstance(moved, ValueError) and "database changed" in str(moved)
+    finally:
+        if shell is not None:
+            shell._agent_api_server = None
+            shell.stop_agent_api()
+        root.destroy()
+
+
+def test_agent_api_opens_a_saved_po_in_po_builder():
+    from types import SimpleNamespace
+
+    from po_builder.persistence import PurchaseOrderStore
+    from po_builder.po_model import PurchaseOrder
+    from qms_common.database import get_database_target
+
+    order = PurchaseOrder(po_number="9003", customer="Acme")
+    order.add_line_item("P-10", "B", 3, "2026-12-20")
+    PurchaseOrderStore.save(order)
+    root = tk.Tk()
+    shell = None
+    try:
+        shell = MasterShell(root)
+        shell._agent_api_actions = queue.Queue(maxsize=10)
+        shell._agent_api_server = SimpleNamespace(database_path=get_database_target().resolve())
+        results = []
+        worker = threading.Thread(target=lambda: results.append(
+            shell._queue_agent_api_record_open({"kind": "po", "record_id": order.entity_id})))
+        worker.start()
+        deadline = time.monotonic() + 5
+        while shell._agent_api_actions.empty() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        shell._process_agent_api_actions()
+        worker.join(timeout=3)
+
+        assert results == [True] and shell._active_module_id == "po_builder"
+        assert shell._containers["po_builder"].winfo_children()[0].current_po_id == order.entity_id
+    finally:
+        if shell is not None:
+            shell._agent_api_server = None
+            shell.stop_agent_api()
+        root.destroy()
+
+
+def test_agent_api_limits_crystal_ball_to_listed_parts():
+    from types import SimpleNamespace
+
+    from po_builder.persistence import PurchaseOrderStore
+    from po_builder.po_model import PurchaseOrder
+    from qms_common.database import get_database_target
+
+    order = PurchaseOrder(po_number="9004", customer="Acme")
+    order.add_line_item("P-10", "B", 3, "2026-12-20")
+    PurchaseOrderStore.save(order)
+    root = tk.Tk()
+    shell = None
+    try:
+        shell = MasterShell(root)
+        shell._agent_api_actions = queue.Queue(maxsize=10)
+        shell._agent_api_server = SimpleNamespace(database_path=get_database_target().resolve())
+        results = []
+        request = {"parts": [["Acme", "P-10", "B"], ["Acme", "MISSING", ""]], "label": "ordered together"}
+        worker = threading.Thread(target=lambda: results.append(shell._queue_agent_api_crystal_ball(request)))
+        worker.start()
+        deadline = time.monotonic() + 5
+        while shell._agent_api_actions.empty() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        shell._process_agent_api_actions()
+        worker.join(timeout=3)
+
+        assert results == [{"opened": True, "found": 1}] and shell._active_module_id == "crystal_ball"
+        crystal = shell._containers["crystal_ball"].winfo_children()[0]
+        assert crystal.schedule_notice.cget("text").startswith("From Edgar (ordered together): 1 of 2")
     finally:
         if shell is not None:
             shell._agent_api_server = None

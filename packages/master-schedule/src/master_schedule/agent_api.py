@@ -16,13 +16,16 @@ import threading
 import time
 from typing import Any, Callable
 
+from crystal_ball.ordered_together import OrderedLine, ordered_together
+from crystal_ball.projection_model import AVERAGE_YEARS, HistoryEntry, OrderRecord, PartRecord, part_key
 from part_builder.persistence import PartBuildStore
+from po_builder.po_model import order_display_number
 from qms_common.database import existing_database_uri
 
 from .persistence import ScheduleStore
 
 API_VERSION = "1"
-CAPABILITIES = ["jobs.query", "parts.operations", "contacts.query"]
+CAPABILITIES = ["jobs.query", "parts.operations", "contacts.query", "parts.ordered_together", "crystal_ball.parts"]
 MAX_BODY_BYTES = 16 * 1024
 PAIRING_TTL_SECONDS = 10 * 60
 SESSION_IDLE_SECONDS = 30 * 60
@@ -343,6 +346,29 @@ def open_part_build(
     }
 
 
+def open_erp_module(
+    access,
+    request: dict,
+    open_module: Callable[[str], bool],
+    modules: dict[str, str],
+) -> dict[str, Any]:
+    """Request UI navigation to a module the host offers, as if it were picked in the sidebar."""
+    if not isinstance(request, dict) or set(request) != {"module"} or not isinstance(request["module"], str):
+        raise ValueError("The request must contain only module.")
+    wanted = request["module"].strip().casefold()
+    module_id = next(
+        (candidate for candidate, label in modules.items() if wanted in (candidate.casefold(), label.casefold())),
+        None,
+    )
+    if module_id is None:
+        raise ValueError(f"module must be one of: {', '.join(sorted(modules))}.")
+    label = modules[module_id]
+    if not access.module_allowed(module_id):
+        raise PermissionError(f"Your Open ERP permissions do not allow {label} access.")
+    opened = bool(open_module(module_id))
+    return {"module": module_id, "label": label, "opened": opened}
+
+
 _STEP_CHANGE_FIELDS = {"description", "op_type", "total_minutes", "work_center"}
 
 
@@ -473,19 +499,7 @@ def add_material_plan_lines(
                 raise ValueError(f"{key} must be a whole number starting at 1.")
 
     with _read_only_connection(database_path, expected_identity) as connection:
-        rows = connection.execute("""
-            SELECT li.id AS line_id, po.id AS order_id, po.order_type, po.release_number,
-                   CASE WHEN po.order_type = 'Release'
-                        THEN COALESCE(NULLIF(parent.po_number, ''), po.po_number)
-                        ELSE po.po_number END AS po_number,
-                   li.position + 1 AS line_number, li.part_number, li.revision, li.quantity,
-                   closure.purchase_order_line_item_id IS NOT NULL AS closed
-            FROM purchase_order_line_items li
-            JOIN purchase_orders po ON po.id = li.purchase_order_id
-            LEFT JOIN purchase_orders parent ON parent.id = po.blanket_order_id
-            LEFT JOIN purchase_order_line_closures closure ON closure.purchase_order_line_item_id = li.id
-            WHERE po.order_type <> 'Blanket'
-        """).fetchall()
+        rows = _order_lines(connection)
 
     resolved: list[tuple[dict, Any]] = []
     problems: list[str] = []
@@ -643,24 +657,16 @@ def query_contacts(
     }
 
 
-def show_saved_document(
-    database_path: Path,
-    access,
-    request: dict,
-    show_document: Callable[[dict], dict],
-    *,
-    expected_identity: tuple[int, int] | None = None,
-) -> dict:
-    """Show the PDF that Quote Builder or Invoice Builder generated for one saved record in File Explorer."""
-    if not isinstance(request, dict) or set(request) - {"kind", "number", "customer"} or not {"kind", "number"} <= set(request):
-        raise ValueError("The request must contain kind and number, and may contain customer.")
+_DOCUMENT_KINDS = {
+    "quote": ("quote_builder", "Quote Builder", "quotes", "quote_number"),
+    "invoice": ("invoicing", "Invoice Builder", "invoices", "invoice_number"),
+}
+
+
+def _saved_document_row(database_path: Path, access, request: dict, expected_identity) -> sqlite3.Row:
+    """The newest saved quote or invoice with this number (and customer, when given)."""
     kind = request["kind"]
-    if kind not in ("quote", "invoice"):
-        raise ValueError("kind must be quote or invoice.")
-    module_id, label, table, column = (
-        ("quote_builder", "Quote Builder", "quotes", "quote_number") if kind == "quote"
-        else ("invoicing", "Invoice Builder", "invoices", "invoice_number")
-    )
+    module_id, label, table, column = _DOCUMENT_KINDS[kind]
     if not access.module_allowed(module_id):
         raise PermissionError(f"Your Open ERP permissions do not allow {label} access.")
     number = _text_filter(request, "number")
@@ -682,8 +688,27 @@ def show_saved_document(
     if len({_normalized(name) for name in customers}) > 1:
         raise ValueError(f"{kind.capitalize()} {request['number']!r} is saved for more than one customer "
                          f"({', '.join(customers)}); include customer.")
-    # Saved records with the same number share one generated file name, so any of them finds the PDF.
-    newest = max(rows, key=lambda row: row["updated_at"] or "")
+    # Saved records with the same number share one generated file name and are revisions of one
+    # document, so the newest stands for them all.
+    return max(rows, key=lambda row: row["updated_at"] or "")
+
+
+def show_saved_document(
+    database_path: Path,
+    access,
+    request: dict,
+    show_document: Callable[[dict], dict],
+    *,
+    expected_identity: tuple[int, int] | None = None,
+) -> dict:
+    """Show the PDF that Quote Builder or Invoice Builder generated for one saved record in File Explorer."""
+    if not isinstance(request, dict) or set(request) - {"kind", "number", "customer"} or not {"kind", "number"} <= set(request):
+        raise ValueError("The request must contain kind and number, and may contain customer.")
+    kind = request["kind"]
+    if kind not in _DOCUMENT_KINDS:
+        raise ValueError("kind must be quote or invoice.")
+    label = _DOCUMENT_KINDS[kind][1]
+    newest = _saved_document_row(database_path, access, request, expected_identity)
     shown = show_document({"kind": kind, "record_id": newest["id"]})
     found = bool(shown.get("found"))
     return {
@@ -702,6 +727,398 @@ def show_saved_document(
             f"Open the {kind} in {label} and generate it first."
         ),
     }
+
+
+_RECORD_KINDS = {
+    "po": ("po_builder", "PO Builder", {"release_number"}),
+    "quote": ("quote_builder", "Quote Builder", set()),
+    "invoice": ("invoicing", "Invoice Builder", set()),
+    "job": ("job_traveler", "Job Builder", {"release_number", "line_number", "part_number", "revision"}),
+}
+
+
+def _order_choice(row) -> str:
+    kind = f"release {row['release_number']}" if row["order_type"] == "Release" else row["order_type"]
+    return f"{kind} for {row['customer']}"
+
+
+def open_saved_record(
+    database_path: Path,
+    access,
+    request: dict,
+    open_record: Callable[[dict], bool],
+    *,
+    expected_identity: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """Show one saved PO, quote or invoice in its builder, or a customer PO line in Job Builder.
+
+    Each builder keeps its own prompt before discarding unsaved work; nothing is changed here.
+    """
+    if not isinstance(request, dict) or request.get("kind") not in _RECORD_KINDS:
+        raise ValueError(f"kind must be one of: {', '.join(_RECORD_KINDS)}.")
+    kind = request["kind"]
+    module_id, label, optional = _RECORD_KINDS[kind]
+    if "number" not in request or set(request) - {"kind", "number", "customer"} - optional:
+        raise ValueError(f"A {kind} request must contain number, and may contain "
+                         f"{', '.join(['customer', *sorted(optional)])}.")
+    for key in ("part_number", "revision"):
+        if key in request and (not isinstance(request[key], str) or len(request[key]) > 200):
+            raise ValueError(f"{key} must be text of at most 200 characters.")
+    for key in ("release_number", "line_number"):
+        value = request.get(key)
+        if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 1):
+            raise ValueError(f"{key} must be a whole number starting at 1.")
+    if not access.module_allowed(module_id):
+        raise PermissionError(f"Your Open ERP permissions do not allow {label} access.")
+
+    if kind in _DOCUMENT_KINDS:
+        row = _saved_document_row(database_path, access, request, expected_identity)
+        opened = open_record({"kind": kind, "record_id": row["id"]})
+        result = {"number": row["number"], "customer": row["customer"]}
+    else:
+        number = _text_filter(request, "number")
+        if not number:
+            raise ValueError("number is required.")
+        customer = _text_filter(request, "customer")
+        with _read_only_connection(database_path, expected_identity) as connection:
+            rows = [
+                row for row in (_order_lines(connection) if kind == "job" else _orders(connection))
+                if _normalized(row["po_number"]) == number
+                and (not customer or _normalized(row["customer"]) == customer)
+                and all(_normalized(row[key]) == _normalized(request[key])
+                        for key in ("part_number", "revision") if key in request)
+                and all(row[key] == request[key] for key in ("release_number", "line_number")
+                        if request.get(key) is not None)
+            ]
+        wanted = f"PO {request['number']!r}" + (f" for {request['customer']!r}" if customer else "")
+        if not rows:
+            raise ValueError(f"No saved {wanted} matches"
+                             + (" (blanket balances have no Job Builder lines)." if kind == "job" else "."))
+        if kind == "po" and len(rows) > 1 and request.get("release_number") is None:
+            # A plain PO number means the PO itself rather than one of its releases.
+            rows = [row for row in rows if row["order_type"] != "Release"] or rows
+        if len(rows) > 1:
+            choices = "; ".join(
+                _order_choice(row) + (f" line {row['line_number']} {row['part_number']} rev {row['revision']}"
+                                      if kind == "job" else "")
+                for row in rows[:10]
+            )
+            raise ValueError(f"{wanted} matches more than one {'line' if kind == 'job' else 'order'} ({choices}); "
+                             f"include {'customer, release_number or line_number' if kind == 'job' else 'customer or release_number'}.")
+        row = rows[0]
+        opened = open_record({
+            "kind": kind, "record_id": row["order_id"], **({"line_id": row["line_id"]} if kind == "job" else {}),
+        })
+        result = {
+            "number": row["po_number"],
+            "customer": row["customer"],
+            "order_type": row["order_type"],
+            "release_number": row["release_number"] or None,
+        }
+        if kind == "job":
+            result.update(line_number=row["line_number"], part_number=row["part_number"], revision=row["revision"])
+    opened = bool(opened)
+    return {
+        "kind": kind,
+        "module": label,
+        **result,
+        "opened": opened,
+        "next_step": (
+            f"{label} is showing it." if opened else
+            f"{label} did not open it: the person kept their unsaved work, or Open ERP showed an error. "
+            "Ask them to check the Open ERP window."
+        ),
+    }
+
+
+MAX_ORDERED_TOGETHER = 50
+
+
+def query_ordered_together(
+    database_path: Path,
+    access,
+    request: dict,
+    *,
+    expected_identity: tuple[int, int] | None = None,
+    today: Callable[[], date] = date.today,
+) -> dict[str, Any]:
+    """Groups of one customer's parts that recur together on customer POs, as Crystal Ball keys them."""
+    if not access.module_allowed("crystal_ball"):
+        raise PermissionError("Your Open ERP permissions do not allow Crystal Ball access.")
+    allowed = {"years", "min_orders", "together", "pairs_only", "customer", "part_number", "limit"}
+    if not isinstance(request, dict) or set(request) - allowed:
+        raise ValueError(f"The request may contain only {', '.join(sorted(allowed))}.")
+    numbers = {}
+    for key, default, low, high in (("years", 3, 1, 10), ("min_orders", 3, 2, 20), ("limit", 20, 1, MAX_ORDERED_TOGETHER)):
+        value = request.get(key, default)
+        if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+            raise ValueError(f"{key} must be a whole number from {low} to {high}.")
+        numbers[key] = value
+    together = request.get("together", "po")
+    if together not in ("po", "due_date"):
+        raise ValueError("together must be po or due_date.")
+    pairs_only = request.get("pairs_only", False)
+    if not isinstance(pairs_only, bool):
+        raise ValueError("pairs_only must be true or false.")
+    customer = _text_filter(request, "customer")
+    part_number = _text_filter(request, "part_number")
+
+    current = today()
+    try:
+        start = current.replace(year=current.year - numbers["years"])
+    except ValueError:  # 29 February
+        start = current.replace(year=current.year - numbers["years"], day=28)
+    with _read_only_connection(database_path, expected_identity) as connection:
+        rows = [
+            row for row in _order_lines(connection)
+            if (row["due_date"] or "") >= start.isoformat() and (not customer or _normalized(row["customer"]) == customer)
+        ]
+    lines = [
+        OrderedLine(
+            order_ref=row["order_id"] if together == "po" else row["due_date"],
+            customer=row["customer"],
+            part_number=row["part_number"],
+            revision=row["revision"],
+            due_date=row["due_date"],
+            order_label=(order_display_number(row["po_number"], row["order_type"], row["release_number"] or 0)
+                         if together == "po" else f"due {row['due_date']}"),
+        )
+        for row in rows
+    ]
+    groups = ordered_together(lines, min_orders=numbers["min_orders"], pairs_only=pairs_only)
+    if part_number:
+        groups = [group for group in groups if any(_normalized(part) == part_number for part, _rev in group.parts)]
+    shown = groups[:numbers["limit"]]
+    return {
+        "definition": (
+            f"Parts on the same customer {'PO or release' if together == 'po' else 'due date'} at least "
+            f"{numbers['min_orders']} times, for lines due on or after {start.isoformat()} "
+            "(open orders included; blanket balances and yearly history without orders are not counted)."
+        ),
+        "due_from": start.isoformat(),
+        "groups": [
+            {
+                "customer": group.customer,
+                "parts": [{"part_number": part, "revision": revision} for part, revision in group.parts],
+                "times": group.times,
+                "last_due_date": group.last_due_date,
+                "orders": group.order_labels[:5],
+            }
+            for group in shown
+        ],
+        "total": len(groups),
+        "truncated": len(groups) > len(shown),
+    }
+
+
+MAX_CRYSTAL_BALL_PARTS = 100
+
+
+def show_crystal_ball_parts(
+    access,
+    request: dict,
+    show_parts: Callable[[dict], dict],
+) -> dict[str, Any]:
+    """Limit Crystal Ball's Projections to the listed customer parts, as Master Schedule's "Show in Crystal Ball" does."""
+    if not access.module_allowed("crystal_ball"):
+        raise PermissionError("Your Open ERP permissions do not allow Crystal Ball access.")
+    if not isinstance(request, dict) or not {"parts", "label"} >= set(request) or "parts" not in request:
+        raise ValueError("The request must contain parts, and may contain label.")
+    label = request.get("label", "assistant")
+    if not isinstance(label, str) or not label.strip() or len(label) > 120:
+        raise ValueError("label must be text of 1 to 120 characters.")
+    parts = request["parts"]
+    if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_CRYSTAL_BALL_PARTS:
+        raise ValueError(f"parts must list 1 to {MAX_CRYSTAL_BALL_PARTS} parts.")
+    triples = []
+    for part in parts:
+        if not isinstance(part, dict) or set(part) != {"customer", "part_number", "revision"}:
+            raise ValueError("Each part must contain exactly customer, part_number and revision.")
+        for key in ("customer", "part_number", "revision"):
+            if not isinstance(part[key], str) or len(part[key]) > 200:
+                raise ValueError(f"{key} must be text of at most 200 characters.")
+        if not part["customer"].strip() or not part["part_number"].strip():
+            raise ValueError("customer and part_number must not be blank.")
+        triples.append([part["customer"], part["part_number"], part["revision"]])
+    requested = len({(_normalized(c), _normalized(p), _normalized(r)) for c, p, r in triples})
+
+    shown = show_parts({"parts": triples, "label": label.strip()})
+    opened = bool(shown.get("opened"))
+    found = int(shown.get("found", 0))
+    return {
+        "opened": opened,
+        "requested": requested,
+        "found": found,
+        "next_step": (
+            ("Crystal Ball's Projections tab is showing only these parts"
+             + (f"; {requested - found} are not in Crystal Ball (its banner lists them)" if found < requested else "")
+             + ". Clear Filter restores the previous view.")
+            if opened else "Crystal Ball did not open; ask the person to check the Open ERP window."
+        ),
+    }
+
+
+MAX_CRYSTAL_BALL_READ = 50
+_CRYSTAL_BALL_YEARS = 5
+
+
+def _crystal_ball_records(connection: sqlite3.Connection) -> dict[tuple[str, str, str], PartRecord]:
+    """Crystal Ball's parts as ``CrystalBallStore.load_parts`` builds them, read-only and without prices."""
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    parts: dict[tuple[str, str, str], PartRecord] = {}
+    if "crystal_ball_parts" in tables:
+        for row in connection.execute(
+            "SELECT customer, part_number, revision, treatment, stock, stock_checked, notes FROM crystal_ball_parts"
+        ):
+            part = PartRecord(row["customer"], row["part_number"], row["revision"], treatment=row["treatment"],
+                              stock=row["stock"], stock_checked=row["stock_checked"], notes=row["notes"])
+            parts[part.key] = part
+    if "crystal_ball_history" in tables and "crystal_ball_parts" in tables:
+        for row in connection.execute("""
+            SELECT p.customer, p.part_number, p.revision, h.year, h.quantity
+            FROM crystal_ball_history h JOIN crystal_ball_parts p ON p.id = h.part_id
+        """):
+            key = part_key(row["customer"], row["part_number"], row["revision"])
+            parts[key].history[row["year"]] = HistoryEntry(row["year"], row["quantity"])
+    for row in connection.execute("""
+        SELECT li.id, li.part_number, li.revision, li.quantity, li.due_date, po.po_number, po.customer,
+               po.date_received, po.created_at, po.order_type, po.release_number,
+               parent.po_number AS blanket_po_number
+        FROM purchase_order_line_items li
+        JOIN purchase_orders po ON po.id = li.purchase_order_id
+        LEFT JOIN purchase_orders parent ON parent.id = po.blanket_order_id
+        WHERE po.order_type <> 'Blanket'
+    """):
+        key = part_key(row["customer"], row["part_number"], row["revision"])
+        part = parts.get(key)
+        if part is None:
+            part = parts[key] = PartRecord(row["customer"].strip(), row["part_number"].strip(), row["revision"].strip())
+        part.orders.append(OrderRecord(
+            line_id=row["id"],
+            po_number=row["po_number"],
+            order_reference=order_display_number(
+                row["blanket_po_number"] or row["po_number"], row["order_type"], row["release_number"],
+            ),
+            order_date=(row["date_received"] or row["created_at"] or "")[:10],
+            quantity=int(row["quantity"]),
+            due_date=row["due_date"] or "",
+        ))
+    return parts
+
+
+def query_crystal_ball_parts(
+    database_path: Path,
+    access,
+    request: dict,
+    *,
+    expected_identity: tuple[int, int] | None = None,
+    today: Callable[[], date] = date.today,
+) -> dict[str, Any]:
+    """The numbers Crystal Ball's Projections row shows for each listed part: stock, yearly quantities,
+    average, pace, delta and short, plus ordering cadence. Revenue and prices are left out."""
+    if not access.module_allowed("crystal_ball"):
+        raise PermissionError("Your Open ERP permissions do not allow Crystal Ball access.")
+    if not isinstance(request, dict) or "parts" not in request or set(request) - {"parts", "year"}:
+        raise ValueError("The request must contain parts, and may contain year.")
+    current = today()
+    year = request.get("year", current.year)
+    if not isinstance(year, int) or isinstance(year, bool) or not 1900 <= year <= 2999:
+        raise ValueError("year must be a four-digit year.")
+    wanted = request["parts"]
+    if not isinstance(wanted, list) or not 1 <= len(wanted) <= MAX_CRYSTAL_BALL_READ:
+        raise ValueError(f"parts must list 1 to {MAX_CRYSTAL_BALL_READ} parts.")
+    for item in wanted:
+        if not isinstance(item, dict) or "part_number" not in item or set(item) - {"part_number", "revision", "customer"}:
+            raise ValueError("Each part must contain part_number, and may contain revision and customer.")
+        for key, value in item.items():
+            if not isinstance(value, str) or len(value) > 200:
+                raise ValueError(f"{key} must be text of at most 200 characters.")
+        if not item["part_number"].strip():
+            raise ValueError("part_number must not be blank.")
+
+    with _read_only_connection(database_path, expected_identity) as connection:
+        records = _crystal_ball_records(connection)
+
+    matched: dict[tuple[str, str, str], PartRecord] = {}
+    not_found = []
+    for item in wanted:
+        hits = [
+            part for part in records.values()
+            if _normalized(part.part_number) == _normalized(item["part_number"])
+            and ("revision" not in item or _normalized(part.revision) == _normalized(item["revision"]))
+            and ("customer" not in item or _normalized(part.customer) == _normalized(item["customer"]))
+        ]
+        if not hits:
+            not_found.append(item)
+        matched.update((part.key, part) for part in hits)
+
+    shown = sorted(matched.values(), key=lambda part: part.key)[:MAX_CRYSTAL_BALL_READ]
+    first_year = year - (_CRYSTAL_BALL_YEARS - 1)
+    return {
+        "year": year,
+        "year_is_current": year == current.year,
+        "meaning": (
+            f"Matches Crystal Ball's Projections row for {year}. quantities are due quantities by year (stored "
+            f"history plus PO lines due that year). average is the {AVERAGE_YEARS} full years before {year}; pace "
+            f"projects {year} to a full year when it is the current year; delta is pace minus average; short is "
+            "average minus this year's due quantity minus stock (never below 0). stock is a hand count taken on "
+            "stock_checked; null means never counted."
+        ),
+        "parts": [
+            {
+                "customer": part.customer,
+                "part_number": part.part_number,
+                "revision": part.revision,
+                "treatment": part.treatment,
+                "notes": part.notes[:500],
+                "stock": part.stock,
+                "stock_checked": part.stock_checked,
+                "quantities": {str(y): part.quantity(y) for y in range(first_year, year + 1)},
+                "average": round(part.average(year)),
+                "pace": round(part.pace(year, current)),
+                "delta": round(part.delta(year, current)),
+                "short": part.short(year),
+                "last_order_date": part.last_order_date,
+                "typical_order_quantity": part.typical_order_quantity,
+                "typical_interval_days": part.typical_interval_days,
+                "next_expected_date": part.next_expected_date,
+            }
+            for part in shown
+        ],
+        "not_found": not_found,
+        "truncated": len(matched) > len(shown),
+    }
+
+
+def _orders(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Customer POs with the number people use: a release goes by its blanket's number."""
+    return connection.execute("""
+        SELECT po.id AS order_id, po.customer, po.order_type, po.release_number,
+               CASE WHEN po.order_type = 'Release'
+                    THEN COALESCE(NULLIF(parent.po_number, ''), po.po_number)
+                    ELSE po.po_number END AS po_number
+        FROM purchase_orders po
+        LEFT JOIN purchase_orders parent ON parent.id = po.blanket_order_id
+        ORDER BY po.updated_at DESC
+    """).fetchall()
+
+
+def _order_lines(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Standard and release PO lines (not blanket balances), with whether each is closed."""
+    return connection.execute("""
+        SELECT li.id AS line_id, po.id AS order_id, po.customer, po.order_type, po.release_number,
+               CASE WHEN po.order_type = 'Release'
+                    THEN COALESCE(NULLIF(parent.po_number, ''), po.po_number)
+                    ELSE po.po_number END AS po_number,
+               li.position + 1 AS line_number, li.part_number, li.revision, li.quantity, li.due_date,
+               closure.purchase_order_line_item_id IS NOT NULL AS closed
+        FROM purchase_order_line_items li
+        JOIN purchase_orders po ON po.id = li.purchase_order_id
+        LEFT JOIN purchase_orders parent ON parent.id = po.blanket_order_id
+        LEFT JOIN purchase_order_line_closures closure ON closure.purchase_order_line_item_id = li.id
+        WHERE po.order_type <> 'Blanket'
+        ORDER BY po.release_number, li.position
+    """).fetchall()
 
 
 @contextmanager
@@ -735,6 +1152,10 @@ class AgentApiServer:
         edit_step: Callable[[dict], bool] | None = None,
         add_plan_lines: Callable[[dict], dict] | None = None,
         show_document: Callable[[dict], dict] | None = None,
+        open_module: Callable[[str], bool] | None = None,
+        modules: dict[str, str] | None = None,
+        open_record: Callable[[dict], bool] | None = None,
+        show_crystal_ball: Callable[[dict], dict] | None = None,
         clock=time.monotonic,
     ):
         if not access.module_allowed("master_schedule"):
@@ -749,6 +1170,12 @@ class AgentApiServer:
         self._edit_step = edit_step
         self._add_plan_lines = add_plan_lines
         self._show_document = show_document
+        if open_module is not None and not modules:
+            raise ValueError("Opening modules requires the list of modules the assistant may open.")
+        self._open_module = open_module
+        self._modules = dict(modules or {})
+        self._open_record = open_record
+        self._show_crystal_ball = show_crystal_ball
         self.capabilities = [*CAPABILITIES]
         if open_part is not None:
             self.capabilities.append("parts.open")
@@ -758,6 +1185,12 @@ class AgentApiServer:
             self.capabilities.append("material_plans.add_lines")
         if show_document is not None:
             self.capabilities.append("documents.show")
+        if open_module is not None:
+            self.capabilities.append("modules.open")
+        if open_record is not None:
+            self.capabilities.append("records.open")
+        if show_crystal_ball is not None:
+            self.capabilities.append("crystal_ball.show_parts")
         self.pairing_code = secrets.token_urlsafe(16)
         self._clock = clock
         self._pairing_expires = clock() + PAIRING_TTL_SECONDS
@@ -826,13 +1259,22 @@ class AgentApiServer:
                         "/v1/jobs/query": query_jobs,
                         "/v1/parts/operations": query_part_operations,
                         "/v1/contacts/query": query_contacts,
+                        "/v1/parts/ordered-together": query_ordered_together,
+                        "/v1/crystal-ball/parts": query_crystal_ball_parts,
                     }.get(self.path)
                     is_open_part = self.path == "/v1/parts/open" and owner._open_part is not None
                     is_edit_step = self.path == "/v1/parts/edit-step" and owner._edit_step is not None
                     is_plan_lines = (self.path == "/v1/material-plans/add-lines"
                                      and owner._add_plan_lines is not None)
                     is_document = self.path == "/v1/documents/show" and owner._show_document is not None
-                    if handler is None and not (is_open_part or is_edit_step or is_plan_lines or is_document):
+                    is_module = self.path == "/v1/modules/open" and owner._open_module is not None
+                    is_record = self.path == "/v1/records/open" and owner._open_record is not None
+                    is_crystal_ball = (self.path == "/v1/crystal-ball/show-parts"
+                                       and owner._show_crystal_ball is not None)
+                    if handler is None and not (
+                        is_open_part or is_edit_step or is_plan_lines or is_document or is_module or is_record
+                        or is_crystal_ball
+                    ):
                         self._respond(404, {"error": {"code": "not_found", "message": "Unknown API route."}})
                         return
                     if not owner._authorized(self.headers.get("Authorization", "")):
@@ -858,6 +1300,15 @@ class AgentApiServer:
                             owner.database_path, access, payload, owner._show_document,
                             expected_identity=owner._database_identity,
                         )
+                    elif is_module:
+                        response = open_erp_module(access, payload, owner._open_module, owner._modules)
+                    elif is_record:
+                        response = open_saved_record(
+                            owner.database_path, access, payload, owner._open_record,
+                            expected_identity=owner._database_identity,
+                        )
+                    elif is_crystal_ball:
+                        response = show_crystal_ball_parts(access, payload, owner._show_crystal_ball)
                     else:
                         response = handler(
                             owner.database_path, access, payload,

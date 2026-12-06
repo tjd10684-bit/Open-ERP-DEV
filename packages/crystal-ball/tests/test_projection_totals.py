@@ -91,6 +91,11 @@ def test_schedule_scope_includes_inactive_and_reports_missing_without_creating_p
     screen.clear_schedule_filter()
     assert not screen.show_inactive_var.get() and totals(screen)["stock"] == "2"
 
+    assert screen.show_schedule_parts([("Acme", "Inactive", "")], "ordered together", origin="Edgar") == 1
+    assert screen.schedule_notice.cget("text").startswith("From Edgar (ordered together): 1 of 1")
+    assert screen.schedule_filter_button.cget("text") == "Clear Filter"
+    screen.clear_schedule_filter()
+
 
 def test_footer_stays_visible_aligned_and_does_not_select_a_part(screen):
     root = screen.winfo_toplevel()
