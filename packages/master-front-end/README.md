@@ -67,6 +67,32 @@ Sales documents, like other external files, need their own backup; database reco
 do not include them. `python-docx` is a shell dependency, and the startup self-test exercises
 the bundled template as well as opening the Sales screen.
 
+## Optional assistant integration (training databases only)
+
+Open **Master Schedule** once, then choose **Database > Agent API...** to review the
+selected SQLite database and enable one paired assistant on this computer. The API is off
+until you enable it; Open ERP does not verify that the selected database is a training copy.
+Use only a trusted assistant and a disposable training database, not live shop data.
+
+**Database > Start Assistant** launches a separately installed assistant program (`.exe`,
+`.cmd` or `.bat`), chosen the first time and remembered on this PC. Change it under
+**Database > Assistant Program...**. A compatible assistant reads `OPEN_ERP_AGENT_ENDPOINT`
+and `OPEN_ERP_AGENT_PAIRING_CODE` from its environment; they are not command-line arguments.
+The assistant itself and any model subscription are not included in the ERP installer.
+
+Depending on module permissions, the assistant can query saved production data, contacts,
+record timestamps and Crystal Ball; open modules or saved records; and select saved quote or
+invoice PDFs in Explorer. It can propose an existing Part Builder step for human review:
+dialog Save stages the edit, and Part Builder Save persists it. Adding PO lines to a weekly
+Material Planner plan **does save directly** after approval in the assistant's chat.
+API UI actions wait while a modal editor is open and retain their normal request timeout.
+
+The pairing code lasts 10 minutes and can be used once; paired access expires after 30 idle
+minutes. Stop it in **Agent API...** or close Open ERP. Closing only the pairing window does
+not stop the API. This is not an OS security boundary, and the assistant may send returned
+data to its selected model. See the [Agent API details](../master-schedule/README.md#agent-api)
+for supported operations and limitations.
+
 ## Update notifications
 
 On normal startup, Open ERP checks the public

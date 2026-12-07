@@ -1,4 +1,7 @@
 from itertools import count
+import importlib
+
+import pytest
 
 from crystal_ball.ordered_together import OrderedLine, ordered_together
 
@@ -42,3 +45,27 @@ def test_parts_are_only_grouped_within_one_customer_and_a_part_repeated_on_an_or
     lines = _orders("Acme", [("A", ""), ("A", "")], [("A", ""), ("B", "")]) + _orders("Other", [("A", ""), ("B", "")])
     assert ordered_together(lines, min_orders=2) == []
     assert ordered_together(lines + _orders("Acme", [("B", ""), ("a", "")]), min_orders=2)[0].times == 2
+
+
+def test_repeated_twenty_part_orders_keep_pairs_and_maximum_size_groups():
+    basket = [(f"P{part:02d}", "A") for part in range(20)]
+    groups = ordered_together(_orders("Acme", basket, basket, basket))
+
+    assert len(groups) == 190 + 38_760
+    assert sum(len(group.parts) == 2 for group in groups) == 190
+    assert sum(len(group.parts) == 6 for group in groups) == 38_760
+
+
+def test_candidate_work_and_group_limits_fail_explicitly(monkeypatch):
+    module = importlib.import_module("crystal_ball.ordered_together")
+    basket = [("A", ""), ("B", ""), ("C", "")]
+    lines = _orders("Acme", basket, basket)
+
+    monkeypatch.setattr(module, "MAX_CANDIDATE_COMBINATIONS", 2)
+    with pytest.raises(ValueError, match="candidate-work limit"):
+        ordered_together(lines, min_orders=2)
+
+    monkeypatch.setattr(module, "MAX_CANDIDATE_COMBINATIONS", 500_000)
+    monkeypatch.setattr(module, "MAX_CANDIDATE_GROUPS", 2)
+    with pytest.raises(ValueError, match="candidate-group limit"):
+        ordered_together(lines, min_orders=2)

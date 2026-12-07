@@ -64,6 +64,28 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.2.20
+
+- **Optional assistant integration, for training databases only.** Open Master Schedule
+  once, then **Database > Agent API...** to review the selected database and pair a trusted
+  assistant. **Start Assistant** launches a separately installed compatible program;
+  **Assistant Program...** remembers its launcher on this PC. No assistant or model
+  subscription is bundled. The API is off by default and cannot verify a database is a
+  training copy; do not enable it against live shop data.
+- With the corresponding module permissions, assistants can query production data, part
+  routing, contacts, record timestamps and nonfinancial Crystal Ball projections; find
+  repeatedly ordered parts; open modules and saved records; and select saved quote/invoice
+  PDFs in Explorer. Returned data may go to the assistant's selected AI model.
+- **Explicit edit workflows.** Build-step proposals require review in Part Builder and a
+  separate Part Builder Save. Adding open PO lines to a weekly Material Planner plan saves
+  directly after approval in the assistant's chat. Both explicit and legacy blanket balances
+  are excluded. Requests wait for modal editors, preserving the record being edited.
+- Ordered-together searches use bounded work and faster group filtering; overly broad
+  requests fail clearly instead of running unchecked. Pairing is one-time and temporary;
+  closing Open ERP or stopping the API revokes access.
+- Updated user guide, READMEs and guided tour text. No database schema change; PCs can
+  update in any order. Existing SQLite/synced-folder single-writer precautions still apply.
+
 ### Version 0.2.19
 
 - **Part Builder Save As.** Right-click **Save** and choose **Save As...** to copy the open

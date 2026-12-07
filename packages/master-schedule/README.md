@@ -28,6 +28,11 @@ choose **Database > Agent API...** and confirm the displayed database is the int
 snapshot. The API does not verify that a database is a snapshot; do not enable it for a live
 database.
 
+**Database > Start Assistant** can launch a separately installed compatible assistant and
+pass the endpoint and one-time pairing code in its environment. Choose the trusted program
+on first use, or change it with **Database > Assistant Program...**; the choice is per PC.
+No assistant program or model subscription is bundled with Open ERP.
+
 Open ERP starts a temporary listener on this computer only. Pair one client with the one-time
 code shown in the API window. The client can filter by customer, part, revision, work center,
 status and due date, or group counts by status. It can also read a part's saved Part Builder
@@ -37,6 +42,13 @@ production status rules and omit prices, invoice/payment details, employee/pay d
 document paths. Component jobs require Job Traveler permission. Queries use the existing
 schedule store on a SQLite read-only connection; the API does not run schema setup or migrations.
 Open Master Schedule first so its normal workflow has prepared the schedule tables.
+
+The read-only `records.timestamps` capability searches saved creation, update and other event
+times for supported records, including parts, quotes, invoices, POs and jobs. Each source requires
+its module permission. Time Tracker returns only the signed-in employee's sessions unless they
+have administrator permission; employee names and session times are included, but session notes
+and pay are not. Employee Registry records and inspection workbooks are not searched. Timestamps
+are not a complete edit history. Queries do not initialize missing module tables.
 
 Edgar can also request **Open in Part Builder** for an exact build it just read. The navigation is
 run on Open ERP's UI thread and uses Part Builder's existing `open_part_for` flow. Edgar asks for
@@ -57,6 +69,8 @@ List", created if needed; Material Planner permission). Lines are built like **A
 max cut and bar length from each part's Part Builder bar stock entry, and the plan is saved
 directly after the person approves in chat. Nothing is saved if any line is missing, closed or
 ambiguous, or if Material Planner has unsaved changes to that plan.
+Explicit blanket POs and legacy Standard lines marked BLANKET are excluded, as they are
+from ordered-together queries. Release lines remain eligible.
 
 For email drafting, the API can **look up Contact Registry emails and phone numbers** (Contact
 Registry permission; addresses are omitted) and **show a saved quote or invoice PDF**: it finds
@@ -82,11 +96,15 @@ Ball**, using the same Projections filter as Master Schedule's Show in Crystal B
 (`crystal_ball.parts`): the Projections row values for up to 50 parts (stock and when it was counted,
 yearly quantities, average, pace, delta, short and order cadence), read-only and computed with
 Crystal Ball's own `PartRecord` math. Prices and revenue are left out. All three need Crystal Ball
-permission.
+permission. To keep ordered-together searches bounded, a search is limited to 500,000 candidate
+combinations and 100,000 distinct candidate groups per customer; overly broad searches return an
+error, so narrow by customer or use `pairs_only`.
 
 Open ERP's pre-close cleanup stops the API, revokes pairing access and cancels pending navigation
 before destroying the window. This applies to normal exit, update exit and idle timeout; cancelling
 a normal close leaves the API running.
+Queued UI actions wait for any modal editor to close, without changing the record underneath it;
+the request still has its normal timeout.
 
 The pairing expires after 10 minutes, the paired session after 30 minutes idle, and closing or
 stopping the API revokes access. This local API and Open ERP's module permissions are not an

@@ -316,6 +316,8 @@ class MasterShell:
         database_menu.add_separator()
         if self.access.module_allowed("master_schedule"):
             database_menu.add_command(label="Agent API...", command=self._show_agent_api)
+            database_menu.add_command(label="Start Assistant", command=self._start_assistant)
+            database_menu.add_command(label="Assistant Program...", command=self._choose_assistant_program)
             database_menu.add_separator()
         database_menu.add_command(label="Company Profile...", command=self._show_company_profile)
         database_menu.add_command(label="Session Timeout...", command=self._change_session_timeout)
@@ -584,9 +586,69 @@ class MasterShell:
             messagebox.showinfo("Session Timeout", f"Open ERP will now close after {minutes} idle minutes.", parent=self.root)
 
     def _show_agent_api(self) -> None:
+        from .agent_api_dialog import show_agent_api_dialog
+
+        if self._ensure_agent_api():
+            show_agent_api_dialog(self.root, self._agent_api_server, self.stop_agent_api)
+
+    def _choose_assistant_program(self) -> Path | None:
+        from .assistant_launcher import load_assistant_program, save_assistant_program
+
+        current = load_assistant_program()
+        chosen = filedialog.askopenfilename(
+            parent=self.root,
+            title="Choose the Assistant Program",
+            initialdir=str(current.parent) if current else None,
+            filetypes=[("Programs and launchers", "*.exe *.cmd *.bat"), ("All files", "*.*")],
+        )
+        if not chosen:
+            return None
+        program = Path(chosen)
+        try:
+            save_assistant_program(program)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Assistant Program", str(error), parent=self.root)
+            return None
+        return program
+
+    def _start_assistant(self) -> None:
+        """Start the Agent API if needed, then launch the chosen assistant so it pairs itself."""
+        from .assistant_launcher import launch_assistant, load_assistant_program
+
+        program = load_assistant_program()
+        if program is None:
+            messagebox.showinfo(
+                "Choose an Assistant",
+                "Choose the program or launcher that starts your assistant. "
+                "Open ERP remembers it on this computer; change it later from Database > Assistant Program...",
+                parent=self.root,
+            )
+            program = self._choose_assistant_program()
+            if program is None:
+                return
+        server = self._agent_api_server
+        if server is not None and not server.pairing_available:
+            if not messagebox.askyesno(
+                "Restart Agent API?",
+                "An assistant has already paired with the Agent API, or its one-time code expired. "
+                "Restart the Agent API so the new assistant can pair? Any assistant already paired "
+                "will be disconnected.",
+                parent=self.root,
+            ):
+                return
+            self.stop_agent_api()
+        if not self._ensure_agent_api():
+            return
+        server = self._agent_api_server
+        try:
+            launch_assistant(program, f"http://127.0.0.1:{server.port}", server.pairing_code)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Unable to Start Assistant", str(error), parent=self.root)
+
+    def _ensure_agent_api(self) -> bool:
+        """Start the Agent API after the user approves it; True when it is running."""
         from master_schedule.agent_api import AgentApiServer
         from qms_common.database import get_database_target
-        from .agent_api_dialog import show_agent_api_dialog
 
         if self._agent_api_server is None:
             if not self.access.module_allowed("master_schedule"):
@@ -595,7 +657,7 @@ class MasterShell:
                     "Your Open ERP permissions do not allow Master Schedule access.",
                     parent=self.root,
                 )
-                return
+                return False
             if "master_schedule" not in self._built_module_ids:
                 messagebox.showinfo(
                     "Open Master Schedule First",
@@ -603,14 +665,14 @@ class MasterShell:
                     "This lets Open ERP prepare its schedule tables through the normal workflow.",
                     parent=self.root,
                 )
-                return
+                return False
             try:
                 database_path = get_database_target()
                 if not isinstance(database_path, Path):
                     raise ValueError("The Agent API currently supports local SQLite databases only.")
             except (RuntimeError, ValueError) as error:
                 messagebox.showerror("Agent API Unavailable", str(error), parent=self.root)
-                return
+                return False
             approved = messagebox.askyesno(
                 "Enable Agent API?",
                 "This will expose sanitized job, schedule and Part Builder routing queries to one "
@@ -625,6 +687,8 @@ class MasterShell:
                 "and open a saved PO, quote, invoice or Job Builder line there; each builder still asks "
                 "before discarding unsaved work. It may read which parts customers order together and "
                 "limit Crystal Ball's Projections to a list of parts. "
+                "It may also read record identifiers and timestamps from modules you can access, "
+                "including Time Tracker employee names and session times within your permissions. "
                 "Billing fields are not exposed.\n\n"
                 f"Current database:\n{database_path}\n\n"
                 "Open ERP cannot verify that this is a training snapshot. Continue only if this is "
@@ -632,7 +696,7 @@ class MasterShell:
                 parent=self.root,
             )
             if not approved:
-                return
+                return False
             try:
                 self._agent_api_actions = queue.Queue(maxsize=10)
                 self._agent_api_server = AgentApiServer(
@@ -651,9 +715,8 @@ class MasterShell:
             except (OSError, sqlite3.Error, RuntimeError, ValueError) as error:
                 self._agent_api_actions = None
                 messagebox.showerror("Agent API Unavailable", str(error), parent=self.root)
-                return
-
-        show_agent_api_dialog(self.root, self._agent_api_server, self.stop_agent_api)
+                return False
+        return True
 
     def _queue_agent_api_part_open(self, request: dict[str, str]) -> bool:
         return bool(self._run_agent_api_ui_action({**request, "action": "open_part"}, 120).get("opened"))
@@ -717,6 +780,9 @@ class MasterShell:
         self._agent_api_poll_id = None
         actions = self._agent_api_actions
         if actions is None:
+            return
+        if self.root.grab_current() is not None:
+            self._schedule_agent_api_action_poll()
             return
         for _ in range(10):
             try:

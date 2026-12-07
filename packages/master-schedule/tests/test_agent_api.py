@@ -1,5 +1,5 @@
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 import shutil
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -18,8 +18,9 @@ from master_schedule.persistence import ensure_schema
 from master_schedule.agent_api import (
     AgentApiServer, CAPABILITIES, SESSION_IDLE_SECONDS, add_material_plan_lines, open_erp_module, open_part_build,
     open_saved_record, propose_part_step_edit, query_contacts, query_crystal_ball_parts, query_jobs, query_ordered_together,
-    query_part_operations, show_crystal_ball_parts, show_saved_document,
+    query_part_operations, query_record_timestamps, show_crystal_ball_parts, show_saved_document,
 )
+from master_schedule.record_timestamps import SOURCES
 
 
 @pytest.fixture
@@ -162,6 +163,328 @@ def test_query_rejects_a_database_replaced_after_api_start(schedule_database, tm
             schedule_database, Access(), {"filters": {}},
             expected_identity=identity,
         )
+    with pytest.raises(OSError, match="changed after the Agent API started"):
+        query_record_timestamps(
+            schedule_database, Access(), {"kind": "quote"},
+            expected_identity=identity,
+        )
+
+
+def _insert_timestamp_quote(connection, identity, created, updated, customer="Sampleton"):
+    connection.execute(
+        """INSERT INTO quotes
+           (id, customer, quote_number, part_number, revision, part_cost_snapshot, created_at, updated_at)
+           VALUES (?, ?, ?, 'PART-1', 'A', 98765, ?, ?)""",
+        (identity, customer, identity, created, updated),
+    )
+
+
+def test_record_timestamps_filter_and_order_precise_instants_without_financial_fields(schedule_database):
+    with open_connection(schedule_database) as connection:
+        for identity, created, updated in (
+            ("earlier", "2026-12-01T00:00:00+00:00", "2026-12-06T12:00:00.123400+00:00"),
+            ("newer", "2026-12-05T00:00:00+00:00", "2026-12-06T14:00:00.123401+02:00"),
+            ("boundary", "2026-11-30T00:00:00+00:00", "2026-12-01T18:00:00+00:00"),
+            ("too_old", "2026-11-30T00:00:00+00:00", "2026-12-01T17:59:59.999999+00:00"),
+            ("future", "2026-12-01T00:00:00+00:00", "2026-12-06T18:01:00+00:00"),
+            ("invalid", "2026-12-01T00:00:00+00:00", "not a timestamp"),
+            ("missing", "2026-12-01T00:00:00+00:00", ""),
+        ):
+            _insert_timestamp_quote(connection, identity, created, updated)
+        _insert_timestamp_quote(connection, "different_customer", "2026-12-01T00:00:00+00:00",
+                                "2026-12-06T13:00:00+00:00", customer="Other")
+
+    now = datetime(2026, 12, 6, 18, tzinfo=timezone.utc)
+    request = {"kind": "quote", "last_days": 5, "customer": " sampleton ", "limit": 2}
+    first = query_record_timestamps(schedule_database, Access(), request, now=now)
+    assert first["timestamp"] == "updated_at"
+    assert first["total"] == 3 and first["truncated"]
+    assert first["invalid_timestamps"] == 1 and first["missing_timestamps"] == 1
+    assert [row["number"] for row in first["records"]] == ["newer", "earlier"]
+    assert first["records"][0]["timestamp_local"]
+    assert set(first["records"][0]) == {
+        "record_ref", "number", "customer", "part_number", "revision", "created_at", "updated_at", "timestamp_local",
+    }
+    assert "98765" not in json.dumps(first)
+    second = query_record_timestamps(schedule_database, Access(), {**request, "offset": 2}, now=now)
+    assert [row["number"] for row in second["records"]] == ["boundary"] and not second["truncated"]
+    created = query_record_timestamps(
+        schedule_database, Access(),
+        {"kind": "quote", "timestamp": "created_at", "order": "newest", "customer": "Sampleton", "limit": 1},
+        now=now,
+    )
+    assert created["records"][0]["number"] == "newer"
+
+
+def test_record_timestamp_date_range_uses_inclusive_local_calendar_days(schedule_database):
+    day = date(2026, 12, 5)
+    start = datetime.combine(day, time.min).astimezone(timezone.utc)
+    end = datetime.combine(day + timedelta(days=1), time.min).astimezone(timezone.utc)
+    with open_connection(schedule_database) as connection:
+        for identity, stamp in (
+            ("before", start - timedelta(microseconds=1)),
+            ("start", start),
+            ("end", end - timedelta(microseconds=1)),
+            ("after", end),
+        ):
+            _insert_timestamp_quote(connection, identity, stamp.isoformat(), stamp.isoformat())
+    result = query_record_timestamps(
+        schedule_database, Access(), {"kind": "quote", "date_from": day.isoformat(), "date_to": day.isoformat()},
+    )
+    assert [row["number"] for row in result["records"]] == ["end", "start"]
+    assert result["from_inclusive_utc"] == start.isoformat()
+    assert result["until_utc"] == end.isoformat() and result["until_inclusive"] is False
+
+
+def test_record_timestamp_search_respects_each_module_and_time_tracker_scope(schedule_database):
+    with open_connection(schedule_database) as connection:
+        connection.executemany("INSERT INTO employees (id, name) VALUES (?, ?)", [
+            ("emp-a", "Example A"), ("emp-b", "Example B"),
+        ])
+        connection.executemany(
+            "INSERT INTO work_sessions (id, employee_id, start, end, notes) VALUES (?, ?, ?, ?, ?)",
+            [
+                ("session-a", "emp-a", "2026-12-05T08:00", "2026-12-05T09:00", "private note A"),
+                ("session-b", "emp-b", "2026-12-05T10:00", "2026-12-05T11:00", "private note B"),
+            ],
+        )
+    access = Access(permissions=frozenset({"master_schedule", "time_tracker"}), employee_id="emp-a")
+    with pytest.raises(PermissionError, match="Quote Builder"):
+        query_record_timestamps(schedule_database, access, {"kind": "quote"})
+    own = query_record_timestamps(schedule_database, access, {"kind": "work_session"})
+    assert own["timestamp"] == "started_at"
+    assert [row["employee"] for row in own["records"]] == ["Example A"]
+    assert "without UTC offsets" in own["timezone_note"]
+    assert "private note" not in json.dumps(own) and "emp-a" not in json.dumps(own)
+    assert query_record_timestamps(schedule_database, access, {
+        "kind": "work_session", "employee": "Example B",
+    })["total"] == 0
+    with pytest.raises(PermissionError, match="signed-in employee"):
+        query_record_timestamps(schedule_database, Access(permissions=access.permissions), {"kind": "work_session"})
+    admin = Access(permissions=frozenset({"master_schedule", "time_tracker", "access_admin"}), employee_id="emp-a")
+    all_sessions = query_record_timestamps(schedule_database, admin, {"kind": "work_session", "timestamp": "ended_at"})
+    assert [row["employee"] for row in all_sessions["records"]] == ["Example B", "Example A"]
+
+
+def test_record_timestamps_keep_schedule_components_and_finance_within_permissions(schedule_database):
+    from finance.persistence import ensure_schema as ensure_finance_schema
+
+    _add_job(schedule_database, "ASSEMBLY", date(2026, 12, 12))
+    with open_connection(schedule_database) as connection:
+        line = connection.execute(
+            "SELECT id, purchase_order_id FROM purchase_order_line_items WHERE part_number = 'ASSEMBLY'"
+        ).fetchone()
+        connection.execute(
+            """INSERT INTO jobs (id, purchase_order_id, purchase_order_line_item_id, part_number, revision,
+                                 customer, po_number, parent_job_id, created_at, updated_at)
+               VALUES ('component-1', ?, ?, 'COMPONENT', 'A', 'Sampleton', 'PO-ASSEMBLY',
+                       'job-ASSEMBLY', '2026-12-01T00:00:00+00:00', '2026-12-01T00:00:00+00:00')""",
+            (line["purchase_order_id"], line["id"]),
+        )
+        connection.executemany(
+            """INSERT INTO master_schedule_line_notes (purchase_order_line_item_id, comment, updated_at)
+               VALUES (?, 'private schedule note', '2026-12-02T00:00:00+00:00')""",
+            [(line["id"],), ("component-1",)],
+        )
+        ensure_finance_schema(connection)
+        connection.execute("INSERT INTO expense_categories (id, name) VALUES ('category-1', 'Sample category')")
+        connection.execute(
+            "INSERT INTO finance_tax_mappings VALUES ('category-1', 'private classification', '2026-12-03T00:00:00+00:00')"
+        )
+
+    limited = Access(permissions=frozenset({"master_schedule"}))
+    notes = query_record_timestamps(schedule_database, limited, {"kind": "schedule_note"})
+    assert [row["part_number"] for row in notes["records"]] == ["ASSEMBLY"]
+    assert "private schedule note" not in json.dumps(notes) and "component-1" not in json.dumps(notes)
+    with pytest.raises(PermissionError, match="Job Builder"):
+        query_record_timestamps(schedule_database, limited, {"kind": "schedule_component_note"})
+    with pytest.raises(PermissionError, match="Finance"):
+        query_record_timestamps(schedule_database, limited, {"kind": "finance_tax_mapping"})
+
+    access = Access(permissions=frozenset({"master_schedule", "job_traveler", "finance"}))
+    components = query_record_timestamps(
+        schedule_database, access, {"kind": "schedule_component_note", "part_number": "component"},
+    )
+    assert [(row["part_number"], row["number"]) for row in components["records"]] == [
+        ("COMPONENT", "PO-ASSEMBLY"),
+    ]
+    assert "private schedule note" not in json.dumps(components)
+    mapping = query_record_timestamps(schedule_database, access, {"kind": "finance_tax_mapping", "name": "sample category"})
+    assert mapping["records"][0]["name"] == "Sample category"
+    assert "private classification" not in json.dumps(mapping)
+
+
+def test_record_timestamp_sources_work_without_schema_writes_or_arbitrary_tables(schedule_database):
+    from crystal_ball.persistence import ensure_schema as ensure_crystal_schema
+    from finance.persistence import ensure_schema as ensure_finance_schema
+    from finance.reconciliation import ensure_schema as ensure_bank_schema
+
+    with open_connection(schedule_database) as connection:
+        ensure_crystal_schema(connection)
+        ensure_finance_schema(connection)
+        ensure_bank_schema(connection)
+        migrations = connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]
+    for kind, source in SOURCES.items():
+        result = query_record_timestamps(schedule_database, Access(), {"kind": kind})
+        assert result["kind"] == kind and result["module"] and "records" in result
+        for field in source.filters:
+            query_record_timestamps(schedule_database, Access(), {"kind": kind, field: "unmatched"})
+        for timestamp in source.timestamps[1:]:
+            query_record_timestamps(schedule_database, Access(), {"kind": kind, "timestamp": timestamp})
+    with open_connection(schedule_database) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == migrations
+    with pytest.raises(ValueError, match="kind must be"):
+        query_record_timestamps(schedule_database, Access(), {"kind": "employee"})
+
+
+def test_record_timestamps_report_uninitialized_module_without_creating_tables(schedule_database):
+    with open_connection(schedule_database) as connection:
+        connection.execute("DROP TABLE IF EXISTS crystal_ball_history")
+        connection.execute("DROP TABLE IF EXISTS crystal_ball_parts")
+    with pytest.raises(ValueError, match="Crystal Ball timestamp data is not available"):
+        query_record_timestamps(schedule_database, Access(), {"kind": "crystal_ball_part"})
+    with open_connection(schedule_database) as connection:
+        assert connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'crystal_ball_parts'"
+        ).fetchone() is None
+
+
+@pytest.mark.parametrize("payload", [
+    {}, {"kind": "quotes"}, {"kind": "quote", "timestamp": "updated_at DESC"},
+    {"kind": "quote", "last_days": True}, {"kind": "quote", "last_days": 0},
+    {"kind": "quote", "last_days": 5, "date_from": "2026-12-01"},
+    {"kind": "quote", "date_from": "2026-12-03", "date_to": "2026-12-01"},
+    {"kind": "quote", "date_to": "2026-02-30"}, {"kind": "quote", "limit": 101},
+    {"kind": "quote", "offset": -1}, {"kind": "quote", "employee": "Example"},
+    {"kind": "quote", "customer": " "}, {"kind": "quote", "sql": "SELECT * FROM employees"},
+])
+def test_record_timestamp_search_rejects_invalid_requests(schedule_database, payload):
+    with pytest.raises(ValueError):
+        query_record_timestamps(schedule_database, Access(), payload)
+
+
+def test_timestamp_route_requires_pairing_and_opens_the_exact_selected_quote(schedule_database):
+    with open_connection(schedule_database) as connection:
+        _insert_timestamp_quote(connection, "older", "2026-12-01T00:00:00+00:00", "2026-12-05T00:00:00+00:00")
+        _insert_timestamp_quote(connection, "newer", "2026-12-04T00:00:00+00:00", "2026-12-06T00:00:00+00:00")
+        connection.execute("UPDATE quotes SET quote_number = 'Q-SAME'")
+    opened = []
+    server = AgentApiServer(schedule_database, Access(), open_record=lambda value: opened.append(value) or True)
+    try:
+        with pytest.raises(HTTPError) as error:
+            _post(server, "/v1/records/timestamps", {"kind": "quote"})
+        assert error.value.code == 401
+        _, paired = _post(server, "/v1/pair", {"code": server.pairing_code})
+        assert "records.timestamps" in paired["capabilities"]
+        _, result = _post(server, "/v1/records/timestamps", {
+            "kind": "quote", "timestamp": "created_at", "order": "oldest", "limit": 1,
+        }, paired["access_token"])
+        chosen = result["records"][0]
+        assert chosen["record_ref"] == "older"
+        request = {"kind": "quote", "number": chosen["number"], "customer": chosen["customer"],
+                   "record_ref": chosen["record_ref"]}
+        _, result = _post(server, "/v1/records/open", request, paired["access_token"])
+        assert result["opened"] and opened[-1]["record_id"] == "older"
+        with pytest.raises(HTTPError) as error:
+            _post(server, "/v1/records/open", {**request, "number": "Q-WRONG"}, paired["access_token"])
+        assert error.value.code == 400 and len(opened) == 1
+        with open_connection(schedule_database) as connection:
+            connection.execute("DELETE FROM quotes WHERE id = 'older'")
+        with pytest.raises(HTTPError) as error:
+            _post(server, "/v1/records/open", request, paired["access_token"])
+        assert error.value.code == 400 and len(opened) == 1
+    finally:
+        server.stop()
+
+
+def test_record_timestamp_po_release_reference_opens_the_selected_release(schedule_database):
+    _plan_orders()
+    result = query_record_timestamps(schedule_database, Access(), {"kind": "po", "number": "9001"})
+    release = next(row for row in result["records"] if row["release_number"] == 2)
+    opened = []
+    request = {
+        "kind": "po", "number": release["number"], "customer": release["customer"],
+        "record_ref": release["record_ref"],
+    }
+    result = open_saved_record(schedule_database, Access(), request, lambda value: opened.append(value) or True)
+    assert result["release_number"] == 2
+    assert opened == [{"kind": "po", "record_id": release["record_ref"]}]
+    with pytest.raises(ValueError, match="No saved"):
+        open_saved_record(
+            schedule_database, Access(), {**request, "release_number": 1}, lambda value: opened.append(value),
+        )
+    assert len(opened) == 1
+
+
+def test_record_timestamp_part_result_opens_the_exact_saved_build(schedule_database):
+    build_ref = _save_saw_part()
+    result = query_record_timestamps(schedule_database, Access(), {"kind": "part", "part_number": "saw-100"})
+    part = result["records"][0]
+    opened = []
+    response = open_part_build(
+        schedule_database, Access(),
+        {
+            "build_ref": part["record_ref"], "part_number": part["part_number"],
+            "revision": part["revision"], "customer": part["customer"],
+        },
+        lambda value: opened.append(value) or True,
+    )
+    assert response["opened"] and opened[0]["part_build_id"] == build_ref
+
+
+def test_record_timestamp_invoice_reference_opens_selected_invoice(schedule_database):
+    with open_connection(schedule_database) as connection:
+        connection.executemany(
+            """INSERT INTO invoices (id, invoice_number, customer, created_at, updated_at)
+               VALUES (?, ?, 'Sampleton', ?, ?)""",
+            [
+                ("older", "INV-1", "2026-12-01T00:00:00+00:00", "2026-12-01T00:00:00+00:00"),
+                ("newer", "INV-2", "2026-12-02T00:00:00+00:00", "2026-12-02T00:00:00+00:00"),
+            ],
+        )
+    result = query_record_timestamps(
+        schedule_database, Access(), {"kind": "invoice", "timestamp": "created_at", "order": "oldest", "limit": 1},
+    )
+    invoice = result["records"][0]
+    opened = []
+    request = {"kind": "invoice", "number": invoice["number"], "customer": invoice["customer"],
+               "record_ref": invoice["record_ref"]}
+    response = open_saved_record(schedule_database, Access(), request, lambda value: opened.append(value) or True)
+    assert response["opened"] and opened == [{"kind": "invoice", "record_id": "older"}]
+    with pytest.raises(ValueError, match="record reference"):
+        open_saved_record(
+            schedule_database, Access(), {**request, "record_ref": "newer"}, lambda value: opened.append(value),
+        )
+    assert len(opened) == 1
+
+
+@pytest.mark.parametrize(("kind", "table", "number_column"), [
+    ("quote", "quotes", "quote_number"),
+    ("invoice", "invoices", "invoice_number"),
+    ("po", "purchase_orders", "po_number"),
+])
+def test_record_timestamps_can_open_unnumbered_records_only_by_reference(
+    schedule_database, kind, table, number_column,
+):
+    with open_connection(schedule_database) as connection:
+        connection.execute(
+            f"""INSERT INTO {table} (id, {number_column}, customer, created_at, updated_at)
+                VALUES ('draft-id', '', 'Sampleton', '2026-12-01T00:00:00+00:00', '2026-12-01T00:00:00+00:00')"""
+        )
+    saved = query_record_timestamps(schedule_database, Access(), {"kind": kind})["records"][0]
+    request = {"kind": kind, "number": saved["number"], "customer": saved["customer"],
+               "record_ref": saved["record_ref"]}
+    opened = []
+    with pytest.raises(ValueError, match="number is required"):
+        open_saved_record(
+            schedule_database, Access(), {key: value for key, value in request.items() if key != "record_ref"},
+            lambda value: opened.append(value),
+        )
+    response = open_saved_record(schedule_database, Access(), request, lambda value: opened.append(value) or True)
+    assert response["opened"] and opened == [{"kind": kind, "record_id": "draft-id"}]
+    if kind in {"quote", "invoice"}:
+        with pytest.raises(ValueError, match="number is required"):
+            show_saved_document(schedule_database, Access(), {"kind": kind, "number": ""}, lambda value: {})
 
 
 def test_pairing_is_one_time_and_queries_require_the_paired_token(schedule_database):
@@ -455,6 +778,26 @@ def test_ordered_together_counts_recent_repeat_orders_by_due_date(schedule_datab
         query_ordered_together(schedule_database, Access(permissions=frozenset({"master_schedule"})), {})
 
 
+def test_ordered_together_excludes_legacy_blanket_balance_lines(schedule_database):
+    for index in range(3):
+        order = PurchaseOrder(po_number=f"LEGACY-{index}", customer="Sampleton")
+        order.add_line_item("BALANCE", "A", 100, "2026-11-01")
+        order.add_line_item("RELEASED", "A", 5, "2026-11-01")
+        PurchaseOrderStore.save(order)
+        with open_connection() as connection:
+            connection.execute(
+                "INSERT INTO master_schedule_line_notes "
+                "(purchase_order_line_item_id, manual_status, updated_at) VALUES (?, 'BLANKET', '2026-12-04')",
+                (order.line_items[0].entity_id,),
+            )
+
+    result = query_ordered_together(
+        schedule_database, Access(), {}, today=lambda: date(2026, 12, 4),
+    )
+    assert result["total"] == 0
+    assert result["groups"] == []
+
+
 def test_crystal_ball_parts_are_validated_and_routes_are_authenticated(schedule_database):
     _save_orders_together()
     shown = []
@@ -491,12 +834,17 @@ def test_crystal_ball_parts_are_validated_and_routes_are_authenticated(schedule_
         server.stop()
 
 
-def test_crystal_ball_part_numbers_match_projections_without_prices(schedule_database):
+def test_crystal_ball_part_numbers_match_projections_without_prices_or_notes(schedule_database):
     from crystal_ball.persistence import CrystalBallStore
 
     _save_orders_together()
     CrystalBallStore.set_stock("Sampleton", "SAW-100", "A", 1, date(2026, 11, 30))
     CrystalBallStore.set_history("Sampleton", "SAW-100", "A", 2023, 10, 999.0)
+    with open_connection(schedule_database) as connection:
+        connection.execute(
+            "UPDATE crystal_ball_parts SET notes = ? WHERE customer = ? AND part_number = ? AND revision = ?",
+            ("private note that must not reach the model", "Sampleton", "SAW-100", "A"),
+        )
     today = lambda: date(2026, 12, 4)  # noqa: E731
 
     both = query_crystal_ball_parts(schedule_database, Access(), {"parts": [{"part_number": " saw-100 "}]}, today=today)
@@ -510,7 +858,9 @@ def test_crystal_ball_part_numbers_match_projections_without_prices(schedule_dat
     assert (part["stock"], part["stock_checked"]) == (1, "2026-11-30")
     assert part["quantities"] == {"2022": 2, "2023": 10, "2024": 2, "2025": 2, "2026": 2}
     assert (part["average"], part["pace"], part["short"]) == (5, 2, 2)
-    assert result["not_found"] == [{"part_number": "NOPE"}] and "999" not in json.dumps(result)
+    assert result["not_found"] == [{"part_number": "NOPE"}]
+    assert "999" not in json.dumps(result)
+    assert "notes" not in part and "private note" not in json.dumps(result)
     assert query_crystal_ball_parts(schedule_database, Access(), {"parts": [{"part_number": "PLATE"}]},
                                     today=today)["parts"][0]["stock"] is None
     for bad in ({}, {"parts": []}, {"parts": [{"revision": "A"}]}, {"parts": [{"part_number": " "}]},
@@ -627,11 +977,21 @@ def test_plan_lines_resolve_open_po_lines_and_save_this_weeks_plan(schedule_data
     from material_planner.persistence import MaterialPlanStore
 
     _plan_orders()
+    legacy = PurchaseOrder(po_number="9003", customer="Sampleton")
+    legacy.add_line_item("LEGACY-BALANCE", "A", 100, "2026-12-20")
+    PurchaseOrderStore.save(legacy)
+    with open_connection() as connection:
+        connection.execute(
+            "INSERT INTO master_schedule_line_notes "
+            "(purchase_order_line_item_id, manual_status, updated_at) VALUES (?, 'BLANKET', '2026-12-04')",
+            (legacy.line_items[0].entity_id,),
+        )
     week = lambda: date(2026, 12, 4)  # noqa: E731
     for line, message in (
         ({"po_number": "9001", "part_number": "saw-100", "revision": "b"}, "more than one open line"),
         ({"po_number": "9002", "part_number": "OTHER", "revision": "A"}, "is closed"),
         ({"po_number": "9001", "part_number": "BLANKET-ONLY", "revision": "A"}, "blanket balances"),
+        ({"po_number": "9003", "part_number": "LEGACY-BALANCE", "revision": "A"}, "blanket balances"),
     ):
         with pytest.raises(ValueError, match=message):
             add_material_plan_lines(schedule_database, Access(), {"lines": [line]}, _save_plan_lines, today=week)
@@ -801,6 +1161,24 @@ def test_disconnect_and_idle_expiry_revoke_the_session(schedule_database):
         assert error.value.code == 401
     finally:
         server.stop()
+
+
+def test_pairing_is_available_only_until_the_code_is_used_or_expires(schedule_database):
+    from master_schedule.agent_api import PAIRING_TTL_SECONDS
+
+    now = [0.0]
+    expiring = AgentApiServer(schedule_database, Access(), clock=lambda: now[0])
+    used = AgentApiServer(schedule_database, Access(), clock=lambda: now[0])
+    try:
+        assert expiring.pairing_available and used.pairing_available
+        used._pair({"code": used.pairing_code})
+        assert not used.pairing_available
+        now[0] = PAIRING_TTL_SECONDS + 1
+        # The expired code is still displayed until someone tries it, but it can no longer pair.
+        assert expiring.pairing_code and not expiring.pairing_available
+    finally:
+        expiring.stop()
+        used.stop()
 
 
 def test_pairing_permission_is_checked_before_server_starts(schedule_database):

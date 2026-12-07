@@ -132,6 +132,13 @@ Invoice, Packing Slip, and Signature Page as one PDF (see
 [TEMPLATE FILES/TD MANUFACTURING INVOICE BLANK.xlsx](<../TEMPLATE FILES/TD MANUFACTURING INVOICE BLANK.xlsx>)
 for the shape this is modeled on).
 
+## Optional assistant testing
+
+The opt-in local Agent API and **Database > Start Assistant** support separately installed
+assistants on a disposable training database. This is off by default and must not be enabled
+against live shop data. See the [assistant setup and limitations](./packages/master-front-end/README.md#optional-assistant-integration-training-databases-only)
+before pairing; some approved actions save a weekly material plan directly.
+
 ## Employee profiles and quote contacts
 
 [Employee Registry](./packages/employee-registry/README.md) under Business Operations stores

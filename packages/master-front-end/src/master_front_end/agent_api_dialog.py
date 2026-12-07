@@ -21,7 +21,7 @@ def show_agent_api_dialog(
     frame.pack(fill="both", expand=True)
     ttk.Label(
         frame,
-        text=f"Read-only access to {server.database_name}",
+        text=f"Assistant access to {server.database_name}",
         font=("", 11, "bold"),
     ).grid(row=0, column=0, columnspan=2, sticky="w")
     ttk.Label(
@@ -47,7 +47,7 @@ def show_agent_api_dialog(
         ttk.Button(frame, text=button, command=copy).grid(row=row + 1, column=1, sticky="e")
 
     add_copy_row(2, "Endpoint", f"http://127.0.0.1:{server.port}", "Copy endpoint")
-    if server.pairing_code:
+    if server.pairing_available:
         add_copy_row(4, "One-time code", server.pairing_code, "Copy code")
     else:
         ttk.Label(

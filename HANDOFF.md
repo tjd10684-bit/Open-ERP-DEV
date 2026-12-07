@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-02
+Last updated: 2026-12-06
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -26,12 +26,18 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- Release version: **0.2.19** (2026-12-03). The version lives in
+- Release version: **0.2.20** (2026-12-06). The version lives in
   `packages/master-front-end/src/master_front_end/__init__.py`. This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
 - Tags `v0.2.0` to `v0.2.16` belong to the earlier history; their source zips are on the Downloads
   releases. Version 0.2.17 is the first release tagged here.
+- Version 0.2.20 adds the opt-in local Agent API and a per-PC assistant launcher, for
+  training databases only. Queries cover production, routing, contacts, timestamps and
+  nonfinancial Crystal Ball data; UI requests open records or stage reviewed step edits.
+  Weekly Material Planner additions save directly after chat approval. Modal editors defer
+  queued actions; legacy blanket balances are excluded and ordered-together searches have
+  bounded work. No database schema change. The assistant is separately installed, not bundled.
 - Version 0.2.19 adds Part Builder **Save As...** (right-click Save): copies the open build,
   including unsaved edits, to a new Active part/revision; drawings optional and off by default.
   No database change.
@@ -43,15 +49,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   icons, and Part Builder stale-edit checks. PostgreSQL connections/credentials/adapters
   are groundwork only: SQLite is still the supported production backend, with no server
   picker or verified migration. Bundled dependency extras now receive licence notices.
-- Full test suite: **3,131 passed, 5 failed** (2026-12-03, 0.2.19 release, office PC). The five
-  failures are the long-standing Windows Tk menu-index assertions below (`unknown option "-label"` /
-  `"-menu"`), not regressions; they passed in the 0.2.18 run (3,127 passed, 0 failed) on another
-  PC, so they depend on the environment:
-  - `master-front-end/tests/test_diagnostics.py::test_window_title_and_help_menu_show_version`
-  - `master-front-end/tests/test_folder_cleanup.py::test_monthly_banner_and_manual_menu_are_wired_and_review_dismisses_reminder`
-  - `master-front-end/tests/test_session_timeout.py::test_session_timeout_setting_applies_to_the_running_timer`
-  - `metrology-library/tests/test_cli.py::InspectionToolTests::test_metrology_application_hosts_inspection_tools_tab`
-  - `part-builder/tests/test_lifecycle.py::test_part_builder_screen_cleanup_and_menu_actions`
+- Full test suite: **3,225 passed, 0 failed** (2026-12-06, 0.2.20 release preparation).
+  This includes the five Windows Tk menu-index assertions that failed on the office PC for
+  0.2.19 but passed here for 0.2.18 and 0.2.20. Existing dependency deprecation warnings and
+  Tcl teardown callback messages remain.
 - Three Crystal Ball GUI tests (`test_forecasting_gui.py`, `test_ranking_trend.py`) fail if
   job-traveler's tests run first in the same process; the normal full-suite order passes.
 - Intermittent, not yet explained: `material-certificates/tests/test_labels.py::

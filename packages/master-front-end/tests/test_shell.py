@@ -77,6 +77,7 @@ def test_agent_api_part_navigation_runs_on_the_ui_thread(monkeypatch):
     from master_front_end import module_registry
 
     shell = object.__new__(MasterShell)
+    shell.root = type("Root", (), {"grab_current": lambda _self: None})()
     shell._agent_api_actions = queue.Queue(maxsize=10)
     shell._agent_api_server = None
     shell._agent_api_poll_id = None
@@ -108,6 +109,80 @@ def test_agent_api_part_navigation_runs_on_the_ui_thread(monkeypatch):
     assert not worker.is_alive()
     assert result == [True]
     assert calls == [(ui_thread_id, ("Acme", "P-10", "B", "build-1"))]
+
+
+def test_agent_api_part_navigation_waits_until_user_editor_closes(monkeypatch):
+    from part_builder import gui as part_builder_gui
+    from part_builder.part_model import OperationLine, PartBuild
+    from part_builder.persistence import PartBuildStore
+
+    original_build = PartBuild(
+        part_number="PART-A",
+        revision="A",
+        customer="Example",
+        operation_lines=[OperationLine(op_type="Mill", description="Original A")],
+    )
+    other_build = PartBuild(
+        part_number="PART-B",
+        revision="A",
+        customer="Example",
+        operation_lines=[OperationLine(op_type="Mill", description="Original B")],
+    )
+    PartBuildStore.save(original_build, as_new=True)
+    PartBuildStore.save(other_build, as_new=True)
+
+    root = tk.Tk()
+    shell = None
+    try:
+        shell = MasterShell(root)
+        shell._agent_api_actions = queue.Queue(maxsize=10)
+        part_builder = shell._containers["part_builder"].winfo_children()[0]
+        assert part_builder.open_part_for(
+            "Example", "PART-A", "A", original_build.entity_id, require_existing=True,
+        )
+        part_builder.op_tree.selection_set("0")
+        monkeypatch.setattr(part_builder, "_confirm_discard_changes", lambda _title: True)
+        original_dialog = part_builder_gui._OperationLineDialog
+        action_state = {}
+
+        def editor_with_queued_navigation(parent, rates, line=None):
+            dialog = original_dialog.__new__(original_dialog)
+
+            def edit_and_queue_navigation():
+                dialog.description.delete(0, tk.END)
+                dialog.description.insert(0, "Edited A")
+                completed = threading.Event()
+                result = {}
+                shell._agent_api_actions.put(({
+                    "action": "open_part",
+                    "customer": "Example",
+                    "part_number": "PART-B",
+                    "revision": "A",
+                    "part_build_id": other_build.entity_id,
+                }, completed, result))
+                shell._process_agent_api_actions()
+                action_state["deferred"] = not completed.is_set()
+                action_state["still_editing_a"] = part_builder.current_build_id == original_build.entity_id
+                dialog._save()
+
+            root.after(100, edit_and_queue_navigation)
+            original_dialog.__init__(dialog, parent, rates, line)
+            return dialog
+
+        monkeypatch.setattr(part_builder_gui, "_OperationLineDialog", editor_with_queued_navigation)
+        part_builder._edit_operation()
+
+        assert action_state == {"deferred": True, "still_editing_a": True}
+        assert part_builder.current_build_id == original_build.entity_id
+        assert part_builder.part_build.operation_lines[0].description == "Edited A"
+
+        shell._process_agent_api_actions()
+        assert part_builder.current_build_id == other_build.entity_id
+        assert part_builder.part_build.operation_lines[0].description == "Original B"
+    finally:
+        if shell is not None:
+            shell.stop_agent_api()
+        root.destroy()
 
 
 def test_ctrl_s_saves_active_builder_without_saving_hidden_edits():
@@ -355,6 +430,45 @@ def test_close_stops_agent_api_and_pending_navigation_before_window_destruction(
         else:
             shell.session_timeout.before_close()
             verify_stopped()
+    finally:
+        if shell is not None:
+            shell.stop_agent_api()
+        tk.Tk.destroy(root)
+
+
+def test_start_assistant_launches_the_chosen_program_with_a_fresh_pairing_code(tmp_path, monkeypatch):
+    from master_front_end import assistant_launcher
+    from master_front_end import shell as shell_module
+
+    program = tmp_path / "Start Assistant.cmd"
+    program.write_text("@echo off\r\n", encoding="ascii")
+    assistant_launcher.save_assistant_program(program)
+    launches = []
+    monkeypatch.setattr(assistant_launcher, "launch_assistant", lambda *args: launches.append(args))
+    questions = []
+    prompts = []
+    monkeypatch.setattr(shell_module.messagebox, "askyesno",
+                        lambda title, message, *a, **k: questions.append(title) or prompts.append(message) or True)
+    root = tk.Tk()
+    shell = None
+    try:
+        shell = MasterShell(root)
+        shell.open_module("master_schedule")
+
+        shell._start_assistant()
+        first = shell._agent_api_server
+        assert questions == ["Enable Agent API?"]
+        assert "record identifiers and timestamps" in prompts[0]
+        assert "Time Tracker employee names and session times" in prompts[0]
+        assert launches == [(program, f"http://127.0.0.1:{first.port}", first.pairing_code)]
+        first._pair({"code": launches[0][2]})
+
+        # The used code can't pair the new assistant, so Open ERP offers a restart instead of handing it over.
+        shell._start_assistant()
+        second = shell._agent_api_server
+        assert questions == ["Enable Agent API?", "Restart Agent API?", "Enable Agent API?"]
+        assert second is not first and second.pairing_available
+        assert launches[1] == (program, f"http://127.0.0.1:{second.port}", second.pairing_code)
     finally:
         if shell is not None:
             shell.stop_agent_api()
@@ -1293,9 +1407,9 @@ def test_database_menu_offers_document_folder_actions():
             for index in range(database_menu.index("end") + 1)
             if database_menu.type(index) == "command"
         ]
-        assert labels[-11:] == [
+        assert labels[-13:] == [
             "Document Folder...", "Open Document Folder", "Document Inbox...",
-            "Folder Cleanup...", "Agent API...",
+            "Folder Cleanup...", "Agent API...", "Start Assistant", "Assistant Program...",
             "Company Profile...", "Session Timeout...", "Unsaved Drafts...",
             "Users & Permissions...", "Backup Settings...", "To Do Settings...",
         ]

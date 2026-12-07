@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from itertools import combinations
 
 MAX_GROUP_SIZE = 6
+MAX_CANDIDATE_COMBINATIONS = 500_000
+MAX_CANDIDATE_GROUPS = 100_000
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,8 @@ def ordered_together(
     results: list[OrderedTogether] = []
     for customer, customer_orders in by_customer.items():
         support: dict[frozenset, list[tuple[str, str]]] = {}
+        candidate_work = 0
+        candidate_group_count = 0
         frequent = {
             frozenset([part]) for part, count in _count_parts(orders, customer_orders).items() if count >= min_orders
         }
@@ -88,15 +92,42 @@ def ordered_together(
             for order in customer_orders:
                 present = [part for part in items if part in orders[order]]
                 for combo in combinations(present, size):
+                    candidate_work += 1
+                    if candidate_work > MAX_CANDIDATE_COMBINATIONS:
+                        raise ValueError(
+                            "Ordered-together search exceeds its candidate-work limit; "
+                            "narrow the search or use pairs_only."
+                        )
                     group = frozenset(combo)
                     if all(group - {part} in frequent for part in group):
+                        if (
+                            group not in candidates
+                            and candidate_group_count + len(candidates) >= MAX_CANDIDATE_GROUPS
+                        ):
+                            raise ValueError(
+                                "Ordered-together search exceeds its candidate-group limit; "
+                                "narrow the search or use pairs_only."
+                            )
                         candidates[group].append(order)
+            candidate_group_count += len(candidates)
             frequent = {group for group, found in candidates.items() if len(found) >= min_orders}
             support.update({group: candidates[group] for group in frequent})
             size += 1
 
+        candidate_parts = {part for order in customer_orders for part in orders[order]}
+        suppressed = set()
         for group, found in support.items():
-            if len(group) > 2 and any(group < other and len(support[other]) == len(found) for other in support):
+            if 2 < len(group) < largest:
+                for part in candidate_parts:
+                    if part in group:
+                        continue
+                    larger = support.get(group | {part})
+                    if larger is not None and len(larger) == len(found):
+                        suppressed.add(group)
+                        break
+
+        for group, found in support.items():
+            if group in suppressed:
                 continue
             found = sorted(found, key=lambda order: due[order], reverse=True)
             results.append(OrderedTogether(

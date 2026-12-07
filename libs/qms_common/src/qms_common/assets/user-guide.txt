@@ -14,6 +14,7 @@ hover a highlighted button to see what it does. It ends with a tester checklist.
 CONTENTS
   Getting Started and Shared Settings
     Keyboard Shortcuts and Foot Pedals
+    Optional Assistant Integration
     Company Logo: Choosing an Image
     Company Color and Packing-Label Print Mode
   Job Pipeline
@@ -107,6 +108,37 @@ Board tabs see only the Purchase Orders section.
 Administrators can change the three day counts and the list of all-clear messages (one
 per line, one is picked at random) under Database > To Do Settings...; the settings are
 shared by every computer using the database.
+
+Optional assistant integration (training databases only)
+Open a disposable training SQLite database, open Master Schedule once, then choose
+Database > Agent API... and review the database before enabling access. This is optional
+and off by default. Open ERP cannot tell whether the database is a training copy: do not
+enable it against live shop data. Pair only an assistant you trust; the assistant may send
+returned data to its selected AI model. Module permissions are not an OS security boundary.
+
+Database > Start Assistant launches a separately installed compatible assistant. Choose
+its .exe, .cmd or .bat launcher the first time; Database > Assistant Program... changes
+that choice on this PC. Open ERP hands it the endpoint and one-time code automatically.
+An assistant program and model subscription are not included with the ERP installer.
+For manual pairing, copy the endpoint and code from the Agent API window. The code lasts
+10 minutes and works once; access expires after 30 idle minutes. Stop Agent API revokes
+access, as does closing Open ERP. Closing only the pairing window leaves the API running.
+
+The assistant can read permitted production data, Part Builder steps, contacts, record
+timestamps and nonfinancial Crystal Ball projections; find parts repeatedly ordered
+together; and open permitted modules, saved records or a filtered Crystal Ball view.
+Timestamp searches are not an audit history. Time Tracker names and session times follow
+the signed-in employee's permissions. Prices, costs, pay and billing fields are omitted.
+It can select an existing quote or invoice PDF in Explorer for you to attach; it does not
+send email. PDFs may contain financial details, and showing one returns its file path.
+
+An assistant's build-step proposal opens the normal Edit Build Step dialog for review.
+Save there only stages the edit; use Save in Part Builder to persist it. In contrast,
+adding open PO lines to this week's Material Planner list saves that plan directly after
+approval in the assistant's chat. Blanket balances, including legacy BLANKET-status
+lines, are excluded. Normal unsaved-work prompts still apply; queued actions wait while
+a modal editor is open. Broad ordered-together searches report an error rather than run
+without a work limit; ask for a narrower customer/date range or pairs only.
 
 Saving with the keyboard
 Ctrl+S runs the normal Save action for the editor you are working in, with the

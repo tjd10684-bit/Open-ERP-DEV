@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import json
@@ -23,9 +23,13 @@ from po_builder.po_model import order_display_number
 from qms_common.database import existing_database_uri
 
 from .persistence import ScheduleStore
+from .record_timestamps import date_filter as _date_filter, search_timestamps
 
 API_VERSION = "1"
-CAPABILITIES = ["jobs.query", "parts.operations", "contacts.query", "parts.ordered_together", "crystal_ball.parts"]
+CAPABILITIES = [
+    "jobs.query", "parts.operations", "contacts.query", "parts.ordered_together", "crystal_ball.parts",
+    "records.timestamps",
+]
 MAX_BODY_BYTES = 16 * 1024
 PAIRING_TTL_SECONDS = 10 * 60
 SESSION_IDLE_SECONDS = 30 * 60
@@ -39,20 +43,6 @@ _logger = logging.getLogger("open_erp")
 
 def _reject_json_constant(value: str) -> None:
     raise ValueError(f"{value} is not valid JSON.")
-
-
-def _date_filter(value: Any, name: str) -> date | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or len(value) > 10:
-        raise ValueError(f"{name} must be a YYYY-MM-DD date.")
-    try:
-        parsed = date.fromisoformat(value)
-    except ValueError as error:
-        raise ValueError(f"{name} must be a valid YYYY-MM-DD date.") from error
-    if parsed.isoformat() != value:
-        raise ValueError(f"{name} must be a YYYY-MM-DD date.")
-    return parsed
 
 
 def _text_filter(filters: dict, name: str) -> str:
@@ -202,6 +192,19 @@ def query_jobs(
         result["total"] = sum(row.job_count for row in matches)
         result["truncated"] = len(matches) > MAX_RECORDS
     return result
+
+
+def query_record_timestamps(
+    database_path: Path,
+    access,
+    request: dict,
+    *,
+    expected_identity: tuple[int, int] | None = None,
+    now: datetime | None = None,
+) -> dict:
+    """Search timestamped records without writing or leaving the paired database."""
+    with _read_only_connection(database_path, expected_identity) as connection:
+        return {"api_version": API_VERSION, **search_timestamps(connection, access, request, now=now)}
 
 
 def _normalized(value: str | None) -> str:
@@ -670,7 +673,7 @@ def _saved_document_row(database_path: Path, access, request: dict, expected_ide
     if not access.module_allowed(module_id):
         raise PermissionError(f"Your Open ERP permissions do not allow {label} access.")
     number = _text_filter(request, "number")
-    if not number:
+    if not number and "record_ref" not in request:
         raise ValueError("number is required.")
     customer = _text_filter(request, "customer")
 
@@ -680,10 +683,12 @@ def _saved_document_row(database_path: Path, access, request: dict, expected_ide
                 f"SELECT id, customer, {column} AS number, updated_at FROM {table}"
             )
             if _normalized(row["number"]) == number and (not customer or _normalized(row["customer"]) == customer)
+            and ("record_ref" not in request or row["id"] == request["record_ref"])
         ]
     if not rows:
         raise ValueError(f"No saved {kind} is numbered {request['number']!r}"
-                         + (f" for {request['customer']!r}." if customer else "."))
+                         + (f" for {request['customer']!r}" if customer else "")
+                         + (" with that record reference." if "record_ref" in request else "."))
     customers = sorted({row["customer"] for row in rows}, key=str.casefold)
     if len({_normalized(name) for name in customers}) > 1:
         raise ValueError(f"{kind.capitalize()} {request['number']!r} is saved for more than one customer "
@@ -730,9 +735,9 @@ def show_saved_document(
 
 
 _RECORD_KINDS = {
-    "po": ("po_builder", "PO Builder", {"release_number"}),
-    "quote": ("quote_builder", "Quote Builder", set()),
-    "invoice": ("invoicing", "Invoice Builder", set()),
+    "po": ("po_builder", "PO Builder", {"release_number", "record_ref"}),
+    "quote": ("quote_builder", "Quote Builder", {"record_ref"}),
+    "invoice": ("invoicing", "Invoice Builder", {"record_ref"}),
     "job": ("job_traveler", "Job Builder", {"release_number", "line_number", "part_number", "revision"}),
 }
 
@@ -764,6 +769,11 @@ def open_saved_record(
     for key in ("part_number", "revision"):
         if key in request and (not isinstance(request[key], str) or len(request[key]) > 200):
             raise ValueError(f"{key} must be text of at most 200 characters.")
+    if "record_ref" in request and (
+        not isinstance(request["record_ref"], str) or not request["record_ref"].strip()
+        or len(request["record_ref"]) > 200
+    ):
+        raise ValueError("record_ref must be a non-empty record reference of at most 200 characters.")
     for key in ("release_number", "line_number"):
         value = request.get(key)
         if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 1):
@@ -777,7 +787,7 @@ def open_saved_record(
         result = {"number": row["number"], "customer": row["customer"]}
     else:
         number = _text_filter(request, "number")
-        if not number:
+        if not number and "record_ref" not in request:
             raise ValueError("number is required.")
         customer = _text_filter(request, "customer")
         with _read_only_connection(database_path, expected_identity) as connection:
@@ -785,6 +795,7 @@ def open_saved_record(
                 row for row in (_order_lines(connection) if kind == "job" else _orders(connection))
                 if _normalized(row["po_number"]) == number
                 and (not customer or _normalized(row["customer"]) == customer)
+                and ("record_ref" not in request or row["order_id"] == request["record_ref"])
                 and all(_normalized(row[key]) == _normalized(request[key])
                         for key in ("part_number", "revision") if key in request)
                 and all(row[key] == request[key] for key in ("release_number", "line_number")
@@ -794,7 +805,7 @@ def open_saved_record(
         if not rows:
             raise ValueError(f"No saved {wanted} matches"
                              + (" (blanket balances have no Job Builder lines)." if kind == "job" else "."))
-        if kind == "po" and len(rows) > 1 and request.get("release_number") is None:
+        if kind == "po" and len(rows) > 1 and request.get("release_number") is None and "record_ref" not in request:
             # A plain PO number means the PO itself rather than one of its releases.
             rows = [row for row in rows if row["order_type"] != "Release"] or rows
         if len(rows) > 1:
@@ -968,10 +979,10 @@ def _crystal_ball_records(connection: sqlite3.Connection) -> dict[tuple[str, str
     parts: dict[tuple[str, str, str], PartRecord] = {}
     if "crystal_ball_parts" in tables:
         for row in connection.execute(
-            "SELECT customer, part_number, revision, treatment, stock, stock_checked, notes FROM crystal_ball_parts"
+            "SELECT customer, part_number, revision, treatment, stock, stock_checked FROM crystal_ball_parts"
         ):
             part = PartRecord(row["customer"], row["part_number"], row["revision"], treatment=row["treatment"],
-                              stock=row["stock"], stock_checked=row["stock_checked"], notes=row["notes"])
+                              stock=row["stock"], stock_checked=row["stock_checked"])
             parts[part.key] = part
     if "crystal_ball_history" in tables and "crystal_ball_parts" in tables:
         for row in connection.execute("""
@@ -1070,7 +1081,6 @@ def query_crystal_ball_parts(
                 "part_number": part.part_number,
                 "revision": part.revision,
                 "treatment": part.treatment,
-                "notes": part.notes[:500],
                 "stock": part.stock,
                 "stock_checked": part.stock_checked,
                 "quantities": {str(y): part.quantity(y) for y in range(first_year, year + 1)},
@@ -1115,8 +1125,10 @@ def _order_lines(connection: sqlite3.Connection) -> list[sqlite3.Row]:
         FROM purchase_order_line_items li
         JOIN purchase_orders po ON po.id = li.purchase_order_id
         LEFT JOIN purchase_orders parent ON parent.id = po.blanket_order_id
+        LEFT JOIN master_schedule_line_notes note ON note.purchase_order_line_item_id = li.id
         LEFT JOIN purchase_order_line_closures closure ON closure.purchase_order_line_item_id = li.id
         WHERE po.order_type <> 'Blanket'
+          AND NOT (po.order_type = 'Standard' AND COALESCE(note.manual_status, '') = 'BLANKET')
         ORDER BY po.release_number, li.position
     """).fetchall()
 
@@ -1261,6 +1273,7 @@ class AgentApiServer:
                         "/v1/contacts/query": query_contacts,
                         "/v1/parts/ordered-together": query_ordered_together,
                         "/v1/crystal-ball/parts": query_crystal_ball_parts,
+                        "/v1/records/timestamps": query_record_timestamps,
                     }.get(self.path)
                     is_open_part = self.path == "/v1/parts/open" and owner._open_part is not None
                     is_edit_step = self.path == "/v1/parts/edit-step" and owner._edit_step is not None
@@ -1339,6 +1352,15 @@ class AgentApiServer:
         self.port = self._httpd.server_address[1]
         self._thread = threading.Thread(target=self._httpd.serve_forever, name="open-erp-agent-api", daemon=True)
         self._thread.start()
+
+    @property
+    def pairing_available(self) -> bool:
+        """True while the one-time code can still pair a client."""
+        with self._lock:
+            return (
+                bool(self.pairing_code) and self._token is None and not self._stopped
+                and self._clock() <= self._pairing_expires
+            )
 
     def _pair(self, payload: dict) -> dict:
         if set(payload) != {"code"} or not isinstance(payload["code"], str):
