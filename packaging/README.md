@@ -64,6 +64,25 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.2.21
+
+- **Close Blanket.** On Master Schedule's Blankets tab, select a blanket and choose
+  **Close Blanket...** when it ends with parts never released. The preview lists each part's
+  blanket quantity, released quantity and the unreleased remainder, billed as shipped at the
+  blanket PO line price; open releases are named but invoiced separately. **Create Closeout
+  Invoice** saves one closeout invoice per blanket PO and opens it in Invoice Builder, which
+  prints **CLOSEOUT INVOICE** with every release listed. A blanket closes out once; nothing
+  left to bill gives a $0 closeout saved as paid.
+- Afterwards the blanket's remaining quantity is 0, PO Builder refuses blanket changes and new
+  or increased releases, and Finance counts the closeout as revenue instead of forecasting the
+  remainder. Closeout invoice lines are fixed; date, terms and Attn can still be edited.
+- **Shop Board Finish through** now lists the remaining operations (Op number, work center
+  and operation) plus **Complete**: click where the card goes and confirm, instead of typing a
+  step number.
+- Updated user guide, READMEs and guided tour. Invoicing adds a closeout table (schema v6).
+  **Update every PC that shares the database before closing out a blanket**: earlier versions
+  do not know about closeouts and would still show and release the remainder.
+
 ### Version 0.2.20
 
 - **Optional assistant integration, for training databases only.** Open Master Schedule

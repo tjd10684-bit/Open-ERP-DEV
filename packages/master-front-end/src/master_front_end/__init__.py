@@ -1,3 +1,3 @@
 """Open ERP master front end."""
 
-__version__ = "0.2.20"
+__version__ = "0.2.21"

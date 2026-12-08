@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-06
+Last updated: 2026-12-08
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -26,12 +26,18 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- Release version: **0.2.20** (2026-12-06). The version lives in
+- Release version: **0.2.21** (2026-12-08). The version lives in
   `packages/master-front-end/src/master_front_end/__init__.py`. This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
 - Tags `v0.2.0` to `v0.2.16` belong to the earlier history; their source zips are on the Downloads
   releases. Version 0.2.17 is the first release tagged here.
+- Version 0.2.21 adds **Close Blanket...** on Master Schedule's Blankets tab: one closeout
+  invoice per blanket PO bills the unreleased remainder at the blanket line price
+  (`master_schedule/blanket_closeout.py`; invoicing schema v6 table `blanket_closeout_rows`).
+  Closed-out blankets have no remainder in Master Schedule, Finance, PO Builder or the Agent
+  API. Shop Board **Finish through** became a click-to-pick list of remaining operations.
+  Every PC sharing a database must run 0.2.21 before a blanket is closed out.
 - Version 0.2.20 adds the opt-in local Agent API and a per-PC assistant launcher, for
   training databases only. Queries cover production, routing, contacts, timestamps and
   nonfinancial Crystal Ball data; UI requests open records or stage reviewed step edits.
@@ -49,10 +55,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   icons, and Part Builder stale-edit checks. PostgreSQL connections/credentials/adapters
   are groundwork only: SQLite is still the supported production backend, with no server
   picker or verified migration. Bundled dependency extras now receive licence notices.
-- Full test suite: **3,225 passed, 0 failed** (2026-12-06, 0.2.20 release preparation).
-  This includes the five Windows Tk menu-index assertions that failed on the office PC for
-  0.2.19 but passed here for 0.2.18 and 0.2.20. Existing dependency deprecation warnings and
-  Tcl teardown callback messages remain.
+- Full test suite: **3,238 passed, 5 failed** (2026-12-08, office PC, 0.2.21 code before the
+  version bump). The five are the Windows Tk menu-index assertions (`unknown option "-label"` /
+  `"-menu"`) that fail on the office PC but passed on the other PC for 0.2.18 and 0.2.20
+  (3,225 passed, 0 failed on 2026-12-06). Existing dependency deprecation warnings and Tcl
+  teardown callback messages remain.
 - Three Crystal Ball GUI tests (`test_forecasting_gui.py`, `test_ranking_trend.py`) fail if
   job-traveler's tests run first in the same process; the normal full-suite order passes.
 - Intermittent, not yet explained: `material-certificates/tests/test_labels.py::
