@@ -38,6 +38,42 @@ def work_center_color(station: str) -> str:
     return custom[index % len(custom)]
 
 
+def _operation_label(step) -> str:
+    return f"Op {step.operation_number} | {step.station} - {step.op_type}"
+
+
+class FinishThroughDialog:
+    """Pick the operation a card moves to; every operation before it is marked finished."""
+
+    def __init__(self, parent: tk.Misc, card: BoardCard, choose) -> None:
+        self.dialog = dialog = tk.Toplevel(parent)
+        dialog.title("Finish through")
+        dialog.transient(parent)
+        dialog.resizable(False, False)
+        body = ttk.Frame(dialog, padding=16)
+        body.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(body, text=f"Now at {_operation_label(card.current)}").pack(anchor=tk.W)
+        ttk.Label(body, text="Click where the card goes next. The operations before it are marked finished.",
+                  style="Hint.TLabel").pack(anchor=tk.W, pady=(2, 10))
+
+        def pick(target: int) -> None:
+            dialog.destroy()
+            choose(target)
+
+        self.choices: dict[str, ttk.Button] = {}
+        targets = [(_operation_label(card.steps[index]), index)
+                   for index in range(card.current_index + 1, len(card.steps))]
+        targets.append(("Complete - all operations finished", len(card.steps)))
+        for label, target in targets:
+            button = ttk.Button(body, text=label, command=lambda t=target: pick(t))
+            button.pack(fill=tk.X, pady=2)
+            self.choices[label] = button
+        ttk.Button(body, text="Cancel", command=dialog.destroy).pack(anchor=tk.E, pady=(10, 0))
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        center_window(dialog, parent)
+        dialog.grab_set()
+        next(iter(self.choices.values())).focus_set()
+
 def _station_badge(parent, text: str, station: str, *, large: bool = False):
     return tk.Label(parent, text=text, background=work_center_color(station), foreground="#ffffff",
                     font=("", 18 if large else 11, "bold"), padx=8, pady=4,
@@ -571,22 +607,27 @@ class ShopBoard(ttk.Frame):
         if self.selected:
             self._run(lambda: BoardStore.advance(self.selected))
 
-    def finish_through(self) -> None:
+    def finish_through(self) -> FinishThroughDialog | None:
         card = self.selected
         if card is None or self.readonly.get():
-            return
+            return None
         if not card.can_advance or card.location != card.current.station:
             messagebox.showinfo("Finish through", "Start / return to the current operation first.", parent=self)
-            return
-        route = "\n".join(f"Step {i + 1}: Op {step.operation_number} | {step.station} - {step.op_type}"
-                          for i, step in enumerate(card.steps) if not step.completed)
-        last = simpledialog.askinteger("Finish through", f"{route}\n\nFinish through which route step number?",
-                                       minvalue=card.current_index + 1, maxvalue=len(card.steps), parent=self)
-        if last is not None and messagebox.askyesno(
-            "Finish Operations", f"Mark route steps {card.current_index + 1} through {last} finished?\n"
+            return None
+        return FinishThroughDialog(self, card, lambda target: self._finish_to(card, target))
+
+    def _finish_to(self, card: BoardCard, target: int) -> None:
+        """Finish every operation before route step ``target`` (len(steps) means all) and move there."""
+        first = card.steps[card.current_index].operation_number
+        last = card.steps[target - 1].operation_number
+        span = f"Op {first}" if first == last else f"Op {first} through Op {last}"
+        destination = ("mark the card Complete" if target >= len(card.steps)
+                       else f"move the card to {_operation_label(card.steps[target])}")
+        if messagebox.askyesno(
+            "Finish Operations", f"Mark {span} finished and {destination}?\n"
             "Use this only when all of that work was actually completed.", parent=self,
         ):
-            self._run(lambda: BoardStore.advance(card, through=last - 1))
+            self._run(lambda: BoardStore.advance(card, through=target - 1))
 
     def relocate(self) -> None:
         card = self.selected

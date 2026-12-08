@@ -24,6 +24,7 @@ from qms_common.database import (
     run_script,
     schema_setup,
     begin_write,
+    table_exists,
 )
 from quote_builder.persistence import ensure_schema as ensure_quote_schema
 
@@ -188,8 +189,8 @@ class ScheduleStore:
         ``include_financials=False`` avoids reading prices, quotes, customer terms, or invoices.
         ``include_comments=False`` and ``include_traveler_sync=False`` avoid unrelated note and
         traveler/build comparison data.
-        ``include_invoice_quantities=True`` reads invoiced quantities without invoice amounts
-        when financial details are disabled.
+        ``include_invoice_quantities=True`` reads invoiced quantities and blanket closeouts without
+        invoice amounts when financial details are disabled.
         """
         with nullcontext(connection) if connection is not None else open_connection() as connection:
             if prepare:
@@ -287,6 +288,17 @@ class ScheduleStore:
                     """
                 ):
                     invoice_quantities[row["purchase_order_line_item_id"]] = int(row["quantity"])
+            # Read-only callers may open a database written before closeout invoices existed.
+            closed_out_orders = {
+                row[0] for row in connection.execute(
+                    """SELECT DISTINCT i.purchase_order_id FROM invoices i
+                       JOIN blanket_closeout_rows r ON r.invoice_id=i.id"""
+                )
+            } if (
+                (include_financials or include_invoice_quantities)
+                and table_exists(connection, "invoices")
+                and table_exists(connection, "blanket_closeout_rows")
+            ) else set()
 
             rows: list[ScheduleRow] = []
             released_by_part = {}
@@ -344,6 +356,7 @@ class ScheduleStore:
                         blanket_po_number=line["blanket_po_number"] or "",
                         released_quantity=released,
                         release_number=line["release_number"],
+                        blanket_closed_out=line["purchase_order_id"] in closed_out_orders,
                         terms=(line["customer_terms"] or "") if include_financials else "",
                         board_location=progress[line["id"]]["location"] if line["id"] in progress else "",
                         board_has_steps=bool(progress[line["id"]]["steps"]) if line["id"] in progress else False,

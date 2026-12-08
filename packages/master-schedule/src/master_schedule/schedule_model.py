@@ -165,6 +165,8 @@ class ScheduleRow:
     components_ready: int = 0
     job_count: int = 0
     invoiced_quantity: int | None = None
+    # The blanket PO this balance line belongs to has a blanket closeout invoice.
+    blanket_closed_out: bool = False
 
     @property
     def readiness(self) -> str:
@@ -223,6 +225,8 @@ class ScheduleRow:
     def billing_status(self) -> str:
         if self.is_component_job:
             return INTERNAL
+        if self.is_closed_out_balance:
+            return PAID if not self.unpaid_invoices else "INVOICED"
         if self.delivery_ready:
             return PAID if not self.unpaid_invoices else "INVOICED"
         return PARTIAL if self.invoices else "NOT INVOICED"
@@ -232,6 +236,11 @@ class ScheduleRow:
         return not self.is_component_job and (self.order_type == "Blanket" or (
             self.order_type == "Standard" and self.manual_status == BLANKET
         ))
+
+    @property
+    def is_closed_out_balance(self) -> bool:
+        """A blanket balance finished by a closeout invoice: nothing more will be released or billed."""
+        return self.blanket_closed_out and self.is_blanket_balance
 
     @property
     def unit_price(self) -> float | None:
@@ -250,12 +259,16 @@ class ScheduleRow:
     @property
     def open_value(self) -> float:
         """Value of the not-yet-invoiced quantity (0 if no price is known)."""
+        if self.is_closed_out_balance:
+            return 0.0
         unit_price = self.unit_price or 0.0
         released = self.released_quantity if self.order_type == "Blanket" else 0
         return max(self.quantity - self.quantity_invoiced - released, 0) * unit_price
 
     @property
     def can_close(self) -> bool:
+        if self.is_closed_out_balance:
+            return not self.closed and not self.unpaid_invoices
         return not self.is_component_job and self.status == DELIVERED and self.billing_status == PAID
 
     @property
@@ -426,9 +439,18 @@ class BlanketLine:
 
     @property
     def remaining(self) -> int:
-        """Balance not yet released (anything invoiced straight off a balance line counts as used)."""
+        """Balance not yet released (anything invoiced straight off a balance line counts as used).
+
+        A closed-out blanket has nothing remaining, even if a release is later reduced."""
+        if self.closed_out:
+            return 0
         available = sum(max(row.quantity - row.quantity_invoiced, 0) for row in self.balance_lines if not row.closed)
         return max(available - self.released, 0) if self.explicit else available
+
+    @property
+    def closed_out(self) -> bool:
+        """The blanket PO was finished with a blanket closeout invoice."""
+        return any(row.blanket_closed_out for row in self.balance_lines)
 
     @property
     def explicit(self) -> bool:

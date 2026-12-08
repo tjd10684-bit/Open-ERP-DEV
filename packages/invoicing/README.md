@@ -223,6 +223,16 @@ module's schema follows.
   Database exports/recovery include the links; document files remain in the shared folder
   and need to be backed up with that folder.
 - **Select PO...** hides purchase orders whose lines have all been closed in Master Schedule.
+- **Blanket closeout invoices** - made from Master Schedule's Blankets tab (*Close Blanket...*),
+  never from Select PO. `InvoiceStore.save_blanket_closeout` saves the invoice on the blanket PO
+  itself plus its printed history in `blanket_closeout_rows` (schema version 6): one part row
+  (blanket quantity, price) and one row per release (label, quantity, still open). It refuses a
+  Release, a second closeout of the same PO and lines from another PO; a closeout with no lines
+  ($0) is saved paid. Once saved, `save` accepts header changes only (date, terms, Attn).
+  Invoice Builder loads `closeout_rows`, refuses line edits and retitles Invoice Lines.
+  `generate_report(..., closeout=rows)` prints CLOSEOUT INVOICE with a *Type: Blanket closeout*
+  header row, `› R01` / `› R02 (open, invoiced separately)` / `» Remaining on blanket` rows
+  under each part and a closeout note. The packing slip ships only the remaining quantity.
 
 ## Not yet built
 

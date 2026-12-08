@@ -193,6 +193,8 @@ def load_data() -> FinanceData:
             FROM invoices i LEFT JOIN invoice_line_items l ON l.invoice_id=i.id
             ORDER BY i.date,i.id,l.position"""
         ).fetchall()
+        # A blanket closeout with nothing left to bill is a real $0 invoice with no lines.
+        closeout_ids = {row[0] for row in connection.execute("SELECT DISTINCT invoice_id FROM blanket_closeout_rows")}
         received = {row["id"]: row["date_received"] for row in connection.execute(
             "SELECT id,date_received FROM purchase_orders"
         )}
@@ -224,6 +226,8 @@ def load_data() -> FinanceData:
                 )
                 totals[identity] = ZERO
             if row["extended_price"] is None:
+                if identity in closeout_ids:
+                    continue
                 raise ValueError(f"Invoice {row['invoice_number']} has no line items.")
             amount = money(str(row["extended_price"]), "Invoice extension")
             totals[identity] += amount
@@ -253,7 +257,7 @@ def load_data() -> FinanceData:
                     reporting_year=historical_years.get(row.line_id),
                 ))
                 continue
-            remaining = max(
+            remaining = 0 if row.is_closed_out_balance else max(
                 row.quantity - row.quantity_invoiced
                 - (row.released_quantity if row.order_type == "Blanket" else 0), 0,
             )

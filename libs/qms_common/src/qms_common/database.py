@@ -598,7 +598,7 @@ def _export_module_tables(connection: sqlite3.Connection, destination: Path) -> 
         "tooling_library": ("tooling_items", "tooling_item_suppliers", "tooling_assemblies",
                             "tooling_assembly_components", "tooling_churn_profiles", "tooling_churn_lines",
                             "tooling_types", "tooling_series"),
-        "invoicing": ("invoices", "invoice_line_items"),
+        "invoicing": ("invoices", "invoice_line_items", "blanket_closeout_rows"),
         "master_schedule": ("master_schedule_line_notes", "shop_board_stages", "shop_board_cards",
                             "shop_board_steps", "shop_board_events", "shop_board_machines",
                             "machine_name_aliases", "shop_board_assignments"),

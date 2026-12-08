@@ -409,7 +409,7 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
                 ("tooling_library", ("tooling_items", "tooling_item_suppliers", "tooling_assemblies",
                                      "tooling_assembly_components", "tooling_churn_profiles", "tooling_churn_lines",
                                      "tooling_types", "tooling_series")),
-                ("invoicing", ("invoices", "invoice_line_items")),
+                ("invoicing", ("invoices", "invoice_line_items", "blanket_closeout_rows")),
                 ("crystal_ball", ("crystal_ball_parts", "crystal_ball_history")),
                 ("expense_tracker", ("expense_suppliers", "expense_categories", "expense_purchases", "expense_lines",
                                      "expense_credit_allocations")),

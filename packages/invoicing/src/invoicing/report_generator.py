@@ -11,20 +11,32 @@ The visual theme (logo placement, company-color accent bar, gray-shaded metadata
 modules' report generators (see ``job_traveler.report_generator`` module docstring) so printed
 output looks consistent across Open ERP modules, even though each module builds its own PDF
 independently with no shared dependency between them.
+
+A **blanket closeout** (``closeout=`` rows from :meth:`InvoiceStore.closeout_rows`) prints the
+same three pages with the blanket's history grouped per part: the part and its blanket quantity,
+each release's quantity (for reference only), then the remaining quantity billed on this invoice.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from customer_registry.customer_model import Customer
 from qms_common.company_profile import CompanyProfile, load_company_profile, logo_flowable, markup
 from qms_common.document_store import sanitize_component
 
-from .invoice_model import Invoice
+from .invoice_model import CLOSEOUT_PART, CloseoutRow, Invoice
 
 REPORT_BLACK = "#111111"
+CLOSEOUT_NOTE = (
+    "Blanket closeout: this invoice finishes blanket PO {po}. Release quantities are listed for reference "
+    "and are billed on their own release invoices; only the remaining blanket quantity is billed here."
+)
+OPEN_RELEASE_NOTE = "Releases marked open are invoiced separately when they ship."
+CLOSEOUT_PACKING_NOTE = (
+    "Release quantities are listed for reference. Only the remaining blanket quantity ships on this closeout."
+)
 
 
 def generate_report(
@@ -34,6 +46,7 @@ def generate_report(
     company: CompanyProfile | None = None,
     *, release_number: int = 0,
     ordered_quantities: Mapping[str, int] | None = None,
+    closeout: Sequence[CloseoutRow] | None = None,
 ) -> Path:
     """Build the 3-section PDF for ``invoice`` and return its path.
 
@@ -42,7 +55,8 @@ def generate_report(
     the name prints otherwise. The letterhead comes from ``company`` (default: the saved
     Company Profile). ``ordered_quantities`` maps PO line IDs to the quantity the customer
     ordered, shown as the packing slip's Qty Ordered so a partial shipment is visible; a line
-    without one falls back to the quantity invoiced.
+    without one falls back to the quantity invoiced. ``closeout`` prints a blanket closeout
+    invoice instead of the plain line list.
     """
     company = company if company is not None else load_company_profile()
     try:
@@ -125,6 +139,11 @@ def generate_report(
                 Paragraph("<b>Release</b>", body_style),
                 Paragraph(f"{release_number:02d}", body_style),
             ])
+        if closeout:
+            metadata_rows.insert(3, [
+                Paragraph("<b>Type</b>", body_style),
+                Paragraph("Blanket closeout", body_style),
+            ])
         metadata_table = Table(metadata_rows, colWidths=[1.1 * inch, 1.6 * inch])
         metadata_table.setStyle(TableStyle([
             ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#B8B8B8")),
@@ -169,6 +188,8 @@ def generate_report(
         return [*lines, Spacer(1, 0.18 * inch)]
 
     def line_items_table(show_price: bool, show_shipped: bool) -> Table:
+        if closeout:
+            return closeout_table(show_price, show_shipped)
         headings = ["Item/Part #", "Qty"]
         if show_shipped:
             headings = ["Item/Part #", "Qty Ordered", "Qty Shipped"]
@@ -191,7 +212,11 @@ def generate_report(
         part_width = 6.7 * inch - (column_count - 1) * 1.1 * inch
         col_widths = [part_width] + [1.1 * inch] * (column_count - 1)
         table = Table(rows, colWidths=col_widths, repeatRows=1)
-        table.setStyle(TableStyle([
+        table.setStyle(TableStyle(table_style()))
+        return table
+
+    def table_style() -> list:
+        return [
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(company.report_color)),
             ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#B8B8B8")),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -199,8 +224,76 @@ def generate_report(
             ("RIGHTPADDING", (0, 0), (-1, -1), 5),
             ("TOPPADDING", (0, 0), (-1, -1), 4),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ]))
+        ]
+
+    def closeout_groups() -> list[tuple[CloseoutRow, list[CloseoutRow]]]:
+        groups: list[tuple[CloseoutRow, list[CloseoutRow]]] = []
+        for row in closeout or ():
+            if row.kind == CLOSEOUT_PART:
+                groups.append((row, []))
+            elif groups:
+                groups[-1][1].append(row)
+        return groups
+
+    def closeout_table(show_price: bool, show_shipped: bool) -> Table:
+        """Per blanket part: the part (blanket qty), its releases, then the remaining qty billed."""
+        headings = ["Item/Part #", "Qty", *(["Qty Shipped"] if show_shipped else []),
+                    *(["Price Each", "Total Price"] if show_price else [])]
+        rows = [[Paragraph(heading, header_cell_style) for heading in headings]]
+        part_rows = []
+        groups = closeout_groups()
+        numbers = [part.part_number.strip().casefold() for part, _releases in groups]
+
+        def blanks(count: int) -> list:
+            return [""] * count
+
+        for part, releases in groups:
+            key = (part.part_number.strip().casefold(), part.revision.strip().casefold())
+            billed = [
+                line for line in invoice.line_items
+                if (line.part_number.strip().casefold(), line.revision.strip().casefold()) == key
+            ]
+            name = part.part_number
+            if numbers.count(key[0]) > 1 and part.revision.strip():
+                name = f"{name} Rev {part.revision.strip()}"
+            part_rows.append(len(rows))
+            rows.append([Paragraph(f"<b>{_display(name)}</b>", left_style),
+                         Paragraph(f"{part.quantity:,}", centered_style),
+                         *blanks(len(headings) - 2)])
+            for release in releases:
+                label = f"\u203a {release.label}" + (" (open, invoiced separately)" if release.still_open else "")
+                rows.append([Paragraph(_display(label), left_style),
+                             Paragraph(f"{release.quantity:,}", centered_style),
+                             *blanks(len(headings) - 2)])
+            remaining = [Paragraph(_display("\u00bb Remaining on blanket"), left_style),
+                         Paragraph(f"{sum(line.quantity_invoiced for line in billed):,}", centered_style)]
+            if show_shipped:
+                remaining.append(Paragraph(f"{sum(line.quantity_shipped for line in billed):,}", centered_style))
+            if show_price:
+                price = billed[0].price_each if billed else part.price_each
+                remaining.append(Paragraph("-" if price is None else f"${price:,.2f}", centered_style))
+                remaining.append(Paragraph(f"${sum(line.extended_price for line in billed):,.2f}", centered_style))
+            rows.append(remaining)
+        column_count = len(headings)
+        part_width = 6.7 * inch - (column_count - 1) * 1.1 * inch
+        table = Table(rows, colWidths=[part_width] + [1.1 * inch] * (column_count - 1), repeatRows=1)
+        style = table_style()
+        style.extend(("BACKGROUND", (0, index), (-1, index), colors.HexColor("#F3F3F3")) for index in part_rows)
+        style.extend(("LEFTPADDING", (0, index + 1), (0, index + 1 + len(group[1])), 16)
+                     for index, group in zip(part_rows, groups))
+        table.setStyle(TableStyle(style))
         return table
+
+    def closeout_notes(packing: bool = False) -> list:
+        if not closeout:
+            return []
+        if packing:
+            text = CLOSEOUT_PACKING_NOTE
+        else:
+            text = CLOSEOUT_NOTE.format(po=invoice.customer_po_number.strip() or "-")
+            if any(row.still_open for row in closeout):
+                text = f"{text} {OPEN_RELEASE_NOTE}"
+        return [Spacer(1, 0.1 * inch), Paragraph(_display(text), left_style)]
 
     story: list = []
 
@@ -213,11 +306,12 @@ def generate_report(
         return table
 
     # --- Page 1: Invoice ---
-    story.extend(letterhead("INVOICE"))
+    story.extend(letterhead("CLOSEOUT INVOICE" if closeout else "INVOICE"))
     story.extend(address_block("Bill To:"))
     story.append(line_items_table(show_price=True, show_shipped=False))
     story.append(Spacer(1, 0.12 * inch))
     story.append(total_table())
+    story.extend(closeout_notes())
     story.append(Spacer(1, 0.1 * inch))
     story.append(Paragraph("Thank you for your business!", left_style))
 
@@ -226,6 +320,7 @@ def generate_report(
     story.extend(letterhead("PACKING SLIP"))
     story.extend(address_block("Ship To:"))
     story.append(line_items_table(show_price=False, show_shipped=True))
+    story.extend(closeout_notes(packing=True))
 
     # --- Page 3: Signature Page ---
     story.append(PageBreak())
@@ -234,6 +329,7 @@ def generate_report(
     story.append(line_items_table(show_price=True, show_shipped=False))
     story.append(Spacer(1, 0.12 * inch))
     story.append(total_table())
+    story.extend(closeout_notes())
     story.append(Spacer(1, 0.1 * inch))
     story.append(Paragraph("Thank you for your business!", left_style))
     story.append(Spacer(1, 0.4 * inch))

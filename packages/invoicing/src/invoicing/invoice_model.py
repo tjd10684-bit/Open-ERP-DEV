@@ -12,6 +12,11 @@ or, for a quantity that was never quoted, a price computed from a Quote/Part Bui
 a markup % (see the ``pricing`` module docstring), frozen the same "numbers only" way PO Builder/Quote
 Builder/Job Traveler already freeze their own lines.
 An explicit invoice-line override can replace that snapshot without changing its source.
+
+A **blanket closeout invoice** finishes a blanket order without a made-up release. Its invoice
+lines bill whatever is still unreleased on the blanket, and a frozen list of
+:class:`CloseoutRow` records the blanket's history for the printout: one ``part`` row per blanket part
+(the blanket quantity) followed by that part's ``release`` rows.
 """
 
 from __future__ import annotations
@@ -30,6 +35,13 @@ _SAME_DAY_TERMS = ("due on receipt", "upon receipt", "on receipt", "receipt", "c
 def default_invoice_date(today: date | None = None) -> str:
     """Return today's date (or ``today`` if given) as an ISO ``YYYY-MM-DD`` string."""
     return (today or date.today()).isoformat()
+
+
+def fallback_customer_code(customer_name: str) -> str:
+    """A short code derived from a customer name, used for invoice numbering when no Customer
+    Registry record (and therefore no ``customer_code``) exists for this customer yet."""
+    letters = re.sub(r"[^A-Za-z]", "", customer_name).upper()
+    return letters[:3] if letters else "INV"
 
 
 def invoice_due_date(invoice_date: str, terms: str) -> str | None:
@@ -79,6 +91,34 @@ class InvoiceLineItem:
             raise ValueError("The extended price is too large.")
         self.price_each = price_each
         self.extended_price = extended_price
+
+
+CLOSEOUT_PART = "part"
+CLOSEOUT_RELEASE = "release"
+
+
+@dataclass(frozen=True)
+class CloseoutRow:
+    """One printed history row on a blanket closeout invoice (never billed by itself).
+
+    ``part`` rows carry the blanket quantity and the blanket's unit price; ``release`` rows carry
+    a release label such as ``R01`` and its quantity, with ``still_open`` for a release that has
+    not been invoiced in full yet (it is invoiced on its own, not on the closeout).
+    """
+
+    kind: str
+    part_number: str
+    revision: str
+    quantity: int
+    label: str = ""
+    still_open: bool = False
+    price_each: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in (CLOSEOUT_PART, CLOSEOUT_RELEASE):
+            raise ValueError(f"Unknown closeout row kind: {self.kind!r}.")
+        if self.quantity < 0:
+            raise ValueError("A closeout row quantity can't be negative.")
 
 
 @dataclass

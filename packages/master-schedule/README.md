@@ -243,7 +243,8 @@ frozen routes, manual overrides and progress are retained; they are not replaced
   moves to the next center. Saw -> Lathe -> Mill -> Lathe remains four distinct operations;
   consecutive operations at one center advance without moving columns.
 - **Finish through...** explicitly confirms several already-performed operations together.
-  The dialog lists route-step numbers alongside source operation numbers.
+  The dialog lists the remaining operations by Op number, work center and operation; click
+  the one the card moves to (or **Complete**) and confirm. Everything before it is finished.
 - **Move Only...** changes physical location without finishing work. Dragging to the next
   center asks **Yes** to finish, **No** to relocate only, or **Cancel**. An unexpected drop
   offers relocation only. Unfinished work cannot be moved into Complete or Delivered.
@@ -627,7 +628,7 @@ manual status **BLANKET**, set by the workbook import or by hand with Set Status
 - A BLANKET row is drawn in blue. It is never late and never counts as due this week.
 - The **Blankets** tab groups the lines by PO + part + rev, the same layout as the old BLANKETS sheet.
   - Columns: blanket qty (released + balance), released, delivered, remaining (open balance minus anything invoiced on it), used %, unit price, remaining value, last release, end date and days left.
-  - Colors: red = past its end date, amber = ends within 30 days, gray = used up (hidden unless *Show used-up blankets* is checked).
+  - Colors: red = past its end date, amber = ends within 30 days, gray = used up or closed out (hidden unless *Show used-up blankets* is checked).
 - The summary bar shows open-blanket totals while the tab is selected.
 - **Stock / Counted / To Make** come from Crystal Ball's hand counts (customer + part + rev, the same matching Crystal Ball uses; `CrystalBallStore.stock_counts`).
   - To Make = open releases (released, not yet delivered) + remaining balance − stock, never below 0.
@@ -645,6 +646,12 @@ manual status **BLANKET**, set by the workbook import or by hand with Set Status
   - The PDF has a TEMPORARY / NOT AN APPROVED JOB banner, write-in rows for the material cert #, qty made and initials, and no QR code.
   - It is saved only to `Downloads\Open ERP - Blanket Travelers` (timestamped, never overwritten). Click its path in the confirmation to open the folder.
   - Nothing is saved to the database: no job, traveler, board card, stock or schedule change.
+- *Close Blanket...* finishes the selected blanket PO with one closeout invoice instead of a made-up release (`blanket_closeout.py`). It appears only when Invoice Builder can be opened (the main window passes `on_open_invoice`).
+  - The whole PO is closed out at once, with a group per blanket part. `build_closeout_plan` reloads the schedule, then bills each part's unreleased `remaining` as shipped on its open balance line(s), at the fixed blanket PO line price. A part with something to bill and no PO price is refused. Open releases are listed but never billed; they keep their own invoices.
+  - A preview (Part #, Rev, Blanket Qty, Released, Bill Now, Price Each, Amount, Total) must be confirmed. `save_closeout` numbers the invoice like any other (`<code><YYMMDD>`) and saves it through `InvoiceStore.save_blanket_closeout` with the printed history rows (part, each release with quantity, still-open flag). Invoice Builder then opens it to print.
+  - Nothing left to bill still makes a $0 closeout with no lines, saved as paid, as the record that the blanket was finished.
+  - Once only: a closed-out PO is refused a second closeout, the button reads *Open Closeout Invoice*, and PO Builder refuses edits to the blanket, new releases and larger quantities on existing releases.
+  - `ScheduleRow.blanket_closed_out` marks its balance lines. `is_closed_out_balance` has no open value, bills as INVOICED (PAID once the closeout is paid) and can be closed only after payment. `BlanketLine.closed_out` makes `remaining` 0, so the blanket shows gray. Finance drops the unreleased remainder and counts the closeout as revenue. `load_rows` reads closeouts only with financial details or invoice quantities, so the agent API's `query_blankets` reports `closed_out`.
 - `blanket_lines` / `summarize_blankets` in `schedule_model.py` do the grouping.
 
 Blankets are guaranteed sales, so when the shop has room, run some of the remaining qty to keep work flowing evenly.

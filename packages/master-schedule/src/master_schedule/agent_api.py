@@ -287,6 +287,7 @@ def query_blankets(
                 "invoiced_quantity": item.delivered, "remaining_unreleased": item.remaining,
                 "open_release_quantity": item.open_releases, "total_needed": item.needed,
                 "end_date": item.end_date, "shown_on_blankets_tab_by_default": item.is_open,
+                "closed_out": item.closed_out,
                 "balance_lines": [line_details(row) for row in shown_balance],
                 "balance_line_count": len(balance), "release_lines": [line_details(row) for row in shown_releases],
                 "release_line_count": len(releases),

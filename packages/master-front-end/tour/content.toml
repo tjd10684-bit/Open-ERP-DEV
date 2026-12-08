@@ -500,6 +500,7 @@ intro = "Blanket orders with their total, released and remaining quantities."
 "list:Customer" = { label = "Blankets", what = "Each blanket: customer, part, total, released, remaining." }
 "button:Show on Schedule" = { what = "Switch to the Schedule tab with this blanket's balance line selected (to deliver against it, etc.)." }
 "button:Temporary Traveler..." = { what = "Print a temporary traveler for making stock ahead of releases (blanket total, remaining, stock, parts to make). Saved to your Downloads folder only; nothing is stored." }
+"button:Close Blanket..." = { what = "Finish the blanket PO without a made-up release: preview, then save one closeout invoice that bills what was never released at the blanket price and lists every release. Opens it in Invoice Builder to print; a closed-out blanket is locked.", links = "Releases still open keep their own invoices." }
 
 [[page]]
 module = "master_schedule"
@@ -570,7 +571,7 @@ finished route and invoices covering its full PO quantity; only those can move t
 "button:Machine Capacity..." = { what = "Manage the shared physical-machine registry and its work-center type, hours/day and weekdays. Tooling uses these same machine IDs. Unclassified tooling names have zero capacity until configured; names never create work-center types. Renames retain IDs and old import-name aliases. Referenced machines cannot be deleted. Jobs are not scheduled automatically." }
 "button:Review Route..." = { what = "Confirm the card's route of work centers. Saving freezes the route and resets the card to New; replacing a route asks first and is logged in History.", links = "Routing comes from Part Builder." }
 "button:Start / Finish & Move Next" = { what = "Start the current operation, or finish it and move the card to the next work center." }
-"button:Finish through..." = { what = "Finish several operations at once." }
+"button:Finish through..." = { what = "Finish several operations at once: click the operation the card moves to (or Complete); everything before it is marked finished." }
 "button:Move Only..." = { what = "Move the card without finishing anything." }
 "button:Reopen Last Operation" = { what = "Undo the last finish." }
 "button:Documents..." = { what = "The job's drawings and documents." }

@@ -520,10 +520,25 @@ def _line_quantities(lines) -> dict[tuple[str, str], int]:
     return quantities
 
 
+def _closeout_invoice(connection: sqlite3.Connection, purchase_order_id: str) -> str | None:
+    """Invoice # of the blanket closeout that finished ``purchase_order_id``, if it was closed out."""
+    if not purchase_order_id or not table_exists(connection, "blanket_closeout_rows"):
+        return None
+    row = connection.execute(
+        """SELECT i.invoice_number FROM invoices i WHERE i.purchase_order_id=?
+           AND EXISTS (SELECT 1 FROM blanket_closeout_rows r WHERE r.invoice_id=i.id) LIMIT 1""",
+        (purchase_order_id,),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
 def _validate_blanket_relationship(connection: sqlite3.Connection, po: PurchaseOrder, entity_id: str) -> None:
     from .po_model import ORDER_TYPES
     if po.order_type not in ORDER_TYPES:
         raise ValueError("Choose Standard, Blanket or Release order type.")
+    closed_out = _closeout_invoice(connection, entity_id)
+    if closed_out is not None:
+        raise ValueError(f"This blanket PO was closed out on invoice {closed_out}, so it can't be changed.")
     if po.order_type != "Release" and po.blanket_order_id:
         raise ValueError("Only a Release can reference a parent Blanket.")
     children = connection.execute(
@@ -566,6 +581,19 @@ def _validate_blanket_relationship(connection: sqlite3.Connection, po: PurchaseO
         raise ValueError("The selected parent is not a saved Blanket order.")
     if parent["customer"].strip().casefold() != po.customer.strip().casefold():
         raise ValueError("Release customer must match its parent Blanket.")
+    parent_closed_out = _closeout_invoice(connection, po.blanket_order_id)
+    if parent_closed_out is not None:
+        # The closeout already billed everything that was not released when it was made.
+        before = _line_quantities(connection.execute(
+            "SELECT part_number,revision,quantity FROM purchase_order_line_items WHERE purchase_order_id=?",
+            (entity_id,),
+        ))
+        saved = connection.execute("SELECT 1 FROM purchase_orders WHERE id=?", (entity_id,)).fetchone()
+        if saved is None or any(quantity > before.get(key, 0) for key, quantity in own.items()):
+            raise ValueError(
+                f"The parent blanket was closed out on invoice {parent_closed_out}, so nothing more can be "
+                "released from it." + ("" if saved is None else " This release's quantities can't be increased.")
+            )
     capacity = _line_quantities(connection.execute(
         "SELECT part_number,revision,quantity FROM purchase_order_line_items WHERE purchase_order_id=?",
         (po.blanket_order_id,),

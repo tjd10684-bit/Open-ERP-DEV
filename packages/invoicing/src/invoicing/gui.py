@@ -14,7 +14,6 @@ Edit Price Each explicitly overrides a selected invoice line without changing so
 
 from __future__ import annotations
 
-import re
 import tkinter as tk
 from datetime import date, datetime
 from pathlib import Path
@@ -41,20 +40,21 @@ from qms_common.search_field import RecordSearch, SearchField
 from qms_common.session import jsonable, read_variables, write_variables
 from qms_common.unsaved_changes import confirm_unsaved_changes
 
-from .invoice_model import DEFAULT_TERMS, Invoice, InvoiceLineItem, default_invoice_date, invoice_due_date
+from .invoice_model import (
+    DEFAULT_TERMS,
+    CloseoutRow,
+    Invoice,
+    InvoiceLineItem,
+    default_invoice_date,
+    fallback_customer_code,
+    invoice_due_date,
+)
 from .document_packet import DocumentPart, gather_documents
 from .persistence import InvoiceStore, PaidInvoiceError, StalePaymentError
 from .payment_gui import PaymentDialog, open_payment_document
 from .packing_labels import copy_labels_to_downloads, default_labels_filename, generate_packing_images
 from .pricing import PricingBasis, find_pricing_basis
 from .report_generator import default_report_filename, generate_report
-
-
-def fallback_customer_code(customer_name: str) -> str:
-    """A short code derived from a customer name, used for invoice numbering when no Customer
-    Registry record (and therefore no ``customer_code``) exists for this customer yet."""
-    letters = re.sub(r"[^A-Za-z]", "", customer_name).upper()
-    return letters[:3] if letters else "INV"
 
 
 
@@ -176,6 +176,8 @@ class InvoicingFrame(ttk.Frame):
         self.current_invoice_id: str | None = None
         self._purchase_order: PurchaseOrder | None = None
         self._bill_to_customer: Customer | None = None
+        # The printed blanket history when the open invoice is a blanket closeout (lines are fixed).
+        self._closeout_rows: list[CloseoutRow] = []
         self._build_ui()
         self._write_header_from_invoice()
         self._refresh_po_lines()
@@ -333,6 +335,7 @@ class InvoicingFrame(ttk.Frame):
 
         lines_frame = ttk.LabelFrame(self, text="Invoice Lines", padding=12)
         lines_frame.pack(fill=tk.BOTH, expand=True)
+        self.lines_frame = lines_frame
         lines_frame.columnconfigure(0, weight=1)
         lines_frame.rowconfigure(0, weight=1)
 
@@ -651,7 +654,7 @@ class InvoicingFrame(ttk.Frame):
         return next((l for l in self._purchase_order.line_items if l.entity_id == line_id), None)
 
     def _add_to_invoice(self) -> None:
-        if not self._lookup_selection_valid():
+        if not self._lookup_selection_valid() or self._refuse_closeout_edit("Add to Invoice"):
             return
         if self._purchase_order is None:
             messagebox.showinfo("Add to Invoice", "Select a Purchase Order first.", parent=self)
@@ -739,6 +742,10 @@ class InvoicingFrame(ttk.Frame):
     # ==================================================
 
     def _refresh_invoice_lines(self) -> None:
+        self.lines_frame.configure(
+            text="Invoice Lines - Blanket Closeout (lines are fixed; date, terms and Attn can change)"
+            if self._closeout_rows else "Invoice Lines"
+        )
         self.invoice_lines_tree.delete(*self.invoice_lines_tree.get_children())
         for line in self.invoice.line_items:
             self.invoice_lines_tree.insert(
@@ -756,8 +763,21 @@ class InvoicingFrame(ttk.Frame):
             )
         self.total_label.configure(text=f"Total: ${self.invoice.total:,.2f}")
 
+    def _refuse_closeout_edit(self, title: str) -> bool:
+        """True (after telling the user) when the open invoice is a blanket closeout."""
+        if not self._closeout_rows:
+            return False
+        messagebox.showinfo(
+            title,
+            "This is a blanket closeout invoice. Its lines bill what was left on the blanket and can't be "
+            "changed here; only the date, terms and Attn can.\n\n"
+            "To bill a release, click New Invoice and select the release.",
+            parent=self,
+        )
+        return True
+
     def _remove_invoice_line(self) -> None:
-        if not self._lookup_selection_valid():
+        if not self._lookup_selection_valid() or self._refuse_closeout_edit("Remove Line"):
             return
         selection = self.invoice_lines_tree.selection()
         if not selection:
@@ -770,7 +790,7 @@ class InvoicingFrame(ttk.Frame):
         self._refresh_po_lines()
 
     def _edit_price_each(self) -> None:
-        if not self._lookup_selection_valid():
+        if not self._lookup_selection_valid() or self._refuse_closeout_edit("Edit Price Each"):
             return
         selection = self.invoice_lines_tree.selection()
         if not selection:
@@ -798,7 +818,7 @@ class InvoicingFrame(ttk.Frame):
         self.invoice_lines_tree.see(line.entity_id)
 
     def _edit_quantity_shipped(self) -> None:
-        if not self._lookup_selection_valid():
+        if not self._lookup_selection_valid() or self._refuse_closeout_edit("Edit Qty Shipped"):
             return
         selection = self.invoice_lines_tree.selection()
         if not selection:
@@ -840,6 +860,7 @@ class InvoicingFrame(ttk.Frame):
         self.current_invoice_id = None
         self._purchase_order = None
         self._bill_to_customer = None
+        self._closeout_rows = []
         self.traveler_scan_var.set("")
         self.traveler_scan_status.set("Scan a traveler QR to load its PO and select its line.")
         self.file_label.configure(text="(unsaved invoice)")
@@ -972,6 +993,10 @@ class InvoicingFrame(ttk.Frame):
             )
         except (RuntimeError, OSError):
             self._bill_to_customer = None
+        try:
+            self._closeout_rows = InvoiceStore.closeout_rows(self.current_invoice_id) if self.current_invoice_id else []
+        except (DatabaseError, RuntimeError, OSError):
+            self._closeout_rows = []
         self.file_label.configure(text=self._invoice_label() if self.current_invoice_id else "(unsaved invoice)")
         self._write_header_from_invoice()
         write_variables(self._session_variables(), draft.get("fields", {}))
@@ -990,7 +1015,8 @@ class InvoicingFrame(ttk.Frame):
                 raise RuntimeError("The selected invoice no longer exists in this database.")
             purchase_order = PurchaseOrderStore.load(invoice.purchase_order_id) if invoice.purchase_order_id else None
             customer = CustomerStore.for_record("invoices", invoice.entity_id, invoice.customer)
-        except (RuntimeError, OSError, ValueError) as error:
+            closeout_rows = InvoiceStore.closeout_rows(invoice.entity_id)
+        except (DatabaseError, RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Open Invoice", f"Could not open invoice:\n{error}", parent=self)
             return False
 
@@ -998,6 +1024,7 @@ class InvoicingFrame(ttk.Frame):
         self.current_invoice_id = invoice.entity_id
         self._purchase_order = purchase_order
         self._bill_to_customer = customer
+        self._closeout_rows = closeout_rows
         self.file_label.configure(text=self._invoice_label())
         self._write_header_from_invoice()
         self._refresh_po_lines()
@@ -1014,7 +1041,7 @@ class InvoicingFrame(ttk.Frame):
         if self._purchase_order is None:
             messagebox.showerror("Save Invoice", "Select a Purchase Order first.", parent=self)
             return
-        if not self.invoice.line_items:
+        if not self.invoice.line_items and not self._closeout_rows:
             messagebox.showerror("Save Invoice", "Add at least one line before saving.", parent=self)
             return
         invoice_date = self.date_var.get().strip()
@@ -1116,7 +1143,9 @@ class InvoicingFrame(ttk.Frame):
         if not self._lookup_selection_valid():
             return
         if not self.invoice.line_items:
-            messagebox.showinfo("Gather Documents", "Add at least one invoice line first.", parent=self)
+            messagebox.showinfo("Gather Documents", self._closeout_rows and (
+                "This blanket closeout bills nothing, so there are no part documents to gather."
+            ) or "Add at least one invoice line first.", parent=self)
             return
         self._read_header_into_invoice()
         try:
@@ -1141,7 +1170,7 @@ class InvoicingFrame(ttk.Frame):
     def _generate_report(self) -> None:
         if not self._lookup_selection_valid():
             return
-        if not self.invoice.line_items:
+        if not self.invoice.line_items and not self._closeout_rows:
             messagebox.showinfo(
                 "Generate Invoice", "Add at least one line before generating an invoice PDF.", parent=self
             )
@@ -1165,7 +1194,8 @@ class InvoicingFrame(ttk.Frame):
             report_path = generate_report(self.invoice, self._bill_to_customer, destination,
                                           release_number=order.release_number,
                                           ordered_quantities={line.entity_id: line.quantity
-                                                              for line in order.line_items})
+                                                              for line in order.line_items},
+                                          closeout=self._closeout_rows or None)
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Generate Invoice Error", str(error), parent=self)
             return
@@ -1179,7 +1209,9 @@ class InvoicingFrame(ttk.Frame):
         if not self._lookup_selection_valid():
             return
         if not self.invoice.line_items:
-            messagebox.showinfo("Packing Labels", "Add at least one invoice line first.", parent=self)
+            messagebox.showinfo("Packing Labels", self._closeout_rows and (
+                "This blanket closeout ships nothing, so there are no packing labels to print."
+            ) or "Add at least one invoice line first.", parent=self)
             return
         self._read_header_into_invoice()
         try:

@@ -782,6 +782,10 @@ released. The customer must match the blanket, each part/revision must be on the
 blanket, and releases cannot add up to more than the blanket total. Travelers,
 inspection, deliveries and invoices are all made against the Release. Master
 Schedule > Blankets shows each blanket's released and remaining quantity.
+When a blanket ends with parts never released, Master Schedule > Blankets >
+Close Blanket... bills them on a closeout invoice (see Closing out a blanket
+under MASTER SCHEDULE). A closed-out blanket can no longer be changed or
+released from; its open releases can be edited but not increased.
 
 How release numbers work
 On a Release, type only the customer's PO number in Customer PO #, normally the
@@ -1412,6 +1416,17 @@ If the ERP folder cannot be used, you can choose another location instead
 (no ERP copy; gathering only finds managed files).
 Regenerate after changes; existing PDFs are never updated automatically.
 
+Blanket closeout invoices
+A closeout invoice is made on the Master Schedule Blankets tab (see Closing out
+a blanket under MASTER SCHEDULE), not with Select PO... Opened here, its lines
+are fixed: Add to Invoice, Remove, Edit Price Each... and Edit Qty Shipped...
+are refused, and the Invoice Lines heading says so. Date, Terms and Attn can
+still be changed and saved. Generate Invoice prints CLOSEOUT INVOICE with the
+blanket history; the packing slip lists the same rows, with Qty Shipped only on
+the remaining quantity.
+Mark Paid... works as for any invoice. A $0 closeout has no lines, so Gather
+Documents... and Packing Labels... have nothing to collect for it.
+
 Gathering documents
 Gather Documents... (add a line first) opens the checklist for every
 part/revision on this invoice: drawings, PO attachments, travelers, inspection
@@ -1541,7 +1556,8 @@ release, closed ones too), Invoiced and Remaining (not yet released). Releases
 are entered in PO Builder. Stock and Counted come from Crystal Ball hand counts;
 To Make is open releases plus Remaining, less Stock. Ends is the blanket's due
 date. Colors: red = past its end date, green = covered by stock, amber = ends
-within 30 days, gray = used up (shown only with Show used-up blankets). Only
+within 30 days, gray = used up or closed out (shown only with Show used-up
+blankets). Only
 Search and Customer apply. Show on Schedule (or double-click) selects the
 blanket's own line on the Schedule tab.
 
@@ -1569,6 +1585,33 @@ QR code. It is saved only to Downloads > Open ERP - Blanket Travelers; click its
 path in the confirmation to open the folder. No job,
 traveler, board card, stock count or schedule change is saved. Ship against a
 customer release with a normal Job Traveler.
+
+Closing out a blanket
+When a blanket ends with parts never released, close it out instead of making up
+a release. On the Blankets tab select any part of the blanket and choose Close
+Blanket... One closeout covers the whole blanket PO, with a group for each part.
+The preview lists Part #, Rev, Blanket Qty, Released, Bill Now (what was never
+released), Price Each and Amount, plus the Total. Bill Now is billed as shipped
+at the blanket PO line's price; a part with something left to bill and no price
+on the blanket PO stops the closeout until you set it in PO Builder. Releases
+that are still open are named in the preview: they are not billed here and are
+invoiced on their own as usual.
+
+Create Closeout Invoice saves the invoice (dated today, with the customer's
+Default Terms) and opens it in Invoice Builder to print. The closeout PDF is
+titled CLOSEOUT INVOICE and lists, for each part, the blanket quantity, every
+release (R01, R02 ... with "open, invoiced separately" where it applies) and
+"Remaining on blanket" with its price and total. Releases are listed for
+reference only and keep their own invoices. When nothing is left to bill it is
+a $0 closeout, saved as paid.
+
+A blanket PO is closed out once. Afterwards Remaining is 0, the row is gray, and
+it is hidden unless Show used-up blankets is ticked. The button then reads Open
+Closeout Invoice. The blanket's balance lines show INVOICED until the closeout
+is paid, then PAID, and can then be closed on the Schedule tab. PO Builder no
+longer accepts changes to the blanket or new releases from it; open releases can
+still be edited but not increased. Finance counts the closeout as revenue and
+drops the blanket's unreleased remainder from its forecasts.
 
 Quotes tab
 Every quote that has been sent, with a reminder of when to follow up. Generate
@@ -1745,7 +1788,9 @@ scheduling. Read-only mode disables assignment.
 Start / Finish & Move Next puts the card at its first unfinished operation, or
 finishes the current operation and moves to the next. Lathe, Mill, Lathe visits
 remain separate operations. Consecutive operations can stay in the same column.
-Finish through confirms several completed route steps together. Reopen Last
+Finish through lists the remaining operations (Op number, work center and
+operation): click the one the card goes to, or Complete, and confirm. Every
+operation before it is marked finished. Reopen Last
 Operation corrects an accidental check-off. No timers or employee sign-offs.
 
 Move Only changes location without completing work. Drag to the next station:

@@ -38,6 +38,9 @@ module's schema follows.
   existing releases; commitments cannot receive jobs, deliveries or invoices.
   Create those on the Release, not its parent. Parent selections show the PO, customer and
   identity fragment to distinguish duplicate PO numbers.
+  A blanket closed out from Master Schedule (*Close Blanket...*) is locked: saving the blanket
+  PO, adding a release, or increasing a quantity on an existing release names the closeout
+  invoice and refuses the change. Other edits to existing releases still save.
 - **Permanent release references** - keep the customer's actual PO # in the header.
   Saving a Release whose PO # already ends in a typed reference (`78051-R04`) asks whether to
   save the plain number (`78051`, recommended), keep it as typed, or cancel; it asks only

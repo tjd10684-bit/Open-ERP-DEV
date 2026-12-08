@@ -492,6 +492,36 @@ def test_drag_confirmation_distinguishes_finish_from_relocation(order, root, mon
     assert card().location == "Lathe" and card().current_index == 1
 
 
+def test_finish_through_moves_card_to_the_clicked_operation(order, root, monkeypatch):
+    BoardStore.advance(review())  # Start at Saw (Op 1).
+    screen = MasterScheduleFrame(root)
+    board = screen.board_view
+    board.set_rows(screen._visible_rows())
+    board.selected = board.cards[0]
+    asked = []
+    monkeypatch.setattr("master_schedule.board_view.messagebox.askyesno",
+                        lambda title, message, **k: asked.append(message) or answer)
+    dialog = board.finish_through()
+    labels = list(dialog.choices)
+    assert labels == ["Op 3 | Lathe - Turn", "Op 4 | Mill - Mill", "Op 5 | Lathe - Turn",
+                      "Op 6 | Inspection - Inspect", "Complete - all operations finished"]
+    assert not any("Step" in label for label in labels)
+    answer = False
+    dialog.choices["Op 4 | Mill - Mill"].invoke()
+    assert not dialog.dialog.winfo_exists()
+    assert card().location == "Saw" and card().current_index == 0
+    answer = True
+    board.finish_through().choices["Op 4 | Mill - Mill"].invoke()
+    assert "Op 1 through Op 3" in asked[-1] and "Op 4 | Mill - Mill" in asked[-1]
+    assert card().location == "Mill" and card().current_index == 2
+    assert [step.completed for step in card().steps] == [True, True, False, False, False]
+    board.set_rows(screen._visible_rows())
+    board.selected = board.cards[0]
+    board.finish_through().choices["Complete - all operations finished"].invoke()
+    assert "Op 4 through Op 6" in asked[-1] and "Complete" in asked[-1]
+    assert card().location == "Complete"
+
+
 def test_consecutive_operations_at_same_center_advance_without_moving(order):
     current = card()
     source, steps, _ = BoardStore.proposal(current)

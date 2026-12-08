@@ -27,6 +27,7 @@ from qms_common.search_field import SearchField, SearchResult, matching_records
 from qms_common.theme import add_theme_listener
 
 from .persistence import ScheduleStore
+from .blanket_closeout import BlanketCloseoutPlan, build_closeout_plan, save_closeout
 from .blanket_traveler import (
     BlanketSnapshot,
     load_fresh_blanket,
@@ -447,10 +448,17 @@ class MasterScheduleFrame(ttk.Frame):
             actions, text="Temporary Traveler...", command=self._create_blanket_traveler
         )
         self.blanket_traveler_button.pack(side=tk.LEFT, padx=(8, 0))
+        # Closeout creates an invoice, so it is only offered where Invoice Builder can open it.
+        self.blanket_closeout_button: ttk.Button | None = None
+        if self._on_open_invoice is not None:
+            self.blanket_closeout_button = ttk.Button(
+                actions, text="Close Blanket...", command=self._close_out_blanket
+            )
+            self.blanket_closeout_button.pack(side=tk.LEFT, padx=(8, 0))
         ttk.Label(
             actions,
             text=f"Red = past its end date   Green = covered by stock   Amber = ends within {BLANKET_EXPIRING_DAYS} days"
-            "   Gray = used up",
+            "   Gray = used up or closed out",
             style="Hint.TLabel",
         ).pack(side=tk.RIGHT)
         self._blanket_sort_column = "end"
@@ -810,6 +818,47 @@ class MasterScheduleFrame(ttk.Frame):
         self.blanket_traveler_button.state(
             ["!disabled"] if blanket is not None and blanket.is_open else ["disabled"]
         )
+        if self.blanket_closeout_button is not None:
+            self.blanket_closeout_button.configure(
+                text="Open Closeout Invoice" if blanket is not None and blanket.closed_out else "Close Blanket..."
+            )
+            self.blanket_closeout_button.state(["!disabled"] if blanket is not None else ["disabled"])
+
+    def _close_out_blanket(self) -> None:
+        """Finish the selected blanket PO with a closeout invoice, then open it in Invoice Builder."""
+        blanket = self._selected_blanket()
+        if blanket is None or self._on_open_invoice is None:
+            return
+        title = "Close Blanket"
+        try:
+            existing = InvoiceStore.closeout_invoices().get(blanket.purchase_order_id)
+            if existing is not None:
+                invoice_id, number = existing
+                if messagebox.askyesno(
+                    title, f"Blanket PO {blanket.display_number} was already closed out on invoice {number}."
+                    "\n\nOpen that invoice?", parent=self,
+                ):
+                    self._on_open_invoice(invoice_id)
+                return
+            plan = build_closeout_plan(blanket.purchase_order_id)
+        except (ValueError, RuntimeError, OSError, DatabaseError) as error:
+            messagebox.showerror(title, str(error), parent=self)
+            return
+        if not _BlanketCloseoutDialog(self, plan).confirmed:
+            return
+        try:
+            invoice_id = save_closeout(plan)
+        except (ValueError, RuntimeError, OSError, DatabaseError) as error:
+            messagebox.showerror(title, f"No closeout invoice was saved:\n{error}", parent=self)
+            return
+        self.refresh()
+        try:
+            self._on_open_invoice(invoice_id)
+        except (DatabaseError, RuntimeError, OSError, ValueError) as error:
+            messagebox.showerror(
+                title, f"Closeout invoice {plan.invoice.invoice_number} was saved, but could not be opened:\n{error}",
+                parent=self,
+            )
 
     def _create_blanket_traveler(self) -> None:
         """Print a temporary traveler to Downloads; nothing is saved to the database."""
@@ -1586,6 +1635,75 @@ class _BlanketTravelerDialog:
         except ValueError as error:
             messagebox.showerror("Temporary Blanket Traveler", str(error), parent=self._dialog)
             return
+        self._dialog.destroy()
+
+
+class _BlanketCloseoutDialog:
+    """Preview what the blanket closeout invoice will bill before it is saved."""
+
+    def __init__(self, parent: tk.Misc, plan: BlanketCloseoutPlan) -> None:
+        self.confirmed = False
+        invoice = plan.invoice
+        self._dialog = tk.Toplevel(parent)
+        self._dialog.title("Close Blanket")
+        self._dialog.transient(parent)
+        self._dialog.resizable(False, False)
+        frame = ttk.Frame(self._dialog, padding=16)
+        frame.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(
+            frame,
+            text=f"{invoice.customer}   Blanket PO {plan.display_number}\n"
+            "The closeout covers every part on this blanket PO and bills what was never released.",
+            justify=tk.LEFT,
+        ).grid(row=0, column=0, columnspan=7, sticky=tk.W, pady=(0, 10))
+        headings = ("Part #", "Rev", "Blanket Qty", "Released", "Bill Now", "Price Each", "Amount")
+        for column, heading in enumerate(headings):
+            ttk.Label(frame, text=heading, font=("", 9, "bold")).grid(
+                row=1, column=column, sticky=tk.W if column < 2 else tk.E, padx=(0 if column == 0 else 12, 0),
+            )
+        row = 2
+        for part in plan.parts:
+            values = (
+                part.part_number, part.revision or "-", f"{part.blanket_quantity:,}", f"{part.released:,}",
+                f"{part.billed:,}", "-" if part.price_each is None else f"${part.price_each:,.2f}",
+                f"${part.amount:,.2f}",
+            )
+            for column, value in enumerate(values):
+                ttk.Label(frame, text=value).grid(
+                    row=row, column=column, sticky=tk.W if column < 2 else tk.E,
+                    padx=(0 if column == 0 else 12, 0), pady=1,
+                )
+            row += 1
+        ttk.Label(frame, text=f"Total  ${plan.total:,.2f}", font=("", 10, "bold")).grid(
+            row=row, column=0, columnspan=7, sticky=tk.E, pady=(6, 0)
+        )
+        row += 1
+        notes = [f"Invoice date {invoice.date}, terms {invoice.terms}. The remaining qty is billed as shipped "
+                 "at the blanket PO price."]
+        open_releases = [f"{part.part_number} {label}" for part in plan.parts for label in part.open_releases]
+        if open_releases:
+            notes.append("Still open, invoiced separately as usual: " + ", ".join(open_releases) + ".")
+        if not plan.total:
+            notes.append("Nothing is left to bill, so this is a $0 closeout that is saved as paid.")
+        notes.append("A blanket PO is closed out once. Its lines can't be changed afterwards; "
+                     "the invoice opens in Invoice Builder to print.")
+        ttk.Label(frame, text="\n".join(notes), style="Hint.TLabel", justify=tk.LEFT, wraplength=520).grid(
+            row=row, column=0, columnspan=7, sticky=tk.W, pady=(10, 12)
+        )
+        row += 1
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=row, column=0, columnspan=7, sticky=tk.E)
+        create = ttk.Button(buttons, text="Create Closeout Invoice", command=self._accept)
+        create.pack(side=tk.LEFT)
+        ttk.Button(buttons, text="Cancel", command=self._dialog.destroy).pack(side=tk.LEFT, padx=(8, 0))
+        self._dialog.bind("<Escape>", lambda _event: self._dialog.destroy())
+        center_window(self._dialog, parent)
+        create.focus_set()
+        self._dialog.grab_set()
+        self._dialog.wait_window()
+
+    def _accept(self) -> None:
+        self.confirmed = True
         self._dialog.destroy()
 
 
