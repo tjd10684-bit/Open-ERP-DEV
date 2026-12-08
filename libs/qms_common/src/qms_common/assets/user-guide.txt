@@ -132,6 +132,14 @@ the signed-in employee's permissions. Prices, costs, pay and billing fields are 
 It can select an existing quote or invoice PDF in Explorer for you to attach; it does not
 send email. PDFs may contain financial details, and showing one returns its file path.
 
+Edgar can reconcile saved blanket and release quantities, including closed releases,
+using the same calculation as Master Schedule. This does not independently verify the
+customer's original paperwork or unsaved screen changes. For customer-filtered searches,
+Edgar checks company names and codes in Contact Registry, including inactive customers;
+this requires Contact Registry permission. He asks about uncertain matches, and records
+saved under historical names may still be missed. New-part timestamp counts are saved
+Part Builder records, including revisions, not necessarily distinct part numbers.
+
 An assistant's build-step proposal opens the normal Edit Build Step dialog for review.
 Save there only stages the edit; use Save in Part Builder to persist it. In contrast,
 adding open PO lines to this week's Material Planner list saves that plan directly after

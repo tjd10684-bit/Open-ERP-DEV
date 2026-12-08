@@ -8,17 +8,19 @@ import pytest
 
 from master_front_end.__main__ import _prepare_database
 from master_front_end.access import Access
+from invoicing.invoice_model import Invoice
+from invoicing.persistence import InvoiceStore
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common.database import configure_database, create_database_file, open_connection
 
-from master_schedule.persistence import ensure_schema
+from master_schedule.persistence import ScheduleStore, ensure_schema
 from master_schedule.agent_api import (
     AgentApiServer, CAPABILITIES, SESSION_IDLE_SECONDS, add_material_plan_lines, open_erp_module, open_part_build,
     open_saved_record, propose_part_step_edit, query_contacts, query_crystal_ball_parts, query_jobs, query_ordered_together,
-    query_part_operations, query_record_timestamps, show_crystal_ball_parts, show_saved_document,
+    query_blankets, query_part_operations, query_record_timestamps, show_crystal_ball_parts, show_saved_document,
 )
 from master_schedule.record_timestamps import SOURCES
 
@@ -150,6 +152,133 @@ def test_component_jobs_require_the_open_erp_permission(schedule_database):
             Access(permissions=frozenset({"master_schedule"})),
             {"filters": {"include_components": True}},
         )
+
+
+def test_blanket_reconciliation_includes_closed_releases_and_invoiced_quantities(schedule_database, monkeypatch):
+    blanket = PurchaseOrder(po_number="B-100", customer="Sampleton", order_type="Blanket")
+    blanket.add_line_item("PART-A", "B", 100, "2027-01-01")
+    blanket.add_line_item("PART-B", "", 10, "2027-01-01")
+    blanket.add_line_item("PART-C", "C", 4, "2027-01-01")
+    PurchaseOrderStore.save(blanket)
+    releases = []
+    for number, part, revision, quantity in ((1, "PART-A", "B", 20), (2, "PART-A", "B", 30),
+                                              (3, "PART-B", "", 10), (4, "PART-C", "C", 4)):
+        release = PurchaseOrder(po_number="B-100", customer="Sampleton", order_type="Release",
+                                blanket_order_id=blanket.entity_id, release_number=number)
+        release.add_line_item(part, revision, quantity, "2026-12-20")
+        PurchaseOrderStore.save(release)
+        releases.append(release)
+    # Simulate a historical invoice on a balance line, which current workflows no longer allow.
+    with open_connection(schedule_database) as connection:
+        connection.execute("UPDATE purchase_orders SET order_type='Standard' WHERE id=?", (blanket.entity_id,))
+    for order, amount in ((blanket, 5), (releases[0], 20), (releases[1], 10)):
+        invoice = Invoice(invoice_number=f"INV-{amount}", date="2026-12-01", purchase_order_id=order.entity_id)
+        line = order.line_items[0]
+        invoice.add_line_item(line.entity_id, line.part_number, line.revision, quantity_invoiced=amount, price_each=9)
+        InvoiceStore.save(invoice, as_new=True)
+    PurchaseOrderStore.set_line_closed(releases[0].line_items[0].entity_id, True)
+    with open_connection(schedule_database) as connection:
+        connection.execute("UPDATE purchase_orders SET order_type='Blanket' WHERE id=?", (blanket.entity_id,))
+        connection.execute("UPDATE purchase_order_line_items SET quantity=12 WHERE id=?",
+                           (releases[2].line_items[0].entity_id,))
+        connection.execute("UPDATE purchase_order_line_items SET part_number='ORPHAN' WHERE id=?",
+                           (releases[3].line_items[0].entity_id,))
+        connection.execute("DELETE FROM schema_migrations WHERE module='master_schedule'")
+
+    result = query_blankets(schedule_database, Access(), {"po_number": "b-100"})
+    assert result["total"] == 3 and result["matching_order_count"] == 1
+    records = {record["part_number"]: record for record in result["records"]}
+    first = records["PART-A"]
+    assert (first["blanket_quantity"], first["released_quantity"], first["invoiced_quantity"]) == (100, 50, 35)
+    assert (first["remaining_unreleased"], first["open_release_quantity"], first["total_needed"]) == (45, 20, 65)
+    assert [(line["release_number"], line["quantity"], line["closed"]) for line in first["release_lines"]] == [
+        (1, 20, True), (2, 30, False),
+    ]
+    assert first["balance_lines"][0]["invoiced_quantity"] == 5
+    assert "exceeds" in records["PART-B"]["warnings"][0]
+    assert records["PART-B"]["remaining_unreleased"] == 0
+    assert result["unmatched_release_line_count"] == 1
+    assert result["unmatched_release_lines"][0]["part_number"] == "ORPHAN"
+    assert "price" not in json.dumps(result)
+    monkeypatch.setattr("master_schedule.agent_api.MAX_BLANKET_LINES", 1)
+    limited = query_blankets(schedule_database, Access(), {"po_number": "b-100"})
+    assert any(record["lines_truncated"] for record in limited["records"])
+    assert limited["unmatched_lines_truncated"]
+    assert next(row for row in limited["records"] if row["part_number"] == "PART-A")["released_quantity"] == 50
+    seen = []
+    offset = 0
+    while True:
+        page = query_blankets(schedule_database, Access(), {"po_number": "b-100", "line_offset": offset})
+        seen.extend(line for record in page["records"] for line in record["balance_lines"] + record["release_lines"])
+        seen.extend(page["unmatched_release_lines"])
+        if page["next_line_offset"] is None:
+            break
+        offset = page["next_line_offset"]
+    assert len(seen) == 7
+    assert sum(line["quantity"] for line in seen if line["release_number"] is not None) == 66
+    with open_connection(schedule_database) as connection:
+        assert connection.execute("SELECT 1 FROM schema_migrations WHERE module='master_schedule'").fetchone() is None
+
+
+def test_blanket_reconciliation_handles_legacy_balances_and_ambiguous_orders(schedule_database, monkeypatch):
+    legacy = PurchaseOrder(po_number="B-200", customer="Sampleton")
+    legacy.add_line_item("PART-A", "A", 40, "2027-01-01")
+    legacy.add_line_item("PART-A", "A", 10, "2026-12-01")
+    PurchaseOrderStore.save(legacy)
+    ScheduleStore.set_manual_status(legacy.line_items[0].entity_id, "BLANKET")
+    other = PurchaseOrder(po_number="B-200", customer="Other", order_type="Blanket")
+    other.add_line_item("PART-A", "A", 15, "2027-01-01")
+    PurchaseOrderStore.save(other)
+    result = query_blankets(schedule_database, Access(), {"po_number": "B-200"})
+    assert result["matching_order_count"] == 2
+    record = next(row for row in result["records"] if row["customer"] == "Sampleton")
+    assert record["type"] == "legacy_balance"
+    assert (record["blanket_quantity"], record["released_quantity"], record["remaining_unreleased"]) == (50, 10, 40)
+    filtered = query_blankets(schedule_database, Access(), {"po_number": "B-200", "customer": "other"})
+    assert filtered["matching_order_count"] == 1 and filtered["records"][0]["customer"] == "Other"
+    monkeypatch.setattr("master_schedule.agent_api.MAX_RECORDS", 1)
+    first = query_blankets(schedule_database, Access(), {"po_number": "B-200"})
+    second = query_blankets(schedule_database, Access(), {
+        "po_number": "B-200", "record_offset": first["next_record_offset"],
+    })
+    assert first["truncated"] and not second["truncated"] and second["next_record_offset"] is None
+    assert first["records"][0]["customer"] != second["records"][0]["customer"]
+
+
+def test_blanket_query_reports_release_without_any_matching_balance(schedule_database):
+    blanket = PurchaseOrder(po_number="B-300", customer="Sampleton", order_type="Blanket")
+    blanket.add_line_item("PART-A", "A", 10, "2027-01-01")
+    PurchaseOrderStore.save(blanket)
+    release = PurchaseOrder(po_number="B-300", customer="Sampleton", order_type="Release",
+                            blanket_order_id=blanket.entity_id, release_number=1)
+    release.add_line_item("PART-A", "A", 5, "2026-12-01")
+    PurchaseOrderStore.save(release)
+    with open_connection(schedule_database) as connection:
+        connection.execute("DELETE FROM purchase_order_line_items WHERE id=?", (blanket.line_items[0].entity_id,))
+    result = query_blankets(schedule_database, Access(), {"po_number": "B-300"})
+    assert result["records"] == [] and result["matching_order_count"] == 1
+    assert result["orders_without_blanket_lines"][0]["blanket_ref"] == blanket.entity_id
+    assert result["unmatched_release_lines"][0]["part_number"] == "PART-A"
+
+
+def test_blanket_query_requires_permission_valid_input_and_pairing(schedule_database):
+    with pytest.raises(PermissionError):
+        query_blankets(schedule_database, Access(permissions=frozenset()), {"po_number": "B-1"})
+    for request in ({}, {"po_number": ""}, {"po_number": 10}, {"po_number": "B-1", "extra": True},
+                    {"po_number": "B-1", "record_offset": -1}, {"po_number": "B-1", "line_offset": True}):
+        with pytest.raises(ValueError):
+            query_blankets(schedule_database, Access(), request)
+    server = AgentApiServer(schedule_database, Access())
+    try:
+        with pytest.raises(HTTPError) as error:
+            _post(server, "/v1/blankets/query", {"po_number": "B-1"})
+        assert error.value.code == 401
+        _, paired = _post(server, "/v1/pair", {"code": server.pairing_code})
+        assert "blankets.query" in paired["capabilities"]
+        _, result = _post(server, "/v1/blankets/query", {"po_number": "B-1"}, paired["access_token"])
+        assert result["records"] == [] and result["total"] == 0
+    finally:
+        server.stop()
 
 
 def test_query_rejects_a_database_replaced_after_api_start(schedule_database, tmp_path):
@@ -1081,6 +1210,69 @@ def test_contacts_match_companies_or_people_and_omit_addresses(schedule_database
             query_contacts(schedule_database, Access(), bad)
     with pytest.raises(PermissionError):
         query_contacts(schedule_database, Access(permissions=frozenset({"master_schedule"})), {"name": "acme"})
+
+
+def test_contact_identities_resolve_codes_without_reading_people_or_financial_details(schedule_database):
+    _save_contacts()
+    with open_connection(schedule_database) as connection:
+        connection.execute("DROP TABLE customer_contacts")
+        connection.execute("DELETE FROM schema_migrations WHERE module='customer_registry'")
+    query = {"name": " acm ", "kind": "customer", "include_inactive": True, "identities_only": True}
+    result = query_contacts(schedule_database, Access(), query)
+    assert result["resolution"] == {"status": "resolved", "customer": "Acme Tooling"}
+    assert result["companies"][0] == {
+        "company": "Acme Tooling", "contact_code": "ACM", "inactive": False, "match": "code",
+    }
+    assert "email" not in json.dumps(result) and "phone" not in json.dumps(result)
+    inactive = query_contacts(schedule_database, Access(), {**query, "name": "ACX"})
+    assert inactive["resolution"]["customer"] == "Acme Closed" and inactive["companies"][0]["inactive"]
+    with open_connection(schedule_database) as connection:
+        assert connection.execute("SELECT 1 FROM schema_migrations WHERE module='customer_registry'").fetchone() is None
+
+
+def test_contact_identities_never_guess_partial_initials_or_duplicate_names(schedule_database):
+    from customer_registry.customer_model import Customer
+    from customer_registry.persistence import CustomerStore
+
+    _save_contacts()
+    query = {"name": "acme", "kind": "customer", "include_inactive": True, "identities_only": True}
+    assert query_contacts(schedule_database, Access(), query)["resolution"]["status"] == "ambiguous"
+    initials = query_contacts(schedule_database, Access(), {**query, "name": "AT"})
+    assert initials["resolution"]["status"] == "ambiguous"
+    assert initials["companies"][0]["company"] == "Acme Tooling"
+    similar = query_contacts(schedule_database, Access(), {**query, "name": "Acme Toolng"})
+    assert similar["resolution"]["status"] == "ambiguous"
+    assert [(company["company"], company["match"]) for company in similar["companies"]] == [
+        ("Acme Tooling", "similar"),
+    ]
+    missing = query_contacts(schedule_database, Access(), {**query, "name": "unknown"})
+    assert missing["resolution"] == {"status": "not_found", "customer": None}
+    CustomerStore.save(Customer(name="Acme Tooling", customer_code="OTHER"))
+    duplicate = query_contacts(schedule_database, Access(), {**query, "name": "ACM"})
+    assert duplicate["resolution"]["status"] == "ambiguous"
+    assert {company["contact_code"] for company in duplicate["companies"]} >= {"ACM", "OTHER"}
+    with pytest.raises(PermissionError):
+        query_contacts(schedule_database, Access(permissions=frozenset({"master_schedule"})), query)
+    with pytest.raises(ValueError):
+        query_contacts(schedule_database, Access(), {**query, "identities_only": "yes"})
+
+
+def test_contact_identities_handle_duplicate_codes_and_spelling_threshold(schedule_database):
+    from customer_registry.customer_model import Customer
+    from customer_registry.persistence import CustomerStore
+
+    _save_contacts()
+    CustomerStore.save(Customer(name="Alpine Works", customer_code="ACM"))
+    CustomerStore.save(Customer(name="Acme Robot", customer_code="ARB"))
+    query = {"kind": "customer", "include_inactive": True, "identities_only": True}
+    duplicate = query_contacts(schedule_database, Access(), {**query, "name": "ACM"})
+    assert duplicate["resolution"]["status"] == "ambiguous"
+    assert {company["company"] for company in duplicate["companies"]} >= {"Acme Tooling", "Alpine Works"}
+    at_threshold = query_contacts(schedule_database, Access(), {**query, "name": "Acme Robox"})
+    assert at_threshold["resolution"]["status"] == "ambiguous"
+    assert at_threshold["companies"][0]["company"] == "Acme Robot"
+    below_threshold = query_contacts(schedule_database, Access(), {**query, "name": "Acme Rxxot"})
+    assert below_threshold["resolution"]["status"] == "not_found"
 
 
 def test_saved_document_needs_one_customer_and_reports_missing_pdfs(schedule_database):

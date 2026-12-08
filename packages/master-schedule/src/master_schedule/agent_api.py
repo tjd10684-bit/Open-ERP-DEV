@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
+from difflib import SequenceMatcher
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import json
 import logging
 import math
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import threading
@@ -24,16 +26,18 @@ from qms_common.database import existing_database_uri
 
 from .persistence import ScheduleStore
 from .record_timestamps import date_filter as _date_filter, search_timestamps
+from .schedule_model import blanket_lines
 
 API_VERSION = "1"
 CAPABILITIES = [
     "jobs.query", "parts.operations", "contacts.query", "parts.ordered_together", "crystal_ball.parts",
-    "records.timestamps",
+    "records.timestamps", "blankets.query", "contacts.identities",
 ]
 MAX_BODY_BYTES = 16 * 1024
 PAIRING_TTL_SECONDS = 10 * 60
 SESSION_IDLE_SECONDS = 30 * 60
 MAX_RECORDS = 100
+MAX_BLANKET_LINES = 500
 MAX_PART_BUILDS = 10
 MAX_CONTACT_COMPANIES = 20
 UI_ACTION_TIMEOUT_SECONDS = 120
@@ -192,6 +196,130 @@ def query_jobs(
         result["total"] = sum(row.job_count for row in matches)
         result["truncated"] = len(matches) > MAX_RECORDS
     return result
+
+
+def query_blankets(
+    database_path: Path,
+    access,
+    request: dict,
+    *,
+    expected_identity: tuple[int, int] | None = None,
+) -> dict:
+    """Reconcile saved blanket and release quantities using the Master Schedule model."""
+    if not access.module_allowed("master_schedule"):
+        raise PermissionError("Your Open ERP permissions do not allow Master Schedule access.")
+    if not isinstance(request, dict) or set(request) - {"po_number", "customer", "record_offset", "line_offset"}:
+        raise ValueError("The request may contain only po_number, customer, record_offset and line_offset.")
+    po_number = _text_filter(request, "po_number")
+    customer = _text_filter(request, "customer")
+    if not po_number:
+        raise ValueError("A blanket PO number is required.")
+    record_offset = request.get("record_offset", 0)
+    line_offset = request.get("line_offset", 0)
+    if any(isinstance(value, bool) or not isinstance(value, int) or value < 0
+           for value in (record_offset, line_offset)):
+        raise ValueError("Offsets must be non-negative integers.")
+
+    with _read_only_connection(database_path, expected_identity) as connection:
+        rows = ScheduleStore.load_rows(
+            include_closed=True, connection=connection, prepare=False, include_financials=False,
+            include_comments=False, include_traveler_sync=False, include_invoice_quantities=True,
+        )
+        orders = [
+            row for row in connection.execute(
+                "SELECT id, po_number, customer FROM purchase_orders WHERE order_type <> 'Release'"
+            )
+            if row["po_number"].strip().casefold() == po_number
+            and (not customer or row["customer"].strip().casefold() == customer)
+        ]
+        matches = [
+            item for item in blanket_lines(rows)
+            if item.po_number.strip().casefold() == po_number
+            and (not customer or item.customer.strip().casefold() == customer)
+        ]
+        parent_ids = {row["id"] for row in orders}
+        matched_releases = {row.line_id for item in matches for row in item.release_lines}
+        unmatched = sorted([
+            row for row in rows
+            if row.order_type == "Release" and row.blanket_order_id in parent_ids
+            and row.line_id not in matched_releases
+        ], key=lambda row: (row.blanket_order_id, row.release_number, row.line_number))
+
+        def line_details(row):
+            return {
+                "line_number": row.line_number, "release_number": row.release_number or None,
+                "part_number": row.part_number, "revision": row.revision, "quantity": row.quantity,
+                "invoiced_quantity": row.quantity_invoiced, "closed": row.closed, "due_date": row.due_date,
+            }
+
+        budget = MAX_BLANKET_LINES
+        skip = line_offset
+
+        def line_page(lines):
+            nonlocal skip, budget
+            start = min(skip, len(lines))
+            skip -= start
+            shown = lines[start:start + budget]
+            budget -= len(shown)
+            return shown
+
+        page = matches[record_offset:record_offset + MAX_RECORDS]
+        line_count = sum(len(item.balance_lines) + len(item.release_lines) for item in page) + len(unmatched)
+        results = []
+        for item in page:
+            balance = sorted(item.balance_lines, key=lambda row: row.line_number)
+            releases = sorted(item.release_lines, key=lambda row: (row.release_number, row.line_number))
+            warnings = []
+            if item.explicit and item.released > sum(max(row.quantity - row.quantity_invoiced, 0) for row in balance):
+                warnings.append("Released quantity exceeds the blanket quantity available after balance-line invoices.")
+            if any(row.quantity_invoiced > row.quantity for row in (*balance, *releases)):
+                warnings.append("At least one line has been invoiced for more than its ordered quantity.")
+            if any(row.closed for row in balance):
+                warnings.append("A closed blanket balance line is excluded from remaining.")
+            shown_balance = line_page(balance)
+            shown_releases = line_page(releases)
+            results.append({
+                "blanket_ref": item.purchase_order_id,
+                "customer": item.customer, "po_number": item.po_number,
+                "part_number": item.part_number, "revision": item.revision,
+                "type": "blanket" if item.explicit else "legacy_balance",
+                "blanket_quantity": item.blanket_quantity, "released_quantity": item.released,
+                "invoiced_quantity": item.delivered, "remaining_unreleased": item.remaining,
+                "open_release_quantity": item.open_releases, "total_needed": item.needed,
+                "end_date": item.end_date, "shown_on_blankets_tab_by_default": item.is_open,
+                "balance_lines": [line_details(row) for row in shown_balance],
+                "balance_line_count": len(balance), "release_lines": [line_details(row) for row in shown_releases],
+                "release_line_count": len(releases),
+                "lines_truncated": len(shown_balance) < len(balance) or len(shown_releases) < len(releases),
+                "warnings": warnings,
+            })
+        shown_unmatched = line_page(unmatched)
+        matched_parent_ids = {item.purchase_order_id for item in matches}
+        without_blanket = [row for row in orders if row["id"] not in matched_parent_ids]
+        return {
+            "api_version": API_VERSION,
+            "scope": (
+                "Saved Open ERP lines, including closed releases; totals use Master Schedule's calculation. "
+                "Not independent verification against customer documents or unsaved screen changes."
+            ),
+            "records": results, "total": len(matches), "record_offset": record_offset,
+            "truncated": record_offset + len(page) < len(matches),
+            "next_record_offset": record_offset + len(page) if record_offset + len(page) < len(matches) else None,
+            "line_offset": line_offset, "line_count": line_count,
+            "next_line_offset": line_offset + MAX_BLANKET_LINES
+            if line_offset + MAX_BLANKET_LINES < line_count else None,
+            "matching_order_count": len(orders),
+            "orders_without_blanket_lines": [
+                {"blanket_ref": row["id"], "po_number": row["po_number"], "customer": row["customer"]}
+                for row in without_blanket[:MAX_RECORDS]
+            ],
+            "orders_without_blanket_lines_truncated": len(without_blanket) > MAX_RECORDS,
+            "unmatched_release_lines": [
+                {"blanket_ref": row.blanket_order_id, **line_details(row)} for row in shown_unmatched
+            ],
+            "unmatched_release_line_count": len(unmatched),
+            "unmatched_lines_truncated": len(shown_unmatched) < len(unmatched),
+        }
 
 
 def query_record_timestamps(
@@ -584,6 +712,74 @@ def add_material_plan_lines(
     }
 
 
+def _company_name_matches(company, name: str) -> bool:
+    return name in _normalized(company["name"]) or name in _normalized(company["customer_code"])
+
+
+def _company_identities(companies, name: str, kind: str | None, include_inactive: bool) -> dict:
+    eligible = [
+        company for company in companies
+        if (include_inactive or not company["inactive"])
+        and (not kind or company["is_customer" if kind == "customer" else "is_supplier"])
+    ]
+    matches = []
+    for company in eligible:
+        company_name = _normalized(company["name"])
+        code = _normalized(company["customer_code"])
+        words = re.findall(r"[^\W_]+", company_name)
+        initials = "".join(word[0] for word in words) if len(words) > 1 else ""
+        if name == company_name:
+            match = "name"
+        elif name == code:
+            match = "code"
+        elif _company_name_matches(company, name):
+            match = "partial"
+        elif name == initials:
+            match = "initials"
+        else:
+            continue
+        matches.append((company, match))
+
+    if not matches and len(name) >= 5:
+        for company in eligible:
+            company_name = _normalized(company["name"])
+            if len(company_name) >= 5 and SequenceMatcher(None, name, company_name).ratio() >= 0.9:
+                matches.append((company, "similar"))
+
+    exact = [company for company, match in matches if match in ("name", "code")]
+    resolved = None
+    if len(exact) == 1 and _normalized(exact[0]["name"]):
+        same_name = [company for company in eligible if _normalized(company["name"]) == _normalized(exact[0]["name"])]
+        if len(same_name) == 1:
+            resolved = exact[0]
+        else:
+            matched_ids = {company["id"] for company, _match in matches}
+            matches.extend((company, "same_name") for company in same_name if company["id"] not in matched_ids)
+
+    matches.sort(key=lambda item: (
+        item[1] not in ("name", "code"), _normalized(item[0]["name"]), _normalized(item[0]["customer_code"])
+    ))
+    status = "resolved" if resolved is not None else "ambiguous" if matches else "not_found"
+    return {
+        "scope": "Contact Registry company names and codes only, including inactive companies when requested",
+        "companies": [
+            {
+                "company": company["name"],
+                "contact_code": company["customer_code"],
+                "inactive": bool(company["inactive"]),
+                "match": match,
+            }
+            for company, match in matches[:MAX_CONTACT_COMPANIES]
+        ],
+        "total": len(matches),
+        "truncated": len(matches) > MAX_CONTACT_COMPANIES,
+        "resolution": {
+            "status": status,
+            "customer": resolved["name"] if resolved is not None else None,
+        },
+    }
+
+
 def query_contacts(
     database_path: Path,
     access,
@@ -594,8 +790,8 @@ def query_contacts(
     """Find Contact Registry companies and their people, with only the details needed to address an email."""
     if not access.module_allowed("customer_registry"):
         raise PermissionError("Your Open ERP permissions do not allow Contact Registry access.")
-    if not isinstance(request, dict) or set(request) - {"name", "kind", "include_inactive"}:
-        raise ValueError("The request may contain only name, kind and include_inactive.")
+    if not isinstance(request, dict) or set(request) - {"name", "kind", "include_inactive", "identities_only"}:
+        raise ValueError("The request may contain only name, kind, include_inactive and identities_only.")
     name = _text_filter(request, "name")
     if not name:
         raise ValueError("name is required: part of a company, contact code or person's name.")
@@ -605,12 +801,20 @@ def query_contacts(
     include_inactive = request.get("include_inactive", False)
     if not isinstance(include_inactive, bool):
         raise ValueError("include_inactive must be a boolean.")
+    identities_only = request.get("identities_only", False)
+    if not isinstance(identities_only, bool):
+        raise ValueError("identities_only must be a boolean.")
 
     with _read_only_connection(database_path, expected_identity) as connection:
-        companies = connection.execute(
-            "SELECT id, name, customer_code, phone, email, is_customer, is_supplier, inactive "
-            "FROM customers ORDER BY name COLLATE NOCASE, id"
-        ).fetchall()
+        fields = (
+            "id, name, customer_code, is_customer, is_supplier, inactive"
+            if identities_only else
+            "id, name, customer_code, phone, email, is_customer, is_supplier, inactive"
+        )
+        companies = connection.execute(f"SELECT {fields} FROM customers ORDER BY name COLLATE NOCASE, id").fetchall()
+        if identities_only:
+            return {"api_version": API_VERSION, "request": request,
+                    **_company_identities(companies, name, kind, include_inactive)}
         people: dict[str, list] = {}
         for row in connection.execute(
             "SELECT customer_id, name, title, role, phone, email, is_primary, invoice_attn, inactive "
@@ -625,8 +829,7 @@ def query_contacts(
         ):
             continue
         contacts = [person for person in people.get(company["id"], []) if include_inactive or not person["inactive"]]
-        if not (name in _normalized(company["name"]) or name in _normalized(company["customer_code"])
-                or any(name in _normalized(person["name"]) for person in contacts)):
+        if not (_company_name_matches(company, name) or any(name in _normalized(person["name"]) for person in contacts)):
             continue
         matches.append({
             "company": company["name"],
@@ -1269,6 +1472,7 @@ class AgentApiServer:
                         return
                     handler = {
                         "/v1/jobs/query": query_jobs,
+                        "/v1/blankets/query": query_blankets,
                         "/v1/parts/operations": query_part_operations,
                         "/v1/contacts/query": query_contacts,
                         "/v1/parts/ordered-together": query_ordered_together,

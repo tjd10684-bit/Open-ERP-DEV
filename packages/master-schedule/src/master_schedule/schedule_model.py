@@ -164,6 +164,7 @@ class ScheduleRow:
     component_count: int = 0
     components_ready: int = 0
     job_count: int = 0
+    invoiced_quantity: int | None = None
 
     @property
     def readiness(self) -> str:
@@ -185,7 +186,9 @@ class ScheduleRow:
 
     @property
     def quantity_invoiced(self) -> int:
-        return sum(invoice.quantity for invoice in self.invoices)
+        return self.invoiced_quantity if self.invoiced_quantity is not None else sum(
+            invoice.quantity for invoice in self.invoices
+        )
 
     @property
     def latest_invoice(self) -> InvoiceRef | None:

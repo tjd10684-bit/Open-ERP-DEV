@@ -179,6 +179,7 @@ class ScheduleStore:
         include_closed: bool = False, *, connection: sqlite3.Connection | None = None,
         include_components: bool = False, prepare: bool = True, include_financials: bool = True,
         include_comments: bool = True, include_traveler_sync: bool = True,
+        include_invoice_quantities: bool = False,
     ) -> list[ScheduleRow]:
         """Financial callers get PO lines only; production views opt into internal jobs.
 
@@ -187,6 +188,8 @@ class ScheduleStore:
         ``include_financials=False`` avoids reading prices, quotes, customer terms, or invoices.
         ``include_comments=False`` and ``include_traveler_sync=False`` avoid unrelated note and
         traveler/build comparison data.
+        ``include_invoice_quantities=True`` reads invoiced quantities without invoice amounts
+        when financial details are disabled.
         """
         with nullcontext(connection) if connection is not None else open_connection() as connection:
             if prepare:
@@ -247,6 +250,7 @@ class ScheduleStore:
                    GROUP BY c.line_id,c.location"""
             )}
             invoices_by_line: dict[str, list[InvoiceRef]] = {}
+            invoice_quantities: dict[str, int] = {}
             if include_financials:
                 for row in connection.execute(
                     """
@@ -270,6 +274,19 @@ class ScheduleStore:
                             price_each=float(row["price_each"]),
                         )
                     )
+            elif include_invoice_quantities:
+                for row in connection.execute(
+                    """
+                    SELECT il.purchase_order_line_item_id, SUM(il.quantity_invoiced) AS quantity
+                    FROM invoice_line_items il
+                    JOIN invoices i ON i.id = il.invoice_id
+                    JOIN purchase_order_line_items pl ON pl.id=il.purchase_order_line_item_id
+                        AND pl.purchase_order_id=i.purchase_order_id
+                    WHERE il.purchase_order_line_item_id != ''
+                    GROUP BY il.purchase_order_line_item_id
+                    """
+                ):
+                    invoice_quantities[row["purchase_order_line_item_id"]] = int(row["quantity"])
 
             rows: list[ScheduleRow] = []
             released_by_part = {}
@@ -320,6 +337,8 @@ class ScheduleStore:
                             None if line["quoted_price"] is None else float(line["quoted_price"])
                         ),
                         invoices=invoices,
+                        invoiced_quantity=invoice_quantities.get(line["id"], 0)
+                        if include_invoice_quantities and not include_financials else None,
                         order_type=line["order_type"],
                         blanket_order_id=line["blanket_order_id"] or "",
                         blanket_po_number=line["blanket_po_number"] or "",

@@ -43,6 +43,12 @@ document paths. Component jobs require Job Traveler permission. Queries use the 
 schedule store on a SQLite read-only connection; the API does not run schema setup or migrations.
 Open Master Schedule first so its normal workflow has prepared the schedule tables.
 
+The read-only `blankets.query` capability reconciles saved blanket and release
+quantities, including closed releases, with Master Schedule's existing
+calculation. It returns invoiced quantities, not prices or invoice amounts.
+Its results are not an independent check against customer documents or unsaved
+screen changes; retrieve all indicated pages and heed any warnings.
+
 The read-only `records.timestamps` capability searches saved creation, update and other event
 times for supported records, including parts, quotes, invoices, POs and jobs. Each source requires
 its module permission. Time Tracker returns only the signed-in employee's sessions unless they
@@ -77,6 +83,12 @@ Registry permission; addresses are omitted) and **show a saved quote or invoice 
 the newest saved PDF in the customer's QUOTES or INVOICES folder and selects it in File Explorer
 (Quote Builder or Invoicing permission). This returns the PDF's path and creates nothing. Open ERP
 does not send email.
+
+The `contacts.identities` mode reads company names, codes and status without
+contact people, email or phone. Edgar uses it, with Contact Registry permission,
+before customer-filtered searches. Unique exact names or codes can be used
+automatically; close or ambiguous matches need confirmation. Historical
+records can still use a different saved customer name.
 
 To show where an answer lives, Edgar can also **switch the window to a module**, through the
 same `open_module` path the sidebar uses. The API offers only sidebar modules the signed-in
