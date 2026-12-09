@@ -559,7 +559,10 @@ revision starts with no drawings. Documents... opens the revision folder
 (100 CUSTOMERS\<customer>\PARTS\<part #>\REV x, with DRAWINGS, PROGRAMS,
 INSPECTION PLAN and JOBS); use Add Files... or drop files to copy them in.
 Folders need Database > Document Folder... and the customer in Contact Registry
-with a Contact Code.
+with a Contact Code. If the folder name no longer matches the build after a
+Save, you are offered a rename; none is offered when another folder already
+has that name (for example an obsolete duplicate's), and the build keeps its
+own folder.
 
 Obsolete, reactivate and delete
 Save or discard edits first. Mark Obsolete... retires the revision with an
@@ -593,6 +596,35 @@ Lathe); add more centers with Master Schedule > Board > Add Work Center.
 
 QUOTE BUILDER
 Prepare quotes from part builds and quantity-based pricing.
+
+Quantity, pricing and margin
+Load Part Build... to price a saved build. The Quantity & Pricing table shows
+Quantity, Markup %, Price Each and Margin. Margin is (Price Each - cost) / Price
+Each. Cost includes Total Build Cost plus each Service operation's cost at that
+tier's quantity before Service Markup; assemblies follow their saved pricing
+policy. No CPI adjustment is applied here. A tier without a price has no margin.
+Rows use the shop's margin colors (see Margin Colors below).
+
+Type a Quantity and press Enter or click Add to Quote to add that quantity at
+its calculated price. The Quantity box clears and keeps focus for the next one.
+Markup Reference... stays visible on smaller windows; the preset controls move
+to a second row when needed.
+
+In Quote Lines, Ctrl+click or Shift+click selects several lines. Remove deletes
+all selected lines, asking first when more than one is selected. Restore
+Calculated restores every selected line's calculated price. Override Price...
+requires exactly one selected line.
+
+Margin Colors (shared with Crystal Ball)
+Administrators choose Database > Margin Colors... to set Red below and Green
+above for everyone using this database. Defaults are 25% and 50%: red below
+25%, yellow from 25% through 50%, green above 50%. Only the percentages change,
+not the colors. Enter limits from 0% to 100%, with up to two decimal places;
+Green above must be higher than Red below. The preview updates as you type.
+Use Defaults restores 25/50; Save applies the change.
+Open Quote Builder and Pricing screens on this computer recolor immediately.
+Other PCs pick up the limits on New/Open Quote or the next Pricing part/year
+load. Saved Pricing reports keep the limits used when they were saved.
 
 Sales contact and quote letterhead
 Choose Salesperson in the quote header. Employee Registry... opens shared employee
@@ -1897,9 +1929,10 @@ years) and the dashed line a three-year projection, labeled Growing, Declining
 or Flat; it needs at least two years with data. Hover a point for its value;
 Chart notes... explains the chart.
 
-Inflation-adjusted (CPI-U) shows the dollar metrics in the latest completed
-year's dollars, from annual BLS CPI-U averages. This year's pace stays nominal,
-and missing CPI is reported, never guessed.
+The Nominal | CPI-adjusted pill shows the dollar metrics as charged or in the
+latest completed year's dollars, from annual BLS CPI-U averages. It is greyed
+out for Order quantity. This year's pace stays nominal, and missing CPI is
+reported, never guessed.
 
 Forecasting tab
 A month-by-month demand outlook for the chosen Year. View picks Demand Outlook
@@ -1915,6 +1948,48 @@ Customer Comparison ignores the Customer box: check customers in the Use column.
 Monthly Outlook compares them in Order units or % of annual outlook. Multi-Year
 Trend fits each customer's yearly totals over Fit years and projects 1, 2 or 3
 years; Indexed growth (first year = 100) compares growth instead of volume.
+
+Pricing tab
+Select a part on Projections, then open Pricing. The Year box chooses the PO
+lines due that year, including closed lines and future due dates. Blanket
+headers are excluded. Quantity shows the total, distinct PO count and average
+order size. Selling price comes from invoices first, then imported prices,
+then the PO Unit Price. No quote price is substituted for a missing PO price.
+If any selected quantity has no selling price, the weighted price is unavailable.
+
+Current pricing compares the quantity-weighted selling price with the current
+saved Part Builder cost. Proposed pricing lets you type a positive what-if
+price or leave it blank. Both show Profit per part (selling price minus build
+cost) and Margin (profit divided by selling price). Losses show negative
+amounts. This is a build-based estimate, not net profit after unrecorded costs.
+Changing the proposal changes no quote, PO, invoice or part build.
+
+Build steps follow traveler order, with description, minutes and cost per
+part. Components are itemized, notes cost nothing, and unlinked expenses and
+tooling follow the steps. The active saved build is preferred over an obsolete
+duplicate; ambiguous builds or missing rates are explained instead of guessed.
+Unsaved Part Builder changes are not included. The PO table shows only PO,
+quantity, unit price and extended price.
+
+The chart shows yearly quantities and two lines: weighted selling price and
+Price - build cost. Both lines share a dollar scale; a dashed $0 line appears
+when a year sold below current build cost. Faded bars are stored yearly history,
+which is used by the chart but not the selected-year PO summary.
+
+The Nominal | CPI-adjusted pill uses the same annual CPI-U figures as Rankings.
+Completed years' prices become the latest completed year's dollars; current
+and future years stay as charged, and missing CPI is reported. Current pricing
+uses that price against today's saved build cost. Proposed pricing adds a 3%
+planning allowance to build cost when CPI is on, shown in its heading; its
+profit and margin use that raised cost. The build steps and chart still use
+the original saved build cost. Quantities and PO line prices never change.
+
+Margin colors follow Database > Margin Colors... (see QUOTE BUILDER). Save
+PDF + JSON writes a dated pair into the part revision's PRICING ANALYSIS
+folder, visible in Part Documents. The PDF includes both profit lines, color
+key, build steps, chart and PO lines. JSON also records calculation inputs,
+price sources, CPI basis and the margin limits used. Repeated saves are
+numbered rather than overwriting history. Nothing reprices existing records.
 
 Crystal Ball menu
 The ribbon's Crystal Ball menu has Combine / Set Revision... and Update CPI

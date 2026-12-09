@@ -44,6 +44,7 @@ from qms_common.theme import (
     save_theme_preference,
     theme_menu,
 )
+from quote_builder.margin_settings import MarginLimitsDialog
 
 # Easter egg: pressing Back this many times in a row opens EASTER_EGG_URL.
 # Set high so it never fires by accident; lower it if a dev wants to use it.
@@ -327,6 +328,7 @@ class MasterShell:
             database_menu.add_command(label="Users & Permissions...", command=self._show_permissions)
             database_menu.add_command(label="Backup Settings...", command=self._show_backup_settings)
             database_menu.add_command(label="To Do Settings...", command=self._show_todo_settings)
+            database_menu.add_command(label="Margin Colors...", command=self._show_margin_colors)
         menu_bar.add_cascade(label="Database", menu=database_menu)
         view_menu = tk.Menu(menu_bar, tearoff=False)
         view_menu.add_checkbutton(label="Dark Mode", variable=self.dark_mode_var, command=self._toggle_dark_mode)
@@ -889,6 +891,9 @@ class MasterShell:
 
     def _show_todo_settings(self) -> None:
         TodoSettingsDialog(self.root)
+
+    def _show_margin_colors(self) -> None:
+        MarginLimitsDialog(self.root)
 
     def offer_drafts(self) -> None:
         """At startup, list drafts left by an earlier session timeout, if there are any."""

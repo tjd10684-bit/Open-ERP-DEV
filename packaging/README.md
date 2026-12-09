@@ -64,6 +64,31 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.2.22
+
+- **Crystal Ball Pricing.** Select a part on Projections, then open Pricing to compare
+  its current saved build cost with the selected year's weighted selling price and an
+  editable what-if price. Both boxes show profit per part and margin. Build steps follow
+  traveler order, including minutes and cost; the compact PO table and yearly chart show
+  selling prices and price minus current build cost. Save dated PDF/JSON snapshots without
+  changing quotes, orders or builds.
+- **Consistent inflation planning.** The Nominal / CPI-adjusted pill uses Rankings' CPI-U
+  rules. Proposed pricing adds a 3% planning allowance to build cost when CPI is on;
+  headings name the adjustments. Rankings uses the same pill control.
+- **Quote Builder.** Quantity & Pricing adds a color-coded Margin column, including
+  each tier's outside-service cost. Enter in Quantity adds a line and clears the box.
+  Ctrl/Shift selection can remove or restore calculated prices on several quote lines;
+  Markup Reference stays visible on smaller windows.
+- **Shop-wide margin limits.** Administrators set Red below and Green above under
+  **Database > Margin Colors...** (defaults 25%/50%). Colors stay fixed. Local open
+  screens recolor immediately; other PCs use the limits on the next quote open/new
+  or Pricing load. Saved Pricing reports record the limits used.
+- Pricing prefers an active build over an obsolete duplicate. Saving a record no longer
+  offers a folder rename onto another existing folder.
+- Updated user guide, READMEs and guided tour, including the new Pricing page. No database
+  schema migration; margin limits use existing shared settings. Update PCs to 0.2.22 for
+  consistent margin colors. Existing backup and SQLite single-writer precautions still apply.
+
 ### Version 0.2.21
 
 - **Close Blanket.** On Master Schedule's Blankets tab, select a blanket and choose

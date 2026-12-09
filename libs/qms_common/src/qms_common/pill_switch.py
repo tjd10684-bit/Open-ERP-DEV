@@ -14,6 +14,7 @@ class PillSwitch(tk.Canvas):
             raise ValueError("A pill switch needs distinct options and a selected value among them.")
         self._variable = variable
         self._labels = options
+        self._enabled = True
         font = tkfont.nametofont("TkDefaultFont", root=parent)
         height = font.metrics("linespace") + 10
         self._segment_width = max(font.measure(option) for option in options) + height
@@ -32,26 +33,41 @@ class PillSwitch(tk.Canvas):
         self._variable.trace_remove("write", self._trace)
         super().destroy()
 
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    @enabled.setter
+    def enabled(self, value: bool) -> None:
+        """A disabled switch is greyed out, keeps its selection and ignores clicks and keys."""
+        if value != self._enabled:
+            self._enabled = value
+            self.configure(takefocus=value, cursor="hand2" if value else "")
+            self._draw(palette())
+
     def _click(self, event: tk.Event) -> str:
-        self.focus_set()
+        if self._enabled:
+            self.focus_set()
         index = (event.x - 1) // self._segment_width
         return self._choose(max(0, min(len(self._labels) - 1, index)))
 
     def _choose(self, index: int) -> str:
-        if self._variable.get() != self._labels[index]:
+        if self._enabled and self._variable.get() != self._labels[index]:
             self._variable.set(self._labels[index])
         return "break"
 
     def _draw(self, colors: dict[str, str]) -> None:
+        enabled = self._enabled
         self.configure(background=colors["bg"], highlightbackground=colors["bg"],
-                       highlightcolor=colors["select_bg"])
+                       highlightcolor=colors["select_bg" if enabled else "bg"])
         width, height = self._segment_width * len(self._labels), self._height
         selected = self._labels.index(self._variable.get())
         scale = 4
         image = Image.new("RGB", (width * scale, height * scale), colors["bg"])
         draw = ImageDraw.Draw(image)
         radius = height * scale // 2
-        draw.rounded_rectangle((0, 0, image.width - 1, image.height - 1), radius, fill=colors["select_bg"])
+        draw.rounded_rectangle((0, 0, image.width - 1, image.height - 1), radius,
+                               fill=colors["select_bg" if enabled else "button"])
         x = selected * self._segment_width * scale
         draw.rounded_rectangle((x + scale, scale, x + self._segment_width * scale - scale, image.height - scale),
                                radius, fill=colors["field"])
@@ -60,4 +76,4 @@ class PillSwitch(tk.Canvas):
         self.create_image(1, 1, image=self._image, anchor="nw")
         for index, option in enumerate(self._labels):
             self.create_text(1 + (index + 0.5) * self._segment_width, 1 + height / 2, text=option, font=self._font,
-                             fill=colors["fg" if index == selected else "select_fg"])
+                             fill=colors["disabled_fg" if not enabled else "fg" if index == selected else "select_fg"])

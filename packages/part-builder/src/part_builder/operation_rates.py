@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from qms_common.database import (
+    Connection,
     DatabaseError,
     initialize_database,
     open_connection,
@@ -270,6 +271,26 @@ class OperationRates:
         if self.data_path is None:
             return self._load_database()
         return self._load_json()
+
+    @classmethod
+    def from_connection(cls, connection: Connection) -> OperationRates:
+        """A fixed, read-only view of existing rates; never initializes missing settings."""
+        settings = connection.execute(
+            "SELECT shop_rate_per_hour FROM operation_rate_settings WHERE id = 1"
+        ).fetchone()
+        if settings is None:
+            raise RuntimeError("Save the shop operation rates before generating a pricing analysis.")
+        rows = connection.execute(
+            """SELECT name, shop_rate_ratio, min_charge, min_cost, markup, value_add, is_service,
+                      standard_minutes, standard_line_charge, work_center, routing_minutes
+               FROM operation_rates ORDER BY position, name COLLATE NOCASE"""
+        ).fetchall()
+        rates = cls()
+        rates._snapshot = cls._parse_data({
+            "shop_rate_per_hour": settings["shop_rate_per_hour"],
+            "operations": [dict(row) for row in rows],
+        })
+        return rates
 
     def _load_json(self) -> tuple[float, list[OperationRate]]:
         assert self.data_path is not None

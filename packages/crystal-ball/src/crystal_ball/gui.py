@@ -19,6 +19,7 @@ from .forecast_model import DemandOutlook, ForecastGroup, demand_outlook, groupe
 from .customer_comparison import CustomerComparisonFrame
 from .ranking_trend import RankingTrendFrame
 from .persistence import CrystalBallStore
+from .pricing_gui import PricingFrame
 from .revisions import PAID_INVOICE_LINES_KEPT, RevisionUsage, combine_revisions, revision_usage
 from .stock_label import average_text, label_title, save_stock_label
 from .projection_model import (
@@ -91,7 +92,7 @@ class CrystalBallFrame(ttk.Frame):
         self._schedule_origin = "Master Schedule"
         self._previous_filters: tuple[str, str, bool, bool] | None = None
         self._populate_after: str | None = None
-        # Rankings (1) and Forecasting (2) are only rebuilt while showing; others catch up when picked.
+        # Detail tabs are only rebuilt while showing; others catch up when picked.
         self._stale_tabs: set[int] = set()
         self._sort_column = "short"
         self._sort_reverse = True
@@ -154,6 +155,8 @@ class CrystalBallFrame(ttk.Frame):
         self.notebook.add(projections, text="Projections")
         self.notebook.add(rankings, text="Rankings")
         self.notebook.add(forecasting, text="Forecasting")
+        self.pricing = PricingFrame(self.notebook)
+        self.notebook.add(self.pricing, text="Pricing")
         self._build_projections(projections)
         self._build_rankings(rankings)
         self._build_forecasting(forecasting)
@@ -173,11 +176,14 @@ class CrystalBallFrame(ttk.Frame):
         index = self.notebook.index(self.notebook.select())
         if index in self._stale_tabs:
             self._stale_tabs.discard(index)
-            (self._populate_rankings if index == 1 else self._populate_forecast)()
+            if index == 3:
+                self.pricing.load(self._selected_part(), self.year)
+            else:
+                (self._populate_rankings if index == 1 else self._populate_forecast)()
 
     def _fit_rankings_viewport(self, _event: tk.Event) -> None:
-        # Only Rankings opts out of enlarging the shell's scrollable canvas.
-        rankings = self.notebook.index(self.notebook.select()) == 1
+        # Tables in Rankings and Pricing scroll inside the available shell viewport.
+        rankings = self.notebook.index(self.notebook.select()) in (1, 3)
         if rankings:
             self.configure(height=400, width=700)
         self.pack_propagate(not rankings)
@@ -773,7 +779,7 @@ class CrystalBallFrame(ttk.Frame):
             )
         )
         self._show_detail()
-        self._stale_tabs = {1, 2}
+        self._stale_tabs = {1, 2, 3}
         self._render_current_tab()
 
     def _sync_totals_columns(self) -> None:
@@ -957,6 +963,9 @@ class CrystalBallFrame(ttk.Frame):
 
     def _show_detail(self) -> None:
         part = self._selected_part()
+        self._stale_tabs.add(3)
+        if self.notebook.index(self.notebook.select()) == 3:
+            self._render_current_tab()
         self.order_tree.delete(*self.order_tree.get_children())
         for button in (self.stock_button, self.info_button, self.history_button):
             button.state(["!disabled"] if part else ["disabled"])

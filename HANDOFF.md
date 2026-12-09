@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-08
+Last updated: 2026-12-09
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -26,12 +26,19 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- Release version: **0.2.21** (2026-12-08). The version lives in
+- Release version: **0.2.22** (2026-12-09). The version lives in
   `packages/master-front-end/src/master_front_end/__init__.py`. This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
 - Tags `v0.2.0` to `v0.2.16` belong to the earlier history; their source zips are on the Downloads
   releases. Version 0.2.17 is the first release tagged here.
+- Version 0.2.22 adds Crystal Ball Pricing with current/proposed profit and margin,
+  traveler-order cost details, CPI planning, yearly price-minus-cost chart and PDF/JSON
+  snapshots. Quote Builder gains tier margins, Enter-to-add and multi-line removal;
+  Database > Margin Colors... sets shop-wide thresholds (Admin). Pricing prefers active
+  builds over obsolete duplicates; folder rename offers skip occupied destinations.
+  No schema migration; margin limits live in `suite_metadata`. The user guide and tour
+  cover Pricing, the shared limits and Quote Builder changes.
 - Version 0.2.21 adds **Close Blanket...** on Master Schedule's Blankets tab: one closeout
   invoice per blanket PO bills the unreleased remainder at the blanket line price
   (`master_schedule/blanket_closeout.py`; invoicing schema v6 table `blanket_closeout_rows`).
@@ -55,11 +62,16 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   icons, and Part Builder stale-edit checks. PostgreSQL connections/credentials/adapters
   are groundwork only: SQLite is still the supported production backend, with no server
   picker or verified migration. Bundled dependency extras now receive licence notices.
-- Full test suite: **3,238 passed, 5 failed** (2026-12-08, office PC, 0.2.21 code before the
-  version bump). The five are the Windows Tk menu-index assertions (`unknown option "-label"` /
+- Full test suite: **3,267 passed, 6 failed** (2026-12-09, office PC, 0.2.22).
+  Five are the Windows Tk menu-index assertions (`unknown option "-label"` /
   `"-menu"`) that fail on the office PC but passed on the other PC for 0.2.18 and 0.2.20
   (3,225 passed, 0 failed on 2026-12-06). Existing dependency deprecation warnings and Tcl
-  teardown callback messages remain.
+  teardown callback messages remain. The sixth was the intermittent Finance calendar
+  account-rename selection test; its isolated rerun passed. The first 0.2.22 full run also
+  exposed a Pricing font/variable default-root dependency; those resources now use their
+  actual frame's Tk interpreter, with a regression test. All five affected integration
+  tests passed in the final full run; targeted pricing/settings/guide/integration tests
+  passed 34/34 before that run.
 - Three Crystal Ball GUI tests (`test_forecasting_gui.py`, `test_ranking_trend.py`) fail if
   job-traveler's tests run first in the same process; the normal full-suite order passes.
 - Intermittent, not yet explained: `material-certificates/tests/test_labels.py::

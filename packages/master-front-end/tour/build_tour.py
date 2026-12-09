@@ -253,6 +253,15 @@ class Harvester:
             frame = next(w for w in _walk(self.shell._containers["master_schedule"])
                          if isinstance(w, MasterScheduleFrame))
             frame.calendar_view.mode_var.set(QUOTES)
+        elif name == "pricing":
+            from crystal_ball.gui import CrystalBallFrame
+            from decimal import Decimal
+            frame = next(w for w in _walk(self.shell._containers["crystal_ball"])
+                         if isinstance(w, CrystalBallFrame))
+            analysis = frame.pricing.analysis
+            if analysis is None or analysis.build_cost is None:
+                raise RuntimeError("The example Pricing part must have a saved build cost.")
+            frame.pricing.proposed_var.set(str((analysis.build_cost * 2).quantize(Decimal("0.01"))))
         elif name == "schedule_row":
             from tkinter import ttk
             tree = next(w for w in _walk(self.shell._containers["master_schedule"])

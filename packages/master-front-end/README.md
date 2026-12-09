@@ -419,6 +419,11 @@ edits them; saving with sign-in on requires at least one active numbered employe
 `access_admin`. Changes apply at the next sign-in. A new module is not added to existing roles
 automatically. This is a convenience guard, not security.
 
+Administrators also see **Database > Margin Colors...**, which opens Quote Builder's
+`MarginLimitsDialog` ([margin_settings.py](../quote-builder/src/quote_builder/margin_settings.py)).
+It sets the shop-wide **Red below** and **Green above** limits (defaults 25% and 50%) used by
+Quote Builder's Margin column and Crystal Ball's Pricing tab; the colors are fixed.
+
 ## How a module gets into the sidebar
 
 Every module listed in [module_registry.py](./src/master_front_end/module_registry.py) is a

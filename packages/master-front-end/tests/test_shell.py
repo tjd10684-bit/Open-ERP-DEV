@@ -249,6 +249,7 @@ def test_rankings_chart_fits_shell_and_uses_two_thirds_of_available_pane(tmp_pat
     from crystal_ball.gui import CrystalBallFrame
     from crystal_ball.persistence import CrystalBallStore
     from crystal_ball.projection_model import HistoryEntry, PartRecord
+    from crystal_ball.ranking_trend import CPI_ADJUSTED
     from qms_common import database
 
     monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
@@ -268,7 +269,7 @@ def test_rankings_chart_fits_shell_and_uses_two_thirds_of_available_pane(tmp_pat
         chart = frame.ranking_trend
         chart.metric_var.set("Average price / part")
         chart._change_metric()
-        chart.adjusted_var.set(True)
+        chart.dollars_var.set(CPI_ADJUSTED)
         chart.render()
         for size in ("1300x800", "1000x600", "1400x950"):
             root.geometry(size)
@@ -1407,11 +1408,11 @@ def test_database_menu_offers_document_folder_actions():
             for index in range(database_menu.index("end") + 1)
             if database_menu.type(index) == "command"
         ]
-        assert labels[-13:] == [
+        assert labels[-14:] == [
             "Document Folder...", "Open Document Folder", "Document Inbox...",
             "Folder Cleanup...", "Agent API...", "Start Assistant", "Assistant Program...",
             "Company Profile...", "Session Timeout...", "Unsaved Drafts...",
-            "Users & Permissions...", "Backup Settings...", "To Do Settings...",
+            "Users & Permissions...", "Backup Settings...", "To Do Settings...", "Margin Colors...",
         ]
     finally:
         root.destroy()

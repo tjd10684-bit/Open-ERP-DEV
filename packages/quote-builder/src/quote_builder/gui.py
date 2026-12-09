@@ -37,6 +37,8 @@ from qms_common.unsaved_changes import confirm_unsaved_changes
 
 from part_builder.persistence import PartBuildStore
 from part_builder.lifecycle import confirm_part_id, confirm_part_identity, confirm_part_use
+from .margin import MARGIN_FILLS, load_margin_limits, margin, margin_band, margin_text
+from .margin_settings import add_margin_limits_listener
 from .quote_model import (
     DEFAULT_ROUNDING_INCREMENT,
     MARKUP_REFERENCE_PERCENTAGES,
@@ -352,11 +354,13 @@ class QuoteBuilderFrame(ttk.Frame):
         # Set when a PDF is generated before the quote is saved; applied when it is first saved.
         self._pending_sent_date: date | None = None
         self.rounding_increment = self._load_rounding_increment()
+        self.margin_limits = load_margin_limits()  # read again on New/Open Quote, not on every repaint
         self._build_ui()
         self._write_header_from_quote()
         self._refresh_pricing()
         self._refresh_line_items()
         self._set_session_saved()
+        add_margin_limits_listener(self, self._reload_margin_limits)
 
     @staticmethod
     def _load_rounding_increment() -> float:
@@ -528,14 +532,17 @@ class QuoteBuilderFrame(ttk.Frame):
         pricing = ttk.LabelFrame(lower, text="Quantity & Pricing", padding=12)
         pricing.grid(row=0, column=1, sticky="nsew")
 
-        price_columns = ("quantity", "markup_percent", "price_each")
+        price_columns = ("quantity", "markup_percent", "price_each", "margin")
         self.price_tree = ttk.Treeview(
             pricing, columns=price_columns, show="headings", height=8, selectmode="browse"
         )
-        price_headings = {"quantity": "Quantity", "markup_percent": "Markup %", "price_each": "Price Each"}
+        price_headings = {"quantity": "Quantity", "markup_percent": "Markup %", "price_each": "Price Each",
+                          "margin": "Margin"}
         for column in price_columns:
             self.price_tree.heading(column, text=price_headings[column])
             self.price_tree.column(column, width=120, minwidth=80, anchor=tk.CENTER)
+        for band in ("Red", "Yellow", "Green"):
+            self.price_tree.tag_configure(f"margin_{band}", background=MARGIN_FILLS[band], foreground="#111827")
 
         price_scrollbar = ttk.Scrollbar(pricing, orient=tk.VERTICAL, command=self.price_tree.yview)
         self.price_tree.configure(yscrollcommand=price_scrollbar.set)
@@ -547,26 +554,38 @@ class QuoteBuilderFrame(ttk.Frame):
 
         price_buttons = ttk.Frame(pricing)
         price_buttons.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-        ttk.Button(price_buttons, text="Add Tier...", command=self._add_quantity_tier).pack(side=tk.LEFT)
-        ttk.Button(price_buttons, text="Edit...", command=self._edit_quantity_tier).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(price_buttons, text="Remove", command=self._remove_quantity_tier).pack(side=tk.LEFT, padx=(8, 0))
+        # Requests the one-row width in both layouts, so wrapping never changes the panel's share of the row.
+        price_buttons_strut = ttk.Frame(price_buttons, height=1)
+        price_buttons_strut.grid(row=0, column=0, columnspan=4, sticky=tk.W)
+        tier_buttons = ttk.Frame(price_buttons)
+        ttk.Button(tier_buttons, text="Add Tier...", command=self._add_quantity_tier).pack(side=tk.LEFT)
+        ttk.Button(tier_buttons, text="Edit...", command=self._edit_quantity_tier).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(tier_buttons, text="Remove", command=self._remove_quantity_tier).pack(side=tk.LEFT, padx=(8, 0))
+        preset_controls = ttk.Frame(price_buttons)
         self.quantity_preset_var = tk.StringVar(value="Standard")
-        ttk.Label(price_buttons, text="Quantity / markup preset:").pack(side=tk.LEFT, padx=(18, 4))
+        ttk.Label(preset_controls, text="Quantity / markup preset:").pack(side=tk.LEFT, padx=(0, 4))
         ttk.Combobox(
-            price_buttons,
+            preset_controls,
             textvariable=self.quantity_preset_var,
             values=tuple(QUANTITY_PRESETS),
             state="readonly",
             width=10,
         ).pack(side=tk.LEFT)
-        ttk.Button(price_buttons, text="Apply Preset", command=self._apply_quantity_preset).pack(
+        ttk.Button(preset_controls, text="Apply Preset", command=self._apply_quantity_preset).pack(
             side=tk.LEFT, padx=(6, 0)
         )
-        ttk.Button(
+        markup_reference = ttk.Button(
             price_buttons,
             text="Markup Reference...",
             command=self._open_markup_reference,
-        ).pack(side=tk.RIGHT)
+        )
+        tier_buttons.grid(row=0, column=0, sticky=tk.W)
+        markup_reference.grid(row=0, column=3, sticky=tk.E)
+        price_buttons.columnconfigure(2, weight=1)
+        self._price_button_groups = (tier_buttons, preset_controls, markup_reference, price_buttons_strut)
+        self._price_buttons_wrapped: bool | None = None
+        self._fit_price_buttons()
+        price_buttons.bind("<Configure>", lambda event: self._fit_price_buttons(event.width), add="+")
 
         preview = ttk.Frame(pricing)
         preview.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(12, 0))
@@ -575,9 +594,13 @@ class QuoteBuilderFrame(ttk.Frame):
         )
         ttk.Label(preview, text="Quantity").grid(row=0, column=0, sticky=tk.W, padx=(0, 8))
         self.line_item_quantity_var = tk.StringVar()
-        quantity_entry = ttk.Entry(preview, textvariable=self.line_item_quantity_var, width=10)
+        self.line_item_quantity_entry = quantity_entry = ttk.Entry(
+            preview, textvariable=self.line_item_quantity_var, width=10
+        )
         quantity_entry.grid(row=0, column=1, sticky=tk.W)
         quantity_entry.bind("<KeyRelease>", lambda _event: self._refresh_line_item_preview())
+        for key in ("<Return>", "<KP_Enter>"):
+            quantity_entry.bind(key, self._add_line_item_from_enter)
         self.line_item_preview_label = ttk.Label(preview, text="Enter a quantity to preview a price.")
         self.line_item_preview_label.grid(row=0, column=2, sticky=tk.W, padx=(18, 0))
         ttk.Button(preview, text="Add to Quote", command=self._add_line_item).grid(
@@ -590,7 +613,7 @@ class QuoteBuilderFrame(ttk.Frame):
 
         line_columns = ("part_number", "revision", "quantity", "price_each", "extended_price", "pricing", "reason")
         self.line_items_tree = ttk.Treeview(
-            lines_frame, columns=line_columns, show="headings", height=6, selectmode="browse"
+            lines_frame, columns=line_columns, show="headings", height=6, selectmode="extended"
         )
         line_headings = {
             "part_number": "Part #",
@@ -888,6 +911,9 @@ class QuoteBuilderFrame(ttk.Frame):
         for row in self.price_tree.get_children():
             self.price_tree.delete(row)
         for index, tier in enumerate(self.quote.quantity_tiers):
+            price = self.quote.price_tier(tier, self.rounding_increment)
+            tier_margin = margin(Decimal(str(price)), self.quote.tier_cost(tier))
+            band = margin_band(tier_margin, self.margin_limits)
             self.price_tree.insert(
                 "",
                 tk.END,
@@ -895,10 +921,16 @@ class QuoteBuilderFrame(ttk.Frame):
                 values=(
                     tier.quantity,
                     f"{tier.markup_percent:g}",
-                    f"{self.quote.price_tier(tier, self.rounding_increment):.2f}",
+                    f"{price:.2f}",
+                    "" if tier_margin is None else margin_text(tier_margin),
                 ),
+                tags=() if tier_margin is None else (f"margin_{band}",),
             )
         self._refresh_line_item_preview()
+
+    def _reload_margin_limits(self) -> None:
+        self.margin_limits = load_margin_limits()
+        self._refresh_pricing()
 
     def _selected_tier_index(self) -> int | None:
         selection = self.price_tree.selection()
@@ -977,6 +1009,22 @@ class QuoteBuilderFrame(ttk.Frame):
         self.quote.quantity_tiers[index].markup_percent = markup
         self._refresh_pricing()
         self.price_tree.selection_set(str(index))
+
+    def _fit_price_buttons(self, width: int | None = None) -> None:
+        """Move the preset controls to their own row when one row would clip Markup Reference."""
+        tiers, presets, markup, strut = self._price_button_groups
+        # 18 px before the presets and at least 12 px before Markup Reference.
+        needed = tiers.winfo_reqwidth() + presets.winfo_reqwidth() + markup.winfo_reqwidth() + 30
+        if int(strut.cget("width")) != needed:
+            strut.configure(width=needed)
+        wrap = width is not None and width < needed
+        if wrap == self._price_buttons_wrapped:
+            return
+        self._price_buttons_wrapped = wrap
+        if wrap:
+            presets.grid(row=1, column=0, columnspan=4, sticky=tk.W, padx=0, pady=(6, 0))
+        else:
+            presets.grid(row=0, column=1, columnspan=1, sticky=tk.W, padx=(18, 0), pady=0)
 
     # ==================================================
     # Quote Lines
@@ -1083,6 +1131,10 @@ class QuoteBuilderFrame(ttk.Frame):
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
         center_window(dialog, self)
 
+    def _add_line_item_from_enter(self, _event: tk.Event) -> str:
+        self._add_line_item()
+        return "break"
+
     def _add_line_item(self) -> None:
         if not self.quote.part_number:
             messagebox.showinfo("Add to Quote", "Load a part build first.", parent=self)
@@ -1124,8 +1176,12 @@ class QuoteBuilderFrame(ttk.Frame):
 
     def _override_price(self) -> None:
         selection = self.line_items_tree.selection()
-        if not selection:
-            messagebox.showinfo("Override Price", "Select a quote line first.", parent=self)
+        if len(selection) != 1:
+            messagebox.showinfo(
+                "Override Price",
+                "Select one quote line to override its price." if selection else "Select a quote line first.",
+                parent=self,
+            )
             return
         index = int(selection[0])
         line = self.quote.line_items[index]
@@ -1164,18 +1220,22 @@ class QuoteBuilderFrame(ttk.Frame):
         if not selection:
             messagebox.showinfo("Restore Price", "Select a quote line first.", parent=self)
             return
-        index = int(selection[0])
-        self.quote.line_items[index].restore_price()
+        for row in selection:
+            self.quote.line_items[int(row)].restore_price()
         self._refresh_line_items()
-        self.line_items_tree.selection_set(str(index))
+        self.line_items_tree.selection_set(selection)
 
     def _remove_line_item(self) -> None:
         selection = self.line_items_tree.selection()
         if not selection:
             messagebox.showinfo("Remove Line", "Select a quote line to remove first.", parent=self)
             return
-        index = int(selection[0])
-        del self.quote.line_items[index]
+        if len(selection) > 1 and not messagebox.askyesno(
+            "Remove Lines", f"Remove the {len(selection)} selected quote lines?", parent=self
+        ):
+            return
+        for index in sorted((int(row) for row in selection), reverse=True):
+            del self.quote.line_items[index]
         self._refresh_line_items()
 
     def _sort_line_items(self) -> None:
@@ -1241,6 +1301,7 @@ class QuoteBuilderFrame(ttk.Frame):
         self._pending_sent_date = None
         self._obsolete_part_approvals = set()
         self.file_label.configure(text="(unsaved quote)")
+        self.margin_limits = load_margin_limits()
         self._write_header_from_quote()
         self._refresh_pricing()
         self._refresh_line_items()
@@ -1286,6 +1347,7 @@ class QuoteBuilderFrame(ttk.Frame):
         self.current_quote_id = self.quote.entity_id
         self._pending_sent_date = None
         self.file_label.configure(text=self._quote_label())
+        self.margin_limits = load_margin_limits()
         self._write_header_from_quote()
         self._refresh_pricing()
         self._refresh_line_items()

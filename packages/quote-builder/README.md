@@ -88,6 +88,15 @@ module's schema should follow as persistence is built out.
   and apply the **High**, **Standard**, or **Low** preset to update both the quantity and markup
   columns from the workbook's quantity reminder and value-add markup rows. Applying a preset
   replaces tier markups with its defined defaults; individual tiers can then be adjusted.
+  A **Margin** column follows Price Each: `(Price Each - cost) / Price Each`, where cost is the
+  Total Build Cost plus each Service operation's `total_line_cost / Q` at that tier (the shop's
+  cost, before Service Markup); an assembly totals its components the same way its pricing
+  policy does. Each tier row is shaded red below the shop's **Red below** limit, green above its
+  **Green above** limit, and yellow from one to the other (defaults 25% and 50%) - the same bands
+  as Crystal Ball's Pricing tab (both use `quote_builder.margin`). Administrators change the two
+  limits for everyone under **Database > Margin Colors...** in the Open ERP shell; the colors
+  themselves are fixed. No CPI adjustment is applied. The column stays blank while a tier has no
+  price.
 - **Markup Reference...** - displays the workbook's value-add markup ladder (10%-100% in 5%
   steps, then 150%-500% in 50% steps) and the corresponding sell price per each based on the
   current Value Add Cost, Other Charges, and any Service Operation Cost at the selected tier's
@@ -106,7 +115,9 @@ module's schema should follow as persistence is built out.
   list and Save to omit the closing entirely. These settings belong to the selected
   database and are included in readable exports and recovery (schema v10).
 - **Add to Quote** - a Quantity field below the Quantity & Pricing table for the staged part;
-  typing a quantity previews its Price Each and Extended Price (Price Each x Quantity) live. The
+  typing a quantity previews its Price Each and Extended Price (Price Each x Quantity) live.
+  Press Enter in the Quantity field (or click **Add to Quote**) to add the line; the field
+  clears and keeps focus, so the next quantity can be typed straight away. The
   quantity does not have to match an existing tier exactly: it steps down to the highest-defined
   tier at or below the entered quantity (e.g. quantity 4 with tiers at 2 and 5 uses tier 2's
   markup), and clamps to the lowest or highest tier's markup if the quantity falls outside the
@@ -121,7 +132,9 @@ module's schema should follow as persistence is built out.
   Revision, Qty, Price Each, Ext Price), with a **Remove** button, a **Sort**
   button (by Part #, then Qty), and a **Generate Quote** button (see below). This list, not the
   staged Part Build/Quantity & Pricing panel, is what the quote is ultimately "made of."
-- **Override Price... / Restore Calculated** - select a Quote Line to set its final **Price
+  Ctrl+click or Shift+click selects several lines: **Remove** takes them all off (asking first
+  when more than one is selected) and **Restore Calculated** restores each of them.
+- **Override Price... / Restore Calculated** - select one Quote Line to set its final **Price
   Each** to a nonnegative amount with up to two decimal places. The extension and quote total
   update immediately; the Pricing column identifies overrides. Underlying cost snapshots and
   markup are unchanged. **Restore Calculated** restores the line's original frozen calculated
@@ -259,6 +272,15 @@ recovery, and a legacy export simply has none.
   - `followup.py` - `FollowUpStore` and statuses for quote follow-up reminders (`quote_follow_ups`).
   - `followup_notes.py` - the quote's notepad text file in the customer's quotes folder.
   - `followup_window.py` - the Quote Follow-up window (`open_follow_up`).
+  - `margin.py` - the shared margin rule and red/yellow/green bands, plus the shop-wide limits
+    (`MarginLimits`, `load_margin_limits`/`save_margin_limits`) stored in `suite_metadata` as
+    `margin_red_below`/`margin_green_above` (fractions such as `0.25`). Missing or invalid values
+    fall back to 25%/50%; unreadable, invalid or incomplete saved settings are logged.
+  - `margin_settings.py` - the Admin **Margin Colors** dialog (percent limits with up to two
+    decimals; Green above must be higher than Red below, within 0-100%) and
+    `add_margin_limits_listener`, which recolors open Quote Builder and Pricing screens on this
+    computer after a save. Other computers read the limits on New/Open Quote or the next pricing
+    load.
   - `assets/td_manufacturing_logo.png` - the shop logo used in the PDF header (a package-local
     copy of the same logo Inspection's report uses, so each module stays self-contained).
   - `persistence.py` - SQLite schema and repository for quotes, quantity tiers, Service

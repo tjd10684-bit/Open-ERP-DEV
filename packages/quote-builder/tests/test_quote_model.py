@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 
 import pytest
 
@@ -102,6 +103,15 @@ def test_service_operation_cost_is_added_on_top_of_value_add_and_other_charges()
 
     # $2.70 value-add x 2 (100% markup) = $5.40, plus $6.95 other charges, plus $200 service.
     assert tier.price_each(2.70, 6.95, [service]) == pytest.approx(212.5)
+
+
+def test_tier_cost_spreads_service_minimums_without_any_markup():
+    service = ServiceOperationSnapshot(op_type="Finish - Black Ox", min_charge=200, min_cost=1, markup=1.2)
+    quote = Quote(value_add_cost_snapshot=7.20, non_value_add_cost_snapshot=4.60, service_operations=[service])
+
+    # $11.80 build cost plus the $200 minimum at Q=1, or the $1 floor once Q=207 outgrows it.
+    assert quote.tier_cost(QuantityTier(1, 200)) == Decimal("211.80")
+    assert quote.tier_cost(QuantityTier(207, 40)) == Decimal("12.80")
 
 
 def test_quote_service_operations_round_trip_through_dict():
@@ -664,6 +674,18 @@ def test_assembly_prices_component_quantities_and_services_without_double_markup
     assert quote.price_line_item(100)[1] == 73
     assert quote.add_line_item(20).part_number == assembly.part_number
     assert len(quote.line_items) == 1
+
+
+def test_assembly_tier_cost_uses_each_policys_service_basis(assembly_costs):
+    assembly, cap, rates = assembly_costs
+    quote = Quote()
+    quote.stage_part_build(assembly, rates)
+    tier = QuantityTier(20, 75)
+    # Unit: $5 labor + $1.25 packaging. Each of two caps: $20 labor + $3 seal + $100 / 40 finish minimum.
+    assert quote.tier_cost(tier) == Decimal("57.25")
+    assert quote.tier_cost(tier, policy="assembly_quantity") == Decimal("57.25")
+    # Commodity prices components without the job minimum, so their cost uses the $1 floor instead.
+    assert quote.tier_cost(tier, policy="commodity") == Decimal("54.25")
 
 
 def test_assembly_quote_snapshots_survive_updates_and_replacing_staged_part(assembly_costs):

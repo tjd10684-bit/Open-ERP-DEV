@@ -7,6 +7,7 @@ from tkinter import messagebox, ttk
 
 from qms_common.theme import add_theme_listener, palette
 from qms_common.cpi_updates import on_cpi_updated
+from qms_common.pill_switch import PillSwitch
 
 from .inflation import dollar_base_year, inflation_factor
 from .projection_model import QUANTITY, REVENUE, PartRecord, year_fraction_elapsed
@@ -15,6 +16,9 @@ from .trend_model import AVERAGE_PRICE, AnnualTrend, annual_trend
 
 CHART_METRICS = {"Order quantity": QUANTITY, "Total sales dollars": REVENUE,
                  "Average price / part": AVERAGE_PRICE}
+NOMINAL = "Nominal"
+CPI_ADJUSTED = "CPI-adjusted"
+DOLLAR_OPTIONS = (NOMINAL, CPI_ADJUSTED)  # the Rankings and Pricing dollar-basis pill
 
 
 class RankingTrendFrame(ttk.Frame):
@@ -53,12 +57,11 @@ class RankingTrendFrame(ttk.Frame):
         )
         self.metric_combo.pack(side=tk.LEFT, padx=6)
         self.metric_combo.bind("<<ComboboxSelected>>", lambda _event: self._change_metric())
-        self.adjusted_var = tk.BooleanVar(value=False)
-        self.adjusted_check = ttk.Checkbutton(
-            metrics, text="Inflation-adjusted (CPI-U)", variable=self.adjusted_var,
-            command=self.render, state=tk.DISABLED,
-        )
-        self.adjusted_check.pack(side=tk.LEFT, padx=6)
+        self.dollars_var = tk.StringVar(self, value=NOMINAL)
+        self.dollars_switch = PillSwitch(metrics, self.dollars_var, DOLLAR_OPTIONS)
+        self.dollars_switch.enabled = False
+        self.dollars_switch.pack(side=tk.LEFT, padx=6)
+        self.dollars_var.trace_add("write", lambda *_: self.render())
         self.title = ttk.Label(self, text="Select a ranked part to display its trend.", wraplength=900)
         self.title.grid(row=2, column=0, sticky="ew", pady=4)
         self.chart = tk.Canvas(self, height=240, highlightthickness=1)
@@ -69,6 +72,10 @@ class RankingTrendFrame(ttk.Frame):
         self.bind("<Configure>", self._resize)
         add_theme_listener(self.chart, lambda _colors: self.draw())
         on_cpi_updated(self, self.render)
+
+    @property
+    def adjusted(self) -> bool:
+        return self.dollars_var.get() == CPI_ADJUSTED
 
     def _resize(self, event: tk.Event) -> None:
         if event.widget is self:
@@ -97,7 +104,7 @@ class RankingTrendFrame(ttk.Frame):
             self.metric_var.set(next(label for label, metric in CHART_METRICS.items() if metric == by))
         self._ranking_by = by
         self.by = CHART_METRICS[self.metric_var.get()]
-        self.adjusted_check.configure(state=tk.DISABLED if self.by == QUANTITY else tk.NORMAL)
+        self.dollars_switch.enabled = self.by != QUANTITY
         today = date.today()
         last_complete = min(ranking_year, today.year - 1)
         data_years = part.data_years() if part else set()
@@ -113,7 +120,7 @@ class RankingTrendFrame(ttk.Frame):
 
     def _change_metric(self) -> None:
         self.by = CHART_METRICS[self.metric_var.get()]
-        self.adjusted_check.configure(state=tk.DISABLED if self.by == QUANTITY else tk.NORMAL)
+        self.dollars_switch.enabled = self.by != QUANTITY
         self.render()
 
     def choose_exclusions(self) -> None:
@@ -170,7 +177,7 @@ class RankingTrendFrame(ttk.Frame):
             start = max(date.today().year, years[-1] if years else 0) + 1
             self.trend = annual_trend([self.part], years, 3, date.today(), by=self.by,
                                       projection_start_year=start,
-                                      inflation_adjusted=self.by != QUANTITY and self.adjusted_var.get())
+                                      inflation_adjusted=self.by != QUANTITY and self.adjusted)
         except ValueError as error:
             self.title.configure(text=f"Trend unavailable: {error}")
             self._notes(str(error))
@@ -180,7 +187,7 @@ class RankingTrendFrame(ttk.Frame):
         metric = self.metric_var.get()
         if self.by != QUANTITY:
             metric += (f" | {dollar_base_year(date.today())} dollars (CPI-U)"
-                       if self.adjusted_var.get() else " | Nominal dollars")
+                       if self.adjusted else " | Nominal dollars")
         direction = "Insufficient history" if trend.slope is None else (
             "Flat" if isclose(trend.slope, 0, abs_tol=1e-9)
             else "Growing" if trend.slope > 0 else "Declining"
@@ -264,7 +271,7 @@ class RankingTrendFrame(ttk.Frame):
                 except ValueError as error:
                     text += f"\nInflation adjustment unavailable: {error}"
                 else:
-                    nominal = value / factor if self.adjusted_var.get() else value
+                    nominal = value / factor if self.adjusted else value
                     text = (f"{year} | {label} | {self.metric_var.get()}\n"
                             f"Nominal: {self._value(nominal)}\n"
                             f"Inflation-adjusted ({base} dollars): {self._value(nominal * factor)}")
@@ -273,7 +280,7 @@ class RankingTrendFrame(ttk.Frame):
                         f"Nominal (not CPI-adjusted): {self._value(value)}")
             else:
                 text += (f"\nConstant {dollar_base_year(date.today())} dollars"
-                         if self.adjusted_var.get() else "\nNominal dollars")
+                         if self.adjusted else "\nNominal dollars")
         colors = palette()
         item = self.chart.create_text(0, 0, text=text, anchor=tk.NW, width=max(100, min(380,
                                       self.chart.winfo_width() - 24)), fill=colors["fg"], tags="tooltip")

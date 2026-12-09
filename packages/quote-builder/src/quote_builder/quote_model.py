@@ -124,15 +124,35 @@ class QuantityTier:
         cost = Decimal(str(value_add_cost))
         fixed_charges = Decimal(str(other_cost))
         markup_factor = Decimal("1") + Decimal(str(self.markup_percent)) / Decimal("100")
-        service_cost = Decimal("0")
-        quantity = Decimal(str(self.quantity)) if self.quantity else Decimal("1")
-        for service_operation in service_operations or []:
-            min_charge = Decimal(str(service_operation.min_charge))
-            min_cost = Decimal(str(service_operation.min_cost))
-            total_line_cost = max(min_charge, min_cost * quantity)
-            unit_price = total_line_cost / quantity
-            service_cost += unit_price * Decimal(str(service_operation.markup))
+        service_cost = sum(
+            (unit_cost * Decimal(str(service_operation.markup))
+             for service_operation, unit_cost in self._service_unit_costs(service_operations)),
+            Decimal("0"),
+        )
         return cost * markup_factor + fixed_charges + service_cost
+
+    def raw_cost(
+        self,
+        value_add_cost: float,
+        other_cost: float = 0.0,
+        service_operations: list[ServiceOperationSnapshot] | None = None,
+    ) -> Decimal:
+        """One part's cost at this tier before any markup: the build cost plus each Service op's
+        minimum job charge (or per-unit floor) spread across this tier's quantity."""
+        return Decimal(str(value_add_cost)) + Decimal(str(other_cost)) + sum(
+            (unit_cost for _service_operation, unit_cost in self._service_unit_costs(service_operations)),
+            Decimal("0"),
+        )
+
+    def _service_unit_costs(
+        self, service_operations: list[ServiceOperationSnapshot] | None,
+    ) -> list[tuple[ServiceOperationSnapshot, Decimal]]:
+        quantity = Decimal(str(self.quantity)) if self.quantity else Decimal("1")
+        return [
+            (service_operation, max(Decimal(str(service_operation.min_charge)),
+                                    Decimal(str(service_operation.min_cost)) * quantity) / quantity)
+            for service_operation in service_operations or []
+        ]
 
     @staticmethod
     def round_price(raw_price: Decimal, rounding_increment: float) -> float:
@@ -322,14 +342,32 @@ class Quote:
                 markup = 0.0
             else:
                 markup = self.markup_percent_for_quantity(quantity)
-            services = cost.service_operations
-            if policy == "commodity":
-                services = [replace(service, min_charge=0.0) for service in services]
             contribution = QuantityTier(quantity, markup).raw_price(
-                cost.value_add_cost, cost.other_cost, services,
+                cost.value_add_cost, cost.other_cost, self._component_services(cost, policy),
             ) * cost.quantity_per_assembly
             rows.append((cost, quantity, markup, contribution))
         return rows
+
+    @staticmethod
+    def _component_services(cost: BuildCostSnapshot, policy: str) -> list[ServiceOperationSnapshot]:
+        if policy == "commodity":
+            return [replace(service, min_charge=0.0) for service in cost.service_operations]
+        return cost.service_operations
+
+    def tier_cost(self, tier: QuantityTier, *, policy: str | None = None) -> Decimal:
+        """Cost of one finished part at ``tier``, on the same basis as :meth:`price_tier`."""
+        if not self.assembly_costs:
+            return tier.raw_cost(self.pricing_value_add_cost, self.pricing_non_value_add_cost,
+                                 self.service_operations)
+        policy = policy or self.assembly_pricing_policy
+        if policy not in ASSEMBLY_PRICING_POLICIES:
+            raise ValueError("Select a supported assembly pricing policy.")
+        return sum((
+            QuantityTier(tier.quantity * cost.quantity_per_assembly).raw_cost(
+                cost.value_add_cost, cost.other_cost, self._component_services(cost, policy),
+            ) * cost.quantity_per_assembly
+            for cost in self.assembly_costs
+        ), Decimal("0"))
 
     def price_tier(
         self, tier: QuantityTier, rounding_increment: float = DEFAULT_ROUNDING_INCREMENT,

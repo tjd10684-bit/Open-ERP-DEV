@@ -34,7 +34,7 @@ Only pair a trusted assistant: returned data may go to its selected AI model. Do
 "button:◀ Back" = { what = "Go back to the module you were in before, like a web browser (also Alt+Left). It returns to the screen exactly as you left it, including the open record and any unsaved edits. Unavailable while a dialog is open." }
 "button:Forward ▶" = { what = "Go forward again after using Back (also Alt+Right). Visiting a new module clears the Forward list." }
 "button:To Do" = { what = "Opens the To Do window, also shown when Open ERP starts: purchase orders due within 14 days, unpaid invoices due within 5 days and quote reminders due within 5 days, with anything overdue first in red and no dollar amounts. It is not modal, so you can move it or click the main window and bring it back from this button. Select an item and use Open... to see it in its builder; Print... makes a one-page PDF; tick Don't show again today to skip the startup pop-up for the day on this computer.", links = "Quote reminders come from each quote's Follow-up window; invoice due dates from the PO's payment terms. Administrators set the day counts under Database > To Do Settings..." }
-"menu:Database" = { what = "Shared settings for the whole suite: which database file is in use, recovery snapshots, restore from a JSON backup, the backup and document folders, the document inbox, folder cleanup, the company profile, session timeout and unsaved drafts. Agent API..., Start Assistant and Assistant Program... support opt-in assistant testing after opening Master Schedule; use only a trusted assistant and a disposable training database. Stop Agent API or close Open ERP to revoke access; closing only the pairing window does not stop it. Administrators also see Users & Permissions (employee sign-in), Backup Settings (how long backups are kept, plus optional second-drive and offsite copies) and To Do Settings (how many days ahead each To Do section looks, and the all-clear messages).", links = "Every module reads the company profile and document folder set here. See User Guide > Optional assistant integration for permissions, data sharing and the difference between reviewed step edits and directly saved material plans." }
+"menu:Database" = { what = "Shared settings for the whole suite: which database file is in use, recovery snapshots, restore from a JSON backup, the backup and document folders, the document inbox, folder cleanup, the company profile, session timeout and unsaved drafts. Agent API..., Start Assistant and Assistant Program... support opt-in assistant testing after opening Master Schedule; use only a trusted assistant and a disposable training database. Stop Agent API or close Open ERP to revoke access; closing only the pairing window does not stop it. Administrators also see Users & Permissions (employee sign-in), Backup Settings (how long backups are kept, plus optional second-drive and offsite copies), To Do Settings (how many days ahead each To Do section looks, and the all-clear messages) and Margin Colors (the margin percentages where Quote Builder and the Crystal Ball Pricing tab change from red to yellow to green).", links = "Every module reads the company profile and document folder set here. See User Guide > Optional assistant integration for permissions, data sharing and the difference between reviewed step edits and directly saved material plans." }
 "menu:View" = { what = "Dark Mode on/off. Dark is the default; the choice is remembered per computer." }
 "menu:Part Builder" = { label = "Module menu", what = "This menu changes with the open module and holds that module's own settings. For Part Builder: operation rates, showing obsolete parts in searches, and deleting a part build." }
 "menu:Help" = { what = "User Guide, this Guided Tour, Check for Updates, About, and Open Error Log Folder. Check for Updates looks for a new Open ERP and for new versions of installed measurement modules that publish updates; it always asks before installing anything. If something goes wrong, send the newest file from the error log folder with your report." }
@@ -145,13 +145,13 @@ the part's routing; you choose the markup. Shown: example quote EX-Q-002.
 "button:Choose..." = { label = "Requested date", what = "Pick the date the customer needs the quote. Defaults to two business days out." }
 "button:Employee Registry..." = { what = "Add or edit salespeople and employees.", links = "Employee Registry module." }
 "button:Load Part Build..." = { what = "Pick an active (non-obsolete) part build to price.", links = "Part Builder." }
-"list:Quantity" = { label = "Quantity tiers", what = "Price breaks for the loaded part: quantity, cost, markup and unit price." }
+"list:Quantity" = { label = "Quantity tiers", what = "Price breaks for the loaded part: quantity, markup, price each and margin. Margin is (price - cost) / price, including the tier's Service costs before Service Markup and with no CPI adjustment. Rows follow the shop-wide limits under Database > Margin Colors... (Admin; defaults red below 25%, yellow 25-50%, green above 50%)." }
 "button:Add Tier..." = { what = "Add a quantity tier." }
 "button:Edit..." = { what = "Edit the selected tier." }
 "button:Remove" = { what = "Remove the selected tier." }
 "button:Apply Preset" = { what = "Replace the tiers with the quantity preset chosen beside it." }
 "button:Markup Reference..." = { what = "Shows typical markups for comparison. Informational only; nothing is changed." }
-"button:Add to Quote" = { what = "Add the loaded part with its tiers as a quote line." }
+"button:Add to Quote" = { what = "Add the loaded part at the Quantity entered and its calculated price. Pressing Enter in the Quantity box does the same; the box clears and keeps focus for the next quantity." }
 "list:Part #" = { label = "Quote lines", what = "Every part and quantity on this quote with its price each." }
 
 [[page]]
@@ -166,9 +166,9 @@ remain recorded when you override a selling price. This is the lower portion of 
 """
 [page.items]
 "list:Part #" = { label = "Quote lines", what = "Saved parts and quantity tiers with selling prices, extended prices and calculated or overridden pricing." }
-"button:Remove#2" = { what = "Remove the selected quote line." }
-"button:Override Price..." = { what = "Set the final price each for the selected line. The underlying cost and markup are kept. Enter 0.00 to mark the line No Quote: you are asked for a reason, the PDF prints 'No Quote - see reason (line)', and the reasons are listed in a table on their own page after the quote." }
-"button:Restore Calculated" = { what = "Undo an override and go back to the calculated price." }
+"button:Remove#2" = { what = "Remove the selected quote lines. Ctrl+click or Shift+click selects several; removing more than one asks first." }
+"button:Override Price..." = { what = "Set the final price each for the selected line (select one line). The underlying cost and markup are kept. Enter 0.00 to mark the line No Quote: you are asked for a reason, the PDF prints 'No Quote - see reason (line)', and the reasons are listed in a table on their own page after the quote." }
+"button:Restore Calculated" = { what = "Undo the override on each selected line and go back to its calculated price." }
 "button:Sort" = { what = "Order the lines by part number, then quantity." }
 "button:Generate Quote" = { what = "Save the customer PDF in the ERP quote folder and a verified copy in Downloads > Open ERP - Quotes. Click its path to open the folder. If the ERP folder is unavailable, you may choose another location instead. Every page is labeled with the quote number and page count (for example Q-1234 pg 2/3). The first PDF also starts the quote's follow-up reminder." }
 
@@ -591,13 +591,14 @@ and how many to build. The Customer and Year boxes at the top choose what is sho
 rev B, with its PO lines below.
 """
 [page.items]
-"menu:Crystal Ball" = { label = "Crystal Ball menu", what = "Combine / Set Revision... (merge or rename a part's revisions everywhere it is used) and Update CPI Data... (inflation figures used by Rankings; shared by every PC and available to administrators only)." }
+"menu:Crystal Ball" = { label = "Crystal Ball menu", what = "Combine / Set Revision... (merge or rename a part's revisions everywhere it is used) and Update CPI Data... (inflation figures used by Rankings and Pricing; shared by every PC and available to administrators only)." }
 "check:Show inactive" = { what = "Include parts with nothing due or recorded this year or in the 3 years before." }
 "check:Only parts that need building" = { what = "Show only parts with a Short greater than zero." }
 "button:Refresh" = { what = "Reload history, PO lines and stock (picks up changes from other PCs)." }
 "tab:Projections" = { what = "One row per part with yearly quantities, average, pace and how many to build." }
 "tab:Rankings" = { what = "Parts ranked by quantity or revenue, with a trend chart." }
 "tab:Forecasting" = { what = "Month-by-month outlook of demand for the year." }
+"tab:Pricing" = { what = "Compare this part's current saved build cost with the selected year's weighted selling price and a proposed price. Includes profit per part, margin, traveler-order build steps, yearly quantity/price chart and a saved PDF/JSON report." }
 "list:Customer" = { label = "Parts", what = "One row per customer, part and revision: five years of quantities, 3yr Avg (the 3 full years before the selected year), Pace (this year's quantity scaled to a full year), Δ (pace minus average), Stock, Short, Revenue and Last Order. Short = average - quantity due this year - stock, never below zero.", links = "Quantities come from PO Builder due dates plus stored history." }
 "list:!treeview2" = { label = "Totals", what = "Totals for the rows shown above." }
 "list:PO Received" = { label = "Orders for the selected part", what = "Each PO line for the part: received date, due date, PO #, quantity, price and the invoices that billed it. Lines without a due date are listed but left out of the yearly totals.", links = "PO Builder and Invoice Builder." }
@@ -608,11 +609,34 @@ rev B, with its PO lines below.
 
 [[page]]
 module = "crystal_ball"
+title = "Crystal Ball: Pricing"
+section = "Planning & Reports"
+tabs = ["Pricing"]
+prepare = "pricing"
+ignore = ["menu:Crystal Ball", "tab:Projections", "tab:Rankings", "tab:Forecasting", "tab:Pricing",
+          "check:Show inactive", "check:Only parts that need building", "button:Refresh"]
+intro = """
+Select a part on Projections, then open Pricing. Current pricing uses the selected year's PO quantities and
+weighted selling price against today's saved build cost. Proposed pricing is a positive what-if price you can
+type without changing any saved prices. Each box shows Profit per part (price minus cost) and Margin (profit
+divided by price). The chart's bars show yearly quantities; its lines show weighted price and price minus
+current build cost. Margin limits are shop-wide under Database > Margin Colors... (Admin; colors stay fixed).
+Shown: fictional EX-100 rev B, with a proposal for illustration only.
+"""
+[page.items]
+"option:Nominal" = { what = "Show prices as charged and use today's saved build cost in both pricing boxes." }
+"option:CPI-adjusted" = { what = "Restate completed years' prices using the same CPI-U rules as Rankings. Current and future years stay as charged. Proposed pricing adds a 3% planning allowance to build cost, including its profit and margin; the heading names the adjustment. The build steps, chart cost and PO line table stay unchanged." }
+"list:Step" = { label = "Build steps", what = "The current saved build in traveler order: step, Op Type, description, minutes and cost per part. Components are itemized, notes cost nothing, and separate expenses/tooling follow. Unsaved Part Builder changes are not included.", links = "Part Builder supplies the cost; warnings explain missing or ambiguous inputs." }
+"list:PO" = { label = "Customer PO lines", what = "Lines due in the selected year: PO, quantity, unit price and extended price. Selling price is invoiced first, then imported, then PO Unit Price; a missing price is not replaced by a quote." }
+"button:Save PDF + JSON" = { what = "Save a dated PDF and calculation JSON into the part revision's PRICING ANALYSIS folder. Includes both profit lines, margin limits, dollar basis, build steps, chart and PO lines. Additional saves are numbered; earlier reports and selling prices are never overwritten.", links = "Part Documents shows both files." }
+
+[[page]]
+module = "crystal_ball"
 title = "Crystal Ball: Rankings"
 section = "Planning & Reports"
 tabs = ["Rankings"]
 select = ["Rank"]
-ignore = ["menu:Crystal Ball", "tab:Projections", "tab:Rankings", "tab:Forecasting", "check:Show inactive",
+ignore = ["menu:Crystal Ball", "tab:Projections", "tab:Rankings", "tab:Forecasting", "tab:Pricing", "check:Show inactive",
           "check:Only parts that need building", "button:Refresh"]
 intro = """
 Parts ranked by quantity or revenue for the chosen year, with movement from the previous year. Select a part to chart
@@ -622,14 +646,15 @@ its yearly history and trend line.
 "list:Rank" = { label = "Rankings", what = "Rank, previous rank, movement, customer, part, quantity and revenue. Select a row to chart it." }
 "button:Exclude years..." = { what = "Leave chosen years out of the selected part's trend line (for example a one-off order)." }
 "button:Chart notes..." = { what = "Read how the chart and its trend were worked out. Read only." }
-"check:Inflation-adjusted (CPI-U)" = { what = "Show revenue or average price in today's dollars using the CPI-U index. Not available for quantity charts." }
+"option:Nominal" = { what = "Show revenue or average price as charged. Greyed out for quantity charts." }
+"option:CPI-adjusted" = { what = "Show revenue or average price in today's dollars using the CPI-U index. Greyed out for quantity charts." }
 
 [[page]]
 module = "crystal_ball"
 title = "Crystal Ball: Forecasting"
 section = "Planning & Reports"
 tabs = ["Forecasting"]
-ignore = ["menu:Crystal Ball", "tab:Projections", "tab:Rankings", "tab:Forecasting", "check:Show inactive",
+ignore = ["menu:Crystal Ball", "tab:Projections", "tab:Rankings", "tab:Forecasting", "tab:Pricing", "check:Show inactive",
           "check:Only parts that need building", "button:Refresh"]
 intro = """
 A month-by-month outlook for the year. Solid bars are quantities already due on POs, hatched bars are the extra

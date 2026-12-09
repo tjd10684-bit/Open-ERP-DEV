@@ -189,6 +189,8 @@ for each view. Pass `footer=totals_tree` to keep a separate totals row in the sa
 control. Pass two or more distinct labels and a StringVar initialized to one of them.
 Click selects a segment, Left/Right moves one segment without wrapping, and Space cycles.
 Listen to the variable for view changes; selecting the current segment does not fire a change.
+Set `switch.enabled = False` to grey it out: it keeps its selection, leaves the tab order and
+ignores clicks and keys until it is enabled again.
 
 ## Shelf stock counts
 
@@ -314,7 +316,8 @@ its `.open-erp-folder.json` tag and repairs the link. `move_record_folder` renam
 live in each package's `folders.py`. `qms_common.folder_actions` provides the shared GUI
 helpers: `open_record_folder` (Open Folder buttons, with friendly messages when the root is
 not set up or unavailable) and `offer_folder_move` (asked after a save changes a record's
-identifying fields).
+identifying fields). `planned_move` offers nothing when another folder already holds the
+new name - for example an obsolete duplicate's - because a move never overwrites.
 `record_folder_or_documents` gives a Save As starting folder that falls back to Documents.
 
 ## Documents

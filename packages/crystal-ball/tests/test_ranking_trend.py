@@ -57,6 +57,13 @@ def select_part(frame, part):
     frame.update()
 
 
+def choose(switch, label):
+    """Click a dollar-basis pill segment the way a user would."""
+    width = switch.winfo_width() / len(ranking_trend.DOLLAR_OPTIONS)
+    switch.event_generate("<Button-1>", x=int((ranking_trend.DOLLAR_OPTIONS.index(label) + .5) * width),
+                          y=switch.winfo_height() // 2)
+
+
 def test_rankings_retain_metrics_and_show_selected_part_three_year_projection(screen):
     frame, parts = screen
     expected = rank_parts(parts, frame.year, by=QUANTITY, top_n=20)
@@ -143,7 +150,7 @@ def test_chart_price_and_inflation_controls_do_not_change_rankings(screen):
     chart.chart.delete("tooltip")
     assert not chart.chart.find_withtag("recorded")
     assert "Nominal dollars" in chart.title.cget("text")
-    chart.adjusted_check.invoke()
+    choose(chart.dollars_switch, ranking_trend.CPI_ADJUSTED)
     frame.update()
     last = TODAY.year - 1
     assert chart.trend.actual[-3] == pytest.approx(2 * CPI_ANNUAL[last] / CPI_ANNUAL[last - 2])
@@ -163,7 +170,7 @@ def test_chart_price_and_inflation_controls_do_not_change_rankings(screen):
     assert frame.rank_tree.get_children() == rows
     assert frame.rank_by_var.get() == "Quantity"
     select_part(frame, parts[1])
-    assert chart.by == AVERAGE_PRICE and chart.adjusted_var.get()
+    assert chart.by == AVERAGE_PRICE and chart.adjusted
     chart.metric_var.set("Total sales dollars")
     chart._change_metric()
     assert chart.by == REVENUE
@@ -172,7 +179,15 @@ def test_chart_price_and_inflation_controls_do_not_change_rankings(screen):
     chart._change_metric()
     assert chart.trend.actual[-3:] == (60, 50, 40)
     assert chart.trend.slope == -10
-    assert chart.adjusted_check.instate(["disabled"])
+    # Greyed out for quantities: the pill keeps its choice and ignores clicks until a dollar metric returns.
+    assert not chart.dollars_switch.enabled and str(chart.dollars_switch.cget("takefocus")) == "0"
+    choose(chart.dollars_switch, ranking_trend.NOMINAL)
+    assert chart.adjusted
+    chart.metric_var.set("Total sales dollars")
+    chart._change_metric()
+    assert chart.dollars_switch.enabled and f"{last} dollars (CPI-U)" in chart.title.cget("text")
+    choose(chart.dollars_switch, ranking_trend.NOMINAL)
+    assert not chart.adjusted and "Nominal dollars" in chart.title.cget("text")
 
 
 def test_unavailable_cpi_is_visible_and_clears_chart(screen):
@@ -185,7 +200,7 @@ def test_unavailable_cpi_is_visible_and_clears_chart(screen):
     chart.end_year.set(str(last))
     chart.metric_var.set("Total sales dollars")
     chart._change_metric()
-    chart.adjusted_check.invoke()
+    choose(chart.dollars_switch, ranking_trend.CPI_ADJUSTED)
     frame.update()
     assert chart.trend is None
     assert "1999 is unavailable" in chart.title.cget("text")
@@ -193,7 +208,7 @@ def test_unavailable_cpi_is_visible_and_clears_chart(screen):
     chart._excluded.add(1999)
     chart.render()
     assert chart.trend is not None
-    chart.adjusted_check.invoke()
+    choose(chart.dollars_switch, ranking_trend.NOMINAL)
     assert "Nominal dollars" in chart.title.cget("text")
 
 
@@ -204,8 +219,8 @@ def test_hover_shows_nominal_and_adjusted_prices_and_stays_in_canvas(screen):
     chart.start_year.set("2023")
     chart.metric_var.set("Average price / part")
     chart._change_metric()
-    for adjusted in (False, True):
-        chart.adjusted_var.set(adjusted)
+    for basis in ranking_trend.DOLLAR_OPTIONS:
+        chart.dollars_var.set(basis)
         chart.render()
         point = next(point for point in chart._hover_points
                      if point[2] == 2023 and point[4] == "Recorded history")
@@ -237,7 +252,7 @@ def test_y_axis_fits_nonzero_price_range_and_flat_series(screen):
     chart._change_metric()
     assert 0 < chart.y_limits[0] < 2 < chart.y_limits[1] < 3
     assert not any(point[2] < 2023 and point[4] == "Recorded history" for point in chart._hover_points)
-    chart.adjusted_var.set(True)
+    chart.dollars_var.set(ranking_trend.CPI_ADJUSTED)
     chart.render()
     assert chart.y_limits[0] > 0
     values = (*chart.trend.actual[-3:], *chart.trend.fitted, *chart.trend.projected)

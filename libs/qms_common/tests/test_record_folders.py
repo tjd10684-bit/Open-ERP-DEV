@@ -85,6 +85,18 @@ def test_move_never_overwrites(root):
     assert (root / "100 CUSTOMERS" / "A").is_dir()
 
 
+def test_no_move_is_offered_onto_a_name_another_records_folder_holds(root):
+    rf.ensure_record_folder(root, rf.PART_BUILD, "old", "PARTS/A/REV C")
+    second = rf.ensure_record_folder(root, rf.PART_BUILD, "new", "PARTS/A/REV C")
+    assert second.name == "REV C (2)"
+
+    assert rf.planned_move(root, rf.PART_BUILD, "new", "PARTS/A/REV C") is None
+    (root / "PARTS" / "A" / "REV C").rename(root / "PARTS" / "A" / "REV C - retired")
+    assert rf.planned_move(root, rf.PART_BUILD, "new", "PARTS/A/REV C") == (
+        second, root / "PARTS" / "A" / "REV C"
+    )
+
+
 def test_unsaved_record_cannot_have_a_folder(root):
     with pytest.raises(ds.DocumentStoreError):
         rf.ensure_record_folder(root, rf.CUSTOMER, "", "100 CUSTOMERS/A")

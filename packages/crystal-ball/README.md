@@ -106,6 +106,116 @@ Safeguards (on purpose):
 
 The logic is in `crystal_ball/revisions.py`.
 
+## Pricing tab
+
+Select a part on Projections, then open **Pricing** (after Forecasting). Search, Customer,
+Year and the temporary part filter still apply. The report uses saved Part Builder data and
+current operation rates; unsaved edits and historical actual job costs are not included.
+Refresh after saving build changes. Nested component processes and costs are included.
+
+The read-only summary shows quantities on customer PO lines **due in the selected year**,
+distinct PO count, mean quantity per PO and quantity-weighted selling price. Each line's
+selling price is what was **invoiced** for it (quantity-weighted when it was billed more than
+once), else its validated **imported** price, else the PO **Unit $** - the same order as the
+Projections order list, except that a quote price is never used. The PO lines table shows
+PO, Qty, Unit price and Extended price; the saved JSON records which source priced each
+line. Aggregate imported history is not used. Closed lines count; blanket headers do not.
+A line with no price makes the weighted price and its margin unavailable rather than zero.
+
+Beside the PO lines, a chart shows the part's quantity per year as bars, like the
+Projections chart (the years shown for the selected year: at least 5, up to 14), with the
+weighted selling price for each year as a line above them. Stored yearly history (years
+before PO Builder records) is stacked as a faded part of the bar; it is chart-only and never
+counts in the summary. A year with any unpriced quantity (including history without
+revenue) has no price point, so the line breaks there instead of dropping to zero. Pace and
+the 3-year average are left to Projections.
+
+When the part has a build cost, a second line (**Price - build cost**, labeled below its
+points) shows each year's weighted price less the current saved build cost, the dollars
+left per part at today's cost. Both lines share one dollar scale, so the gap between them is
+the build cost. If any year sold below cost, a dashed **$0** line marks break-even. A
+legend at the bottom left names the two lines. Every year uses today's build cost, not that
+year's actual cost.
+
+The quantity and price figures do not depend on Part Builder. The part's Active build is
+used; an Obsolete record (for example a retired duplicate) is used only when the part has
+no Active one. When no single build qualifies (none saved, or two Active builds for the
+same customer, part and revision), the quantity and price figures still show; build cost
+and margin are unavailable and the report cannot be saved.
+
+**Build steps** lists the saved build like a traveler - Step, Op Type, Description / Work
+Instruction, Min and Cost / part - ending with the total build cost. Costs follow Part
+Builder's Part Cost exactly: a step's cost includes its line charge and the Additional
+Expense linked to it (for example a Purchase Component step's package cost and markup),
+notes are listed but cost nothing, and unlinked expenses and tooling churn follow the
+steps. Sub Component steps are itemized under each component part, whose heading row gives
+its quantity per finished part and subtotal. A step whose Op Type is not in Operation Rates
+is costed at $0/min like Part Builder and raises a warning naming the step. The rate, line
+charge and cost basis behind each step are kept in the saved JSON.
+
+Only **Proposed price** is editable. It is an optional positive what-if price, not a quote,
+PO or Part Builder update. Margin is `(selling price - build cost) / selling price`.
+Both pricing boxes also show **Profit per part** between price and margin: selling price
+minus that box's build cost, not profit multiplied by the order quantity. Negative amounts
+show a loss; a missing price or build cost shows unavailable. This is a build-based estimate,
+not net profit after unrecorded costs.
+Current and proposed margins are colored red below the shop's **Red below** limit, green
+above its **Green above** limit, and yellow in between (defaults 25% and 50%); the key beside
+**Save PDF + JSON** shows the ranges in use. Administrators set the limits for everyone under
+**Database > Margin Colors...** (stored in `suite_metadata` by `quote_builder.margin`, the
+same bands as Quote Builder's Margin column). An open Pricing tab on the same computer
+recolors right after a save; other computers use them on the next part or year load.
+Blank/invalid prices have no margin. Service minimums and missing/zero cost inputs remain
+explicit warnings.
+
+The **Nominal | CPI-adjusted** pill toggle (top right, Nominal by default) uses the same
+CPI-U data and rules as the Rankings toggle below, so the two tabs agree. Completed years'
+selling prices become the latest completed year's dollars (currently **2025 dollars**) with
+`price * CPI(base year) / CPI(price year)`; the chart title shows the dollar basis
+(**Nominal dollars** or **2025 dollars (CPI-U)**). On **CPI-adjusted**:
+
+- The chart's price lines and labels are adjusted; **Price - build cost** subtracts the
+  same current build cost (without the 3% allowance) from the adjusted price.
+- For a completed selected year, the weighted price is shown in base-year dollars and the
+  box title becomes **Current pricing (2025 dollars)**; the current profit and margin use the adjusted
+  price, so old prices are compared with today's build cost in similar dollars. The PO
+  lines table and switching back to **Nominal** show what was charged.
+- The current and future years stay as charged, because their annual CPI is not published,
+  so **Current pricing** is the same either way and its title does not change.
+- Quantities, build cost, the proposed price and the PO lines table are never CPI-adjusted.
+- **Proposed pricing** adds a **3%** allowance for a year of average inflation to its build
+  cost, and the proposed profit and margin use that cost. The box title becomes
+  **Proposed pricing (+3% inflation)**; the cells show only the figures (for example
+  `Total build cost: $23.42` for a $22.73 build). 3% is the owner's planning rule of thumb,
+  not a CPI figure. The build steps and the Current pricing build cost keep today's saved cost.
+- A completed year without CPI has no adjusted price (`unavailable (no 1999 CPI)`) and no
+  chart point; nothing is guessed.
+  If the base year's CPI is unavailable, the tab shows nominal dollars and says why.
+
+The setting stays on while you change parts or years, and open views refresh after
+**Update CPI Data...**. CPI measures consumer purchasing power, not this shop's costs.
+
+**Save PDF + JSON** creates `PRICING ANALYSIS` inside the registered part revision folder
+on first save. Both files share `<part #> ANALYSIS (yyyy.mm.dd)` and a matching numbered
+suffix for additional saves on the same day. Existing history is never overwritten.
+Both files appear in Part Documents, not among manufacturing drawings.
+The PDF matches the screen (summary with the color key, build steps, the yearly chart and
+the PO lines), including the dollar basis and, when adjusted, the CPI source and caveat.
+The versioned JSON adds the process/cost inputs, each PO line's price source, the yearly
+chart figures, warnings and the margin limits used (`margin_thresholds`). It keeps both prices: `weighted_price` as charged
+and `adjusted_weighted_price` in the analysis dollars (with `nominal_current_margin` and
+`current_margin`), plus `inflation_adjusted`, `dollar_basis`, each year's `cpi_factor` and
+`price_less_build_cost` (the second chart line; null without a price or build cost) and
+the CPI source. `proposed_build_cost` is the cost behind `proposed_margin`, and
+`proposed_cost_inflation` is `0.03` when the allowance was added (null in nominal dollars).
+The PDF includes both profit lines; JSON records `current_profit_per_part` and
+`proposed_profit_per_part` using the same dollar basis and build costs as the screen
+(null when the price or cost is unavailable).
+JSON calculated monetary values
+are decimal strings and margins are fractions (for example `0.25`); data-read and save
+timestamps are separate. A failed paired save reports the error and removes its new files.
+These are historical reports, not a restore/import command or a new Edgar API capability.
+
 ## Rankings tab
 
 Top 10/20/50/100 parts for the chosen year and customer, by quantity or revenue. Ties share a
@@ -128,9 +238,10 @@ ties, Customer/Year filters and Quantity/Revenue metrics are unchanged.
   Chart choices do not change the ranking order. Changing the ranking's Quantity/Revenue
   control also selects the corresponding chart metric; otherwise chart choices stay selected
   when switching parts.
-- **Inflation-adjusted (CPI-U)** switches either dollar metric from nominal dollars to the
-  latest completed calendar year's purchasing power (currently **2025 dollars**). Quantity
-  is never adjusted. History is converted **before fitting** using
+- The **Nominal | CPI-adjusted** pill toggle switches either dollar metric from nominal
+  dollars to the latest completed calendar year's purchasing power (currently **2025
+  dollars**). It is greyed out for **Order quantity**, which is never adjusted, and keeps its
+  choice for when a dollar metric returns. History is converted **before fitting** using
   `nominal value * CPI(base year) / CPI(source year)`. A nominal price increase can therefore
   appear as a real decline if it falls short of inflation.
   The source is BLS **CUUR0000SA0**, period **M13**: U.S. city average CPI-U, all items,

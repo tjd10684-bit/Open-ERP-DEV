@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "TD Manufacturing" }]
 license = "AGPL-3.0-or-later"
-dependencies = ["po-builder", "invoicing", "quote-builder", "qms-common", "openpyxl", "reportlab==4.4.4", "pymupdf==1.26.5"]
+dependencies = ["po-builder", "invoicing", "quote-builder", "part-builder", "qms-common", "openpyxl", "reportlab==4.4.4", "pymupdf==1.26.5"]
 
 [project.scripts]
 crystal-ball = "crystal_ball.__main__:main"

@@ -40,6 +40,187 @@ def test_untouched_screen_has_nothing_to_save(frame):
     assert autosave(frame) is None
 
 
+def test_pricing_table_margin_counts_service_minimums_as_cost(frame):
+    from part_builder.operation_rates import OperationRate, OperationRates
+    from part_builder.part_model import OperationLine, PartBuild
+    from part_builder.persistence import PartBuildStore
+    from quote_builder.margin import MARGIN_FILLS
+
+    tree = frame.price_tree
+    assert tree["columns"][3] == "margin" and tree.heading("margin", "text") == "Margin"
+    assert {(tree.item(row, "values")[3], tree.item(row, "tags")) for row in tree.get_children()} == {("", "")}
+    OperationRates().save(60, [
+        OperationRate("Mill", 1),
+        OperationRate("Finish", 0, value_add=False, is_service=True, min_charge=100, min_cost=1, markup=1.0),
+    ])
+    build = PartBuild(part_number="SAMPLE-200", revision="0", operation_lines=[
+        OperationLine(op_type="Mill", total_minutes=10), OperationLine(op_type="Finish"),
+    ])
+    PartBuildStore.save(build)
+    assert frame._stage_part_build_id(build.entity_id)
+    rows = {tree.item(row, "values")[0]: row for row in tree.get_children()}
+    # Qty 1: $10 x 3 + $100 finish minimum = $130 against $110 cost (not 92% against the $10 build).
+    assert tree.item(rows["1"], "values")[2:] == ("130.00", "15.38%")
+    assert tree.item(rows["1"], "tags") == ("margin_Red",)
+    # Qty 100: $10 x 1.4 + $1 finish floor = $15 against $11 cost.
+    assert tree.item(rows["100"], "values")[2:] == ("15.00", "26.67%")
+    assert tree.item(rows["100"], "tags") == ("margin_Yellow",)
+    for band in ("Red", "Yellow", "Green"):
+        assert str(tree.tag_configure(f"margin_{band}", "background")) == MARGIN_FILLS[band]
+
+
+def test_pricing_table_recolors_when_an_admin_saves_new_margin_limits(frame):
+    from decimal import Decimal
+
+    from part_builder.operation_rates import OperationRate, OperationRates
+    from part_builder.part_model import OperationLine, PartBuild
+    from part_builder.persistence import PartBuildStore
+    from quote_builder.margin import MarginLimits, save_margin_limits
+    from quote_builder.margin_settings import notify_margin_limits_changed
+
+    OperationRates().save(60, [OperationRate("Mill", 1)])
+    build = PartBuild(part_number="SAMPLE-201", revision="0",
+                      operation_lines=[OperationLine(op_type="Mill", total_minutes=10)])
+    PartBuildStore.save(build)
+    assert frame._stage_part_build_id(build.entity_id)
+    tree = frame.price_tree
+    rows = {tree.item(row, "values")[0]: row for row in tree.get_children()}
+    bands = lambda: [(tree.item(rows[quantity], "values")[3], tree.item(rows[quantity], "tags"))
+                     for quantity in ("1", "2", "100")]
+    assert bands() == [("66.67%", ("margin_Green",)), ("50.00%", ("margin_Yellow",)),
+                       ("28.57%", ("margin_Yellow",))]
+    save_margin_limits(MarginLimits(Decimal("0.3"), Decimal("0.45")))
+    notify_margin_limits_changed()
+    assert bands() == [("66.67%", ("margin_Green",)), ("50.00%", ("margin_Green",)),
+                       ("28.57%", ("margin_Red",))]
+
+
+def _show(frame, geometry):
+    root = frame.master
+    root.attributes("-alpha", 0)
+    root.maxsize(2000, 2000)
+    root.geometry(geometry)
+    root.deiconify()
+    root.update()
+    return root
+
+
+def test_enter_in_quantity_field_adds_the_line(frame):
+    from part_builder.operation_rates import OperationRate, OperationRates
+    from part_builder.part_model import OperationLine, PartBuild
+    from part_builder.persistence import PartBuildStore
+
+    OperationRates().save(60, [OperationRate("Mill", 1)])
+    build = PartBuild(part_number="SAMPLE-210", revision="0",
+                      operation_lines=[OperationLine(op_type="Mill", total_minutes=10)])
+    PartBuildStore.save(build)
+    assert frame._stage_part_build_id(build.entity_id)
+    root = _show(frame, "1366x900+0+0")
+    entry = frame.line_item_quantity_entry
+    entry.focus_force()
+    root.update()
+    for quantity in ("25", "50"):
+        frame.line_item_quantity_var.set(quantity)
+        entry.event_generate("<Return>")
+        root.update()
+        assert frame.line_item_quantity_var.get() == ""
+    assert [(line.part_number, line.quantity) for line in frame.quote.line_items] == [
+        ("SAMPLE-210", 25), ("SAMPLE-210", 50),
+    ]
+    assert len(frame.line_items_tree.get_children()) == 2
+    assert root.focus_get() is entry
+
+
+def _quote_lines(frame, *parts):
+    frame.quote.line_items = [
+        QuoteLineItem(part_number=part, revision="0", quantity=5, price_each=10.0, extended_price=50.0)
+        for part in parts
+    ]
+    frame._refresh_line_items()
+    return frame.line_items_tree
+
+
+def test_ctrl_and_shift_click_select_several_quote_lines(frame):
+    tree = _quote_lines(frame, "SAMPLE-301", "SAMPLE-302", "SAMPLE-303", "SAMPLE-304")
+    root = _show(frame, "1366x1100+0+0")
+
+    def click(row, modifier=""):
+        x, y, _width, height = tree.bbox(row)
+        for action in ("ButtonPress", "ButtonRelease"):
+            tree.event_generate(f"<{modifier}{action}-1>", x=x + 5, y=y + height // 2)
+        root.update()
+
+    click("0")
+    click("2", "Control-")
+    assert tree.selection() == ("0", "2")
+    click("3", "Shift-")
+    assert tree.selection() == ("0", "1", "2", "3")
+
+
+def test_remove_deletes_every_selected_quote_line(frame, monkeypatch):
+    tree = _quote_lines(frame, "SAMPLE-301", "SAMPLE-302", "SAMPLE-303", "SAMPLE-304")
+    replies = [False, True]
+    asked = []
+    monkeypatch.setattr("quote_builder.gui.messagebox.askyesno",
+                        lambda title, message, **kwargs: asked.append(message) or replies.pop(0))
+    tree.selection_set(("0", "2", "3"))
+
+    frame._remove_line_item()
+    assert len(frame.quote.line_items) == 4 and tree.selection() == ("0", "2", "3")
+    frame._remove_line_item()
+    assert [line.part_number for line in frame.quote.line_items] == ["SAMPLE-302"]
+    assert tree.get_children() == ("0",)
+    assert asked == ["Remove the 3 selected quote lines?"] * 2
+
+    tree.selection_set("0")
+    frame._remove_line_item()
+    assert frame.quote.line_items == [] and len(asked) == 2
+
+
+def test_restore_covers_every_selected_line_and_override_needs_one(frame, monkeypatch):
+    tree = _quote_lines(frame, "SAMPLE-301", "SAMPLE-302", "SAMPLE-303")
+    for line in frame.quote.line_items:
+        line.override_price("12.00")
+    frame._refresh_line_items()
+    shown = []
+    monkeypatch.setattr("quote_builder.gui.messagebox.showinfo",
+                        lambda title, message, **kwargs: shown.append(message))
+    monkeypatch.setattr("quote_builder.gui.simpledialog.askstring",
+                        lambda *args, **kwargs: pytest.fail("asked for one price for several lines"))
+    tree.selection_set(("0", "2"))
+
+    frame._override_price()
+    assert shown == ["Select one quote line to override its price."]
+    frame._restore_price()
+    assert [line.price_each for line in frame.quote.line_items] == [10.0, 12.0, 10.0]
+    assert [tree.item(row, "values")[5] for row in tree.get_children()] == ["Calculated", "Override", "Calculated"]
+    assert tree.selection() == ("0", "2")
+
+
+def test_price_buttons_wrap_instead_of_clipping(frame):
+    def buttons(widget):
+        for child in widget.winfo_children():
+            if child.winfo_class() == "TButton":
+                yield child
+            yield from buttons(child)
+
+    pricing = frame.price_tree.master
+    by_text = {button.cget("text"): button for button in buttons(pricing)}
+    markup = by_text["Markup Reference..."]
+    widths = list(range(980, 1720, 40))
+    layouts = {}
+    for width in widths + widths[::-1]:
+        _show(frame, f"{width}x1100+0+0")
+        for button in by_text.values():
+            assert button.winfo_ismapped()
+            assert button.winfo_width() >= button.winfo_reqwidth(), (width, button.cget("text"))
+            right = button.winfo_rootx() + button.winfo_width()
+            assert right <= pricing.winfo_rootx() + pricing.winfo_width(), (width, button.cget("text"))
+        layout = (pricing.winfo_width(), by_text["Apply Preset"].winfo_rooty() == markup.winfo_rooty())
+        assert layouts.setdefault(width, layout) == layout, width
+    assert not layouts[widths[0]][1] and layouts[widths[-1]][1]
+
+
 @pytest.fixture
 def assembly_build(selected_database):
     from part_builder.part_model import ExpenseLine, OperationLine, PartBuild

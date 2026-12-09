@@ -32,7 +32,7 @@ def screen(monkeypatch):
 
 def test_forecasting_tab_chart_and_monthly_values(screen):
     assert [screen.notebook.tab(tab, "text") for tab in screen.notebook.tabs()] == [
-        "Projections", "Rankings", "Forecasting",
+        "Projections", "Rankings", "Forecasting", "Pricing",
     ]
     screen.notebook.select(2)
     screen.update()

@@ -169,7 +169,8 @@ def planned_move(
     """(current, new) when the record's existing folder is not at ``target``; else None.
 
     Returns None when the folder has not been created yet - it will simply be created at the
-    new location on first use.
+    new location on first use - or when another folder already holds the ``target`` name (for
+    example a duplicate record's), because a move never overwrites; offering it would only fail.
     """
     base = Path(root)
     link = get_record_folder(record_type, record_id)
@@ -179,7 +180,7 @@ def planned_move(
     if current is None:
         return None
     destination = resolve_link(str(PurePosixPath(target)), base)
-    if os.path.normcase(str(current)) == os.path.normcase(str(destination)):
+    if os.path.normcase(str(current)) == os.path.normcase(str(destination)) or destination.exists():
         return None
     return current, destination
 
