@@ -27,7 +27,11 @@ from .bank_statement_pdf import StatementEvidence, read_pnc_statement
 TABLES = (
     "finance_bank_accounts", "finance_bank_periods", "finance_bank_imports",
     "finance_bank_transactions", "finance_bank_allocations", "finance_bank_events", "finance_bank_rules",
+    "finance_bank_payee_rules",
 )
+# Rule tables are optional in recovery exports; older snapshots predate them.
+OPTIONAL_TABLES = ("finance_bank_rules", "finance_bank_payee_rules")
+PAYEE_KINDS = ("Supplier", "Customer")
 CLASSIFICATIONS = (
     "Unresolved", "Owner Contribution", "Owner Draw", "Transfer", "Loan Principal",
     "Other Income", "Refund Pending Allocation", "Account Verification",
@@ -313,6 +317,16 @@ def ensure_schema(c) -> None:
         );
         CREATE INDEX IF NOT EXISTS finance_bank_rules_active_idx
             ON finance_bank_rules(active,match_text);
+        -- party is an expense supplier id for Supplier rules and an invoice customer name for Customer rules.
+        CREATE TABLE IF NOT EXISTS finance_bank_payee_rules (
+            id TEXT PRIMARY KEY,
+            match_text TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            party_kind TEXT NOT NULL CHECK(party_kind IN ('Supplier','Customer')),
+            party TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
     """)
     if "evidence_json" not in table_columns(c, "finance_bank_imports"):
         c.execute("ALTER TABLE finance_bank_imports ADD COLUMN evidence_json TEXT NOT NULL DEFAULT ''")
@@ -399,6 +413,32 @@ def allocation_effect(c, source, source_id, value, bank_value):
     credit = c.execute("SELECT kind FROM expense_purchases WHERE id=?", (source_id,)).fetchone()
     sign = -1 if credit and credit["kind"] == "Supplier Credit" else 1
     return value * sign * (-1 if bank_value > 0 else 1)
+
+
+def party_key(kind, value):
+    """Comparable payee identity: supplier ids exactly, customer names case- and space-insensitively."""
+    return (kind, value) if kind == "Supplier" else (kind, " ".join((value or "").split()).casefold())
+
+
+def source_party(c, kind, identity):
+    if kind == "Expense":
+        row = c.execute("SELECT supplier_id FROM expense_purchases WHERE id=?", (identity,)).fetchone()
+        return party_key("Supplier", row["supplier_id"]) if row else None
+    row = c.execute("SELECT customer FROM invoices WHERE id=?", (identity,)).fetchone()
+    return party_key("Customer", row["customer"]) if row else None
+
+
+def active_payee_rules(c):
+    return [(row["match_text"].casefold(), party_key(row["party_kind"], row["party"])) for row in c.execute(
+        "SELECT match_text,party_kind,party FROM finance_bank_payee_rules WHERE active=1"
+    )]
+
+
+def payee_hint(rules, description):
+    """The one payee all matching rules agree on; no hint when nothing matches or rules disagree."""
+    text = (description or "").casefold()
+    parties = {party for match_text, party in rules if match_text in text}
+    return next(iter(parties)) if len(parties) == 1 else None
 
 
 def owner_paid(c, kind, identity):
@@ -559,6 +599,78 @@ class ReconciliationStore:
                 raise ValueError("This rule is linked to posted entries; deactivate it instead of deleting it.")
             c.execute("DELETE FROM finance_bank_rules WHERE id=?", (identity,))
             event(c, "Bank rule deleted", [identity, row["match_text"]])
+
+    @staticmethod
+    def payee_choices():
+        """Active suppliers (id, name) and customer names already used on invoices."""
+        with connection() as c:
+            suppliers = [(row["id"], row["name"]) for row in c.execute(
+                "SELECT id,name FROM expense_suppliers WHERE active=1 ORDER BY name COLLATE NOCASE"
+            )]
+            customers = [row[0] for row in c.execute(
+                "SELECT DISTINCT trim(customer) FROM invoices WHERE trim(customer)<>'' ORDER BY 1 COLLATE NOCASE"
+            )]
+            return suppliers, customers
+
+    @staticmethod
+    def payee_rules():
+        with connection() as c:
+            suppliers = dict(c.execute("SELECT id,name FROM expense_suppliers"))
+            rules = []
+            for row in c.execute(
+                "SELECT * FROM finance_bank_payee_rules ORDER BY match_text COLLATE NOCASE,id"
+            ):
+                record = dict(row)
+                name = suppliers.get(row["party"], "Missing supplier") if row["party_kind"] == "Supplier" \
+                    else row["party"]
+                rules.append({**record, "party_name": name, "token": digest(record)})
+            return rules
+
+    @staticmethod
+    def save_payee_rule(identity, match_text, party_kind, party, active, expected=None):
+        match_text = match_text.strip()
+        party = " ".join((party or "").split()) if party_kind == "Customer" else party
+        if len(match_text) < 3:
+            raise ValueError("Bank rule text must contain at least three characters.")
+        if party_kind not in PAYEE_KINDS or not party:
+            raise ValueError("Choose a supplier or customer for the payee hint.")
+        if type(active) is not bool:
+            raise ValueError("Bank rule active state must be true or false.")
+        identity = identity or str(uuid4())
+        now = datetime.now(timezone.utc).isoformat()
+        with connection(write=True) as c:
+            old = c.execute("SELECT * FROM finance_bank_payee_rules WHERE id=?", (identity,)).fetchone()
+            if old and (expected is None or digest(dict(old)) != expected):
+                raise ValueError("Payee hint changed since it was opened. Refresh and try again.")
+            if not old and expected is not None:
+                raise ValueError("Payee hint no longer exists.")
+            if c.execute(
+                "SELECT 1 FROM finance_bank_payee_rules WHERE match_text=? COLLATE NOCASE AND id<>?",
+                (match_text, identity),
+            ).fetchone():
+                raise ValueError("A payee hint already uses that matching text.")
+            if party_kind == "Supplier" and not c.execute(
+                "SELECT 1 FROM expense_suppliers WHERE id=?", (party,)
+            ).fetchone():
+                raise ValueError("Choose an existing supplier.")
+            c.execute(
+                """INSERT INTO finance_bank_payee_rules
+                   (id,match_text,party_kind,party,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET match_text=excluded.match_text,party_kind=excluded.party_kind,
+                       party=excluded.party,active=excluded.active,updated_at=excluded.updated_at""",
+                (identity, match_text, party_kind, party, int(active), old["created_at"] if old else now, now),
+            )
+            event(c, "Payee hint saved", [identity, match_text, party_kind, party, active])
+        return identity
+
+    @staticmethod
+    def delete_payee_rule(identity, expected):
+        with connection(write=True) as c:
+            row = c.execute("SELECT * FROM finance_bank_payee_rules WHERE id=?", (identity,)).fetchone()
+            if row is None or digest(dict(row)) != expected:
+                raise ValueError("Payee hint changed since it was opened. Refresh and try again.")
+            c.execute("DELETE FROM finance_bank_payee_rules WHERE id=?", (identity,))
+            event(c, "Payee hint deleted", [identity, row["match_text"]])
 
     @staticmethod
     def add_account(name, kind):
@@ -804,6 +916,7 @@ class ReconciliationStore:
         with connection() as c:
             row = transaction(c, identity)
             kind = "Expense" if amount(row["amount"]) < 0 else "Invoice"
+            hint = payee_hint(active_payee_rules(c), row["description"])
             results = []
             for source in (["Invoice", "Expense"] if kind == "Invoice" else ["Expense"]):
                 table = "expense_purchases" if source == "Expense" else "invoices"
@@ -820,10 +933,11 @@ class ReconciliationStore:
                     remaining = abs(total) - used
                     if remaining > 0:
                         results.append(dict(source=source, id=source_id, date=source_date, reference=reference,
-                                            description=description, total=total, remaining=remaining, hash=fingerprint))
+                                            description=description, total=total, remaining=remaining, hash=fingerprint,
+                                            payee_match=hint is not None and source_party(c, source, source_id) == hint))
             return sorted(results, key=lambda r: (
-                r["remaining"] != abs(amount(row["amount"])), abs((date.fromisoformat(r["date"])
-                - date.fromisoformat(row["date"])).days), r["id"],
+                r["remaining"] != abs(amount(row["amount"])), not r["payee_match"],
+                abs((date.fromisoformat(r["date"]) - date.fromisoformat(row["date"])).days), r["id"],
             ))
 
     @staticmethod

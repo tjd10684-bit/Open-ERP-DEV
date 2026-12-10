@@ -2514,6 +2514,8 @@ until an invoice exists. Red cards need attention, yellow cards are partial, gre
 cards are matched, and gray bank cards are classified. Solid links mean both sides
 are fully matched; dotted links show partial or changed matches.
 Blue dashed links are unconfirmed suggestions based on equal remaining amounts.
+Solid blue links also match a payee hint from Bank Rules (the bank description names
+the record's supplier or customer); they are higher confidence but still unconfirmed.
 Invoices paid together (same paid date and payment document) are also suggested
 together for a credit within 7 days of the paid date when they add up to it.
 They do not prove a match. Confirmed linked cards are grouped and aligned where possible;

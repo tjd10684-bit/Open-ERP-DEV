@@ -111,7 +111,8 @@ class ReconciliationBoard(ttk.Frame):
                   "Red: open/changed | "
                   "Yellow: partial | Green: matched | Gray: classified. Blue dashed links suggest "
                   "equal open amounts, or invoices paid together (same paid date and payment document) "
-                  "that add up to a deposit within 7 days; click to review and confirm.",
+                  "that add up to a deposit within 7 days. Solid blue links also match a payee hint "
+                  "from Bank Rules. Click a suggestion to review and confirm.",
                   style="Hint.TLabel", wraplength=1000).pack(fill="x")
         area = ttk.Frame(self)
         area.pack(fill="both", expand=True)
@@ -259,7 +260,8 @@ class ReconciliationBoard(ttk.Frame):
                 left, right = (source, bank) if source[0] < bank[0] else (bank, source)
                 line = self.canvas.create_line(left[2], (left[1] + left[3]) / 2,
                                                right[0], (right[1] + right[3]) / 2,
-                                               fill="#347cf4", width=2, dash=(7, 3))
+                                               fill="#347cf4", width=2,
+                                               dash=() if suggestion.get("confidence") == "strong" else (7, 3))
                 self._suggestions[line] = (suggestion["bank_id"], key)
                 self.canvas.tag_lower(line)
         total_height = 55 + row_count * (height + 4) + 10

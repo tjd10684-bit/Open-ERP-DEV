@@ -1,5 +1,7 @@
 from decimal import Decimal
 
+import pytest
+
 from finance.reconciliation import ReconciliationStore as Store, connection, parse_statement
 from finance.reconciliation_board_model import load_board
 from invoicing.invoice_model import Invoice
@@ -110,6 +112,52 @@ def test_suggestions_do_not_assume_unique_matches_or_include_classified_entries(
     }
     Store.classify(debit["id"], "Owner Draw", "Confirmed", "", debit["token"])
     assert not any(item["bank_id"] == debit["id"] for item in load_board(period)["suggestions"])
+
+
+def test_payee_hints_break_amount_ties_and_mark_strong_suggestions(transactions, tmp_path):
+    from expense_tracker.expense_model import ExpenseLine, Purchase
+    from expense_tracker.persistence import ExpenseStore
+
+    purchase, _po, invoice, _categories = transactions
+    suppliers = {row["name"]: row["id"] for row in ExpenseStore.references("suppliers")}
+    other = Purchase(supplier_id=suppliers["Uline"], expense_date="2026-01-18", reference="SAME-AMOUNT",
+                     lines=[ExpenseLine(category_id=purchase.lines[0].category_id, description="Same amount",
+                                        pricing_mode="Flat Amount", quantity=None, price=Decimal("58"))])
+    ExpenseStore.save(other)
+    account = Store.add_account("Synthetic bank", "Checking")
+    period = Store.save_period(account, "2026-01-01", "2026-01-31", "0", "42")
+    csv = tmp_path / "bank.csv"
+    csv.write_text("Transaction Date,Transaction Description,Amount,Balance\n"
+                   "2026-01-20,Mobile deposit,100,42\n2026-01-19,MCMASTER-CARR ORDER 4471,-58,-58\n",
+                   encoding="utf-8")
+    Store.import_csv(account, parse_statement(csv), csv)
+
+    def suggested(board):
+        return {(item["source_id"], item["confidence"]) for item in board["suggestions"]}
+
+    assert suggested(load_board(period)) == {
+        (purchase.entity_id, "amount"), (other.entity_id, "amount"), (invoice.entity_id, "amount"),
+    }
+    with pytest.raises(ValueError, match="three"):
+        Store.save_payee_rule(None, "MC", "Supplier", suppliers["McMaster-Carr"], True)
+    with pytest.raises(ValueError, match="existing supplier"):
+        Store.save_payee_rule(None, "MCMASTER", "Supplier", "missing-supplier", True)
+    rule = Store.save_payee_rule(None, "mcmaster-carr", "Supplier", suppliers["McMaster-Carr"], True)
+    with pytest.raises(ValueError, match="already uses"):
+        Store.save_payee_rule(None, "MCMASTER-CARR", "Supplier", suppliers["Uline"], True)
+    Store.save_payee_rule(None, "MOBILE DEPOSIT", "Customer", "  synthetic   customer ", True)
+
+    board = load_board(period)
+    assert suggested(board) == {(purchase.entity_id, "strong"), (invoice.entity_id, "strong")}
+    debit = next(entry for entry in board["report"]["entries"] if Decimal(entry["amount"]) < 0)
+    ranked = Store.candidates(debit["id"])
+    assert [item["id"] for item in ranked[:2]] == [purchase.entity_id, other.entity_id]
+    assert ranked[0]["payee_match"] and not ranked[1]["payee_match"]
+
+    saved = next(item for item in Store.payee_rules() if item["id"] == rule)
+    assert saved["party_name"] == "McMaster-Carr"
+    Store.save_payee_rule(rule, saved["match_text"], "Supplier", saved["party"], False, saved["token"])
+    assert (other.entity_id, "amount") in suggested(load_board(period))
 
 
 def test_earlier_unmatched_expenses_carry_forward_and_outside_links_are_preserved(transactions, tmp_path):

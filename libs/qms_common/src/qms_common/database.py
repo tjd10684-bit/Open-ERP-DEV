@@ -608,7 +608,7 @@ def _export_module_tables(connection: sqlite3.Connection, destination: Path) -> 
         "finance": ("finance_scenarios", "finance_budget_items", "finance_adjustments", "finance_tax_mappings",
                     "finance_bank_accounts", "finance_bank_periods", "finance_bank_imports",
                     "finance_bank_transactions", "finance_bank_allocations", "finance_bank_events",
-                    "finance_bank_rules",
+                    "finance_bank_rules", "finance_bank_payee_rules",
                     "gl_accounts", "gl_account_mappings", "gl_journal_entries", "gl_journal_lines",
                     "gl_opening_balance_records",
                     "gl_accounting_periods", "gl_period_events"),

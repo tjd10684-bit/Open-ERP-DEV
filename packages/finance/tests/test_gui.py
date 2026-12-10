@@ -277,6 +277,39 @@ def test_bank_files_button_and_statements_menu_fit_reconciliation_toolbar(frame,
         page.bank_files()
 
 
+def test_bank_rules_dialog_adds_supplier_payee_hint(frame, monkeypatch):
+    from tkinter import ttk
+
+    from finance import reconciliation_page
+    from finance.reconciliation import ReconciliationStore as Store
+
+    def widgets(parent):
+        for child in parent.winfo_children():
+            yield child
+            yield from widgets(child)
+
+    page = frame.reconciliation_page
+    page.bank_rules()
+    window = next(child for child in page.winfo_children()
+                  if isinstance(child, tk.Toplevel) and child.title() == "Bank Rules")
+    notebook = next(child for child in window.winfo_children() if isinstance(child, ttk.Notebook))
+    assert [notebook.tab(tab, "text") for tab in notebook.tabs()] == ["Payee hints", "Posting accounts"]
+
+    class Answer:
+        def __init__(self, _parent, title, fields):
+            assert title == "Supplier Payee Hint"
+            self.result = {"Description contains": "ULINE SHIP", "Supplier": "Uline", "Status": "Active"}
+
+    monkeypatch.setattr(reconciliation_page, "Fields", Answer)
+    find_widget(window, "Add Supplier Hint...").invoke()
+    tree = next(widget for widget in widgets(window) if isinstance(widget, ttk.Treeview))
+    assert [tree.item(item, "values") for item in tree.get_children()] == [
+        ("ULINE SHIP", "Supplier", "Uline", "Active"),
+    ]
+    assert Store.payee_rules()[0]["match_text"] == "ULINE SHIP"
+    window.destroy()
+
+
 def test_bank_files_in_progress_csvs_then_complete_month(frame, tmp_path, monkeypatch, paired_files):
     from finance import bank_files_dialog, reconciliation_page
     from finance.reconciliation import ReconciliationStore as Store, is_interim

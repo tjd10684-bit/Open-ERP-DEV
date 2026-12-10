@@ -17,6 +17,7 @@ from qms_common.document_store import (
     DocumentStoreError, copy_into_folder, current_document_root, ensure_folder, make_link, receipts_folder,
 )
 from qms_common.documents import open_file
+from qms_common.gui_helpers import center_window
 from qms_common.record_picker import RecordPicker
 from qms_common.report_widgets import report_tree
 from qms_common.theme import theme_menu
@@ -126,21 +127,129 @@ class ReconciliationPage(ttk.Frame):
             messagebox.showerror("Reconciliation", str(error), parent=self)
 
     def bank_rules(self):
+        window = tk.Toplevel(self)
+        window.title("Bank Rules")
+        window.geometry("820x460")
+        window.transient(self.winfo_toplevel())
+        notebook = ttk.Notebook(window)
+        notebook.pack(fill="both", expand=True, padx=6, pady=6)
+        payee_tab = ttk.Frame(notebook)
+        posting_tab = ttk.Frame(notebook)
+        notebook.add(payee_tab, text="Payee hints")
+        notebook.add(posting_tab, text="Posting accounts")
+        self._payee_hint_tab(payee_tab, window)
+        self._posting_rule_tab(posting_tab, window)
+        ttk.Button(window, text="Close", command=window.destroy).pack(side="right", padx=10, pady=(0, 8))
+        center_window(window, self.winfo_toplevel())
+        window.grab_set()
+
+    def _payee_hint_tab(self, frame, window):
+        ttk.Label(
+            frame,
+            text="When a bank description contains the text, Reconciliation treats the line as paid to or by "
+                 "that supplier or customer. An equal amount plus a matching payee draws a solid blue "
+                 "suggestion; records for a different payee are not suggested. You still confirm every link.",
+            wraplength=780, padding=10,
+        ).pack(fill="x")
+        tree = ttk.Treeview(
+            frame, columns=("pattern", "kind", "payee", "status"), show="headings", selectmode="browse",
+        )
+        for column, heading, width in (
+            ("pattern", "Description contains", 250), ("kind", "Type", 90),
+            ("payee", "Supplier / customer", 320), ("status", "Status", 90),
+        ):
+            tree.heading(column, text=heading)
+            tree.column(column, width=width, anchor="w")
+        tree.pack(fill="both", expand=True, padx=10, pady=5)
+        rules_by_id = {}
+
+        def refresh_rules():
+            tree.delete(*tree.get_children())
+            rules_by_id.clear()
+            for rule in Store.payee_rules():
+                rules_by_id[rule["id"]] = rule
+                tree.insert("", "end", iid=rule["id"], values=(
+                    rule["match_text"], rule["party_kind"], rule["party_name"],
+                    "Active" if rule["active"] else "Inactive",
+                ))
+
+        def selected_rule():
+            selection = tree.selection()
+            if not selection:
+                raise ValueError("Select a payee hint first.")
+            return rules_by_id[selection[0]]
+
+        def edit_rule(kind, rule=None):
+            suppliers, customers = Store.payee_choices()
+            if kind == "Supplier":
+                choices = {name: identity for identity, name in suppliers}
+                if rule and rule["party"] not in choices.values():
+                    choices[rule["party_name"]] = rule["party"]
+            else:
+                choices = {name: name for name in customers}
+                if rule:
+                    choices.setdefault(rule["party"], rule["party"])
+            if not choices:
+                raise ValueError(f"No {kind.lower()}s are available yet.")
+            current = next((name for name, value in choices.items() if rule and value == rule["party"]), "")
+            result = Fields(window, f"{kind} Payee Hint", [
+                ("Description contains", rule["match_text"] if rule else "", None),
+                (kind, current, tuple(sorted(choices, key=str.casefold))),
+                ("Status", "Active" if not rule or rule["active"] else "Inactive", ("Active", "Inactive")),
+            ]).result
+            if not result:
+                return
+            Store.save_payee_rule(
+                rule["id"] if rule else None, result["Description contains"], kind,
+                choices.get(result[kind], ""), result["Status"] == "Active", rule["token"] if rule else None,
+            )
+            refresh_rules()
+
+        def toggle_rule():
+            rule = selected_rule()
+            Store.save_payee_rule(rule["id"], rule["match_text"], rule["party_kind"], rule["party"],
+                                  not bool(rule["active"]), rule["token"])
+            refresh_rules()
+
+        def delete_rule():
+            rule = selected_rule()
+            if messagebox.askyesno("Delete Payee Hint", f"Delete the payee hint for {rule['match_text']!r}?",
+                                   parent=window):
+                Store.delete_payee_rule(rule["id"], rule["token"])
+                refresh_rules()
+
+        def guarded(action):
+            try:
+                action()
+            except (ValueError, DatabaseError) as error:
+                messagebox.showerror("Bank Rules", str(error), parent=window)
+
+        buttons = ttk.Frame(frame, padding=8)
+        buttons.pack(fill="x")
+        for label, action in (
+            ("Add Supplier Hint...", lambda: edit_rule("Supplier")),
+            ("Add Customer Hint...", lambda: edit_rule("Customer")),
+            ("Edit...", lambda: (lambda rule: edit_rule(rule["party_kind"], rule))(selected_rule())),
+            ("Enable / Disable", toggle_rule),
+            ("Delete...", delete_rule),
+        ):
+            ttk.Button(buttons, text=label, command=lambda a=action: guarded(a)).pack(side="left", padx=3)
+        refresh_rules()
+
+    def _posting_rule_tab(self, window, dialog):
         accounts = [
             row for row in JournalStore.accounts()
             if row["active"] and not row["is_group"] and row["account_type"] in ("Income", "Expense")
         ]
         if not accounts:
-            raise ValueError("No active Income or Expense posting accounts are available.")
+            ttk.Label(window, text="No active Income or Expense posting accounts are available.",
+                      padding=10).pack(fill="x")
+            return
         account_choices = {
             f"{row['account_number']} - {row['name']} ({row['account_type']})": row["id"]
             for row in accounts
         }
         account_names = {identity: name for name, identity in account_choices.items()}
-        window = tk.Toplevel(self)
-        window.title("Bank Account-Matching Rules")
-        window.geometry("760x420")
-        window.transient(self.winfo_toplevel())
         ttk.Label(
             window,
             text="A description match suggests an account in the cash-posting preview. "
@@ -185,7 +294,7 @@ class ReconciliationPage(ttk.Frame):
                  tuple(account_choices)),
                 ("Status", "Active" if rule and rule["active"] else "Inactive", ("Active", "Inactive")),
             ]
-            result = Fields(window, "Bank Rule", fields).result
+            result = Fields(dialog, "Bank Rule", fields).result
             if not result:
                 return
             account_id = account_choices.get(result["Posting account"])
@@ -204,7 +313,7 @@ class ReconciliationPage(ttk.Frame):
             try:
                 action()
             except (ValueError, DatabaseError) as error:
-                messagebox.showerror("Bank Rules", str(error), parent=window)
+                messagebox.showerror("Bank Rules", str(error), parent=dialog)
 
         buttons = ttk.Frame(window, padding=8)
         buttons.pack(fill="x")
@@ -228,7 +337,7 @@ class ReconciliationPage(ttk.Frame):
             rule = selected_rule()
             if messagebox.askyesno(
                 "Delete Bank Rule", f"Delete the rule for {rule['match_text']!r}?",
-                parent=window,
+                parent=dialog,
             ):
                 Store.delete_bank_rule(rule["id"], rule["token"])
                 refresh_rules()
@@ -236,10 +345,7 @@ class ReconciliationPage(ttk.Frame):
         ttk.Button(
             buttons, text="Delete...", command=lambda: guarded(delete_rule),
         ).pack(side="left", padx=3)
-        ttk.Button(buttons, text="Close", command=window.destroy).pack(side="right", padx=3)
         refresh_rules()
-        center_window(window, self.winfo_toplevel())
-        window.grab_set()
 
     def refresh(self):
         self.accounts = Store.accounts()

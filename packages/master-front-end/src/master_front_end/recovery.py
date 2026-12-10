@@ -32,7 +32,9 @@ from master_schedule.board_model import estimated_minutes
 from crystal_ball.persistence import ensure_schema as ensure_crystal_ball_schema
 from expense_tracker.persistence import ensure_schema as ensure_expense_schema
 from finance.persistence import ensure_schema as ensure_finance_schema
-from finance.reconciliation import TABLES as BANK_TABLES, ensure_schema as ensure_bank_schema
+from finance.reconciliation import (
+    OPTIONAL_TABLES as OPTIONAL_BANK_TABLES, TABLES as BANK_TABLES, ensure_schema as ensure_bank_schema,
+)
 from ledger.persistence import TABLES as LEDGER_TABLES, ensure_source_mappings
 from material_certificates.persistence import ensure_schema as ensure_certificate_schema
 from material_planner.persistence import ensure_schema as ensure_material_planner_schema
@@ -54,7 +56,7 @@ from .access import TABLES as ACCESS_TABLES, ensure_schema as ensure_access_sche
 
 FINANCE_EXPORT_TABLES = (
     "finance_scenarios", "finance_budget_items", "finance_adjustments", "finance_tax_mappings",
-    *(table for table in BANK_TABLES if table != "finance_bank_rules"),
+    *(table for table in BANK_TABLES if table not in OPTIONAL_BANK_TABLES), "finance_bank_payee_rules",
     *LEDGER_TABLES[:1], "finance_bank_rules", *LEDGER_TABLES[1:],
     "gl_accounting_periods", "gl_period_events",
 )
@@ -359,7 +361,7 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
                 if not required.issubset(exports["finance"]):
                     raise DatabaseError("Finance export is missing required tables.")
                 bank_export = exports["finance"]
-                required_bank_tables = tuple(table for table in BANK_TABLES if table != "finance_bank_rules")
+                required_bank_tables = tuple(table for table in BANK_TABLES if table not in OPTIONAL_BANK_TABLES)
                 if any(table in bank_export for table in required_bank_tables) and not all(
                     table in bank_export for table in required_bank_tables
                 ):

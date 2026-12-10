@@ -148,6 +148,9 @@ def test_general_ledger_entries_survive_readable_recovery(tmp_path, monkeypatch)
     opening = preview_opening_balances({cash_id: 12500})
     confirm_opening_balances({cash_id: 12500}, "Recovery Accountant", opening.signature)
     ReconciliationStore.save_bank_rule(None, "SYNTHETIC", roles["other_expense"], True)
+    with open_connection(source) as connection:
+        supplier_id = connection.execute("SELECT id FROM expense_suppliers LIMIT 1").fetchone()[0]
+    ReconciliationStore.save_payee_rule(None, "SYNTHETIC PAYEE", "Supplier", supplier_id, True)
     JournalStore.post(
         "2026-01-03", "Synthetic opening receipt",
         [JournalLine(roles["unverified_receipts"], debit_cents=5000),
@@ -171,6 +174,9 @@ def test_general_ledger_entries_survive_readable_recovery(tmp_path, monkeypatch)
         assert connection.execute(
             "SELECT COUNT(*) FROM finance_bank_rules WHERE match_text='SYNTHETIC'"
         ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT party FROM finance_bank_payee_rules WHERE match_text='SYNTHETIC PAYEE'"
+        ).fetchone()[0] == supplier_id
         assert connection.execute("SELECT COUNT(*) FROM gl_accounting_periods").fetchone()[0] == 1
         assert connection.execute("SELECT action FROM gl_period_events").fetchone()[0] == "Closed"
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -178,6 +184,7 @@ def test_general_ledger_entries_survive_readable_recovery(tmp_path, monkeypatch)
     finance_export = snapshot / "finance.json"
     export = json.loads(finance_export.read_text(encoding="utf-8"))
     export["tables"].pop("finance_bank_rules")
+    export["tables"].pop("finance_bank_payee_rules")
     export["tables"].pop("gl_accounting_periods")
     export["tables"].pop("gl_period_events")
     export["tables"].pop("gl_opening_balance_records")
@@ -189,6 +196,7 @@ def test_general_ledger_entries_survive_readable_recovery(tmp_path, monkeypatch)
         ).fetchone()[0] == 2
         assert connection.execute("SELECT COUNT(*) FROM gl_opening_balance_records").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM finance_bank_rules").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM finance_bank_payee_rules").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM gl_accounting_periods").fetchone()[0] == 0
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
 

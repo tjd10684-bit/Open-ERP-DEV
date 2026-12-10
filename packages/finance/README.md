@@ -50,10 +50,11 @@ include it in the Accounts Payable report. Only explicitly marked bills appear t
 expenses are not assumed unpaid. Confirmed bank allocations reduce the open balance, and
 owner-paid expenses are excluded. Bills without due dates remain visible without an aging bucket.
 
-Use **Reconciliation > Bank Rules...** to add case-insensitive description-contains rules for
-active Income or Expense accounts. A single matching rule suggests a posting in **Preview Cash
-Postings...**; it does not alter reconciliation classification or post automatically. Overlapping
-rules, incompatible account types and credit-card transactions remain in review.
+Use **Reconciliation > Bank Rules...**, **Posting accounts** tab, to add case-insensitive
+description-contains rules for active Income or Expense accounts. A single matching rule suggests a
+posting in **Preview Cash Postings...**; it does not alter reconciliation classification or post
+automatically. Overlapping rules, incompatible account types and credit-card transactions remain
+in review. The **Payee hints** tab is described under [Payee hints](#payee-hints).
 
 For standalone use, run `finance` or `python -m finance`. Standalone reports use the same
 database picker, but source navigation requires the Open ERP shell.
@@ -204,7 +205,8 @@ the in-progress state and unknown balances. Older readable recovery exports rema
    dotted yellow for partial matches, and dotted red for changed sources. Red cards need
    attention, yellow cards are partial, green cards are matched, and gray bank cards are
    classified. A blue dashed line is an unconfirmed suggestion based on equal remaining
-   amounts. Invoices paid together (same paid date and the same payment document, even when
+   amounts. A solid blue line also matches a payee hint (see [Payee hints](#payee-hints)) and
+   is a higher-confidence suggestion. Invoices paid together (same paid date and the same payment document, even when
    Invoice Builder filed a separate copy for each invoice) are also suggested together for a
    bank credit within 7 days of the paid date when their remaining amounts add up to it.
    A suggestion does not prove that the records belong together. Toggle suggested links off
@@ -301,6 +303,52 @@ separately: database and JSON recovery backups do not contain the stored bank fi
 The first version uses the repository's existing SQLite backend; it does not claim tested
 PostgreSQL support, direct bank feeds, automatic credit posting or cross-account transfer
 pairing. No live workpapers or records are migrated automatically.
+
+### Payee hints
+
+Equal amounts alone cannot tell two $50.00 debits apart when two $50.00 expenses are open.
+The bank description usually can. A payee hint says "a bank line whose description contains
+this text was paid to (or by) this supplier or customer". Add hints under
+**Reconciliation > Bank Rules... > Payee hints** with **Add Supplier Hint...** (withdrawals and
+supplier refunds, matched to Expense Tracker suppliers) or **Add Customer Hint...** (deposits,
+matched to the customer named on invoices). Text matching ignores case; customer names also
+ignore extra spaces.
+
+Suggestions still start from an equal remaining amount. A hint then changes the result:
+
+| Bank line | Record with the equal amount | Suggestion |
+| --- | --- | --- |
+| No hint matches the description | Any | Dashed blue (amount only) |
+| A hint matches and names the record's payee | Same payee | Solid blue (amount and payee agree) |
+| A hint matches but names a different payee | Different payee | Not suggested |
+
+For example, with hints `CONTOSO SUPPLY` → supplier Contoso Supply and
+`FABRIKAM METALS` → supplier Fabrikam Metals, the bank lines
+`CONTOSO SUPPLY 0412 -50.00` and `FABRIKAM METALS ORD -50.00` each draw one solid
+line to their own $50.00 expense instead of four dashed lines. If several hints match one
+description and name different payees, no hint applies. **Match Sources...** also lists
+payee-matching records first among equal amounts. A solid line is still only a suggestion;
+review the records and confirm every link. Hints never classify, match or post anything.
+
+Hints are your own business data. They are stored in your database and included in the
+Finance recovery export, and are not shipped with Open ERP. A repeatable way to build them
+from work you have already confirmed:
+
+1. Reconcile a few months by hand first so that the confirmed matches reflect real payees.
+2. List the confirmed matches as bank description → supplier (debits) or customer (credits),
+   and group them by the distinctive part of the description, such as the merchant name
+   rather than card numbers, dates or reference numbers.
+3. Propose a hint where the same text has matched the same payee more than once. One-off
+   payees can wait until they recur.
+4. Skip generic text such as `DEPOSIT`, `MOBILE DEPOSIT`, `CHECK` or `ZELLE` alone; those
+   lines come from many payers, so a hint would hide correct suggestions.
+5. Resolve inconsistencies before adding a hint: a payee recorded under two different
+   suppliers, or under a catch-all supplier such as `OTHER`, should be cleaned up in Expense
+   Tracker first, or left without a hint.
+6. Keep the text long enough to be specific (at least three characters, usually the full
+   merchant name) and check that it does not also appear in other payees' descriptions.
+7. Review the list, add the hints, then check that the board's solid lines point where you
+   expect. Disable a hint (**Enable / Disable**) rather than deleting it while you test.
 
 ## Reconciled Cash P&L timing
 

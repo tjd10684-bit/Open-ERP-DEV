@@ -11,7 +11,10 @@ from invoicing.persistence import OWNER_ACCOUNT
 from master_schedule.persistence import ensure_schema as ensure_schedule_schema
 from qms_common.database import open_connection
 
-from .reconciliation import allocation_effect, amount, ensure_schema, month_report, period_report, source_record
+from .reconciliation import (
+    active_payee_rules, allocation_effect, amount, ensure_schema, month_report, party_key, payee_hint,
+    period_report, source_record,
+)
 
 PAYMENT_DAYS = 7
 
@@ -85,6 +88,8 @@ def load_board(period_id: str = "", *, account_id=None, year=None, month=None) -
                     "hash": fingerprint,
                     "paid_date": row["paid_date"] if kind == "Invoice" else "",
                     "po": row["customer_po_number"] if kind == "Invoice" else "",
+                    "party": party_key("Supplier", row["supplier_id"]) if kind == "Expense"
+                    else party_key("Customer", row["customer"]),
                 })
                 if kind == "Invoice" and row["paid_date"] and payment_scan(row):
                     payments[(iso_date(row["paid_date"]), payment_scan(row))].append(cards[kind][-1])
@@ -103,7 +108,7 @@ def load_board(period_id: str = "", *, account_id=None, year=None, month=None) -
                         "kind": key[0], "id": key[1], "date": "", "reference": key[1],
                         "description": "Linked record is missing", "total": Decimal("0"),
                         "used": Decimal("0"), "remaining": Decimal("0"), "state": "changed",
-                        "paid_date": "", "po": "", "hash": "",
+                        "paid_date": "", "po": "", "hash": "", "party": None,
                     })
                     known.add(key)
         exceptions = [dict(row) for row in c.execute("""
@@ -136,6 +141,7 @@ def load_board(period_id: str = "", *, account_id=None, year=None, month=None) -
                 combined.append((date.fromisoformat(paid_date),
                                  sum((card["remaining"] for card in group), Decimal("0")), group))
         suggestions = []
+        payee_rules = active_payee_rules(c)
         for entry in report["entries"]:
             if entry["status"] not in ("Unresolved", "Partial match"):
                 continue
@@ -154,10 +160,15 @@ def load_board(period_id: str = "", *, account_id=None, year=None, month=None) -
                 for paid_date, total, group in combined:
                     if total == remaining and abs((posted - paid_date).days) <= PAYMENT_DAYS:
                         matches += group
+            # A payee hint raises an amount match to "strong" and rules out records for other payees.
+            hint = payee_hint(payee_rules, entry["description"])
             for card in matches:
+                if hint is not None and card["party"] != hint:
+                    continue
                 if (card["kind"], card["id"]) not in linked:
                     linked.add((card["kind"], card["id"]))
-                    suggestions.append({"bank_id": entry["id"], "source": card["kind"], "source_id": card["id"]})
+                    suggestions.append({"bank_id": entry["id"], "source": card["kind"], "source_id": card["id"],
+                                        "confidence": "amount" if hint is None else "strong"})
     for kind in cards:
         cards[kind].sort(key=lambda card: (card["date"], card["reference"], card["id"]))
     return {"report": report, "expenses": cards["Expense"], "invoices": cards["Invoice"],
