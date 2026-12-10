@@ -5,8 +5,17 @@ from tkinter import Menu, Widget
 from .gui import FinanceFrame
 
 
-def build_content(parent: Widget, on_open_source=None) -> FinanceFrame:
-    return FinanceFrame(parent, on_open_source=on_open_source)
+def build_content(
+    parent: Widget,
+    on_open_source=None,
+    *,
+    period_actor: str = "",
+    can_reopen_periods: bool = True,
+) -> FinanceFrame:
+    return FinanceFrame(
+        parent, on_open_source=on_open_source, period_actor=period_actor,
+        can_reopen_periods=can_reopen_periods,
+    )
 
 
 def add_menu(menu_bar: Menu, dialog_parent: Widget, frame: FinanceFrame) -> None:

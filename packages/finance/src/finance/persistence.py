@@ -1,4 +1,4 @@
-"""Finance owns planning scenarios and tax mappings; actual transactions stay in source modules."""
+"""Finance reporting, planning, bank reconciliation and source-linked ledger integration."""
 
 from __future__ import annotations
 
@@ -21,11 +21,16 @@ from qms_common.database import (
     run_script,
     schema_setup,
 )
+from ledger.persistence import TABLES as LEDGER_TABLES
+from ledger.persistence import ensure_schema as ensure_ledger_schema
 
 from .finance_model import Adjustment, BudgetItem, FinanceData, OrderRevenue, Revenue, Scenario, TimedRevenue
 from .reconciliation import TABLES as BANK_TABLES
 
-TABLES = ("finance_scenarios", "finance_budget_items", "finance_adjustments", "finance_tax_mappings", *BANK_TABLES)
+TABLES = (
+    "finance_scenarios", "finance_budget_items", "finance_adjustments", "finance_tax_mappings",
+    *BANK_TABLES, *LEDGER_TABLES,
+)
 
 
 @schema_setup
@@ -88,6 +93,7 @@ def ensure_schema(connection: sqlite3.Connection, *, seed: bool = True) -> None:
         )
     from .reconciliation import ensure_schema as ensure_bank_schema
     ensure_bank_schema(connection)
+    ensure_ledger_schema(connection)
 
 
 def _save(connection: sqlite3.Connection, scenario: Scenario) -> None:

@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from expense_tracker.expense_model import ExpenseLine, Purchase
 from expense_tracker.persistence import ExpenseStore
 from expense_tracker.supplier_picker import supplier_combobox
+from ledger.persistence import JournalStore
 from qms_common.database import DatabaseError
 from qms_common.document_store import (
     DocumentStoreError, copy_into_folder, current_document_root, ensure_folder, make_link, receipts_folder,
@@ -90,7 +91,7 @@ class ReconciliationPage(ttk.Frame):
             self.statements_menu.add_command(label=label, command=lambda f=action: self.run(f))
         for label, action in (
             ("Bank Files...", self.bank_files), ("Mark Reviewed...", self.mark_reviewed),
-            ("All Open Items...", self.open_items),
+            ("All Open Items...", self.open_items), ("Bank Rules...", self.bank_rules),
         ):
             ttk.Button(controls, text=label, command=lambda f=action: self.run(f)).pack(side="left", padx=3)
         ttk.Label(self, text="Choose a year and month above. The board shows that calendar month's activity; "
@@ -123,6 +124,122 @@ class ReconciliationPage(ttk.Frame):
             action()
         except (ValueError, DatabaseError, DocumentStoreError, OSError, UnicodeError) as error:
             messagebox.showerror("Reconciliation", str(error), parent=self)
+
+    def bank_rules(self):
+        accounts = [
+            row for row in JournalStore.accounts()
+            if row["active"] and not row["is_group"] and row["account_type"] in ("Income", "Expense")
+        ]
+        if not accounts:
+            raise ValueError("No active Income or Expense posting accounts are available.")
+        account_choices = {
+            f"{row['account_number']} - {row['name']} ({row['account_type']})": row["id"]
+            for row in accounts
+        }
+        account_names = {identity: name for name, identity in account_choices.items()}
+        window = tk.Toplevel(self)
+        window.title("Bank Account-Matching Rules")
+        window.geometry("760x420")
+        window.transient(self.winfo_toplevel())
+        ttk.Label(
+            window,
+            text="A description match suggests an account in the cash-posting preview. "
+                 "Rules do not classify or post transactions automatically.",
+            wraplength=720, padding=10,
+        ).pack(fill="x")
+        tree = ttk.Treeview(
+            window, columns=("pattern", "account", "status"), show="headings", selectmode="browse",
+        )
+        for column, heading, width in (
+            ("pattern", "Description contains", 250),
+            ("account", "Posting account", 350),
+            ("status", "Status", 90),
+        ):
+            tree.heading(column, text=heading)
+            tree.column(column, width=width, anchor="w")
+        tree.pack(fill="both", expand=True, padx=10, pady=5)
+        rules_by_id = {}
+
+        def refresh_rules():
+            tree.delete(*tree.get_children())
+            rules_by_id.clear()
+            for rule in Store.bank_rules():
+                identity = rule["id"]
+                rules_by_id[identity] = rule
+                tree.insert(
+                    "", "end", iid=identity,
+                    values=(rule["match_text"], account_names.get(rule["account_id"], rule["account_name"]),
+                            "Active" if rule["active"] else "Inactive"),
+                )
+
+        def selected_rule():
+            selection = tree.selection()
+            if not selection:
+                raise ValueError("Select a bank rule first.")
+            return rules_by_id[selection[0]]
+
+        def edit_rule(rule=None):
+            fields = [
+                ("Description contains", rule["match_text"] if rule else "", None),
+                ("Posting account", account_names.get(rule["account_id"], "") if rule else "",
+                 tuple(account_choices)),
+                ("Status", "Active" if rule and rule["active"] else "Inactive", ("Active", "Inactive")),
+            ]
+            result = Fields(window, "Bank Rule", fields).result
+            if not result:
+                return
+            account_id = account_choices.get(result["Posting account"])
+            if not account_id:
+                raise ValueError("Choose an active Expense or Income account.")
+            Store.save_bank_rule(
+                rule["id"] if rule else None,
+                result["Description contains"],
+                account_id,
+                result["Status"] == "Active",
+                rule["token"] if rule else None,
+            )
+            refresh_rules()
+
+        def guarded(action):
+            try:
+                action()
+            except (ValueError, DatabaseError) as error:
+                messagebox.showerror("Bank Rules", str(error), parent=window)
+
+        buttons = ttk.Frame(window, padding=8)
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="Add...", command=lambda: guarded(lambda: edit_rule())).pack(side="left", padx=3)
+        ttk.Button(
+            buttons, text="Edit...", command=lambda: guarded(lambda: edit_rule(selected_rule())),
+        ).pack(side="left", padx=3)
+
+        def toggle_rule():
+            rule = selected_rule()
+            Store.save_bank_rule(
+                rule["id"], rule["match_text"], rule["account_id"], not bool(rule["active"]), rule["token"],
+            )
+            refresh_rules()
+
+        ttk.Button(
+            buttons, text="Enable / Disable", command=lambda: guarded(toggle_rule),
+        ).pack(side="left", padx=3)
+
+        def delete_rule():
+            rule = selected_rule()
+            if messagebox.askyesno(
+                "Delete Bank Rule", f"Delete the rule for {rule['match_text']!r}?",
+                parent=window,
+            ):
+                Store.delete_bank_rule(rule["id"], rule["token"])
+                refresh_rules()
+
+        ttk.Button(
+            buttons, text="Delete...", command=lambda: guarded(delete_rule),
+        ).pack(side="left", padx=3)
+        ttk.Button(buttons, text="Close", command=window.destroy).pack(side="right", padx=3)
+        refresh_rules()
+        center_window(window, self.winfo_toplevel())
+        window.grab_set()
 
     def refresh(self):
         self.accounts = Store.accounts()

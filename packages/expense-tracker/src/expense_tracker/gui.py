@@ -98,6 +98,8 @@ class ExpenseTrackerFrame(ttk.Frame):
         self.date_var = tk.StringVar()
         self.reference_var = tk.StringVar()
         self.notes_var = tk.StringVar()
+        self.is_bill_var = tk.BooleanVar(value=False)
+        self.due_date_var = tk.StringVar()
         ttk.Label(header, text="Supplier / Payee").grid(row=0, column=0, sticky="w", padx=6)
         self.supplier_combo = supplier_combobox(header, self.supplier_var)
         self.supplier_combo.grid(row=0, column=1, sticky="ew", pady=3)
@@ -113,13 +115,21 @@ class ExpenseTrackerFrame(ttk.Frame):
         ttk.Entry(header, textvariable=self.reference_var).grid(row=1, column=1, sticky="ew", pady=3)
         ttk.Label(header, text="Notes").grid(row=1, column=2, sticky="w", padx=6)
         ttk.Entry(header, textvariable=self.notes_var).grid(row=1, column=3, sticky="ew", pady=3)
+        self.bill_check = ttk.Checkbutton(
+            header, text="Track as bill in Accounts Payable", variable=self.is_bill_var,
+            command=self._toggle_bill_due_date,
+        )
+        self.bill_check.grid(row=2, column=0, columnspan=2, sticky="w", padx=6)
+        ttk.Label(header, text="Due date").grid(row=2, column=2, sticky="w", padx=6)
+        self.due_date_entry = ttk.Entry(header, textvariable=self.due_date_var, width=13)
+        self.due_date_entry.grid(row=2, column=3, sticky="w", pady=3)
         ttk.Label(header, text="Supplier-side order / invoice reference; not a customer PO.",
-                  style="Hint.TLabel").grid(row=2, column=0, columnspan=4, sticky="w", padx=6)
+                  style="Hint.TLabel").grid(row=3, column=0, columnspan=4, sticky="w", padx=6)
         self.receipt_var = tk.StringVar()
         self._receipt_root: Path | None = None
-        ttk.Label(header, text="Receipt").grid(row=3, column=0, sticky="w", padx=6)
+        ttk.Label(header, text="Receipt").grid(row=4, column=0, sticky="w", padx=6)
         receipt_row = ttk.Frame(header)
-        receipt_row.grid(row=3, column=1, columnspan=3, sticky="ew", pady=3)
+        receipt_row.grid(row=4, column=1, columnspan=3, sticky="ew", pady=3)
         receipt_row.columnconfigure(0, weight=1)
         self.receipt_field = FileField(
             receipt_row, variable=self.receipt_var, title="Select Receipt", kind="receipt",
@@ -133,10 +143,10 @@ class ExpenseTrackerFrame(ttk.Frame):
         )
         ttk.Label(header, text="Drop a receipt anywhere on this box. It is copied into the document "
                   "folder (300 FINANCE/RECEIPTS) when the expense is saved.",
-                  style="Hint.TLabel").grid(row=4, column=0, columnspan=4, sticky="w", padx=6)
+                  style="Hint.TLabel").grid(row=5, column=0, columnspan=4, sticky="w", padx=6)
         register_file_drop(header, self.receipt_field.handle_drop, include_children=True)
         credit_controls = ttk.Frame(header)
-        credit_controls.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        credit_controls.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(6, 0))
         ttk.Label(credit_controls, textvariable=self.kind_var).pack(side=tk.LEFT, padx=6)
         self.paid_from_var = tk.StringVar(value=BUSINESS_FUNDS)
         ttk.Label(credit_controls, text="Paid from").pack(side=tk.LEFT, padx=6)
@@ -148,7 +158,7 @@ class ExpenseTrackerFrame(ttk.Frame):
         self.credit_button.pack(side=tk.LEFT, padx=6)
         self.credit_summary = tk.StringVar()
         ttk.Label(header, textvariable=self.credit_summary, wraplength=800,
-                  style="Hint.TLabel").grid(row=6, column=0, columnspan=4, sticky="w", padx=6)
+                  style="Hint.TLabel").grid(row=7, column=0, columnspan=4, sticky="w", padx=6)
 
         editor = ttk.LabelFrame(body, text="Item", padding=8)
         editor.pack(fill=tk.X, pady=8)
@@ -363,6 +373,7 @@ class ExpenseTrackerFrame(ttk.Frame):
             self.purchase.entity_id,
             self.supplier_var.get(), self.date_var.get(), self.reference_var.get(), self.notes_var.get(),
             self.receipt_var.get(), self.tax_var.get(), self.shipping_var.get(), self.paid_from_var.get(),
+            self.is_bill_var.get(), self.due_date_var.get(),
             tuple(str(asdict(line)) for line in self.purchase.lines), self._editor_snapshot(),
             self.purchase.kind, tuple(str(asdict(a)) for a in self.purchase.credit_allocations),
         )
@@ -396,6 +407,7 @@ class ExpenseTrackerFrame(ttk.Frame):
             "supplier": self.supplier_var, "date": self.date_var, "reference": self.reference_var,
             "notes": self.notes_var, "receipt": self.receipt_var, "tax": self.tax_var,
             "shipping": self.shipping_var, "paid_from": self.paid_from_var,
+            "is_bill": self.is_bill_var, "due_date": self.due_date_var,
         }
 
     def _item_variables(self) -> dict[str, tk.Variable]:
@@ -431,6 +443,7 @@ class ExpenseTrackerFrame(ttk.Frame):
         self.purchase = Purchase(**data, lines=lines)
         self._write_purchase()
         write_variables(self._header_variables(), draft.get("fields", {}))
+        self._toggle_bill_due_date()
         item = draft.get("item", {})
         write_variables({"mode": self.mode_var}, item)
         write_variables(self._item_variables(), item)
@@ -500,6 +513,9 @@ class ExpenseTrackerFrame(ttk.Frame):
         self._render_lines()
         self.status_var.set("Unsaved changes")
         return True
+
+    def _toggle_bill_due_date(self) -> None:
+        self.due_date_entry.state(["!disabled"] if self.is_bill_var.get() else ["disabled"])
 
     def _selected_line(self) -> ExpenseLine | None:
         selection = self.lines_tree.selection()
@@ -572,6 +588,8 @@ class ExpenseTrackerFrame(ttk.Frame):
         self.purchase.reference = self.reference_var.get().strip()
         self.purchase.notes = self.notes_var.get().strip()
         self.purchase.paid_from = self.paid_from_var.get()
+        self.purchase.is_bill = self.is_bill_var.get()
+        self.purchase.due_date = self.due_date_var.get().strip()
         self.purchase.tax = money(self.tax_var.get(), "Tax") if self.tax_var.get().strip() else None
         self.purchase.shipping = money(self.shipping_var.get(), "Shipping") if self.shipping_var.get().strip() else None
         name = self.supplier_var.get().strip()
@@ -594,6 +612,10 @@ class ExpenseTrackerFrame(ttk.Frame):
     def _write_purchase(self) -> None:
         self.kind_var.set(self.purchase.kind)
         self.paid_from_var.set(self.purchase.paid_from)
+        self.is_bill_var.set(self.purchase.is_bill)
+        self.due_date_var.set(self.purchase.due_date)
+        self._toggle_bill_due_date()
+        self.bill_check.state(["disabled"] if self.purchase.kind == "Supplier Credit" else ["!disabled"])
         self.paid_from_combo.state(["disabled"] if self.purchase.kind == "Supplier Credit" else ["!disabled"])
         self.credit_button.state(["!disabled"] if self.purchase.kind == "Supplier Credit" else ["disabled"])
         self.credit_summary.set("Paid from: choose Owner personal funds only when the owner paid and was not "

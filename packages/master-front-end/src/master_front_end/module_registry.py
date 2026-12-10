@@ -14,7 +14,7 @@ from functools import partial
 from tkinter import Menu, Widget, messagebox, ttk
 from typing import Callable, Optional
 
-from .access import FULL_ACCESS, Access
+from .access import ADMIN_PERMISSION, FULL_ACCESS, Access
 
 MenuBuilder = Callable[[Menu], None]
 
@@ -230,7 +230,10 @@ def _build_expense_tracker(parent: Widget) -> MenuBuilder:
 def _build_finance(parent: Widget) -> MenuBuilder:
     from finance.app import add_menu, build_content
 
-    frame = build_content(parent, on_open_source=_open_finance_source)
+    frame = build_content(
+        parent, on_open_source=_open_finance_source, period_actor=_access.employee_name,
+        can_reopen_periods=_access.allows(ADMIN_PERMISSION),
+    )
     frame.pack(fill="both", expand=True)
     return partial(add_menu, dialog_parent=parent, frame=frame)
 

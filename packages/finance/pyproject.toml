@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "TD Manufacturing" }]
 license = "AGPL-3.0-or-later"
-dependencies = ["qms-common", "expense-tracker", "invoicing", "master-schedule", "customer-registry", "po-builder"]
+dependencies = ["qms-common", "expense-tracker", "invoicing", "master-schedule", "customer-registry", "po-builder", "open-erp-ledger"]
 
 [project.scripts]
 finance = "finance.__main__:main"

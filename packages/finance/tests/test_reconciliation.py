@@ -114,6 +114,8 @@ def test_existing_expense_fingerprint_unchanged_by_default_kind_and_paid_from(tr
         row = dict(c.execute("SELECT * FROM expense_purchases WHERE id=?", (purchase.entity_id,)).fetchone())
         row.pop("kind")
         row.pop("paid_from")
+        row.pop("is_bill")
+        row.pop("due_date")
         lines = [dict(r) for r in c.execute("SELECT * FROM expense_lines WHERE purchase_id=? ORDER BY position",
                                            (purchase.entity_id,))]
         assert source_record(c, "Expense", purchase.entity_id)[1] == digest([row, lines])

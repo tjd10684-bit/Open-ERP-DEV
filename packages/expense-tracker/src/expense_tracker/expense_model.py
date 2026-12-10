@@ -129,6 +129,8 @@ class Purchase:
     kind: str = "Expense"
     credit_allocations: list[CreditAllocation] = field(default_factory=list)
     paid_from: str = BUSINESS_FUNDS
+    is_bill: bool = False
+    due_date: str = ""
 
     def validate(self) -> None:
         if self.kind not in ("Expense", "Supplier Credit"):
@@ -137,6 +139,14 @@ class Purchase:
             raise ValueError("Choose Business account or Owner personal funds for Paid from.")
         if self.kind == "Supplier Credit" and self.paid_from != BUSINESS_FUNDS:
             raise ValueError("Only expenses can be paid from owner personal funds.")
+        if not isinstance(self.is_bill, bool):
+            raise ValueError("Track as bill must be true or false.")
+        if self.is_bill and self.kind != "Expense":
+            raise ValueError("Only expenses can be tracked as bills.")
+        if self.due_date:
+            if not self.is_bill:
+                raise ValueError("Only bills can have a due date.")
+            iso_date(self.due_date, "Bill due date")
         if self.kind != "Supplier Credit" and self.credit_allocations:
             raise ValueError("Only supplier credits can have credit allocations.")
         if not self.supplier_id:
@@ -182,6 +192,6 @@ class Purchase:
     def duplicate(self) -> Purchase:
         return replace(
             self, entity_id=str(uuid4()), expense_date=date.today().isoformat(), reference="", receipt="",
-            credit_allocations=[], paid_from=BUSINESS_FUNDS,
+            credit_allocations=[], paid_from=BUSINESS_FUNDS, is_bill=False, due_date="",
             lines=[replace(line, entity_id=str(uuid4())) for line in self.lines],
         )

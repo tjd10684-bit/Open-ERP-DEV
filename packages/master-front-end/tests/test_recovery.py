@@ -124,6 +124,75 @@ def test_sqlite_recovery_corrupt_backup_leaves_no_partial_target(tmp_path):
     assert source.read_bytes() == b"broken database" * 100
 
 
+def test_general_ledger_entries_survive_readable_recovery(tmp_path, monkeypatch):
+    from finance.persistence import ensure_schema
+    from finance.reconciliation import ReconciliationStore
+    from finance.opening_balances import (
+        confirm_opening_balances,
+        opening_balance_accounts,
+        preview_opening_balances,
+    )
+    from ledger.persistence import JournalLine, JournalStore, close_accounting_period
+    from qms_common.database import open_connection
+
+    source = create_database_file(tmp_path / "ledger-source.sqlite3")
+    monkeypatch.setattr(suite_database, "_database_path", source)
+    with open_connection(source) as connection:
+        ensure_schema(connection)
+        roles = {
+            row["system_role"]: row["id"]
+            for row in connection.execute("SELECT id,system_role FROM gl_accounts WHERE system_role IS NOT NULL")
+        }
+    ReconciliationStore.add_account("Synthetic opening bank", "Checking")
+    cash_id = next(row["id"] for row in opening_balance_accounts() if row["name"] == "Synthetic opening bank")
+    opening = preview_opening_balances({cash_id: 12500})
+    confirm_opening_balances({cash_id: 12500}, "Recovery Accountant", opening.signature)
+    ReconciliationStore.save_bank_rule(None, "SYNTHETIC", roles["other_expense"], True)
+    JournalStore.post(
+        "2026-01-03", "Synthetic opening receipt",
+        [JournalLine(roles["unverified_receipts"], debit_cents=5000),
+         JournalLine(roles["sales_income"], credit_cents=5000)],
+    )
+    with open_connection() as connection:
+        close_accounting_period(
+            connection, "2026-01-01", "2026-01-31", "Recovery Tester", "synthetic-close-hash",
+        )
+    snapshot = create_recovery_snapshot(source)
+
+    target = restore_database_from_exports(tmp_path / "ledger-restored.sqlite3", snapshot)
+
+    with open_connection(target) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM gl_journal_entries WHERE status='POSTED'"
+        ).fetchone()[0] == 2
+        assert connection.execute(
+            "SELECT balance_cents,confirmed_by FROM gl_opening_balance_records"
+        ).fetchone()[:] == (12500, "Recovery Accountant")
+        assert connection.execute(
+            "SELECT COUNT(*) FROM finance_bank_rules WHERE match_text='SYNTHETIC'"
+        ).fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM gl_accounting_periods").fetchone()[0] == 1
+        assert connection.execute("SELECT action FROM gl_period_events").fetchone()[0] == "Closed"
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    finance_export = snapshot / "finance.json"
+    export = json.loads(finance_export.read_text(encoding="utf-8"))
+    export["tables"].pop("finance_bank_rules")
+    export["tables"].pop("gl_accounting_periods")
+    export["tables"].pop("gl_period_events")
+    export["tables"].pop("gl_opening_balance_records")
+    finance_export.write_text(json.dumps(export), encoding="utf-8")
+    legacy_target = restore_database_from_exports(tmp_path / "legacy-ledger-restored.sqlite3", snapshot)
+    with open_connection(legacy_target) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM gl_journal_entries WHERE status='POSTED'"
+        ).fetchone()[0] == 2
+        assert connection.execute("SELECT COUNT(*) FROM gl_opening_balance_records").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM finance_bank_rules").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM gl_accounting_periods").fetchone()[0] == 0
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
 @pytest.mark.parametrize("use_sqlite", [True, False])
 def test_startup_recovery_dialog_creates_new_database(tmp_path, monkeypatch, use_sqlite):
     from tkinter import filedialog, messagebox

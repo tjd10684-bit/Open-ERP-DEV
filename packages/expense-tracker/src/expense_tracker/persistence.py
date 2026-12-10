@@ -68,6 +68,11 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
     if "paid_from" not in purchase_columns:
         connection.execute(f"ALTER TABLE expense_purchases ADD COLUMN paid_from TEXT NOT NULL "
                            f"DEFAULT '{BUSINESS_FUNDS}' CHECK(paid_from IN ('{BUSINESS_FUNDS}','{OWNER_FUNDS}'))")
+    if "is_bill" not in purchase_columns:
+        connection.execute("ALTER TABLE expense_purchases ADD COLUMN is_bill INTEGER NOT NULL DEFAULT 0 "
+                           "CHECK(is_bill IN (0,1))")
+    if "due_date" not in purchase_columns:
+        connection.execute("ALTER TABLE expense_purchases ADD COLUMN due_date TEXT NOT NULL DEFAULT ''")
     run_script(connection, """
         CREATE TABLE IF NOT EXISTS expense_credit_allocations (
             credit_id TEXT NOT NULL REFERENCES expense_purchases(id),
@@ -143,7 +148,7 @@ def _purchase(row: sqlite3.Row, lines: list[sqlite3.Row]) -> Purchase:
     return Purchase(
         entity_id=row["id"], supplier_id=row["supplier_id"], expense_date=row["expense_date"],
         reference=row["reference"], notes=row["notes"], receipt=row["receipt"] or "",
-        kind=row["kind"], paid_from=row["paid_from"],
+        kind=row["kind"], paid_from=row["paid_from"], is_bill=bool(row["is_bill"]), due_date=row["due_date"],
         tax=Decimal(row["tax"]) if row["tax"] is not None else None,
         shipping=Decimal(row["shipping"]) if row["shipping"] is not None else None,
         lines=[
@@ -325,22 +330,29 @@ def save_purchase(connection: sqlite3.Connection, purchase: Purchase) -> None:
             raise ValueError("Choose an item category; use the Tax and Shipping fields for charges.")
         if not category["active"] and line.category_id not in existing_categories:
             raise ValueError("Choose an active item category.")
+    due_date = iso_date(purchase.due_date, "Bill due date") if purchase.due_date else ""
+    updated_at = (
+        previous["updated_at"]
+        if _only_bill_metadata_changed(connection, purchase, previous, due_date)
+        else now
+    )
     connection.execute(
         """INSERT INTO expense_purchases
         (id, supplier_id, expense_date, reference, notes, receipt, tax, shipping, created_at, updated_at, kind,
-         paid_from)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         paid_from, is_bill, due_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET supplier_id=excluded.supplier_id,
             expense_date=excluded.expense_date, reference=excluded.reference,
             notes=excluded.notes, receipt=excluded.receipt, tax=excluded.tax,
             shipping=excluded.shipping, updated_at=excluded.updated_at, kind=excluded.kind,
-            paid_from=excluded.paid_from""",
+            paid_from=excluded.paid_from, is_bill=excluded.is_bill, due_date=excluded.due_date""",
         (
             purchase.entity_id, purchase.supplier_id, iso_date(purchase.expense_date),
             purchase.reference.strip(), purchase.notes.strip(), purchase.receipt.strip(),
             str(purchase.tax) if purchase.tax is not None else None,
             str(purchase.shipping) if purchase.shipping is not None else None,
-            previous["created_at"] if previous else now, now, purchase.kind, purchase.paid_from,
+            previous["created_at"] if previous else now, updated_at, purchase.kind, purchase.paid_from,
+            int(purchase.is_bill), due_date,
         ),
     )
     connection.execute("DELETE FROM expense_credit_allocations WHERE credit_id=?", (purchase.entity_id,))
@@ -360,6 +372,60 @@ def save_purchase(connection: sqlite3.Connection, purchase: Purchase) -> None:
                 str(line.quantity) if line.quantity is not None else None, str(line.price),
             ),
         )
+
+
+def _only_bill_metadata_changed(
+    connection: sqlite3.Connection,
+    purchase: Purchase,
+    previous: sqlite3.Row | None,
+    due_date: str,
+) -> bool:
+    if previous is None or (
+        previous["is_bill"] == int(purchase.is_bill) and previous["due_date"] == due_date
+    ):
+        return False
+    header = (
+        previous["supplier_id"], previous["expense_date"], previous["reference"], previous["notes"],
+        previous["receipt"], previous["tax"], previous["shipping"], previous["kind"], previous["paid_from"],
+    )
+    updated_header = (
+        purchase.supplier_id, iso_date(purchase.expense_date), purchase.reference.strip(), purchase.notes.strip(),
+        purchase.receipt.strip(), str(purchase.tax) if purchase.tax is not None else None,
+        str(purchase.shipping) if purchase.shipping is not None else None, purchase.kind, purchase.paid_from,
+    )
+    if header != updated_header:
+        return False
+    existing_lines = [
+        tuple(row[key] for key in (
+            "id", "category_id", "supplier_part", "description", "pricing_mode", "quantity", "price",
+        ))
+        for row in connection.execute(
+            "SELECT id,category_id,supplier_part,description,pricing_mode,quantity,price "
+            "FROM expense_lines WHERE purchase_id=? ORDER BY position",
+            (purchase.entity_id,),
+        )
+    ]
+    updated_lines = [
+        (
+            line.entity_id, line.category_id, line.supplier_part.strip(), line.description.strip(),
+            line.pricing_mode, str(line.quantity) if line.quantity is not None else None, str(line.price),
+        )
+        for line in purchase.lines
+    ]
+    if existing_lines != updated_lines:
+        return False
+    existing_allocations = sorted(
+        (row["purchase_id"], row["amount"], row["purpose"], row["applied_date"])
+        for row in connection.execute(
+            "SELECT purchase_id,amount,purpose,applied_date FROM expense_credit_allocations WHERE credit_id=?",
+            (purchase.entity_id,),
+        )
+    )
+    updated_allocations = sorted(
+        (item.purchase_id, str(item.amount), item.purpose, item.applied_date)
+        for item in purchase.credit_allocations
+    )
+    return existing_allocations == updated_allocations
 
 
 def applied_credit(connection, identity: str) -> Decimal:

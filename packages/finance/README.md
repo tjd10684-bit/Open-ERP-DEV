@@ -8,8 +8,9 @@ Reconciliation provides separate, explicitly confirmed source-record actions.
 
 ## Running
 
-Select **Finance** under **Business Operations** in Open ERP. Its five tabs are
-**P&L Overview**, **Breakdowns**, **Projections**, **Tax Preparation** and **Reconciliation**. Light/dark themes, sortable tables,
+Select **Finance** under **Business Operations** in Open ERP. Its six tabs are
+**P&L Overview**, **Breakdowns**, **Projections**, **Tax Preparation**, **Reconciliation** and
+**General Ledger**. Light/dark themes, sortable tables,
 scrolling at smaller window sizes and CSV exports are supported.
 
 Install the local source packages first, following the root [README](../../README.md).
@@ -19,8 +20,52 @@ Install Finance before reinstalling Master Front End:
 .\.venv\Scripts\python.exe -m pip install --no-deps -e .\packages\finance -e .\packages\master-front-end
 ```
 
+### General Ledger
+
+The General Ledger tab provides a chart of accounts, trial balance, cash-basis profit and
+loss, balance sheet, cash flow, accounts payable aging and account detail reports. Reports
+can be exported to PDF.
+Manual journal entries are supported; posted entries are balanced in integer cents and
+immutable, and corrections use reversing entries. Finance can preview source-based cash
+postings before posting them. Matched bank activity uses the bank-posted date. Owner-paid
+expenses post against owner contributions. Historical receipts without a verified bank source
+use a separate clearing account and remain visibly identified for follow-up; unmatched or
+stale records are held for review rather than guessed. The cash-flow report separates operating,
+investing and financing activity; unclear offsets remain in an unclassified section. PDF exports
+are provided for accountant review and are not tax approval.
+
+Materials, outside processing and contract labor are provisionally grouped as cost of goods
+sold. Review these classifications and the existing Finance tax mappings with your accountant.
+Use **Opening Balances...** to preview and record verified balances as of January 1, 2026.
+Enter positive normal balances for Asset and Liability accounts, then have the owner or accountant
+confirm against source records before posting. Unentered amounts remain unknown; enter `0.00`
+only when records confirm a zero balance. Use **Add Account...** to add non-bank assets or
+liabilities such as equipment or loans. The difference is shown against Opening balance equity.
+The confirmation is one-time and retained in recovery exports; corrections require a reversing or
+adjusting journal. The ledger reports flag unverified opening amounts and do not infer a starting
+balance from the first imported bank statement.
+
+Mark an expense **Track as bill in Accounts Payable** and optionally enter its due date to
+include it in the Accounts Payable report. Only explicitly marked bills appear there; existing
+expenses are not assumed unpaid. Confirmed bank allocations reduce the open balance, and
+owner-paid expenses are excluded. Bills without due dates remain visible without an aging bucket.
+
+Use **Reconciliation > Bank Rules...** to add case-insensitive description-contains rules for
+active Income or Expense accounts. A single matching rule suggests a posting in **Preview Cash
+Postings...**; it does not alter reconciliation classification or post automatically. Overlapping
+rules, incompatible account types and credit-card transactions remain in review.
+
 For standalone use, run `finance` or `python -m finance`. Standalone reports use the same
 database picker, but source navigation requires the Open ERP shell.
+
+Use **General Ledger > Period Close...** only after the month is complete. A close requires
+continuous verified statement coverage for each bank account, current reviews with zero
+differences, no unresolved reconciliation exceptions, and no pending cash-posting candidates or
+review items. Closed months reject new journal postings, edits to reconciled activity, statement
+changes, and changes to source records dated or matched to the month. Reopening requires Open ERP administrator
+permission and a reason; close and reopen actions are retained in the recovery export audit log.
+Open ERP's permission controls are an operational guard, not a protection against direct access to
+the shared SQLite database.
 
 ## Reconciliation
 
@@ -97,7 +142,7 @@ conflicting bank evidence, or overlapping statement periods stop completion.
 
 Completion does not mark the month reviewed or change invoice paid dates. Resolve or
 document remaining exceptions and then use **Mark Reviewed...**. Recovery exports retain
-the in-progress state and unknown balances. No database schema migration is needed.
+the in-progress state and unknown balances. Older readable recovery exports remain supported.
 
 ### Reconciling a completed statement
 

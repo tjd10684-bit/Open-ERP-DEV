@@ -57,6 +57,9 @@ The standalone launcher uses the suite's database picker and saved theme.
   An expense with a bank match cannot be marked owner-paid until the match is removed.
   Duplicate resets it to Business account; supplier credits are always Business account.
   Finance's board offers the same change as **Owner Paid...**.
+- Check **Track as bill in Accounts Payable** for an unpaid vendor bill and optionally enter
+  its due date. Finance's Accounts Payable report includes only bills explicitly marked here;
+  verified bank allocations reduce their outstanding balance. Supplier credits are not bills.
 
 The module ribbon contains **Manage Suppliers / Payees...** and **Manage Categories...**.
 Sixteen supplier names and nineteen category definitions are seeded once, but **no expense

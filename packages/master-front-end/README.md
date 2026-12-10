@@ -188,6 +188,7 @@ pip install -e .\packages\invoicing
 pip install -e .\packages\crystal-ball
 pip install -e .\packages\master-schedule
 pip install -e .\packages\expense-tracker
+pip install -e .\packages\ledger
 pip install -e .\packages\finance
 pip install -e .\packages\master-front-end
 open-erp

@@ -41,7 +41,7 @@ def test_a_component_with_only_a_one_line_licence_statement_is_rejected(generato
 
 def test_only_third_party_software_is_listed_not_the_suites_own_packages(generator):
     suite = generator.suite_projects()
-    assert len(suite) == 20 and "qms-common" in suite and "master-front-end" in suite
+    assert len(suite) == 21 and "qms-common" in suite and "master-front-end" in suite
     bundled = generator.bundled_distributions()
     assert not set(bundled) & set(suite)
     assert not {"pytest", "pyinstaller", "zxing-cpp"} & set(bundled)  # test and build tools are not shipped

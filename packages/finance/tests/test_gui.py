@@ -260,7 +260,7 @@ def test_bank_files_button_and_statements_menu_fit_reconciliation_toolbar(frame,
     controls = button.master
     visible = controls.winfo_children()
     assert [widget.cget("text") for widget in visible] == [
-        "Statements", "Bank Files...", "Mark Reviewed...", "All Open Items...",
+        "Statements", "Bank Files...", "Mark Reviewed...", "All Open Items...", "Bank Rules...",
     ]
     assert all(widget.winfo_x() + widget.winfo_width() <= controls.winfo_width() for widget in visible)
     calls = []

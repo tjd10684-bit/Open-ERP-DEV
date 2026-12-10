@@ -132,9 +132,15 @@ def test_blank_item_and_flat_quantity_rejected():
 def test_save_load_preserves_identity_precision_and_optional_charges(references):
     purchase = make_purchase(references)
     purchase.tax = None
+    purchase.is_bill = True
+    purchase.due_date = "2026-02-15"
     ExpenseStore.save(purchase)
     loaded = ExpenseStore.load(purchase.entity_id)
     assert loaded == purchase
+    assert loaded.is_bill
+    assert loaded.due_date == "2026-02-15"
+    assert not loaded.duplicate().is_bill
+    assert loaded.duplicate().due_date == ""
     assert loaded.tax is None
     assert loaded.shipping == Decimal(0)
     assert loaded.lines[0].price == Decimal("10.125")
@@ -194,6 +200,21 @@ def test_paid_from_round_trips_resets_on_duplicate_and_is_expense_only(reference
         make_purchase(references, paid_from="Cash").validate()
     with pytest.raises(ValueError, match="Only expenses"):
         make_purchase(references, kind="Supplier Credit", paid_from=OWNER_FUNDS).validate()
+
+
+def test_bill_due_date_requires_an_expense_bill_with_a_valid_date(references):
+    purchase = make_purchase(references)
+    purchase.due_date = "2026-02-15"
+    with pytest.raises(ValueError, match="Only bills"):
+        purchase.validate()
+    purchase.is_bill = True
+    purchase.due_date = "2026-02-30"
+    with pytest.raises(ValueError, match="Bill due date"):
+        purchase.validate()
+    purchase.kind = "Supplier Credit"
+    purchase.due_date = "2026-02-15"
+    with pytest.raises(ValueError, match="Only expenses"):
+        purchase.validate()
 
 
 def test_duplicate_warning_excludes_self_and_allows_multiple_dates(references):

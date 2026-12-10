@@ -20,12 +20,13 @@ from expense_tracker.expense_model import BUSINESS_FUNDS, OWNER_FUNDS, Purchase,
 from expense_tracker.persistence import ExpenseStore, _load, applied_credit, save_purchase
 from invoicing.persistence import OWNER_ACCOUNT
 from qms_common.database import open_connection, run_script, schema_setup, begin_write, table_columns
+from ledger.persistence import accounting_period_range_closed, is_accounting_period_closed
 
 from .bank_statement_pdf import StatementEvidence, read_pnc_statement
 
 TABLES = (
     "finance_bank_accounts", "finance_bank_periods", "finance_bank_imports",
-    "finance_bank_transactions", "finance_bank_allocations", "finance_bank_events",
+    "finance_bank_transactions", "finance_bank_allocations", "finance_bank_events", "finance_bank_rules",
 )
 CLASSIFICATIONS = (
     "Unresolved", "Owner Contribution", "Owner Draw", "Transfer", "Loan Principal",
@@ -215,6 +216,8 @@ def _new_period(c, account_id, starts, ends, opening, closing):
     starts, ends = iso_date(starts), iso_date(ends)
     if starts > ends:
         raise ValueError("Statement start must not follow end.")
+    if accounting_period_range_closed(c, starts, ends):
+        raise ValueError("This accounting period is closed.")
     if opening != "" or closing != "":
         opening, closing = amount(opening), amount(closing)
     identity = str(uuid4())
@@ -300,6 +303,16 @@ def ensure_schema(c) -> None:
         CREATE TABLE IF NOT EXISTS finance_bank_events (
             id TEXT PRIMARY KEY, recorded_at TEXT NOT NULL, action TEXT NOT NULL, details TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS finance_bank_rules (
+            id TEXT PRIMARY KEY,
+            match_text TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            account_id TEXT NOT NULL REFERENCES gl_accounts(id) ON DELETE RESTRICT,
+            active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS finance_bank_rules_active_idx
+            ON finance_bank_rules(active,match_text);
     """)
     if "evidence_json" not in table_columns(c, "finance_bank_imports"):
         c.execute("ALTER TABLE finance_bank_imports ADD COLUMN evidence_json TEXT NOT NULL DEFAULT ''")
@@ -345,6 +358,8 @@ def source_record(c, kind, identity):
         # Default columns added later stay out of the fingerprint so existing matches remain current.
         if header.get("paid_from") == BUSINESS_FUNDS:
             header.pop("paid_from")
+        header.pop("is_bill", None)
+        header.pop("due_date", None)
         payload = [header, [dict(r) for r in c.execute(
             "SELECT * FROM expense_lines WHERE purchase_id=? ORDER BY position", (identity,)
         )]]
@@ -406,6 +421,9 @@ def token(c, identity):
 def guard(c, identity, expected):
     if token(c, identity) != expected:
         raise ValueError("This bank entry changed since preview. Refresh and try again.")
+    row = transaction(c, identity)
+    if is_accounting_period_closed(c, row["date"]):
+        raise ValueError(f"Accounting period {row['date'][:7]} is closed.")
 
 
 def allocate(c, identity, allocations):
@@ -472,6 +490,77 @@ class ReconciliationStore:
             return [dict(r) for r in c.execute("SELECT * FROM finance_bank_accounts ORDER BY name")]
 
     @staticmethod
+    def bank_rules():
+        with connection() as c:
+            rules = []
+            for row in c.execute(
+                """SELECT r.*,a.account_number,a.name AS account_name,a.account_type
+                   FROM finance_bank_rules r JOIN gl_accounts a ON a.id=r.account_id
+                   ORDER BY r.match_text COLLATE NOCASE,r.id"""
+            ):
+                record = {
+                    key: row[key]
+                    for key in ("id", "match_text", "account_id", "active", "created_at", "updated_at")
+                }
+                rules.append({
+                    **record, "account_number": row["account_number"], "account_name": row["account_name"],
+                    "account_type": row["account_type"], "token": digest(record),
+                })
+            return rules
+
+    @staticmethod
+    def save_bank_rule(identity, match_text, account_id, active, expected=None):
+        match_text = match_text.strip()
+        if len(match_text) < 3:
+            raise ValueError("Bank rule text must contain at least three characters.")
+        if type(active) is not bool:
+            raise ValueError("Bank rule active state must be true or false.")
+        identity = identity or str(uuid4())
+        now = datetime.now(timezone.utc).isoformat()
+        with connection(write=True) as c:
+            old = c.execute("SELECT * FROM finance_bank_rules WHERE id=?", (identity,)).fetchone()
+            if old and (expected is None or digest(dict(old)) != expected):
+                raise ValueError("Bank rule changed since it was opened. Refresh and try again.")
+            if not old and expected is not None:
+                raise ValueError("Bank rule no longer exists.")
+            if c.execute(
+                "SELECT 1 FROM finance_bank_rules WHERE match_text=? COLLATE NOCASE AND id<>?",
+                (match_text, identity),
+            ).fetchone():
+                raise ValueError("A bank rule already uses that matching text.")
+            account = c.execute(
+                "SELECT active,is_group,account_type FROM gl_accounts WHERE id=?", (account_id,)
+            ).fetchone()
+            if account is None or not account["active"] or account["is_group"] or account["account_type"] not in (
+                "Income", "Expense",
+            ):
+                raise ValueError("Choose an active posting account of type Income or Expense.")
+            c.execute(
+                """INSERT INTO finance_bank_rules
+                   (id,match_text,account_id,active,created_at,updated_at)
+                   VALUES (?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET match_text=excluded.match_text,
+                       account_id=excluded.account_id,active=excluded.active,updated_at=excluded.updated_at""",
+                (identity, match_text, account_id, int(active), old["created_at"] if old else now, now),
+            )
+            event(c, "Bank rule saved", [identity, match_text, account_id, active])
+        return identity
+
+    @staticmethod
+    def delete_bank_rule(identity, expected):
+        with connection(write=True) as c:
+            row = c.execute("SELECT * FROM finance_bank_rules WHERE id=?", (identity,)).fetchone()
+            if row is None or digest(dict(row)) != expected:
+                raise ValueError("Bank rule changed since it was opened. Refresh and try again.")
+            if c.execute(
+                "SELECT 1 FROM gl_journal_lines WHERE source_kind='BankRule' AND source_id=? LIMIT 1",
+                (identity,),
+            ).fetchone():
+                raise ValueError("This rule is linked to posted entries; deactivate it instead of deleting it.")
+            c.execute("DELETE FROM finance_bank_rules WHERE id=?", (identity,))
+            event(c, "Bank rule deleted", [identity, row["match_text"]])
+
+    @staticmethod
     def add_account(name, kind):
         if not name.strip() or kind not in ("Checking", "Credit Card"):
             raise ValueError("Account needs a name and Checking or Credit Card type.")
@@ -515,6 +604,8 @@ class ReconciliationStore:
             raise ValueError("Statement start must not follow end.")
         identity = identity or str(uuid4())
         with connection(write=True) as c:
+            if accounting_period_range_closed(c, starts, ends):
+                raise ValueError("This accounting period is closed.")
             old = c.execute("SELECT * FROM finance_bank_periods WHERE id=?", (identity,)).fetchone()
             if old and (expected is None or digest(dict(old)) != expected):
                 raise ValueError("Statement changed since preview. Refresh.")
@@ -540,6 +631,8 @@ class ReconciliationStore:
     def import_csv(account_id, preview, filename, *, period_id=None, csv_link="", pdf_link="",
                    complete_interim=False, expected_period=None, create_period=None):
         with connection(write=True) as c:
+            if any(is_accounting_period_closed(c, row.date) for row in preview.rows):
+                raise ValueError("The import contains activity dated in a closed accounting period.")
             if create_period is not None:
                 if period_id:
                     raise ValueError("Choose an existing statement period or a new one, not both.")
@@ -862,6 +955,11 @@ class ReconciliationStore:
     @staticmethod
     def review(period_id, expected):
         with connection(write=True) as c:
+            period = c.execute("SELECT starts,ends FROM finance_bank_periods WHERE id=?", (period_id,)).fetchone()
+            if period is None:
+                raise ValueError("Select an existing statement.")
+            if accounting_period_range_closed(c, period["starts"], period["ends"]):
+                raise ValueError("This accounting period is closed.")
             report = period_report(c, period_id)
             if report["hash"] != expected:
                 raise ValueError("Review changed since preview. Refresh.")

@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "open-erp-ledger"
+version = "0.0.1"
+description = "Double-entry general ledger for Open ERP."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "TD Manufacturing" }]
+license = "AGPL-3.0-or-later"
+dependencies = ["qms-common"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

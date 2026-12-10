@@ -27,15 +27,25 @@ from .persistence import ScenarioStore, load_data
 from .reporting import details, export_details, export_table, grouped
 from .tax_page import TaxPage
 from .reconciliation_page import ReconciliationPage
+from .ledger_page import LedgerPage
 
 MONTHS = tuple(calendar.month_name[1:])
 STARTS = (*MONTHS, "All Actual")
 
 
 class FinanceFrame(ttk.Frame):
-    def __init__(self, parent: tk.Misc, on_open_source: Callable[[str, str], None] | None = None) -> None:
+    def __init__(
+        self,
+        parent: tk.Misc,
+        on_open_source: Callable[[str, str], None] | None = None,
+        *,
+        period_actor: str = "",
+        can_reopen_periods: bool = True,
+    ) -> None:
         super().__init__(parent, padding=12)
         self.on_open_source = on_open_source
+        self.period_actor = period_actor
+        self.can_reopen_periods = can_reopen_periods
         self.today = date.today()
         self._loaded = False
         self._groups = {}
@@ -77,9 +87,13 @@ class FinanceFrame(ttk.Frame):
         ttk.Button(controls, text="Export Current Tab...", command=self.export_current).pack(side=tk.LEFT, padx=6)
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill=tk.BOTH, expand=True)
-        self.tabs = [ScrollableTab(self.notebook) for _ in range(5)]
-        self.overview_tab, self.breakdown_tab, self.projection_tab, self.tax_tab, self.reconciliation_tab = self.tabs
-        for tab, name in zip(self.tabs, ("P&L Overview", "Breakdowns", "Projections", "Tax Preparation", "Reconciliation")):
+        self.tabs = [ScrollableTab(self.notebook) for _ in range(6)]
+        (self.overview_tab, self.breakdown_tab, self.projection_tab, self.tax_tab,
+         self.reconciliation_tab, self.ledger_tab) = self.tabs
+        for tab, name in zip(
+            self.tabs,
+            ("P&L Overview", "Breakdowns", "Projections", "Tax Preparation", "Reconciliation", "General Ledger"),
+        ):
             self.notebook.add(tab, text=name)
         self._build_overview(self.overview_tab.content)
         self._build_breakdown(self.breakdown_tab.content)
@@ -92,6 +106,11 @@ class FinanceFrame(ttk.Frame):
             self.reconciliation_tab.content, self.refresh, self.on_open_source, self.select_calendar_month,
         )
         self.reconciliation_page.pack(fill=tk.BOTH, expand=True)
+        self.ledger_page = LedgerPage(
+            self.ledger_tab.content, period_actor=self.period_actor,
+            can_reopen_periods=self.can_reopen_periods,
+        )
+        self.ledger_page.pack(fill=tk.BOTH, expand=True)
         self.notebook.bind("<<NotebookTabChanged>>", self._tab_changed)
 
     def _tab_changed(self, _event=None):
@@ -351,6 +370,7 @@ class FinanceFrame(ttk.Frame):
                 self.reconciliation_page.set_month(year, MONTHS.index(self.period_var.get()) + 1)
             else:
                 self.reconciliation_page.refresh()
+            self.ledger_page.refresh()
             return True
         except (ValueError, DatabaseError) as error:
             self._loaded_signature = None
@@ -885,6 +905,9 @@ class FinanceFrame(ttk.Frame):
         self._remove(self.adjustment_tree, self.scenario.adjustments)
 
     def export_current(self) -> None:
+        if self.notebook.select() == str(self.ledger_tab):
+            self.ledger_page.export_pdf()
+            return
         if self.notebook.select() == str(self.reconciliation_tab):
             self.reconciliation_page.run(self.reconciliation_page.export)
             return

@@ -33,6 +33,7 @@ from crystal_ball.persistence import ensure_schema as ensure_crystal_ball_schema
 from expense_tracker.persistence import ensure_schema as ensure_expense_schema
 from finance.persistence import ensure_schema as ensure_finance_schema
 from finance.reconciliation import TABLES as BANK_TABLES, ensure_schema as ensure_bank_schema
+from ledger.persistence import TABLES as LEDGER_TABLES, ensure_source_mappings
 from material_certificates.persistence import ensure_schema as ensure_certificate_schema
 from material_planner.persistence import ensure_schema as ensure_material_planner_schema
 from tooling_library.persistence import ensure_schema as ensure_tooling_schema
@@ -50,6 +51,13 @@ from qms_common.company_profile import ensure_schema as ensure_company_profile_s
 from qms_common.inflation import CPI_TABLES, ensure_schema as ensure_cpi_schema, validate_restored_cpi
 from .access import TABLES as ACCESS_TABLES, ensure_schema as ensure_access_schema
 
+
+FINANCE_EXPORT_TABLES = (
+    "finance_scenarios", "finance_budget_items", "finance_adjustments", "finance_tax_mappings",
+    *(table for table in BANK_TABLES if table != "finance_bank_rules"),
+    *LEDGER_TABLES[:1], "finance_bank_rules", *LEDGER_TABLES[1:],
+    "gl_accounting_periods", "gl_period_events",
+)
 
 _MODULE_FILES = {
     "suite": "suite.json",
@@ -251,6 +259,8 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
         raise DatabaseError("No supported Open ERP module export files were found.")
 
     created = False
+    recovered_gl_entry_ids: list[str] = []
+    recovered_period_records: dict[str, list[dict]] = {}
     try:
         create_database_file(target)
         created = True
@@ -349,10 +359,28 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
                 if not required.issubset(exports["finance"]):
                     raise DatabaseError("Finance export is missing required tables.")
                 bank_export = exports["finance"]
-                if any(table in bank_export for table in BANK_TABLES) and not all(
-                    table in bank_export for table in BANK_TABLES
+                required_bank_tables = tuple(table for table in BANK_TABLES if table != "finance_bank_rules")
+                if any(table in bank_export for table in required_bank_tables) and not all(
+                    table in bank_export for table in required_bank_tables
                 ):
                     raise DatabaseError("Finance export is missing reconciliation tables.")
+                core_ledger_tables = LEDGER_TABLES[:-1]
+                if any(table in bank_export for table in core_ledger_tables) and not all(
+                    table in bank_export for table in core_ledger_tables
+                ):
+                    raise DatabaseError("Finance export is missing general-ledger tables.")
+                if all(table in bank_export for table in core_ledger_tables):
+                    for table in (
+                        "gl_period_events", "gl_accounting_periods", "gl_opening_balance_records",
+                        "gl_journal_lines",
+                        "gl_journal_entries", "gl_account_mappings", "gl_accounts",
+                    ):
+                        connection.execute(f'DELETE FROM "{table}"')
+                else:
+                    connection.execute("DELETE FROM gl_account_mappings")
+                    connection.execute(
+                        "DELETE FROM gl_accounts WHERE system_role IS NULL AND is_group=0"
+                    )
                 if exports["finance"]["finance_scenarios"]:
                     connection.execute(
                         "INSERT INTO schema_migrations(module,version,applied_at) VALUES ('finance',1,CURRENT_TIMESTAMP)"
@@ -413,8 +441,7 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
                 ("crystal_ball", ("crystal_ball_parts", "crystal_ball_history")),
                 ("expense_tracker", ("expense_suppliers", "expense_categories", "expense_purchases", "expense_lines",
                                      "expense_credit_allocations")),
-                ("finance", ("finance_scenarios", "finance_budget_items", "finance_adjustments", "finance_tax_mappings",
-                             *BANK_TABLES)),
+                ("finance", FINANCE_EXPORT_TABLES),
                 ("metrology_library", ("inspection_tools", "calibration_events", LOOKUP_TABLE, *TAG_TABLES)),
                 ("documents", ("record_folders", "deleted_part_folders", "document_cleanup_reminders")),
                 ("company_profile", ("company_profile",)),
@@ -428,6 +455,19 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
                     records = module_tables.get(table, [])
                     if not isinstance(records, list):
                         raise DatabaseError(f"Export table {table} must be a list of records.")
+                    if table in ("gl_accounting_periods", "gl_period_events"):
+                        columns = {
+                            row["name"]
+                            for row in connection.execute(f'PRAGMA table_info("{table}")').fetchall()
+                        }
+                        if any(
+                            not isinstance(record, dict) or not record
+                            or not all(isinstance(key, str) and key in columns for key in record)
+                            for record in records
+                        ):
+                            raise DatabaseError(f"Export table {table} contains an invalid record.")
+                        recovered_period_records[table] = records
+                        continue
                     columns = {
                         row["name"]
                         for row in connection.execute(f'PRAGMA table_info("{table}")').fetchall()
@@ -490,6 +530,9 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
                                 **record,
                                 "value_add": int(default_value_add(str(record.get("name", "")))),
                             }
+                        if table == "gl_journal_entries" and record.get("status") == "POSTED":
+                            recovered_gl_entry_ids.append(record["id"])
+                            record = {**record, "status": "DRAFT"}
                         keys = list(record)
                         placeholders = ", ".join("?" for _ in keys)
                         column_sql = ", ".join(f'"{key}"' for key in keys)
@@ -502,6 +545,19 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
                             connection, [record["id"] for record in records if "due_date_override" not in record],
                         )
 
+            for entry_id in recovered_gl_entry_ids:
+                connection.execute(
+                    "UPDATE gl_journal_entries SET status='POSTED' WHERE id=?", (entry_id,)
+                )
+            for table in ("gl_accounting_periods", "gl_period_events"):
+                for record in recovered_period_records.get(table, []):
+                    keys = list(record)
+                    placeholders = ", ".join("?" for _ in keys)
+                    column_sql = ", ".join(f'"{key}"' for key in keys)
+                    connection.execute(
+                        f'INSERT INTO "{table}" ({column_sql}) VALUES ({placeholders})',
+                        tuple(record[key] for key in keys),
+                    )
             if document_root is not None and "suite_metadata" in suite_tables:
                 restored_root = dict(connection.execute(
                     "SELECT key, value FROM suite_metadata WHERE key IN "
@@ -537,6 +593,7 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
             reconcile_machine_links(connection)
             validate_restored_board(connection)
             migrate_release_numbers(connection)
+            ensure_source_mappings(connection)
             # Older snapshots predate customer links; derive them from the restored names.
             backfill_customer_links(connection)
             foreign_key_errors = connection.execute("PRAGMA foreign_key_check").fetchall()

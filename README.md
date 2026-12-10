@@ -47,7 +47,7 @@ Open_ERP/
 │   ├── customer-registry/      # Contact Registry: customer/supplier companies and contact people
 │   ├── time-tracker/           # manual work sessions, Sunday-first calendar and daily/weekly hours
 │   ├── expense-tracker/        # actual purchases, categorized expenses and spending overview
-│   ├── finance/                # management P&L, receivables, breakdowns and planning forecasts
+│   ├── finance/                # ledger reports, AP aging, bank reconciliation and planning
 │   ├── tooling-library/        # tool catalog, tool assemblies, Fusion 360 import, build sheets
 │   └── _module_template/       # copy this to scaffold a new module
 ├── libs/
@@ -184,6 +184,7 @@ python -m venv .venv
 .\.venv\Scripts\pip install -e .\packages\crystal-ball
 .\.venv\Scripts\pip install -e .\packages\master-schedule
 .\.venv\Scripts\pip install -e .\packages\expense-tracker
+.\.venv\Scripts\pip install -e .\packages\ledger
 .\.venv\Scripts\pip install -e .\packages\finance
 .\.venv\Scripts\pip install -e .\packages\master-front-end
 .\.venv\Scripts\python.exe -m pip install pytest zxing-cpp

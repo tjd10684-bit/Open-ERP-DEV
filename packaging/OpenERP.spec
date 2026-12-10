@@ -15,7 +15,7 @@ SOURCE_DIRS = sorted(
 # instead of trusting import analysis to find every screen.
 SUITE_PACKAGES = [
     "crystal_ball", "customer_registry", "employee_registry", "expense_tracker", "finance", "inspection_front_end",
-    "inspection_tools", "invoicing", "job_traveler", "master_front_end", "master_schedule",
+    "inspection_tools", "invoicing", "job_traveler", "ledger", "master_front_end", "master_schedule",
     "material_certificates", "material_planner", "part_builder", "po_builder", "qms_common",
     "quote_builder", "tooling_library", "time_tracker",
 ]
