@@ -2426,11 +2426,29 @@ contribution. If the business repaid the owner, keep Business account and match
 the repayment. An expense already matched to a bank payment cannot be marked
 owner-paid until that match is removed. Duplicate resets Paid from to Business
 account; supplier credits are always Business account.
-Expense dates are not proof of payment, and this is not an
-accounts-payable ledger.
+Expense dates are not proof of payment. To include a purchase in Finance's
+Accounts Payable report, select Track as bill in Accounts Payable and optionally
+enter a due date. Confirmed bank payments reduce the open balance. Unmarked
+purchases and expenses paid from the owner's personal funds are excluded.
 
 FINANCE
 Review financial reports and planning scenarios.
+
+General Ledger
+Choose a report and date range, then Refresh. View the trial balance, cash-basis
+profit and loss, balance sheet, cash flow, accounts payable or account detail.
+Export PDF... saves the current report for review.
+Preview Cash Postings... lists postable activity and items that need review in
+date order. Wait to confirm until you have checked the source evidence.
+Unverified historical receipts use a separate clearing account; unresolved items
+do not post. Manual Journal... records a balanced entry. Correct a posted entry
+with Reverse Selected Entry..., which preserves the original.
+Opening Balances... previews verified amounts as of January 1, 2026. Leave
+unknown amounts blank; enter zero only if the records verify zero. Review with
+your accountant before confirming. The preview does not post or save balances.
+Period Close... checks a completed month for verified, reviewed statements with
+no differences and no outstanding reconciliation or posting items. Closing locks
+the period; only an administrator can reopen it, with a reason.
 
 Reconciliation uses the shared Report Year and month controls at the top of Finance.
 Choose an account and calendar month; there is no separate statement-date selector.
@@ -2516,6 +2534,10 @@ are fully matched; dotted links show partial or changed matches.
 Blue dashed links are unconfirmed suggestions based on equal remaining amounts.
 Solid blue links also match a payee hint from Bank Rules (the bank description names
 the record's supplier or customer); they are higher confidence but still unconfirmed.
+In Bank Rules... > Payee hints, use distinctive text seen in your confirmed links,
+not generic words such as DEPOSIT. Hints belong to your database and are included
+in its Recovery export. Posting accounts is a separate tab: those rules suggest a
+ledger account in Preview Cash Postings..., not an invoice or expense match.
 Invoices paid together (same paid date and payment document) are also suggested
 together for a credit within 7 days of the paid date when they add up to it.
 They do not prove a match. Confirmed linked cards are grouped and aligned where possible;

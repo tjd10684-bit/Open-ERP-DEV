@@ -818,7 +818,8 @@ invoke = ["Open / Edit"]
 intro = """
 Record each purchase or bill: supplier or payee, date, reference, receipt, and one line per item with its category.
 Tax and shipping are added to the line total. Expenses feed Finance. Set Paid from to Owner funds when the owner paid
-out of pocket, so it needs no bank match. Shown: example purchase EX-BILL-001.
+out of pocket, so it needs no bank match. For an unpaid bill, select Track as bill in Accounts Payable and optionally
+enter its due date. Shown: example purchase EX-BILL-001.
 """
 [page.items]
 "menu:Expense Tracker" = { label = "Expense Tracker menu", what = "Manage Suppliers / Payees... and Manage Categories.... Entry also offers active Contact Registry suppliers, searchable by name or contact code; first use creates an expense payee or reuses its existing name and ID. Later registry edits leave expense payees and history unchanged." }
@@ -829,6 +830,7 @@ out of pocket, so it needs no bank match. Shown: example purchase EX-BILL-001.
 "button:Credit Links / Applications..." = { what = "For a saved supplier credit: link it to the original purchase(s) from the same supplier (Related Purchase, for reference), or record a dated Applied to Purchase settlement against an unpaid purchase. Links never add extra expense rows." }
 "button:Save" = { what = "Save the purchase. The receipt file is copied to the document folder (300 FINANCE/RECEIPTS).", links = "Finance reports it by expense date." }
 "button:Open Expense..." = { what = "Find and open a saved purchase." }
+"check:Track as bill in Accounts Payable" = { what = "Include this purchase in Finance's Accounts Payable aging. Enter a due date if known; confirmed bank payments reduce the open balance." }
 "button:Duplicate..." = { what = "Copy this purchase into a new one (handy for repeat bills)." }
 "button:Choose..." = { label = "Date", what = "Pick the purchase date." }
 "button:Browse" = { what = "Choose the receipt file (drag-and-drop also works)." }
@@ -886,6 +888,7 @@ old schedule) is shown separately and is not revenue.
 "tab:Projections" = { what = "Plan the rest of the year with scenarios and budgets." }
 "tab:Tax Preparation" = { what = "Year-end cost summary and category mapping for your accountant, plus a planning tax estimate." }
 "tab:Reconciliation" = { what = "Check bank and card statements against your invoices and purchases." }
+"tab:General Ledger" = { what = "Review cash-basis accounts and reports, preview postings and close reconciled periods." }
 "button:View Timing Exclusions..." = { what = "Records left out because a date or price is missing (for example an invoice with unknown terms). Fix those to include them." }
 "list:Month" = { label = "Monthly P&L", what = "Revenue, expenses, net before tax, net margin, historical order value and how many records each month is based on." }
 
@@ -895,7 +898,7 @@ title = "Finance: Breakdowns"
 section = "Business Operations"
 tabs = ["Breakdowns"]
 ignore = ["menu:Finance", "button:Refresh / Apply", "button:Export Current Tab...", "tab:P&L Overview",
-          "tab:Breakdowns", "tab:Projections", "tab:Tax Preparation", "tab:Reconciliation"]
+          "tab:Breakdowns", "tab:Projections", "tab:Tax Preparation", "tab:Reconciliation", "tab:General Ledger"]
 intro = """
 Pick a View (Expenses, Revenue, Receivables or Historical Orders) and how to group it. Select a group to list the
 records behind it.
@@ -910,7 +913,7 @@ title = "Finance: Projections"
 section = "Business Operations"
 tabs = ["Projections"]
 ignore = ["menu:Finance", "button:Refresh / Apply", "button:Export Current Tab...", "tab:P&L Overview",
-          "tab:Breakdowns", "tab:Projections", "tab:Tax Preparation", "tab:Reconciliation"]
+          "tab:Breakdowns", "tab:Projections", "tab:Tax Preparation", "tab:Reconciliation", "tab:General Ledger"]
 intro = """
 A planning scenario projects the rest of the year: actual invoices so far, plus open scheduled work, extra monthly
 revenue and purchases you expect, and recurring budgets such as rent and salaries. Scenarios are plans only; they
@@ -946,7 +949,7 @@ title = "Finance: Tax Preparation"
 section = "Business Operations"
 tabs = ["Tax Preparation"]
 ignore = ["menu:Finance", "button:Refresh / Apply", "button:Export Current Tab...", "tab:P&L Overview",
-          "tab:Breakdowns", "tab:Projections", "tab:Tax Preparation", "tab:Reconciliation"]
+          "tab:Breakdowns", "tab:Projections", "tab:Tax Preparation", "tab:Reconciliation", "tab:General Ledger"]
 intro = """
 A worksheet to hand your accountant, for a sole proprietor or single-member LLC filing Schedule C. It always covers
 the full selected Report Year through today, from your saved Expense Tracker purchases (including their tax and
@@ -967,7 +970,7 @@ title = "Finance: Reconciliation"
 section = "Business Operations"
 tabs = ["Reconciliation"]
 ignore = ["menu:Finance", "button:Refresh / Apply", "button:Export Current Tab...", "tab:P&L Overview",
-          "tab:Breakdowns", "tab:Projections", "tab:Tax Preparation", "tab:Reconciliation"]
+          "tab:Breakdowns", "tab:Projections", "tab:Tax Preparation", "tab:Reconciliation", "tab:General Ledger"]
 intro = """
 Check each bank or card statement against Open ERP. Add the account, pick a year and month with the Finance report
 controls above, then open Bank Files to drop the bank's CSV and statement PDF. The four-column board shows that
@@ -985,6 +988,7 @@ reviewed. Back up the document folder as well as the database.
 "button:Bank Files..." = { what = "One helper with three drop boxes. In-progress CSV adds a partial month (the saved copy is named with the upload date, and the latest file name is shown). Complete CSV plus Statement PDF are checked against each other and complete the month. Files are copied into the document folder; back it up separately." }
 "button:Mark Reviewed..." = { what = "Record that this statement was reconciled: opening plus activity equals closing and the exceptions are explained. If the month is still in progress it explains the next step instead. Later changes show a Changed Since Review warning; review again if that happens." }
 "button:All Open Items..." = { what = "List everything still unexplained across all accounts and statements." }
+"button:Bank Rules..." = { what = "Payee hints use distinctive bank description text to distinguish suppliers or customers on equal-amount matches. Posting accounts is separate: those rules suggest a ledger account in Preview Cash Postings. Neither type posts or matches anything automatically." }
 "button:Link Selected..." = { what = "Select a source card and adjacent bank card, then review and confirm the allocation. You can also drag a card or click a blue suggested link; suggestions are never automatic." }
 "button:Open Selected Source" = { what = "Open the selected expense or invoice to inspect its details." }
 "button:Owner Paid..." = { what = "For a selected expense or invoice that never went through this bank account: record it as paid from the owner's funds (expense) or paid into the owner's personal account (invoice). It then needs no bank match; Reconciled Cash counts it on its own date." }
@@ -996,6 +1000,28 @@ reviewed. Back up the document folder as well as the database.
 "button:Attach Document..." = { what = "File a supporting document (a letter, receipt or screenshot) with the entry." }
 "button:Create Expense..." = { what = "For a debit with no purchase on file: preview and create a flat-amount purchase and its match in one step. The supplier picker uses the same active registry suppliers and existing payees as Expense Entry, with name/contact-code search. First use creates the payee only when expense creation and matching succeed together. Enter itemized tax and shipping in Expense Tracker instead when you know them.", links = "Expense Tracker and Contact Registry." }
 "button:Record Invoice Paid..." = { what = "Mark previously unpaid invoices paid when this deposit fully covers them. Partial payments stay as bank evidence and existing paid dates are never overwritten.", links = "Invoice Builder and Master Schedule paid status." }
+
+[[page]]
+module = "finance"
+title = "Finance: General Ledger"
+section = "Business Operations"
+tabs = ["General Ledger"]
+ignore = ["menu:Finance", "button:Refresh / Apply", "button:Export Current Tab...", "tab:P&L Overview",
+          "tab:Breakdowns", "tab:Projections", "tab:Tax Preparation", "tab:Reconciliation", "tab:General Ledger"]
+intro = """
+Review the trial balance, cash-basis profit and loss, balance sheet, cash flow, accounts payable or account detail.
+Choose the report, account where applicable, and dates, then Refresh. Posting is separate from reporting:
+review source evidence before confirming any journal entries or opening balances. Try posting and month close
+on a disposable database first.
+"""
+[page.items]
+"button:Refresh" = { what = "Reload the selected ledger report for its own date range and account." }
+"button:Preview Cash Postings..." = { what = "Review Postable and Needs Review items in date order. Nothing posts until you confirm; unclear items stay in review." }
+"button:Manual Journal..." = { what = "Enter a balanced debit and credit journal with a date and memo." }
+"button:Period Close..." = { what = "Check a completed month's statements, reviews, unresolved matches and postings before closing. Only an administrator can reopen a closed period." }
+"button:Opening Balances..." = { what = "Preview verified opening balances as of January 1, 2026. Leave unknown balances blank and review before confirming." }
+"button:Reverse Selected Entry..." = { what = "In General Ledger account detail, select a posted entry to reverse. Reversing preserves the original." }
+"button:Export PDF..." = { what = "Save the current ledger report as a PDF for review." }
 
 [[page]]
 module = "metrology_library"
@@ -1172,6 +1198,10 @@ steps = "Close with unsaved edits: Cancel must keep the window open; Save must p
 [[checklist]]
 title = "Invoice and the board"
 steps = "Invoice Builder: Select PO..., Add to Invoice for the full quantity, Save. On the Master Schedule Board the card should turn green. Before invoicing it must not be allowed into Delivered."
+
+[[checklist]]
+title = "Finance reconciliation and ledger (training database)"
+steps = "Use a disposable training database. Add a payee hint in Finance > Reconciliation > Bank Rules and check that an equal-amount match for its payee draws a solid blue line; amount-only suggestions stay dashed. Nothing should link until you confirm. In General Ledger, preview cash postings and check both lists sort by date. Mark a training expense as a bill and check it appears in Accounts Payable. Preview opening balances and cancel without saving, and check Period Close explains what a month still needs."
 
 [[checklist]]
 title = "Deliver, get paid, close"

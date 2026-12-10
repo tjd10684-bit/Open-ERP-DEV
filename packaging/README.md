@@ -64,6 +64,28 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.2.23
+
+- **Finance > General Ledger.** Review the trial balance, cash-basis profit and loss,
+  balance sheet, cash flow, accounts payable aging and account detail. Export reports to PDF.
+- **Cash postings and corrections.** Preview source-based postings in date order before
+  confirming them. Unverified receipts go to a separate clearing account; unresolved items
+  stay in review. Post balanced manual journals and correct posted entries by reversing them.
+- **Accounts payable.** Mark a purchase **Track as bill in Accounts Payable** and optionally
+  enter a due date. Only marked bills appear; confirmed payments reduce their balance.
+- **Opening balances and month close.** Enter and preview verified opening balances as of
+  January 1, 2026. Leave unknown balances blank. Close a month only after statements are
+  verified, reviewed and balanced, with reconciliation and posting checks complete.
+  Only administrators can reopen a month.
+- **Reconciliation > Bank Rules...** Payee hints pair distinctive bank text with a supplier or
+  customer. Dashed blue suggestions match on amount; solid blue suggestions also match the
+  payee. Every link still requires confirmation. Posting account rules are separate and only
+  suggest an account in the cash-posting preview. No business-specific hints are shipped.
+- Take a Recovery snapshot and back up the document folder before updating. Update all PCs
+  sharing a database before using the new finance and period-close features. The update adds
+  finance tables without posting transactions or entering balances automatically. Try the new
+  workflows on an example or training database first.
+
 ### Version 0.2.22
 
 - **Crystal Ball Pricing.** Select a part on Projections, then open Pricing to compare
