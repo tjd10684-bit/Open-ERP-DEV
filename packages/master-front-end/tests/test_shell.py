@@ -390,6 +390,57 @@ def test_close_hides_the_window_before_the_slow_recovery_snapshot(monkeypatch):
         tk.Tk.destroy(root)
 
 
+@pytest.mark.parametrize("save_outcome", ["saved", "retry", "cancel"])
+def test_normal_close_finishes_inspection_writes_or_keeps_results_open(tmp_path, monkeypatch, save_outcome):
+    from inspection_front_end.modules import excel_storage
+    from inspection_front_end.modules.excel_storage import (
+        Batch, Characteristic, InspectionPlan, InspectionWorkbook, create_workbook, load_workbook_data,
+    )
+    from master_front_end import shell as shell_module
+    from qms_common.session import find_participants
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        shell = MasterShell(root)
+        shell.open_module("inspection_front_end")
+        frame = next(participant for participant in find_participants(shell._containers["inspection_front_end"])
+                     if participant.session_key == "inspection_front_end.inspection")
+        plan = InspectionPlan("TEST", characteristics=[Characteristic(1, measurement_type="visual")])
+        batch = Batch("B", part_number="TEST")
+        path = create_workbook(tmp_path / "job.xlsx", InspectionWorkbook(plan, batch))
+        frame.set_job(plan, batch, path)
+        frame.activate_job()
+        write = excel_storage._save_workbook_now
+        failures = [] if save_outcome == "saved" else [PermissionError("workbook locked")]
+
+        def save(*args):
+            if failures:
+                raise failures.pop()
+            return write(*args)
+
+        monkeypatch.setattr(excel_storage, "_save_workbook_now", save)
+        prompts, destroyed = [], []
+        monkeypatch.setattr(shell_module, "create_recovery_snapshot", lambda: None)
+        monkeypatch.setattr(shell_module.messagebox, "askretrycancel",
+                            lambda *args, **kwargs: prompts.append(args[1]) or save_outcome == "retry")
+        monkeypatch.setattr(root, "destroy", lambda: destroyed.append(True))
+        assert frame.record_measurement(frame.characteristics[0], None, "PASS")
+        shell._close()
+
+        if save_outcome == "cancel":
+            assert not destroyed
+            assert frame._save_error is not None and len(frame._workbook.measurements) == 1
+            assert "keeps Open ERP open" in prompts[0]
+            monkeypatch.setattr(shell_module.messagebox, "askretrycancel", lambda *args, **kwargs: True)
+            shell._close()
+        assert destroyed == [True]
+        assert frame._save_future is None and frame._save_error is None
+        assert len(load_workbook_data(path).measurements) == 1
+    finally:
+        tk.Tk.destroy(root)
+
+
 @pytest.mark.parametrize("close_path", ["normal", "timeout"])
 def test_close_stops_agent_api_and_pending_navigation_before_window_destruction(monkeypatch, close_path):
     import socket

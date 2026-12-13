@@ -42,7 +42,9 @@ files are retained. The date-override flag, hierarchy and receipts are included 
 
 1. Use **Find PO** (type-ahead) or **Choose PO...**. A visible, searchable/sortable list shows
    the order's lines and traveler state. Standard orders, Releases and internal POs are
-   available; Blanket commitments are excluded. The initial visit loads the newest customer
+   available, plus Blanket lines billed on a saved closeout invoice. Unbilled Blanket commitments
+   are excluded. Closeout lines show the frozen invoice quantity, not the original commitment.
+   The initial visit loads the newest customer
    PO that still has an open line (`PurchaseOrderStore.newest_id(exclude_fully_closed=True)`),
    when available. Returning to the screen preserves your selected review.
 2. Select a line. **Job Info** always shows the current PO number, customer, part, revision,
@@ -55,7 +57,8 @@ files are retained. The date-override flag, hierarchy and receipts are included 
    With no match, an instruction directs you to link a saved build in PO Builder first.
    Repair controls appear only when needed, disappear when leaving the selection, and reject
    stale PO data or candidates that are no longer active/exact matches. Existing travelers
-   remain unchanged until explicitly updated.
+   remain unchanged until explicitly updated. This link-only repair also works for billed
+   closeout lines without changing their invoice, original commitment or history.
    **Shelf stock.** The PO Lines list has a **Stock** column and Job Info a stock line (green
    covers, amber partial, grey none or no count; a count over 30 days old is flagged), read from
    Crystal Ball's hand counts through `qms_common.part_stock` (`stock_check.py` holds the wording
@@ -66,6 +69,9 @@ files are retained. The date-override flag, hierarchy and receipts are included 
 3. For an uncovered line, **Operation Review** previews the linked part build without saving.
    Click **Create Traveler** explicitly to save its complete job/traveler tree atomically. Creation
    refuses existing jobs, including concurrent creation, instead of silently making copies.
+   New blanket closeouts already create these trees with their invoice. For an older closeout
+   without jobs, use Create Traveler here; no new invoice or release is made. Update Traveler,
+   inspection synchronization and PDFs keep using the closeout's billed quantity.
 4. A covered line loads its saved identity and frozen instructions, not today's build steps.
    If historical duplicates exist, choose which saved traveler to review. Canceling leaves
    actions disabled; double-click the line or Refresh to choose again. Existing duplicates

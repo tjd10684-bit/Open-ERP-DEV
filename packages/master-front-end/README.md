@@ -451,6 +451,10 @@ PO received, delivery-due or payment dates. Its source drill-down opens saved PO
 invoices/purchases in their owner screens without discarding unsaved edits. Finance and
 Expense Tracker also protect unsaved edits on shell close. See the
 [Finance README](../finance/README.md) for actual-versus-planning scope and budget defaults.
+Quality Builder's normal-close guard also waits for queued confirmed-measurement writes.
+If a write fails, Retry attempts it again; Cancel leaves the window open with the unsaved
+results. This guard runs before hiding the window and taking the close-time snapshot, and
+is shared with standalone Inspection.
 
 ## Adding a real module here once it's built
 

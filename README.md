@@ -122,9 +122,10 @@ Two design decisions worth knowing up front: **PO Builder is the front door for 
 customer PO comes in, PO Builder records it and its ordered part/quantity/due-date lines; Job
 Traveler then creates the Job (standalone, or batch-created from a PO's lines; an assembly line
 also gets its component jobs), and Master
-Schedule tracks each PO line from there through invoice and payment without creating or editing
-POs, jobs or invoices (it only stores a manual status/comment and can close finished lines - see
-[ADR 0015](./docs/adr/0015-master-schedule-editable-fields-paid-and-closed-lines.md)).
+Schedule tracks each PO line from there through invoice and payment. Its blanket-closeout action
+creates the final invoice and linked jobs; ordinary schedule edits only store a manual
+status/comment or close finished lines - see
+[ADR 0015](./docs/adr/0015-master-schedule-editable-fields-paid-and-closed-lines.md).
 And **Invoicing is the last Job Pipeline step** — it picks one of PO Builder's saved purchase
 orders and invoices some or all of its lines (supporting partial shipments across more than one
 Invoice per PO), pricing each line from a matching Quote Builder quote line, to produce the
@@ -221,6 +222,13 @@ from its saved inspection plan. Existing QC workbooks keep their recorded plan/m
 only their PO/quantity header is synchronized. Missing plans show setup guidance. Inspection
 workbooks and new traveler folders use part + PO/release names, not quantity/due date, with
 stable internal IDs preventing collisions. See [Quality Builder](./packages/inspection-front-end/README.md).
+
+**Close Blanket...** also creates jobs/travelers for the quantities billed on the final closeout,
+including assembly components, in the same transaction as its invoice. Use **Open Closeout Job...**
+in Invoice Builder to print travelers, then attach material certificates and save inspection
+reports in Quality Builder before gathering the closeout's document packet. Older closeouts
+can create missing travelers without recreating their invoice. See the
+[closeout workflow](./packages/master-schedule/README.md#blankets).
 
 Quality Builder also supports **visual** Accept/Reject checks without equipment and **two-gauge**
 height/indicator measurements with separate calibration evidence for both tools. Go/no-go and

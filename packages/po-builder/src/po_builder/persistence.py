@@ -171,9 +171,10 @@ _HAS_OPEN_LINE = """
 class PurchaseOrderStore:
     @staticmethod
     def list_line_summaries(database_path: Path | None = None) -> list[PurchaseOrderLineSummary]:
-        """Return standard/release lines and closure status in one database read."""
+        """Return production lines, including billed closeout quantities, and closure status."""
         with open_connection(database_path) as connection:
             ensure_schema(connection)
+            closeouts = closeout_line_quantities(connection)
             rows = connection.execute(
                 """
                 SELECT p.id AS order_id, l.id AS line_id, p.po_number, p.customer,
@@ -185,7 +186,6 @@ class PurchaseOrderStore:
                 JOIN purchase_order_line_items l ON l.purchase_order_id = p.id
                 LEFT JOIN purchase_orders parent ON parent.id = p.blanket_order_id
                 LEFT JOIN purchase_order_line_closures c ON c.purchase_order_line_item_id = l.id
-                WHERE p.order_type != 'Blanket'
                 ORDER BY p.po_number COLLATE NOCASE, p.customer COLLATE NOCASE, p.updated_at DESC, l.position
                 """
             ).fetchall()
@@ -197,10 +197,10 @@ class PurchaseOrderStore:
                     else row["po_number"], row["order_type"], row["release_number"],
                 ),
                 "customer": row["customer"], "part_number": row["part_number"],
-                "revision": row["revision"], "quantity": row["quantity"],
+                "revision": row["revision"], "quantity": closeouts.get(row["line_id"], row["quantity"]),
                 "position": row["line_number"], "closed": bool(row["closed"]),
             }
-            for row in rows
+            for row in rows if row["order_type"] != "Blanket" or row["line_id"] in closeouts
         ]
 
     @staticmethod
@@ -530,6 +530,25 @@ def _closeout_invoice(connection: sqlite3.Connection, purchase_order_id: str) ->
         (purchase_order_id,),
     ).fetchone()
     return None if row is None else row[0]
+
+
+def closeout_line_quantities(
+    connection: sqlite3.Connection, purchase_order_id: str | None = None,
+) -> dict[str, int]:
+    """Frozen closeout quantities, keyed by the original blanket balance line."""
+    if not table_exists(connection, "blanket_closeout_rows"):
+        return {}
+    return {
+        row["purchase_order_line_item_id"]: row["quantity"]
+        for row in connection.execute(
+            """SELECT l.purchase_order_line_item_id, SUM(l.quantity_invoiced) AS quantity
+               FROM invoice_line_items l JOIN invoices i ON i.id=l.invoice_id
+               WHERE (? IS NULL OR i.purchase_order_id=?)
+                 AND EXISTS (SELECT 1 FROM blanket_closeout_rows r WHERE r.invoice_id=i.id)
+               GROUP BY l.purchase_order_line_item_id""",
+            (purchase_order_id, purchase_order_id),
+        )
+    }
 
 
 def _validate_blanket_relationship(connection: sqlite3.Connection, po: PurchaseOrder, entity_id: str) -> None:

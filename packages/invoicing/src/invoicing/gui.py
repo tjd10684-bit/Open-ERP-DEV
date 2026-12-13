@@ -15,6 +15,7 @@ Edit Price Each explicitly overrides a selected invoice line without changing so
 from __future__ import annotations
 
 import tkinter as tk
+from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
 from tkinter import messagebox, simpledialog, ttk
@@ -172,6 +173,7 @@ class InvoicingFrame(ttk.Frame):
 
     def __init__(self, parent: tk.Misc) -> None:
         super().__init__(parent, padding=16)
+        self.on_open_job: Callable[[str, str], bool] | None = None
         self.invoice = Invoice()
         self.current_invoice_id: str | None = None
         self._purchase_order: PurchaseOrder | None = None
@@ -204,6 +206,9 @@ class InvoicingFrame(ttk.Frame):
         )
         ttk.Button(reports, text="Gather Documents...", command=self._gather_documents).pack(
             side=tk.LEFT, padx=(8, 0)
+        )
+        self.closeout_job_button = ttk.Button(
+            reports, text="Open Closeout Job...", command=self._open_closeout_job,
         )
 
         header = ttk.LabelFrame(self, text="Invoice Info", padding=12)
@@ -742,6 +747,10 @@ class InvoicingFrame(ttk.Frame):
     # ==================================================
 
     def _refresh_invoice_lines(self) -> None:
+        if self._closeout_rows and self.invoice.line_items and self.on_open_job is not None:
+            self.closeout_job_button.pack(side=tk.LEFT, padx=(8, 0))
+        else:
+            self.closeout_job_button.pack_forget()
         self.lines_frame.configure(
             text="Invoice Lines - Blanket Closeout (lines are fixed; date, terms and Attn can change)"
             if self._closeout_rows else "Invoice Lines"
@@ -762,6 +771,28 @@ class InvoicingFrame(ttk.Frame):
                 ),
             )
         self.total_label.configure(text=f"Total: ${self.invoice.total:,.2f}")
+
+    def _open_closeout_job(self) -> None:
+        if not self._closeout_rows or self.on_open_job is None or not self.invoice.line_items:
+            return
+        selection = self.invoice_lines_tree.selection()
+        identity = selection[0] if selection else ""
+        if not identity and len(self.invoice.line_items) == 1:
+            identity = self.invoice.line_items[0].entity_id
+        if not identity:
+            identity = _RecordPicker(
+                self, "Choose Closeout Job",
+                [dict(id=line.entity_id, part_number=line.part_number, revision=line.revision,
+                      quantity=line.quantity_invoiced) for line in self.invoice.line_items],
+                (("part_number", "Part #", 180), ("revision", "Rev", 80), ("quantity", "Closeout Qty", 110)),
+            ).result
+        line = next((item for item in self.invoice.line_items if item.entity_id == identity), None)
+        if line is None:
+            return
+        try:
+            self.on_open_job(self.invoice.purchase_order_id, line.purchase_order_line_item_id)
+        except (DatabaseError, RuntimeError, OSError, ValueError) as error:
+            messagebox.showerror("Closeout Job", str(error), parent=self)
 
     def _refuse_closeout_edit(self, title: str) -> bool:
         """True (after telling the user) when the open invoice is a blanket closeout."""

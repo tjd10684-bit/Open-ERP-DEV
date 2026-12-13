@@ -205,6 +205,12 @@ class Harvester:
         elif name == "invoice":
             from invoicing.persistence import InvoiceStore
             frames["invoicing"].open_invoice_id(_first(InvoiceStore.list_summaries(), invoice_number="EX-INV-003")["id"])
+        elif name == "closeout_invoice":
+            from master_schedule.blanket_closeout import build_closeout_plan, save_closeout
+            from po_builder.persistence import PurchaseOrderStore
+            order = _first(PurchaseOrderStore.list_summaries(), po_number="EX-BL-001", order_type="Blanket")
+            invoice_id = save_closeout(build_closeout_plan(order["id"]))
+            frames["invoicing"].open_invoice_id(invoice_id)
         elif name == "inspection":
             from inspection_front_end.gui.job_info import JobInfoFrame
             frame = next(w for w in _walk(self.shell._containers["inspection_front_end"])

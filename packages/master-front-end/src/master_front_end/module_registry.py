@@ -187,6 +187,7 @@ def _build_invoicing(parent: Widget) -> MenuBuilder:
     from invoicing.app import add_menu, build_content
 
     frame = build_content(parent)
+    frame.on_open_job = _open_in_job_builder if _access.module_allowed("job_traveler") else None
     frame.pack(fill="both", expand=True)
     _content["invoicing"] = frame
     return partial(add_menu, dialog_parent=parent)
@@ -273,6 +274,7 @@ def _build_master_schedule(parent: Widget) -> MenuBuilder:
                           on_open_quote=allowed("quote_builder", _open_in_quote_builder),
                           on_show_crystal_ball=allowed("crystal_ball", _show_crystal_ball_parts),
                           limited=_access.schedule_limited)
+    frame.on_traveler_saved = _sync_traveler_inspection
     frame.pack(fill="both", expand=True)
     return partial(add_menu, dialog_parent=parent)
 

@@ -8,7 +8,7 @@ the master front end shell to embed this module inside its own window. Run this 
 import logging
 import tkinter as tk
 
-from .app import add_help_menu, add_menu, build_content
+from .app import add_help_menu, add_menu, build_content, confirm_close
 from qms_common.measurement_modules.host import start_measurement_modules, stop_measurement_modules
 from qms_common.theme import apply_saved_theme
 
@@ -32,6 +32,11 @@ def main() -> None:
     notebook = build_content(root)
     notebook.pack(fill="both", expand=True)
 
+    def close():
+        if confirm_close(notebook):
+            root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", close)
     try:
         root.mainloop()
     finally:

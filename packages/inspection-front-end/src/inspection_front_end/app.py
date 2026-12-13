@@ -67,6 +67,14 @@ def build_content(parent: Widget) -> ttk.Notebook:
     return notebook
 
 
+def confirm_close(parent: Widget) -> bool:
+    """Finish recorded measurement writes before either host closes Quality Builder."""
+    return all(
+        participant.confirm_close()
+        for participant in find_participants(parent) if isinstance(participant, InspectionFrame)
+    )
+
+
 def add_help_menu(menu_bar: Menu, dialog_parent: Widget) -> None:
     """Add shared help for standalone Inspection; the suite supplies its own Help menu."""
     help_menu = Menu(menu_bar, tearoff=False)

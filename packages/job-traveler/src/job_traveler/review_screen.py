@@ -85,7 +85,7 @@ class POReviewFrame(ttk.Frame):
             toolbar, textvariable=self.po_lookup_var, width=24,
             search=RecordSearch(
                 # Fully closed POs drop out, as in Invoice Builder (Master Schedule > Close Line).
-                lambda: PurchaseOrderStore.list_summaries(exclude_fully_closed=True, exclude_blankets=True),
+                po_review.production_order_summaries,
                 value_key="display_number", label_keys=("display_number", "customer", "date_received", "order_type"),
             ),
             on_pick=lambda result: self._load_purchase_order_for_review(result.id),
@@ -393,7 +393,7 @@ class POReviewFrame(ttk.Frame):
         try:
             selected = RecordPicker(
                 self, "Choose PO for Traveler Review",
-                PurchaseOrderStore.list_summaries(exclude_fully_closed=True, exclude_blankets=True),
+                po_review.production_order_summaries(),
                 (("display_number", "PO / Release", 170), ("customer", "Customer", 240),
                  ("date_received", "Received", 140), ("order_type", "Type", 100)),
             ).result
@@ -417,11 +417,7 @@ class POReviewFrame(ttk.Frame):
         for button in self._review_buttons:
             button.configure(state="disabled")
         try:
-            po = PurchaseOrderStore.load(purchase_order_id)
-            if po is None:
-                raise ValueError("The PO no longer exists.")
-            if po.order_type == "Blanket":
-                raise ValueError("Choose a Standard PO or Release, not a Blanket commitment.")
+            po = po_review.load_production_order(purchase_order_id)
             from qms_common.database import open_connection
             from .persistence import ensure_schema
             with open_connection() as connection:

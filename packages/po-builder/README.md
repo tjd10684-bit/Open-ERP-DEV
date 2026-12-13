@@ -35,8 +35,10 @@ module's schema follows.
   parent (comparison ignores case and surrounding whitespace).
   Master Schedule's Blankets tab automatically subtracts all linked Release quantities,
   including closed history. Saving rejects over-release and parent edits that invalidate
-  existing releases; commitments cannot receive jobs, deliveries or invoices.
-  Create those on the Release, not its parent. Parent selections show the PO, customer and
+  existing releases. Ordinary commitments cannot receive jobs, deliveries or invoices;
+  create those on the Release, not its parent. The exception is Master Schedule's final
+  blanket closeout, which creates an invoice and jobs for the unreleased remainder while
+  preserving the original commitment quantity. Parent selections show the PO, customer and
   identity fragment to distinguish duplicate PO numbers.
   A blanket closed out from Master Schedule (*Close Blanket...*) is locked: saving the blanket
   PO, adding a release, or increasing a quantity on an existing release names the closeout

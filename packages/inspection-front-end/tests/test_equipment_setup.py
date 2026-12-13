@@ -399,12 +399,13 @@ def test_module_setup_is_available_during_review_and_cancels_pending_capture_on_
     assert {item.asset_id for item in configured[0][1]} == {
         setup.ids["CAL-1"], setup.ids["CAL-2"], setup.ids["HEIGHT-1"],
     }
+    resumed_position = frame.part_id_var.get(), frame.current_index
     assert frame.request_capture()
     assert requests[0].asset_id == setup.ids["CAL-2"]
     frame.equipment_button.invoke()
     assert cancelled == [requests[0].capture_id]
     assert len(configured) == 2
-    assert frame.current_index == 0
+    assert (frame.part_id_var.get(), frame.current_index) == resumed_position
 
 
 def test_completed_part_timer_cannot_advance_while_equipment_review_is_open(setup, monkeypatch):
