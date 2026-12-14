@@ -26,14 +26,22 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- Release version: **0.2.23** (2026-12-14). The version lives in
-  `packages/master-front-end/src/master_front_end/__init__.py`. This repository's first commit has
+- Development version on `main`: **0.3.0** (unreleased). Latest tester release: **0.2.23**
+  (2026-12-14). The version lives in `packages/master-front-end/src/master_front_end/__init__.py`.
+  This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
-- The unreleased API pilot is on `api-pilot`: read-only invoice status and an opt-in local
-  Master Schedule row snapshot. SQLite and PostgreSQL returned identical API rows for the
-  disposable training-data test (2,849 rows). PostgreSQL schema setup/migrations and API writes
-  remain unimplemented; this is development testing, not a released feature.
+- **0.3.0 development milestone:** The opt-in loopback API (`OPEN_ERP_API=1`) now handles
+  Master Schedule reads and comment edits, Contact Registry, core PO Builder workflows, and
+  core Invoicing reads, writes and payments. The default SQLite workflow is unchanged.
+  PostgreSQL PO deletion requires a successful recovery snapshot, and PostgreSQL `real`
+  columns widen to `DOUBLE PRECISION` to match SQLite's floating-point precision.
+  Invoice read/write and payment flows and a PO backup/restore drill were verified with
+  disposable PostgreSQL training data. Other workflows still use direct access; separate-server
+  multi-user operation is not ready for production. See the [API pilot](./packages/erp-api/README.md)
+  and [PostgreSQL backup guide](./docs/postgresql-server.md#4-set-up-server-side-backups).
+  Full suite before the version bump: **3,398 passed, 6 failed**, matching the known Windows Tk
+  menu and intermittent Finance GUI failures. No 0.3.0 tag, installer or tester release yet.
 - Tags `v0.2.0` to `v0.2.16` belong to the earlier history; their source zips are on the Downloads
   releases. Version 0.2.17 is the first release tagged here.
 - Version 0.2.23 adds the Finance cash-basis General Ledger (postings preview, manual journals,
