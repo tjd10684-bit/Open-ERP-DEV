@@ -37,6 +37,8 @@ DatabaseDriverError = sqlite3.Error
 # suite_metadata keys identifying this database's document root (see document_store).
 DOCUMENT_ROOT_ID_KEY = "document_root_id"
 DOCUMENT_ROOT_NAME_KEY = "document_root_name"
+# suite_metadata key holding the latest save stamp (see sync_guard).
+SAVE_STAMP_KEY = "save_stamp"
 
 
 def get_config_dir() -> Path:
@@ -667,6 +669,14 @@ def _export_module_tables(connection: sqlite3.Connection, destination: Path) -> 
                 "root_id": document_root[DOCUMENT_ROOT_ID_KEY],
                 "name": document_root.get(DOCUMENT_ROOT_NAME_KEY, ""),
             }
+        stamp = connection.execute(
+            "SELECT value FROM suite_metadata WHERE key=?", (SAVE_STAMP_KEY,)
+        ).fetchone()
+        if stamp is not None:
+            try:
+                manifest[SAVE_STAMP_KEY] = json.loads(stamp["value"])
+            except ValueError:
+                pass
     (destination / "manifest.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",

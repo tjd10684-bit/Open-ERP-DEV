@@ -5,7 +5,11 @@ employees for historical entries). When the database uses employee-number sign-i
 the employee box is locked to the person who signed in unless they have Users &
 Permissions access (`TimeTrackerFrame(parent, employee_id=...)`). The Sunday-first monthly calendar shows daily
 hours and Sunday-Saturday week totals. Adjacent-month days count toward week totals,
-but not the month's total. An asterisk marks today.
+but not the month's total. An asterisk marks today. Each week total and the selected
+day show the week number for tracking weekly pay: weeks run Sunday-Saturday and week 1
+is the week containing January 1 (Excel `WEEKNUM`/Outlook style). The week spanning
+New Year is week 1 of the new year, shown as e.g. "Week 1 (2027)" on the December
+calendar. Material Planner's weekly plan names use ISO (Monday-start) weeks instead.
 
 Select a day, then **New Session**. Enter start and end dates (`YYYY-MM-DD`) and use
 the Clock-style hour/minute/AM-PM controls: type values, click arrows, or use Up/Down.

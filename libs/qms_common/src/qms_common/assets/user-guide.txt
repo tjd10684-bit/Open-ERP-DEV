@@ -259,6 +259,20 @@ Restore Database from JSON Exports... rebuilds a NEW database from one snapshot'
 export folder. Choose an unused database filename; existing databases are never
 overwritten. If a rebuild fails, its incomplete output is removed.
 
+Out-of-date synced copies
+A database on Google Drive (or another synced folder) can be overwritten when a
+computer opens a copy that Drive has not finished updating, then saves it over newer
+work. Whenever a session changes the database, Open ERP records which computer saved
+it and when, inside the database and in a small <database-name>.open-erp-stamp.json
+file beside it. At startup, if that small file or a recent backup shows newer work
+than this copy, "Database Copy Is Out of Date" names the computer and time. Wait for
+Drive to finish syncing and click Retry. Exit leaves without opening. Open Anyway
+(type OPEN to enable it) treats this copy as the newest, for example after restoring
+a backup on purpose. While Open ERP is open, <database-name>.open-erp-in-use.json
+marks the computer using the database; another computer opening it is warned and can
+open anyway or exit. Leave both files in place. Every computer must run 0.2.23 or
+later for the check to work, and it needs Drive to have delivered the small files.
+
 New snapshots include suite.json for database metadata and historical import audits.
 Older snapshots remain supported, but JSON cannot recover data that was never exported.
 The restored database uses current schema migrations rather than old migration timestamps.
@@ -1151,6 +1165,10 @@ or saves the current job's edited information and plan, preserving measurements.
 Both actions also save the reusable plan. Select the material certificate first
 if it should be copied into the job folder. Browse or drop a certificate onto the
 tab; dropping a job workbook (.xlsx) loads that job instead.
+
+Inspection Date
+Type the date as YYYY-MM-DD or click Choose... next to it to pick it from a calendar.
+Like every Choose... date calendar in Open ERP, it starts on Sunday.
 
 Inspector
 Inspector on Job Info is a pull-down of the active people in Employee Registry, so
@@ -2203,6 +2221,10 @@ remain available for historical entries. Refresh reloads employees and saved hou
 The month calendar starts on Sunday and shows daily hours, Sunday-Saturday week
 totals and the month's total. Week totals include adjacent-month days, while the
 month total includes only the displayed month. An asterisk marks today.
+Each week total also shows its week number, counted like Excel's WEEKNUM and Outlook:
+weeks run Sunday to Saturday and week 1 is the week containing January 1, so the week
+spanning New Year is week 1 of the new year (shown with that year, for example
+"Week 1 (2027)"). The selected-day line also names the week.
 
 Select a day and click New Session. In Session Entry, enter start and end dates
 (YYYY-MM-DD) and use the large hour/minute/AM-PM controls. Type numbers, click

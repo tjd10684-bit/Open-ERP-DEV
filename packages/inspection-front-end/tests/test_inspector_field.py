@@ -180,6 +180,34 @@ def test_an_empty_registry_tells_the_user_where_to_add_employees(shop, monkeypat
     assert shown and shown[0][0] == "showinfo" and "Employee Registry" in shown[0][2]
 
 
+def test_inspection_date_choose_button_uses_the_shared_date_picker(shop, monkeypatch):
+    from inspection_front_end.gui import job_info
+
+    root, _people, _shown = shop
+    job = job_tab(root)
+    opened = []
+
+    def picker(parent, initial, on_select, title):
+        opened.append((parent, initial, title))
+        on_select("2026-12-18")
+
+    monkeypatch.setattr(job_info, "DatePicker", picker)
+    job.inspection_date_var.set("2026-12-14")
+    entry = next(w for w in _walk(job) if isinstance(w, tk.ttk.Entry)
+                 and str(w.cget("textvariable")) == str(job.inspection_date_var))
+    button = next(w for w in entry.master.winfo_children()
+                  if isinstance(w, tk.ttk.Button) and w.cget("text") == "Choose...")
+    button.invoke()
+    assert opened == [(job, "2026-12-14", "Inspection Date")]
+    assert job.inspection_date_var.get() == "2026-12-18"
+
+
+def _walk(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from _walk(child)
+
+
 def test_duplicate_names_are_offered_once_and_blank_names_never():
     class Stub:
         calls = [Employee(name="Pat Lee"), Employee(name=" pat lee "), Employee(name="  "), Employee(name="Al Roe")]

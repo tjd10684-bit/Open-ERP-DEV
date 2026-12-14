@@ -64,6 +64,16 @@ def hours_text(minutes: int) -> str:
     return f"{minutes // 60}h {minutes % 60:02d}m"
 
 
+def week_number(day: date) -> tuple[int, int]:
+    """(year, number) of the Sunday-Saturday week containing ``day``.
+
+    Week 1 is the week containing January 1 (Excel WEEKNUM / Outlook style). The week
+    spanning New Year is week 1 of the new year, so all seven days share one number.
+    """
+    saturday = day + timedelta(days=(5 - day.weekday()) % 7)
+    return saturday.year, (saturday.timetuple().tm_yday - 1) // 7 + 1
+
+
 @schema_setup
 def ensure_schema(connection: sqlite3.Connection) -> None:
     ensure_employee_schema(connection)

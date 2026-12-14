@@ -81,6 +81,24 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
   customer. Dashed blue suggestions match on amount; solid blue suggestions also match the
   payee. Every link still requires confirmation. Posting account rules are separate and only
   suggest an account in the cash-posting preview. No business-specific hints are shipped.
+- **Out-of-date synced copy check.** Open ERP now records which PC last saved the database
+  (inside it and in a small `.open-erp-stamp.json` file beside it). If a PC starts with a copy
+  Google Drive has not finished updating, it shows **Database Copy Is Out of Date** with
+  **Retry**, **Exit** or **Open Anyway** (type OPEN) instead of opening and overwriting newer
+  work. A second small file warns when the database is already open on another PC. Every PC
+  must run 0.2.23 for the check to work; install this version on each PC directly from the
+  download page before opening the database there.
+- **Blanket closeout jobs.** Closing out a blanket with a closeout invoice now creates the linked
+  job and traveler together, keeps the billed quantities, supports relinking historical
+  closeouts, and includes them in final packets.
+- **Inspection and search fixes.** Final inspection resumes from its recorded progress and
+  finishes queued saves before closing. Search suggestion lists stay on the current monitor as
+  windows move, resize or hide.
+- **Time Tracker week numbers.** Each week total shows its week number (Sunday-Saturday,
+  week 1 contains January 1, as in Excel WEEKNUM and Outlook); the selected-day line names it.
+- **Date pickers.** Every **Choose...** date calendar starts on Sunday (PO Builder and Quote
+  Builder used a separate Monday-first calendar). Inspection Job Info's **Inspection Date**
+  has a new **Choose...** calendar button.
 - Take a Recovery snapshot and back up the document folder before updating. Update all PCs
   sharing a database before using the new finance and period-close features. The update adds
   finance tables without posting transactions or entering balances automatically. Try the new

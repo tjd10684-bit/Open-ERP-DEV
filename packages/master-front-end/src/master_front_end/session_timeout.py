@@ -15,6 +15,7 @@ from tkinter import messagebox, simpledialog, ttk
 from typing import Callable, Iterable
 
 from qms_common.backup_policy import backups_enabled
+from qms_common import sync_guard
 from qms_common.database import create_recovery_snapshot
 from qms_common.gui_helpers import center_window
 from qms_common.session import (
@@ -236,6 +237,7 @@ class SessionTimeout:
         self._released_grab = None
         logger.info("Session timed out after %s idle minutes", self.minutes)
         report = save_open_work(self.modules())
+        sync_guard.stamp_if_changed()
         try:
             if backups_enabled():
                 create_recovery_snapshot()

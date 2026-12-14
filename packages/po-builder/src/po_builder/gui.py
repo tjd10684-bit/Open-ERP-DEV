@@ -7,7 +7,6 @@ it records what was ordered, including an optional quoted or estimated unit pric
 
 from __future__ import annotations
 
-import calendar
 import sqlite3
 import tkinter as tk
 from datetime import date, datetime
@@ -18,12 +17,12 @@ from customer_registry.picker import customer_combobox, is_registered
 from part_builder.persistence import PartBuildStore
 from part_builder.lifecycle import confirm_part_id, confirm_part_identity, confirm_part_use
 from qms_common.database import DatabaseError
+from qms_common.date_picker import DatePicker as _DatePicker
 from qms_common.document_store import DocumentStoreError, current_document_root
 from qms_common.document_window import open_record_documents
 from qms_common.documents import add_documents, describe_added, open_file
 from qms_common.file_field import register_file_drop
 from qms_common.folder_actions import offer_folder_move, resolve_record_folder
-from qms_common.gui_helpers import center_window
 from qms_common.save_shortcut import SaveButton
 from qms_common.number_input import positive_whole_number
 from qms_common.part_stock import part_key
@@ -71,72 +70,6 @@ def _blanket_unit_price(blanket_id: str, customer: str, part: str, revision: str
         if price is not None:
             return price
     return None
-
-
-class _DatePicker:
-    """Small dependency-free calendar dialog that writes an ISO date to its caller."""
-
-    def __init__(self, parent: tk.Misc, initial_date: str, on_select, title: str = "Choose Date") -> None:
-        self._on_select = on_select
-        try:
-            selected = date.fromisoformat(initial_date)
-        except ValueError:
-            selected = date.today()
-        self._year = selected.year
-        self._month = selected.month
-
-        self._dialog = tk.Toplevel(parent)
-        self._dialog.title(title)
-        self._dialog.transient(parent)
-        self._dialog.resizable(False, False)
-
-        frame = ttk.Frame(self._dialog, padding=12)
-        frame.pack(fill=tk.BOTH, expand=True)
-        navigation = ttk.Frame(frame)
-        navigation.pack(fill=tk.X, pady=(0, 8))
-        ttk.Button(navigation, text="<", width=3, command=lambda: self._change_month(-1)).pack(side=tk.LEFT)
-        self._month_label = ttk.Label(navigation, anchor=tk.CENTER, font=("", 10, "bold"))
-        self._month_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ttk.Button(navigation, text=">", width=3, command=lambda: self._change_month(1)).pack(side=tk.RIGHT)
-        self._calendar_frame = ttk.Frame(frame)
-        self._calendar_frame.pack()
-        self._refresh()
-
-        ttk.Button(frame, text="Cancel", command=self._dialog.destroy).pack(anchor=tk.E, pady=(10, 0))
-        self._dialog.bind("<Escape>", lambda _event: self._dialog.destroy())
-        center_window(self._dialog, parent)
-        self._dialog.grab_set()
-        self._dialog.wait_window()
-
-    def _change_month(self, offset: int) -> None:
-        month_index = self._year * 12 + self._month - 1 + offset
-        self._year, month = divmod(month_index, 12)
-        self._month = month + 1
-        self._refresh()
-
-    def _refresh(self) -> None:
-        for child in self._calendar_frame.winfo_children():
-            child.destroy()
-        self._month_label.configure(text=f"{calendar.month_name[self._month]} {self._year}")
-        for column, day_name in enumerate(("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")):
-            ttk.Label(self._calendar_frame, text=day_name, width=4, anchor=tk.CENTER).grid(
-                row=0, column=column, padx=1, pady=1
-            )
-        for week_row, week in enumerate(calendar.monthcalendar(self._year, self._month), start=1):
-            for column, day_number in enumerate(week):
-                if day_number == 0:
-                    continue
-                ttk.Button(
-                    self._calendar_frame,
-                    text=str(day_number),
-                    width=4,
-                    command=lambda number=day_number: self._select(number),
-                ).grid(row=week_row, column=column, padx=1, pady=1)
-
-    def _select(self, day_number: int) -> None:
-        self._on_select(date(self._year, self._month, day_number).isoformat())
-        self._dialog.destroy()
-
 
 
 class POBuilderFrame(ttk.Frame):

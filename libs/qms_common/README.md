@@ -131,6 +131,13 @@ The database registry is a per-user JSON preference under `%APPDATA%\Open ERP`
 (or `~/.config/open-erp` outside Windows). It stores only recent database paths;
 operational records stay in the selected SQLite database.
 
+`qms_common.sync_guard` detects an out-of-date synced copy at start-up: `check_stale(path)`
+compares the database's `save_stamp` (`suite_metadata`) with the `.open-erp-stamp.json` sidecar
+and recent snapshot manifests, and `open_elsewhere(path)` reads another PC's in-use marker.
+`begin_session` / `stamp_if_changed` / `end_session` are no-ops until the master front end
+starts a session, so tests and standalone tools are unaffected. See the master front end's
+"Synced-copy check" section.
+
 `qms_common.company_profile` stores the shop's own letterhead (name, address, phone, email and
 logo), `report_color` (default `#D71920`) and `packing_label_mode` (`Color`/`Monochrome`)
 in the shared database. One company color drives report accent bars/colored headers;

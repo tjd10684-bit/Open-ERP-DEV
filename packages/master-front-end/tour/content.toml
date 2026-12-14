@@ -308,6 +308,7 @@ inspected and part 4 failed, so the following tabs all have something to show.
 "button:New Job" = { what = "Clear the form for another job." }
 "button:Save Job" = { what = "Create the job's inspection workbook (the button reads Create Job until it exists), or save changes to the loaded job and its plan. Ctrl+S uses this action while you work on Job Info." }
 "button:Load Job" = { what = "Reopen an existing inspection job." }
+"button:Choose..." = { label = "Inspection Date", what = "Pick the inspection date from a Sunday-first calendar, or type it as YYYY-MM-DD." }
 
 [[page]]
 module = "inspection_front_end"
@@ -1238,6 +1239,14 @@ steps = "Master Schedule > Blankets: select a blanket, Temporary Traveler..., an
 [[checklist]]
 title = "Time Tracker"
 steps = "Time Tracker: use Set Current Time in the Start and End boxes and save a session."
+
+[[checklist]]
+title = "Week numbers"
+steps = "Time Tracker: each week total shows Week N, and the selected-day line names the week. Check a week against Excel's WEEKNUM (Sunday start); the week spanning New Year shows the new year, e.g. Week 1 (2027)."
+
+[[checklist]]
+title = "Out-of-date copy check (local test database)"
+steps = "On a disposable local database, change something and close Open ERP. In the database folder, edit <name>.open-erp-stamp.json and raise its counter by one, then start again: Database Copy Is Out of Date should name the PC and offer Retry, Exit and Open Anyway (type OPEN)."
 
 [[checklist]]
 title = "Conflicting saves (local test database)"

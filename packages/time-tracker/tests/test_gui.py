@@ -187,6 +187,16 @@ def test_overnight_split_week_month_and_delete(frame, monkeypatch):
     assert frame.totals == {}
 
 
+def test_calendar_rows_and_selected_day_show_week_numbers(frame):
+    frame._select_day(date(2026, 12, 29))
+    labels = [frame.calendar.itemcget(item, "text") for item in frame.calendar.find_withtag("week_number")]
+    assert labels == ["Week 49", "Week 50", "Week 51", "Week 52", "Week 1 (2027)"]
+    assert "Week 1 (2027)" in frame.day_total.get()
+    frame._select_day(date(2027, 1, 1))
+    assert frame.calendar.itemcget(frame.calendar.find_withtag("week_number")[0], "text") == "Week 1"
+    assert frame.day_total.get() == "Friday, January 01, 2027 - Week 1 - 0h 00m"
+
+
 def test_calendar_and_editor_at_shell_minimum(frame):
     root = frame.winfo_toplevel()
     root.geometry("780x570")

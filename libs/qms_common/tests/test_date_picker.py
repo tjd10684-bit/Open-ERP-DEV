@@ -113,3 +113,31 @@ def test_shared_picker_marks_field_date_and_today_button():
         assert selected == [date.today().isoformat()]
     finally:
         root.destroy()
+
+
+def test_every_picker_is_the_shared_sunday_first_calendar():
+    from po_builder.gui import _DatePicker as po_picker
+    from quote_builder.gui import _DatePicker as quote_picker
+
+    assert po_picker is DatePicker and quote_picker is DatePicker
+    root = tk.Tk()
+    root.withdraw()
+    seen = {}
+
+    def inspect():
+        buttons = _day_buttons(root)
+        grid = buttons[0].master
+        seen["header"] = [w.cget("text") for w in grid.grid_slaves(row=0)][::-1]
+        first = next(b for b in buttons if b.cget("text") == "1")
+        seen["first"] = (first.grid_info()["row"], first.grid_info()["column"])
+        seen["sunday_6"] = next(b for b in buttons if b.cget("text") == "6").grid_info()["column"]
+        first.winfo_toplevel().destroy()
+
+    root.after(50, inspect)
+    try:
+        DatePicker(root, "2026-12-14", lambda _value: None)
+        assert seen["header"] == ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+        assert seen["first"] == (1, 2)  # Tuesday, December 1, 2026
+        assert seen["sunday_6"] == 0
+    finally:
+        root.destroy()

@@ -6,7 +6,7 @@ import pytest
 from employee_registry.persistence import Employee, EmployeeStore
 from qms_common import database
 from time_tracker.persistence import (
-    SessionStore, WorkSession, daily_minutes, ensure_schema, hours_text, validate_session,
+    SessionStore, WorkSession, daily_minutes, ensure_schema, hours_text, validate_session, week_number,
 )
 
 
@@ -20,6 +20,21 @@ def employee(tmp_path, monkeypatch):
 
 def work(employee, start="2026-10-17T09:00", end="2026-10-17T11:30", **kwargs):
     return WorkSession(employee_id=employee.entity_id, start=start, end=end, **kwargs)
+
+
+@pytest.mark.parametrize("day,expected", [
+    (date(2026, 12, 13), (2026, 51)),  # Sunday and Saturday of one week share a number
+    (date(2026, 12, 19), (2026, 51)),
+    (date(2026, 12, 27), (2027, 1)),   # the week containing Jan 1 is week 1 of the new year
+    (date(2027, 1, 2), (2027, 1)),
+    (date(2027, 1, 3), (2027, 2)),     # Excel WEEKNUM 2; ISO would say week 1
+    (date(2027, 12, 25), (2027, 52)),
+    (date(2028, 1, 1), (2028, 1)),     # Jan 1 on a Saturday
+    (date(2028, 12, 30), (2028, 53)),
+    (date(2028, 12, 31), (2029, 1)),
+])
+def test_week_number_sunday_start_with_january_first_in_week_one(day, expected):
+    assert week_number(day) == expected
 
 
 def test_multiple_sessions_roundtrip_edit_and_delete(employee):

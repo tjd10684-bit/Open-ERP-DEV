@@ -12,8 +12,8 @@ from .gui_helpers import center_window
 
 
 class DatePicker:
-    """Select an ISO date. Opens on the field's month (or today's), highlights today with
-    keyboard focus so Enter picks it, and marks the field's current date."""
+    """Select an ISO date from a Sunday-first month. Opens on the field's month (or today's),
+    highlights today with keyboard focus so Enter picks it, and marks the field's current date."""
 
     def __init__(
         self, parent: tk.Misc, initial_date: str, on_select: Callable[[str], None],
@@ -71,11 +71,13 @@ class DatePicker:
             child.destroy()
         self._focus_button = None
         self._month_label.configure(text=f"{calendar.month_name[self._month]} {self._year}")
-        for column, name in enumerate(("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")):
+        # Sunday-Saturday weeks, like the Master Schedule and Time Tracker calendars.
+        for column, name in enumerate(("Su", "Mo", "Tu", "We", "Th", "Fr", "Sa")):
             ttk.Label(self._calendar_frame, text=name, width=4, anchor=tk.CENTER).grid(
                 row=0, column=column, padx=1, pady=1
             )
-        for row, week in enumerate(calendar.monthcalendar(self._year, self._month), 1):
+        weeks = calendar.Calendar(firstweekday=calendar.SUNDAY).monthdayscalendar(self._year, self._month)
+        for row, week in enumerate(weeks, 1):
             for column, day in enumerate(week):
                 if day:
                     shown = date(self._year, self._month, day)

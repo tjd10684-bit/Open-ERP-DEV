@@ -26,6 +26,7 @@ from qms_common.database_picker import choose_database
 from qms_common.inflation import ensure_schema as ensure_cpi_schema, refresh_cpi
 from qms_common.measurement_modules.host import start_measurement_modules, stop_measurement_modules
 from qms_common.theme import apply_saved_theme
+from qms_common import sync_guard
 from . import __version__
 from .access import FULL_ACCESS, Access, ensure_schema as ensure_access_schema, sign_in
 from .application_icon import set_window_icon as _set_window_icon
@@ -34,6 +35,15 @@ from .example_setup import create_example_database, example_database_path, regis
 from .example_dates import refresh_example_dates
 from .shell import MasterShell
 from .recovery import recover_database_dialog
+from .sync_guard_dialog import confirm_safe_to_open
+
+
+def _is_shared_database_file(database_path) -> bool:
+    """Real local database files get the synced-copy check; the example database does not."""
+    if not isinstance(database_path, Path) or not database_path.is_file():
+        return False
+    example = example_database_path()
+    return not (example.exists() and database_path.resolve() == example.resolve())
 
 
 def _prepare_database(database_path: Path) -> None:
@@ -240,6 +250,14 @@ def main() -> None:
             messagebox.showerror("Open ERP Startup Failed", str(error), parent=root)
             root.destroy()
             return
+        guarded = _is_shared_database_file(database_path)
+        if guarded:
+            safe, adopt = confirm_safe_to_open(root, database_path)
+            if not safe:
+                logger.info("Start-up stopped by the synced-copy check for %s", database_path)
+                configure_database(None)
+                root.destroy()
+                return
         try:
             _prepare_database(database_path)
         except (RuntimeError, OSError, sqlite3.Error) as error:
@@ -254,6 +272,11 @@ def main() -> None:
             continue
         break
 
+    if guarded:
+        try:
+            sync_guard.begin_session(database_path, adopt=adopt)
+        except (RuntimeError, OSError, sqlite3.Error):
+            logger.exception("Could not start the synced-copy check for %s", database_path)
     logger.info("Using database %s", database_path)
     if signed_in[0].employee_name:
         logger.info("Signed in as %s", signed_in[0].employee_name)
@@ -272,6 +295,7 @@ def main() -> None:
     finally:
         shell.stop_agent_api()
         stop_measurement_modules()
+        sync_guard.end_session()
 
 
 if __name__ == "__main__":

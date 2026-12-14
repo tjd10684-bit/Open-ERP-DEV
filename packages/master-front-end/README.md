@@ -396,6 +396,31 @@ what happened and closes Open ERP when acknowledged. Drafts are offered at the n
 under **Database > Unsaved Drafts...**, which reopens one in its module for the user to finish
 and Save. Any new screen with a Save button should implement the participant protocol.
 
+## Synced-copy check
+
+A database on Google Drive can be overwritten when one PC opens a copy Drive has not finished
+updating and saves it over newer work. `qms_common.sync_guard` records a *save stamp* (counter,
+UTC time, PC name and user) in `suite_metadata` and in `<database name>.open-erp-stamp.json`
+beside the database whenever the session changed the file. The stamp is written at close,
+hourly and at a session timeout, always just before the recovery snapshot (whose
+`manifest.json` also carries it), and even when backups are off. A session that changed
+nothing writes nothing.
+
+`main()` runs `sync_guard_dialog.confirm_safe_to_open` after the picker and before any schema
+upgrade writes to the file:
+
+- If the sidecar or one of the ten newest snapshot manifests has a higher counter than the
+  database, a **Database Copy Is Out of Date** window names the PC and time of the newer save and
+  offers **Retry** (check again once Drive has caught up), **Exit**, or **Open Anyway**, which is
+  enabled only after typing `OPEN`. Opening anyway stamps this copy as the newest, so a backup
+  restored on purpose is not blocked again.
+- `<database name>.open-erp-in-use.json` marks the database as open on a PC. If another PC's
+  marker is present, a warning says where and since when (or that Open ERP closed unexpectedly
+  there) and asks whether to open anyway. The marker is removed when this PC closes Open ERP.
+
+The example database and `--self-test` skip both checks. The check only works once Drive has
+delivered the small sidecar files, and only PCs running 0.2.23 or later write stamps.
+
 ## Sign-in and permissions
 
 [access.py](./src/master_front_end/access.py) adds an opt-in, per-database Employee # sign-in.

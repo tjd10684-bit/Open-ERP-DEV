@@ -27,6 +27,7 @@ from .session_timeout import DraftsDialog, SessionTimeout, change_timeout
 from .todo_window import TodoSettingsDialog, show_todo
 from .updates import UpdateChecker
 from qms_common.backup_policy import backups_enabled
+from qms_common import sync_guard
 from qms_common.cpi_updates import get_cpi_updater
 from qms_common.administrator import is_administrator, set_administrator, set_signed_in_employee
 from .user_guide import open_guided_tour, show_user_guide
@@ -556,6 +557,7 @@ class MasterShell:
         )
 
     def _periodic_backup(self) -> None:
+        sync_guard.stamp_if_changed()
         try:
             if backups_enabled():
                 create_recovery_snapshot()
@@ -983,6 +985,7 @@ class MasterShell:
             # Disappear now: on a cloud-synced drive the snapshot and teardown take several seconds.
             self.root.withdraw()
             self.root.update_idletasks()
+        sync_guard.stamp_if_changed()
         try:
             if backups_enabled():
                 create_recovery_snapshot()

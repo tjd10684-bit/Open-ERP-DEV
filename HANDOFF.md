@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-11
+Last updated: 2026-12-14
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -26,12 +26,22 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- Release version: **0.2.22** (2026-12-09). The version lives in
+- Release version: **0.2.23** (2026-12-14). The version lives in
   `packages/master-front-end/src/master_front_end/__init__.py`. This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
 - Tags `v0.2.0` to `v0.2.16` belong to the earlier history; their source zips are on the Downloads
   releases. Version 0.2.17 is the first release tagged here.
+- Version 0.2.23 adds the Finance cash-basis General Ledger (postings preview, manual journals,
+  reversals, payables, opening balances, month close) and reconciliation payee hints; blanket
+  closeout jobs/travelers; inspection resume and search-popup fixes; Time Tracker week numbers
+  (Excel WEEKNUM, Sunday start); Sunday-first shared date picker everywhere (PO/Quote Builder
+  private copies removed) plus an Inspection Date picker; and the synced-copy guard
+  (`qms_common/sync_guard.py`, `master_front_end/sync_guard_dialog.py`): a save stamp in
+  `suite_metadata` / `<db>.open-erp-stamp.json` / snapshot manifests blocks opening an
+  out-of-date Drive copy (Retry / Exit / Open Anyway after typing OPEN), and
+  `<db>.open-erp-in-use.json` warns when another PC has it open. Restoring an older backup over
+  the live file will trigger the block; choose Open Anyway to adopt it.
 - Version 0.2.22 adds Crystal Ball Pricing with current/proposed profit and margin,
   traveler-order cost details, CPI planning, yearly price-minus-cost chart and PDF/JSON
   snapshots. Quote Builder gains tier margins, Enter-to-add and multi-line removal;
@@ -80,7 +90,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   in 15 reruns on their own and with 400 random certificate IDs. The label reads the company
   profile from whatever database is configured, so earlier tests may affect it.
 
-## Unreleased development changes
+## Changes merged from the other PC for 0.2.23
 
 - Blanket closeouts now atomically create the final invoice and jobs/travelers for only the
   billed remainder, including assembly components. Inspection preparation follows in the
@@ -93,8 +103,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   or Cancel to keep the window/results open. In Process remains deliberately transient.
 - Shared type-ahead popups use their owner's monitor work area, follow window/layout changes
   and dismiss when hidden. Negative monitor coordinates no longer force them onto the primary.
-- The user guide, related READMEs and guided tour cover these workflows. These source changes
-  are not a new installer release; installed copies need a later build/update to receive them.
+- The user guide, related READMEs and guided tour cover these workflows. They shipped in 0.2.23.
 - Pre-commit validation exercised all **3,342 tests** in 22 isolated package/root groups after
   the single-process run stopped with `Tcl_AsyncDelete` in the workbook writer thread.
   The isolated run had 3,332 passes and 10 failures. After installing the documented missing

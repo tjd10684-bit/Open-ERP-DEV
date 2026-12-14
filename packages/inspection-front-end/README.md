@@ -253,6 +253,11 @@ attached-drawing setup if no plan exists yet. It then selects the exact open PO 
 PO number and ordered quantity. Quantity remains editable. Inspector/date/material fields
 still need review; scanning does not create or save an inspection job automatically.
 
+## Inspection Date
+
+**Inspection Date** on Job Info starts at today. Type `YYYY-MM-DD` or click **Choose...** for the
+shared Sunday-first date picker used across Open ERP.
+
 ## Inspector
 
 **Inspector** on Job Info is a read-only pull-down of the active people in the shared Employee

@@ -15,6 +15,7 @@ from zipfile import BadZipFile
 
 from qms_common.administrator import restricted_to_self, signed_in_employee
 from qms_common.database import DatabaseError, get_database_path
+from qms_common.date_picker import DatePicker
 from qms_common.document_store import (
     DocumentRootNotConfigured, DocumentStoreError, current_document_root, to_relative,
 )
@@ -140,7 +141,7 @@ class JobInfoFrame(ttk.Frame):
                 pady=7,
             )
             field_parent = self
-            if row == 1:
+            if variable in (self.po_number_var, self.inspection_date_var):
                 field_parent = ttk.Frame(self)
                 field_parent.grid(row=row, column=1, sticky="ew", padx=10, pady=7)
                 field_parent.columnconfigure(0, weight=1)
@@ -151,13 +152,18 @@ class JobInfoFrame(ttk.Frame):
                 self.inspector_box = entry
             else:
                 entry = ttk.Entry(field_parent, textvariable=variable)
+            in_frame = field_parent is not self
             entry.grid(
-                row=0 if row == 1 else row,
-                column=0 if row == 1 else 1,
+                row=0 if in_frame else row,
+                column=0 if in_frame else 1,
                 sticky="ew",
-                padx=0 if row == 1 else 10,
-                pady=0 if row == 1 else 7,
+                padx=0 if in_frame else 10,
+                pady=0 if in_frame else 7,
             )
+            if variable is self.inspection_date_var:
+                ttk.Button(field_parent, text="Choose...", command=self._choose_inspection_date).grid(
+                    row=0, column=1, padx=(8, 0),
+                )
             if row == 1:
                 ttk.Button(field_parent, text="Choose PO / Inspection...", command=self.choose_po_inspection).grid(
                     row=0, column=1, padx=(8, 0),
@@ -332,6 +338,10 @@ class JobInfoFrame(ttk.Frame):
         if get_database_path() != database_path:
             raise DatabaseError("The selected database changed while loading. Open the picker again.")
         return lines
+
+    def _choose_inspection_date(self):
+        DatePicker(self, self.inspection_date_var.get().strip(), self.inspection_date_var.set,
+                   title="Inspection Date")
 
     def choose_po_inspection(self):
         try:

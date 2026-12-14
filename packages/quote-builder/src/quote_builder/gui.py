@@ -5,7 +5,6 @@ Sheet" tab (the first half, describing how the part is built, lives in Part Buil
 
 from __future__ import annotations
 
-import calendar
 import json
 import tkinter as tk
 from datetime import date, datetime
@@ -22,6 +21,7 @@ from part_builder.operation_rates import OperationRates
 from part_builder.part_model import ASSEMBLY_PRICING_POLICIES
 from dataclasses import replace
 from qms_common.database import DatabaseError
+from qms_common.date_picker import DatePicker as _DatePicker
 from qms_common.document_store import DocumentStoreError, copy_into_folder
 from qms_common.documents import downloads_folder
 from qms_common.generated_files import generated_destination, show_generated_files
@@ -196,71 +196,6 @@ class _QuoteSettingsDialog:
         self.result = rounding_increment
         self._dialog.destroy()
 
-
-
-class _DatePicker:
-    """Small dependency-free calendar dialog that writes an ISO date to its caller."""
-
-    def __init__(self, parent: tk.Misc, initial_date: str, on_select) -> None:
-        self._on_select = on_select
-        try:
-            selected = date.fromisoformat(initial_date)
-        except ValueError:
-            selected = date.today()
-        self._year = selected.year
-        self._month = selected.month
-
-        self._dialog = tk.Toplevel(parent)
-        self._dialog.title("Choose Date Required")
-        self._dialog.transient(parent)
-        self._dialog.resizable(False, False)
-
-        frame = ttk.Frame(self._dialog, padding=12)
-        frame.pack(fill=tk.BOTH, expand=True)
-        navigation = ttk.Frame(frame)
-        navigation.pack(fill=tk.X, pady=(0, 8))
-        ttk.Button(navigation, text="<", width=3, command=lambda: self._change_month(-1)).pack(side=tk.LEFT)
-        self._month_label = ttk.Label(navigation, anchor=tk.CENTER, font=("", 10, "bold"))
-        self._month_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ttk.Button(navigation, text=">", width=3, command=lambda: self._change_month(1)).pack(side=tk.RIGHT)
-        self._calendar_frame = ttk.Frame(frame)
-        self._calendar_frame.pack()
-        self._refresh()
-
-        ttk.Button(frame, text="Cancel", command=self._dialog.destroy).pack(anchor=tk.E, pady=(10, 0))
-        self._dialog.bind("<Escape>", lambda _event: self._dialog.destroy())
-        center_window(self._dialog, parent)
-        self._dialog.grab_set()
-        self._dialog.wait_window()
-
-    def _change_month(self, offset: int) -> None:
-        month_index = self._year * 12 + self._month - 1 + offset
-        self._year, month = divmod(month_index, 12)
-        self._month = month + 1
-        self._refresh()
-
-    def _refresh(self) -> None:
-        for child in self._calendar_frame.winfo_children():
-            child.destroy()
-        self._month_label.configure(text=f"{calendar.month_name[self._month]} {self._year}")
-        for column, day_name in enumerate(("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")):
-            ttk.Label(self._calendar_frame, text=day_name, width=4, anchor=tk.CENTER).grid(
-                row=0, column=column, padx=1, pady=1
-            )
-        for week_row, week in enumerate(calendar.monthcalendar(self._year, self._month), start=1):
-            for column, day_number in enumerate(week):
-                if day_number == 0:
-                    continue
-                ttk.Button(
-                    self._calendar_frame,
-                    text=str(day_number),
-                    width=4,
-                    command=lambda number=day_number: self._select(number),
-                ).grid(row=week_row, column=column, padx=1, pady=1)
-
-    def _select(self, day_number: int) -> None:
-        self._on_select(date(self._year, self._month, day_number).isoformat())
-        self._dialog.destroy()
 
 
 class _MarkupReferenceDialog:
@@ -775,7 +710,8 @@ class QuoteBuilderFrame(ttk.Frame):
         )
 
     def _choose_requested_date(self) -> None:
-        _DatePicker(self, self.date_requested_var.get(), self.date_requested_var.set)
+        _DatePicker(self, self.date_requested_var.get(), self.date_requested_var.set,
+                    title="Choose Date Required")
 
     def _open_settings(self) -> None:
         try:

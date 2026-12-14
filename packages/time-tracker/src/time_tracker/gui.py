@@ -14,7 +14,12 @@ from qms_common.save_shortcut import SaveButton
 from qms_common.report_widgets import ScrollableTab, report_tree
 from qms_common.theme import add_theme_listener, palette
 
-from .persistence import SessionStore, WorkSession, daily_minutes, hours_text, parse_timestamp
+from .persistence import SessionStore, WorkSession, daily_minutes, hours_text, parse_timestamp, week_number
+
+
+def week_text(day: date, shown_year: int) -> str:
+    year, number = week_number(day)
+    return f"Week {number}" + (f" ({year})" if year != shown_year else "")
 
 
 class TimePicker(ttk.Frame):
@@ -159,6 +164,7 @@ class TimeTrackerFrame(ttk.Frame):
         ), height=4)
         self.tree.bind("<Double-1>", lambda _event: self._open())
         ttk.Label(calendar_tab, text="Weekly totals: Sunday-Saturday, including adjacent-month days. "
+                  "Week 1 is the week containing January 1. "
                   "Overnight hours count on the actual days worked.", style="Hint.TLabel",
                   wraplength=720).pack(anchor=tk.W, pady=(5, 0))
         self._build_editor()
@@ -311,7 +317,10 @@ class TimeTrackerFrame(ttk.Frame):
                 if self.totals.get(day):
                     self.calendar.create_text(x + 7, y + row_height - 6, anchor=tk.SW,
                                                text=hours_text(self.totals[day]), fill=foreground)
-            self.calendar.create_text(7.5 * column_width, y + row_height / 2,
+            self.calendar.create_text(7 * column_width + 7, y + 4, anchor=tk.NW,
+                                      text=week_text(week[0], self.month.year),
+                                      fill=colors["hint"], tags=("week_number",))
+            self.calendar.create_text(7 * column_width + 7, y + row_height - 6, anchor=tk.SW,
                                       text=hours_text(sum(self.totals.get(day, 0) for day in week)),
                                       fill=colors["fg"], tags=("week_total", f"week_{row}"))
 
@@ -326,6 +335,7 @@ class TimeTrackerFrame(ttk.Frame):
 
     def _show_day(self):
         self.day_total.set(f"{self.selected_day:%A, %B %d, %Y} - "
+                           f"{week_text(self.selected_day, self.selected_day.year)} - "
                            f"{hours_text(self.totals.get(self.selected_day, 0))}")
         self.tree.delete(*self.tree.get_children())
         for session in self.sessions:
