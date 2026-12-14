@@ -543,7 +543,7 @@ def closeout_line_quantities(
         for row in connection.execute(
             """SELECT l.purchase_order_line_item_id, SUM(l.quantity_invoiced) AS quantity
                FROM invoice_line_items l JOIN invoices i ON i.id=l.invoice_id
-               WHERE (? IS NULL OR i.purchase_order_id=?)
+               WHERE (CAST(? AS TEXT) IS NULL OR i.purchase_order_id=?)
                  AND EXISTS (SELECT 1 FROM blanket_closeout_rows r WHERE r.invoice_id=i.id)
                GROUP BY l.purchase_order_line_item_id""",
             (purchase_order_id, purchase_order_id),

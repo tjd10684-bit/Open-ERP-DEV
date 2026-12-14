@@ -12,11 +12,15 @@ from dataclasses import dataclass
 from datetime import date
 from functools import partial
 from tkinter import Menu, Widget, messagebox, ttk
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from .access import ADMIN_PERMISSION, FULL_ACCESS, Access
 
+if TYPE_CHECKING:
+    from master_schedule.schedule_model import ScheduleRow
+
 MenuBuilder = Callable[[Menu], None]
+ScheduleRowsLoader = Callable[[], list["ScheduleRow"]]
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,7 @@ GROUPS: list[str] = [
 _open_module: Callable[[str], bool | None] | None = None
 _content: dict[str, Widget] = {}
 _access = FULL_ACCESS
+_schedule_rows_loader: ScheduleRowsLoader | None = None
 
 
 def set_module_opener(open_module: Callable[[str], bool | None] | None, access: Access = FULL_ACCESS) -> None:
@@ -53,6 +58,12 @@ def set_module_opener(open_module: Callable[[str], bool | None] | None, access: 
     _open_module = open_module
     _access = access
     _content.clear()
+
+
+def set_schedule_rows_loader(loader: ScheduleRowsLoader | None) -> None:
+    """Set an optional API-backed Master Schedule loader for the development pilot."""
+    global _schedule_rows_loader
+    _schedule_rows_loader = loader
 
 
 def _jump(module_id: str) -> bool:
@@ -273,7 +284,7 @@ def _build_master_schedule(parent: Widget) -> MenuBuilder:
                           on_open_job=allowed("job_traveler", _open_in_job_builder),
                           on_open_quote=allowed("quote_builder", _open_in_quote_builder),
                           on_show_crystal_ball=allowed("crystal_ball", _show_crystal_ball_parts),
-                          limited=_access.schedule_limited)
+                          limited=_access.schedule_limited, schedule_rows_loader=_schedule_rows_loader)
     frame.on_traveler_saved = _sync_traveler_inspection
     frame.pack(fill="both", expand=True)
     return partial(add_menu, dialog_parent=parent)

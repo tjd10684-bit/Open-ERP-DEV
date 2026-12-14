@@ -6,6 +6,7 @@ import pytest
 
 from qms_common.database_adapter import (
     HybridRow,
+    PostgreSQLConnection,
     connect_postgresql,
     hybrid_row_factory,
     qmark_to_pyformat,
@@ -230,6 +231,48 @@ def test_postgresql_connection_adapts_placeholders_and_row_access():
     assert driver.call == ("SELECT * FROM widgets WHERE id = %s", (4,))
     assert row[0] == 4
     assert row["name"] == "Example"
+
+
+def test_postgresql_table_metadata_uses_information_schema():
+    class Cursor:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+        def __iter__(self):
+            return iter(self.rows)
+
+    class DriverConnection:
+        def __init__(self):
+            self.results = [
+                [(1,)],
+                [("widgets",), ("parts",)],
+                [("id",), ("part_number",)],
+            ]
+            self.calls = []
+
+        def execute(self, statement, parameters):
+            self.calls.append((statement, parameters))
+            return Cursor(self.results.pop(0))
+
+    driver = DriverConnection()
+    connection = PostgreSQLConnection(driver)
+
+    assert database.table_exists(connection, "widgets")
+    assert database.table_names(connection) == {"widgets", "parts"}
+    assert database.table_columns(connection, "widgets") == {"id", "part_number"}
+    assert [call[0] for call in driver.calls] == [
+        "SELECT 1 FROM information_schema.tables "
+        "WHERE table_schema = current_schema() AND table_name = %s",
+        "SELECT table_name FROM information_schema.tables "
+        "WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'",
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name = %s",
+    ]
+    assert driver.calls[0][1] == ("widgets",)
+    assert driver.calls[2][1] == ("widgets",)
 
 
 def test_hybrid_row_factory_uses_cursor_column_names():

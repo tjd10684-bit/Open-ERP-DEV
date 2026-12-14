@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "AGPL-3.0-or-later"
 authors = [{ name = "TD Manufacturing" }]
-dependencies = ["invoicing", "qms-common", "fastapi>=0.115", "uvicorn>=0.30"]
+dependencies = ["invoicing", "master-schedule", "qms-common", "fastapi>=0.115", "uvicorn>=0.30"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

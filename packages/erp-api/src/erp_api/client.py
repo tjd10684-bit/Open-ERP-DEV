@@ -14,8 +14,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 
-class ApiError(Exception):
+
+class ApiError(RuntimeError):
     """The API could not be reached or refused the request; the message is safe to show."""
 
 
@@ -73,3 +75,22 @@ class ApiClient:
             RemoteInvoiceStatus(**{**item, "total": Decimal(item["total"])})
             for item in payload["invoices"]
         ]
+
+    def master_schedule_rows(self) -> list[ScheduleRow]:
+        """Load the same complete schedule snapshot used by the Master Schedule screen."""
+        try:
+            payload = self._get("/v1/master-schedule/rows")
+            rows = []
+            for item in payload["rows"]:
+                values = dict(item)
+                values["invoices"] = [
+                    InvoiceRef(**{**invoice, "price_each": float(invoice["price_each"])})
+                    for invoice in values["invoices"]
+                ]
+                for field in ("quoted_price", "po_unit_price"):
+                    if values[field] is not None:
+                        values[field] = float(values[field])
+                rows.append(ScheduleRow(**values))
+            return rows
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid Master Schedule response.") from error

@@ -1,7 +1,9 @@
 """FastAPI routes. Every route needs the bearer token; money is sent as decimal strings."""
 
 import secrets
+from dataclasses import asdict
 from datetime import date
+from decimal import Decimal
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -9,7 +11,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from master_schedule.persistence import ScheduleStore
+from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 from invoicing.status import InvoiceStatus, invoice_statuses
+from qms_common.database import database_backend
 
 API_VERSION = "1"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
@@ -46,6 +51,79 @@ class InvoiceStatusList(BaseModel):
     invoices: list[InvoiceStatusOut]
 
 
+def _decimal_text(value: float) -> str:
+    return format(Decimal(str(value)), "f")
+
+
+class ScheduleInvoiceOut(BaseModel):
+    invoice_id: str
+    invoice_number: str
+    date: str
+    terms: str
+    paid_date: str
+    quantity: int
+    price_each: str
+
+    @classmethod
+    def from_invoice(cls, invoice: InvoiceRef) -> "ScheduleInvoiceOut":
+        return cls(**{**asdict(invoice), "price_each": _decimal_text(invoice.price_each)})
+
+
+class ScheduleRowOut(BaseModel):
+    line_id: str
+    purchase_order_id: str
+    po_number: str
+    customer: str
+    part_number: str
+    revision: str
+    quantity: int
+    due_date: str
+    has_job: bool
+    manual_status: str
+    comment: str
+    closed: bool
+    quoted_price: str | None
+    invoices: list[ScheduleInvoiceOut]
+    order_type: str
+    blanket_order_id: str
+    blanket_po_number: str
+    released_quantity: int
+    traveler_out_of_sync: bool
+    release_number: int
+    terms: str
+    po_unit_price: str | None
+    board_location: str
+    board_has_steps: bool
+    board_unfinished: bool
+    line_number: int
+    is_component_job: bool
+    job_id: str
+    parent_job_id: str
+    root_line_id: str
+    assembly_part_number: str
+    parent_part_number: str
+    part_build_id: str
+    job_status: str
+    component_count: int
+    components_ready: int
+    job_count: int
+    invoiced_quantity: int | None
+    blanket_closed_out: bool
+
+    @classmethod
+    def from_row(cls, row: ScheduleRow) -> "ScheduleRowOut":
+        values = asdict(row)
+        values["invoices"] = [ScheduleInvoiceOut.from_invoice(invoice) for invoice in row.invoices]
+        for field in ("quoted_price", "po_unit_price"):
+            if values[field] is not None:
+                values[field] = _decimal_text(values[field])
+        return cls(**values)
+
+
+class ScheduleRowsOut(BaseModel):
+    rows: list[ScheduleRowOut]
+
+
 def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> FastAPI:
     if len(token) < 32:
         raise ValueError("The API token must be at least 32 characters.")
@@ -78,5 +156,14 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
         return InvoiceStatusList(
             as_of=as_of.isoformat(), invoices=[InvoiceStatusOut.from_status(s) for s in statuses],
         )
+
+    @app.get("/v1/master-schedule/rows")
+    def master_schedule_rows() -> ScheduleRowsOut:
+        rows = ScheduleStore.load_rows(
+            include_closed=True,
+            include_components=True,
+            prepare=database_backend() != "postgresql",
+        )
+        return ScheduleRowsOut(rows=[ScheduleRowOut.from_row(row) for row in rows])
 
     return app

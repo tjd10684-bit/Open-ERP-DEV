@@ -193,6 +193,7 @@ class MasterScheduleFrame(ttk.Frame):
         limited: bool = False,
         on_open_quote: Callable[[str], None] | None = None,
         on_show_crystal_ball: Callable[[list[tuple[str, str, str]], str], None] | None = None,
+        schedule_rows_loader: Callable[[], list[ScheduleRow]] | None = None,
     ) -> None:
         super().__init__(parent, padding=16)
         # Shop-floor view: only the Calendar and Board tabs, with no prices or billing actions.
@@ -210,6 +211,7 @@ class MasterScheduleFrame(ttk.Frame):
         # Called with a quote id to open that quote in Quote Builder.
         self._on_open_quote = on_open_quote
         self._on_show_crystal_ball = on_show_crystal_ball
+        self._schedule_rows_loader = schedule_rows_loader
         self._all_rows: list[ScheduleRow] = []
         self._quote_records: list[dict[str, str]] = []
         self._blankets: list[BlanketLine] = []
@@ -502,7 +504,11 @@ class MasterScheduleFrame(ttk.Frame):
         self.board_view.invalidate()
         try:
             # Closed rows are always loaded: closed releases still count on the Blankets tab.
-            self._all_rows = ScheduleStore.load_rows(include_closed=True, include_components=True)
+            self._all_rows = (
+                self._schedule_rows_loader()
+                if self._schedule_rows_loader is not None
+                else ScheduleStore.load_rows(include_closed=True, include_components=True)
+            )
         except (RuntimeError, OSError) as error:
             messagebox.showerror("Master Schedule", f"Could not load the schedule:\n{error}", parent=self)
             self._all_rows = []

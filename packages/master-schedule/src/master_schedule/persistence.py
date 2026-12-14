@@ -120,7 +120,7 @@ def component_schedule_rows(
                 LEFT JOIN jobs parent ON parent.id=child.parent_job_id
                 LEFT JOIN master_schedule_line_notes note ON note.purchase_order_line_item_id=child.id
                 LEFT JOIN progress ON progress.line_id=child.id
-                ORDER BY d.root_line_id,child.part_number COLLATE NOCASE,child.id""",
+                ORDER BY d.root_line_id,LOWER(child.part_number),child.id""",
             batch,
         )
         for item in records:
@@ -200,16 +200,16 @@ class ScheduleStore:
                        li.unit_price,
                        (SELECT qli.price_each FROM quote_line_items qli
                         JOIN quotes q ON q.id=qli.quote_id
-                        WHERE (q.customer=TRIM(po.customer) COLLATE NOCASE OR q.customer_id=po.customer_id)
-                          AND qli.part_number=TRIM(li.part_number) COLLATE NOCASE
-                          AND qli.revision=TRIM(li.revision) COLLATE NOCASE
+                        WHERE (LOWER(q.customer)=LOWER(TRIM(po.customer)) OR q.customer_id=po.customer_id)
+                          AND LOWER(qli.part_number)=LOWER(TRIM(li.part_number))
+                          AND LOWER(qli.revision)=LOWER(TRIM(li.revision))
                           AND qli.quantity=li.quantity
                           AND qli.price_each > 0
                         ORDER BY q.updated_at DESC LIMIT 1) AS quoted_price,
                        COALESCE(
                            (SELECT c.default_terms FROM customers c WHERE c.id=po.customer_id),
                            (SELECT c.default_terms FROM customers c
-                            WHERE TRIM(po.customer)<>'' AND c.name=TRIM(po.customer) COLLATE NOCASE
+                            WHERE TRIM(po.customer)<>'' AND LOWER(c.name)=LOWER(TRIM(po.customer))
                             ORDER BY c.updated_at DESC LIMIT 1)
                        ) AS customer_terms,
             """ if include_financials else ""
@@ -303,10 +303,11 @@ class ScheduleStore:
             rows: list[ScheduleRow] = []
             released_by_part = {}
             for row in connection.execute(
-                """SELECT p.blanket_order_id,l.part_number,l.revision,SUM(l.quantity) AS quantity
+                """SELECT p.blanket_order_id,LOWER(TRIM(l.part_number)) AS part_number,
+                          LOWER(TRIM(l.revision)) AS revision,SUM(l.quantity) AS quantity
                 FROM purchase_orders p JOIN purchase_order_line_items l ON l.purchase_order_id=p.id
                 WHERE p.order_type='Release' GROUP BY p.blanket_order_id,
-                TRIM(l.part_number) COLLATE NOCASE,TRIM(l.revision) COLLATE NOCASE"""
+                LOWER(TRIM(l.part_number)),LOWER(TRIM(l.revision))"""
             ):
                 key = (row["blanket_order_id"], row["part_number"].strip().casefold(),
                        row["revision"].strip().casefold())

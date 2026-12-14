@@ -30,6 +30,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   `packages/master-front-end/src/master_front_end/__init__.py`. This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
+- The unreleased API pilot is on `api-pilot`: read-only invoice status and an opt-in local
+  Master Schedule row snapshot. SQLite and PostgreSQL returned identical API rows for the
+  disposable training-data test (2,849 rows). PostgreSQL schema setup/migrations and API writes
+  remain unimplemented; this is development testing, not a released feature.
 - Tags `v0.2.0` to `v0.2.16` belong to the earlier history; their source zips are on the Downloads
   releases. Version 0.2.17 is the first release tagged here.
 - Version 0.2.23 adds the Finance cash-basis General Ledger (postings preview, manual journals,
@@ -72,16 +76,13 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   icons, and Part Builder stale-edit checks. PostgreSQL connections/credentials/adapters
   are groundwork only: SQLite is still the supported production backend, with no server
   picker or verified migration. Bundled dependency extras now receive licence notices.
-- Full test suite: **3,267 passed, 6 failed** (2026-12-09, office PC, 0.2.22).
-  Five are the Windows Tk menu-index assertions (`unknown option "-label"` /
-  `"-menu"`) that fail on the office PC but passed on the other PC for 0.2.18 and 0.2.20
-  (3,225 passed, 0 failed on 2026-12-06). Existing dependency deprecation warnings and Tcl
-  teardown callback messages remain. The sixth was the intermittent Finance calendar
-  account-rename selection test; its isolated rerun passed. The first 0.2.22 full run also
-  exposed a Pricing font/variable default-root dependency; those resources now use their
-  actual frame's Tk interpreter, with a regression test. All five affected integration
-  tests passed in the final full run; targeted pricing/settings/guide/integration tests
-  passed 34/34 before that run.
+- Full suite on 2026-12-14 (3,380 collected): **3,373 passed, 7 failed**. Five Windows Tk
+  menu-index tests failed with `unknown option "-label"` / `"-menu"`; these are the same
+  platform-specific failures recorded in earlier runs. The intermittent Finance calendar
+  account-selection test failed in the full run and passed in an isolated rerun. The
+  third-party-notice package-count test was updated because the API pilot adds
+  `open-erp-api` to the bundled suite; all six notice tests pass in a targeted rerun.
+  Existing dependency deprecation warnings and Tcl teardown callback messages remain.
 - Three Crystal Ball GUI tests (`test_forecasting_gui.py`, `test_ranking_trend.py`) fail if
   job-traveler's tests run first in the same process; the normal full-suite order passes.
 - Intermittent, not yet explained: `material-certificates/tests/test_labels.py::
@@ -115,6 +116,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Open work
 
+- [ ] **API / PostgreSQL:** make schema setup and migrations PostgreSQL-capable, then prove a
+  Master Schedule write with stale-edit protection before migrating more workflows. Continue
+  checking read/write parity on SQLite and PostgreSQL.
 - [ ] **Owner acceptance testing of assemblies** (shipped in 0.2.16): Part Builder Sub Component
   BOM and pricing policies, Quote Builder assembly price boxes, component jobs, travelers and Shop
   Board cards, Master Schedule hierarchy. Every PC must run 0.2.16 or later before using

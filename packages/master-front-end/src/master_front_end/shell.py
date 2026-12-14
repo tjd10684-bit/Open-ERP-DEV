@@ -20,7 +20,10 @@ from .backup_dialog import show_backup_settings
 from .company_profile_dialog import CompanyProfileDialog
 from .diagnostics import about_text, log_dir, logger
 from .document_folder import DocumentFolderDialog, open_in_file_manager
-from .module_registry import GROUPS, MODULES, ModuleEntry, MenuBuilder, open_todo_record, set_module_opener
+from .module_registry import (
+    GROUPS, MODULES, ModuleEntry, MenuBuilder, ScheduleRowsLoader, open_todo_record, set_module_opener,
+    set_schedule_rows_loader,
+)
 from .module_updates import ModuleUpdates
 from .recovery import missing_known_module_exports, restore_database_from_exports
 from .session_timeout import DraftsDialog, SessionTimeout, change_timeout
@@ -59,7 +62,10 @@ AGENT_API_HIDDEN_MODULES = frozenset({"employee_registry"})
 
 
 class MasterShell:
-    def __init__(self, root: tk.Tk, access: Access = FULL_ACCESS) -> None:
+    def __init__(
+        self, root: tk.Tk, access: Access = FULL_ACCESS,
+        schedule_rows_loader: ScheduleRowsLoader | None = None,
+    ) -> None:
         self.root = root
         self.access = access
         self._agent_api_server = None
@@ -102,6 +108,7 @@ class MasterShell:
 
         self._build_layout()
         set_module_opener(self.open_module, access)
+        set_schedule_rows_loader(schedule_rows_loader)
 
         # The first permitted module (Part Builder for full access) is the default on launch.
         default_row = self._row_module_ids.index(self._modules[0].module_id)

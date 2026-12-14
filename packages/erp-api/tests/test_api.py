@@ -11,6 +11,7 @@ from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from invoicing.invoice_model import Invoice
 from invoicing.persistence import InvoiceStore
+from master_schedule.persistence import ScheduleStore
 
 from erp_api.app import create_app
 from erp_api.client import ApiClient, ApiError
@@ -43,6 +44,32 @@ def test_client_reads_invoice_status_through_the_local_api(server, sample_invoic
     assert status.id == sample_invoice
     assert status.total == Decimal("168.00")
     assert (status.due_date, status.aging, status.days_overdue) == ("2026-10-01", "1-30 Days", 14)
+
+
+def test_client_schedule_rows_match_the_direct_store(server, sample_invoice):
+    expected = ScheduleStore.load_rows(include_closed=True, include_components=True)
+
+    actual = ApiClient(server.base_url, server.token).master_schedule_rows()
+
+    assert actual == expected
+
+
+def test_postgresql_schedule_api_skips_sqlite_schema_setup(server, monkeypatch):
+    calls = []
+
+    monkeypatch.setattr("erp_api.app.database_backend", lambda: "postgresql")
+    monkeypatch.setattr(
+        ScheduleStore,
+        "load_rows",
+        lambda **kwargs: calls.append(kwargs) or [],
+    )
+
+    assert ApiClient(server.base_url, server.token).master_schedule_rows() == []
+    assert calls == [{
+        "include_closed": True,
+        "include_components": True,
+        "prepare": False,
+    }]
 
 
 def test_wrong_token_is_rejected(server):

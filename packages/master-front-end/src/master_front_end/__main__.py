@@ -1,7 +1,8 @@
 """Entry point for the Open ERP master front end."""
 
-import sys
+import os
 import sqlite3
+import sys
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox
@@ -284,16 +285,44 @@ def main() -> None:
         start_measurement_modules(__version__)
     except Exception:  # noqa: BLE001 - device modules must never stop Open ERP from opening.
         logger.exception("Could not start measurement modules")
-    shell = MasterShell(root, access=signed_in[0])
-    root.deiconify()
-    root.after(500, shell.offer_drafts)
-    root.after(1000, lambda: shell.show_todo(automatic=True))
-    shell.update_checker.schedule_startup()
-    shell.cpi_updater.schedule_startup()
+
+    schedule_api_server = None
+    schedule_rows_loader = None
+    if os.environ.get("OPEN_ERP_MASTER_SCHEDULE_API", "").strip() == "1":
+        try:
+            from erp_api.client import ApiClient
+            from erp_api.local import LocalApiServer
+
+            schedule_api_server = LocalApiServer()
+            schedule_rows_loader = ApiClient(
+                schedule_api_server.base_url, schedule_api_server.token,
+            ).master_schedule_rows
+        except (ImportError, OSError, RuntimeError) as error:
+            logger.exception("Could not start the Master Schedule API pilot")
+            if schedule_api_server is not None:
+                schedule_api_server.stop()
+            messagebox.showerror("Open ERP API Startup Failed", str(error), parent=root)
+            stop_measurement_modules()
+            sync_guard.end_session()
+            root.destroy()
+            return
+
+    shell = None
     try:
+        shell = MasterShell(
+            root, access=signed_in[0], schedule_rows_loader=schedule_rows_loader,
+        )
+        root.deiconify()
+        root.after(500, shell.offer_drafts)
+        root.after(1000, lambda: shell.show_todo(automatic=True))
+        shell.update_checker.schedule_startup()
+        shell.cpi_updater.schedule_startup()
         root.mainloop()
     finally:
-        shell.stop_agent_api()
+        if shell is not None:
+            shell.stop_agent_api()
+        if schedule_api_server is not None:
+            schedule_api_server.stop()
         stop_measurement_modules()
         sync_guard.end_session()
 

@@ -498,7 +498,8 @@ def _sync_issues(connection: sqlite3.Connection, po_id: str | None) -> dict[str,
     result: dict[str, list[str]] = {}
     for line in connection.execute(
         """SELECT l.*,p.customer,p.po_number FROM purchase_order_line_items l
-           JOIN purchase_orders p ON p.id=l.purchase_order_id WHERE (? IS NULL OR p.id=?)""",
+           JOIN purchase_orders p ON p.id=l.purchase_order_id
+           WHERE (CAST(? AS TEXT) IS NULL OR p.id=?)""",
         (po_id, po_id),
     ):
         issues: set[str] = set()

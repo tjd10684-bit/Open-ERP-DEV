@@ -310,6 +310,12 @@ def open_connection(
 
 def table_exists(connection: Connection, name: str) -> bool:
     """Whether a table called ``name`` exists in the connected database."""
+    if isinstance(connection, PostgreSQLConnection):
+        return connection.execute(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema = current_schema() AND table_name = ?",
+            (name,),
+        ).fetchone() is not None
     return connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
     ).fetchone() is not None
@@ -317,6 +323,14 @@ def table_exists(connection: Connection, name: str) -> bool:
 
 def table_names(connection: Connection) -> set[str]:
     """Names of all user tables (the engine's internal tables are excluded)."""
+    if isinstance(connection, PostgreSQLConnection):
+        return {
+            row[0]
+            for row in connection.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'"
+            )
+        }
     return {
         row[0]
         for row in connection.execute(
@@ -327,6 +341,15 @@ def table_names(connection: Connection) -> set[str]:
 
 def table_columns(connection: Connection, table: str) -> set[str]:
     """Column names of ``table``; empty when the table does not exist."""
+    if isinstance(connection, PostgreSQLConnection):
+        return {
+            row[0]
+            for row in connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = ?",
+                (table,),
+            )
+        }
     quoted = table.replace('"', '""')
     return {row[1] for row in connection.execute(f'PRAGMA table_info("{quoted}")')}
 

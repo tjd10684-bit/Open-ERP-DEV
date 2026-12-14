@@ -6,6 +6,7 @@ from collections.abc import Callable
 from tkinter import Menu, Widget
 
 from .gui import MasterScheduleFrame
+from .schedule_model import ScheduleRow
 
 
 def build_content(
@@ -18,6 +19,7 @@ def build_content(
     limited: bool = False,
     on_open_quote: Callable[[str], None] | None = None,
     on_show_crystal_ball: Callable[[list[tuple[str, str, str]], str], None] | None = None,
+    schedule_rows_loader: Callable[[], list[ScheduleRow]] | None = None,
 ) -> MasterScheduleFrame:
     """Build this module's screen inside ``parent``; callers pack/grid the returned frame.
 
@@ -33,7 +35,8 @@ def build_content(
     return MasterScheduleFrame(parent, on_deliver=on_deliver, on_open_part=on_open_part,
                                on_open_po=on_open_po, on_open_invoice=on_open_invoice,
                                on_open_job=on_open_job, limited=limited, on_open_quote=on_open_quote,
-                               on_show_crystal_ball=on_show_crystal_ball)
+                               on_show_crystal_ball=on_show_crystal_ball,
+                               schedule_rows_loader=schedule_rows_loader)
 
 
 def add_menu(menu_bar: Menu, dialog_parent: Widget) -> None:

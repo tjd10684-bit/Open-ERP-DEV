@@ -22,6 +22,7 @@ Every request needs `Authorization: Bearer <token>`. Requests with any `Host` ot
 | --- | --- | --- |
 | GET | `/health` | Confirms the API is running and reports `api_version`. |
 | GET | `/v1/invoices/status` | Invoice payment status. Optional query: `as_of=YYYY-MM-DD`, `number=<invoice number>`, `open_only=true`. |
+| GET | `/v1/master-schedule/rows` | Complete Master Schedule row snapshot, including closed lines and component jobs. |
 
 Each invoice status lists the total, due date, paid date, `outstanding`, `days_overdue` and
 `aging` (`Paid`, `Not Due`, `1-30 Days`, `31-60 Days`, `61-90 Days`, `90+ Days` or
@@ -29,6 +30,23 @@ Each invoice status lists the total, due date, paid date, `outstanding`, `days_o
 same answer.
 
 The API turns off the interactive `/docs` page and the OpenAPI schema.
+
+The Master Schedule screen can be run against the local API for the development pilot by
+setting `OPEN_ERP_MASTER_SCHEDULE_API=1` before launching Open ERP. It is off by default;
+without the variable, the screen continues to load directly from the local database.
+
+For a source checkout in PowerShell:
+
+```powershell
+$env:OPEN_ERP_MASTER_SCHEDULE_API = "1"
+.\.venv\Scripts\python.exe -m master_front_end
+```
+
+The pilot routes only the schedule-row snapshot through the API. Other Master Schedule
+queries and all writes still use their existing local paths.
+
+The PostgreSQL API read pilot requires the schedule tables to be provisioned ahead of time;
+automatic schema setup and migrations are not yet PostgreSQL-compatible.
 
 ## Install
 

@@ -473,6 +473,24 @@ def test_board_integration_filters_readonly_and_display(order, root, monkeypatch
     board._display.destroy()
 
 
+def test_master_schedule_uses_injected_api_rows(order, root, monkeypatch):
+    expected = ScheduleStore.load_rows(include_closed=True, include_components=True)
+    calls = []
+
+    def load_rows():
+        calls.append(True)
+        return expected
+
+    monkeypatch.setattr(
+        ScheduleStore, "load_rows",
+        lambda **_kwargs: pytest.fail("API-backed screen must not read schedule rows directly"),
+    )
+    screen = MasterScheduleFrame(root, limited=True, schedule_rows_loader=load_rows)
+
+    assert calls == [True]
+    assert screen._all_rows == expected
+
+
 def test_drag_confirmation_distinguishes_finish_from_relocation(order, root, monkeypatch):
     current = review()
     BoardStore.advance(current)

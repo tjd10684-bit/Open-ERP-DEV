@@ -50,8 +50,9 @@ that module, so they give the same answer.
 
 ## Rollout
 
-1. **Pilot (this branch):** read-only invoice status (`GET /v1/invoices/status`), local mode
-   only, with tests against a real loopback server.
+1. **Pilot (this branch):** read-only invoice status and Master Schedule rows, local mode only,
+   with tests against a real loopback server. Master Schedule API use is opt-in with
+   `OPEN_ERP_MASTER_SCHEDULE_API=1`; otherwise its existing direct SQLite load remains active.
 2. Merge to `main` with the desktop's use of the API behind a setting that is off by default.
 3. Move workflows one at a time. Reads go first, then writes that carry stale-save checks
    (ADR 0023 "Concurrent edits").

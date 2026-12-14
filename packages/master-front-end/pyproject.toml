@@ -12,7 +12,7 @@ authors = [{ name = "TD Manufacturing" }]
 license = "AGPL-3.0-or-later"
 dependencies = [
     "qms-common", "customer-registry", "employee-registry", "part-builder", "quote-builder", "po-builder",
-    "job-traveler", "invoicing", "master-schedule", "crystal-ball", "inspection-tools", "inspection-front-end",
+    "job-traveler", "invoicing", "master-schedule", "open-erp-api", "crystal-ball", "inspection-tools", "inspection-front-end",
     "time-tracker", "expense-tracker", "finance", "material-certificates", "material-planner", "tooling-library",
     "Pillow>=9.1", "openpyxl==3.1.5", "pymupdf==1.26.5", "reportlab==4.4.4",
     "python-docx>=1.2,<2",
