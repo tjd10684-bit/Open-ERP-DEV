@@ -8,6 +8,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from tkinter import messagebox, ttk
 
+from . import window_geometry
+
 logger = logging.getLogger(__name__)
 
 
@@ -70,7 +72,7 @@ class SearchField(ttk.Entry):
 
 
 class Suggestions:
-    """Attach suggestions without posting a combobox or taking focus from its entry."""
+    """Attach suggestions that follow their entry on its owner's monitor without taking focus."""
 
     def __init__(
         self, widget: ttk.Entry, variable: tk.StringVar,
@@ -87,6 +89,8 @@ class Suggestions:
         self.results: list[SearchResult] = []
         self.popup: tk.Toplevel | None = None
         self.pending: str | None = None
+        self._owner = widget.winfo_toplevel()
+        self._position_bindings: list[tuple[str, str]] = []
         self._picking = False
         self.trace = variable.trace_add("write", self._changed)
         widget.bind("<Down>", lambda event: self.move(1), add="+")
@@ -121,7 +125,7 @@ class Suggestions:
         if self.pending is not None:
             self.widget.after_cancel(self.pending)
             self.pending = None
-        if not self.widget.winfo_exists() or not self._has_focus():
+        if not self.widget.winfo_exists() or not self.widget.winfo_ismapped() or not self._has_focus():
             return
         try:
             results = self.search(self.variable.get())
@@ -138,12 +142,16 @@ class Suggestions:
             self.popup = tk.Toplevel(self.widget)
             self.popup.withdraw()
             self.popup.overrideredirect(True)
-            self.popup.transient(self.widget.winfo_toplevel())
+            self.popup.transient(self._owner)
             self.listbox = tk.Listbox(self.popup, exportselection=False, takefocus=False)
             self.listbox.pack(fill=tk.BOTH, expand=True)
             self.status = ttk.Label(self.popup, padding=3)
             self.status.pack(fill=tk.X)
             self.listbox.bind("<ButtonPress-1>", self._click)
+            # Toplevel bindings also see layout/unmap events from their child widgets.
+            for sequence in ("<Configure>", "<Unmap>"):
+                binding = self._owner.bind(sequence, self._position_popup, add="+")
+                self._position_bindings.append((sequence, binding))
         self.status.configure(text=(
             f"Showing 50 of {len(results)} matches - keep typing to narrow the list."
             if len(results) > 50 else f"{len(results)} match(es)"
@@ -152,15 +160,26 @@ class Suggestions:
         for result in self.results:
             self.listbox.insert(tk.END, result.label)
         self.listbox.selection_set(0)
-        width = min(max(self.widget.winfo_width(), 580), self.widget.winfo_screenwidth())
-        height = min(len(self.results), 8) * 22 + 30
-        x = min(self.widget.winfo_rootx(), self.widget.winfo_screenwidth() - width)
+        self._position_popup()
+        if self.popup is not None:
+            self.popup.deiconify()
+            self.popup.lift()
+
+    def _position_popup(self, _event=None) -> None:
+        if self.popup is None:
+            return
+        if not self.widget.winfo_ismapped():
+            self.hide()
+            return
+        left, top, right, bottom = window_geometry._work_area(self.widget)
+        width = min(max(self.widget.winfo_width(), 580), right - left)
+        height = min(min(len(self.results), 8) * 22 + 30, bottom - top)
+        x = max(left, min(self.widget.winfo_rootx(), right - width))
         y = self.widget.winfo_rooty() + self.widget.winfo_height()
-        if y + height > self.widget.winfo_screenheight():
-            y = max(0, self.widget.winfo_rooty() - height)
-        self.popup.geometry(f"{width}x{height}+{max(x, 0)}+{y}")
-        self.popup.deiconify()
-        self.popup.lift()
+        if y + height > bottom:
+            y = self.widget.winfo_rooty() - height
+        y = max(top, min(y, bottom - height))
+        self.popup.geometry(f"{width}x{height}+{x}+{y}")
 
     def move(self, step: int) -> str:
         if self.popup is None:
@@ -213,6 +232,9 @@ class Suggestions:
         if self.pending is not None:
             self.widget.after_cancel(self.pending)
             self.pending = None
+        for sequence, binding in self._position_bindings:
+            self._owner.unbind(sequence, binding)
+        self._position_bindings.clear()
         if self.popup is not None:
             self.popup.destroy()
             self.popup = None

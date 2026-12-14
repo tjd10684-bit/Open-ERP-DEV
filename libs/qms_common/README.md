@@ -26,6 +26,9 @@ error instead of an empty help window. The suite keeps its screenshot tour separ
 and temporary transparency handling live in `window_geometry`, independent of the theme.
 The theme's standard-input-dialog hook uses the same placement helper and supplies its
 preparation callback before the dialog becomes visible, avoiding a theme/dialog import cycle.
+Type-ahead `search_field.Suggestions` uses the same owning-monitor work area, including negative
+desktop coordinates. An open list follows window/layout changes without rerunning its search
+or losing the selected result, and is dismissed when its field or window is hidden.
 
 ## Shared CPI data and updates
 

@@ -7,7 +7,8 @@ Open releases are not billed here; they are invoiced on their own as usual.
 
 A blanket PO is closed out once, as a whole: one invoice with a group per blanket part. When
 nothing is left to bill, the closeout is a $0 invoice that is already paid, so the blanket's
-balance lines can still be closed.
+balance lines can still be closed. Billed balance lines also get normal job/traveler trees in
+the invoice transaction; their inspection files and attached documents use the same PO-line IDs.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from invoicing.invoice_model import (
     fallback_customer_code,
 )
 from invoicing.persistence import InvoiceStore
+from job_traveler.po_review import CloseoutJobPlan, prepare_closeout_jobs
 
 from .persistence import ScheduleStore
 from .schedule_model import BlanketLine, ScheduleRow, blanket_lines
@@ -58,6 +60,7 @@ class BlanketCloseoutPlan:
     rows: list[CloseoutRow]
     parts: list[CloseoutPart] = field(default_factory=list)
     customer_code: str = ""
+    jobs: list[CloseoutJobPlan] = field(default_factory=list)
 
     @property
     def total(self) -> float:
@@ -169,17 +172,23 @@ def build_closeout_plan(purchase_order_id: str, *, today: date | None = None) ->
         customer = CustomerStore.for_record("purchase_orders", purchase_order_id, blankets[0].customer)
     except (RuntimeError, OSError):
         customer = None
-    return plan_closeout(blankets, customer, today=today)
+    plan = plan_closeout(blankets, customer, today=today)
+    quantities: dict[str, int] = {}
+    for line in plan.invoice.line_items:
+        key = line.purchase_order_line_item_id
+        quantities[key] = quantities.get(key, 0) + line.quantity_invoiced
+    plan.jobs = prepare_closeout_jobs(purchase_order_id, quantities)
+    return plan
 
 
 def save_closeout(plan: BlanketCloseoutPlan) -> str:
-    """Number and save the closeout invoice; returns its id."""
+    """Number and save the closeout invoice and its jobs; returns the invoice id."""
     invoice_date = date.fromisoformat(plan.invoice.date)
     attempt = 0
     while True:
         plan.invoice.invoice_number = InvoiceStore.next_invoice_number(plan.customer_code, invoice_date)
         try:
-            return InvoiceStore.save_blanket_closeout(plan.invoice, plan.rows)
+            return InvoiceStore.save_blanket_closeout(plan.invoice, plan.rows, jobs=plan.jobs)
         except ValueError as error:
             attempt += 1
             # Another PC took the same number between numbering and saving.

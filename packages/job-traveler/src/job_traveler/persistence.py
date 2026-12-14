@@ -8,7 +8,9 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from part_builder.persistence import SCHEMA_VERSION as PART_SCHEMA_VERSION, ensure_schema as ensure_part_schema
-from po_builder.persistence import SCHEMA_VERSION as PO_SCHEMA_VERSION, ensure_schema as ensure_po_schema
+from po_builder.persistence import (
+    SCHEMA_VERSION as PO_SCHEMA_VERSION, closeout_line_quantities, ensure_schema as ensure_po_schema,
+)
 from po_builder.po_model import order_display_number
 from qms_common.customer_links import ensure_customer_link
 from qms_common.record_folders import JOB
@@ -154,8 +156,24 @@ def _save_job_with_connection(
 ) -> None:
     parent = connection.execute("SELECT order_type FROM purchase_orders WHERE id=?",
                                 (job.purchase_order_id,)).fetchone()
+    closeout_quantities = closeout_line_quantities(connection, job.purchase_order_id)
     if parent is not None and parent["order_type"] == "Blanket":
-        raise ValueError("Create a job for a linked Release, not the Blanket commitment.")
+        line_id = job.purchase_order_line_item_id
+        if job.parent_job_id:
+            root = connection.execute(
+                """WITH RECURSIVE chain(id,parent_job_id,purchase_order_line_item_id) AS (
+                       SELECT id,parent_job_id,purchase_order_line_item_id FROM jobs WHERE id=?
+                       UNION SELECT j.id,j.parent_job_id,j.purchase_order_line_item_id FROM jobs j
+                       JOIN chain child ON j.id=child.parent_job_id
+                   ) SELECT purchase_order_line_item_id FROM chain WHERE parent_job_id=''""",
+                (job.parent_job_id,),
+            ).fetchone()
+            line_id = root["purchase_order_line_item_id"] if root else ""
+        if line_id not in closeout_quantities:
+            raise ValueError("Create a job for a linked Release, not the Blanket commitment.")
+    if not job.parent_job_id and job.purchase_order_line_item_id in closeout_quantities:
+        if job.quantity != closeout_quantities[job.purchase_order_line_item_id]:
+            raise ValueError("A closeout job's quantity must match its closeout invoice.")
     if job.parent_job_id:
         ancestors = connection.execute(
             """WITH RECURSIVE chain(id,parent_job_id) AS (

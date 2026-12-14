@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-09
+Last updated: 2026-12-11
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -79,6 +79,30 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   failed once in a full run (zxing-cpp read 2 barcodes instead of 1). It passed in another full run,
   in 15 reruns on their own and with 400 random certificate IDs. The label reads the company
   profile from whatever database is configured, so earlier tests may affect it.
+
+## Unreleased development changes
+
+- Blanket closeouts now atomically create the final invoice and jobs/travelers for only the
+  billed remainder, including assembly components. Inspection preparation follows in the
+  suite; file/setup failures keep the saved invoice/jobs and retry through Update Traveler.
+  Invoice Builder adds permission-gated Open Closeout Job. Historical closeouts can explicitly
+  create missing travelers and repair exact part-build links without another invoice or release.
+  Original PO-line identities and commitment quantities stay intact. No new schema migration.
+- Final Inspection resumes saved progress instead of reusing Part ID 001 after restart.
+  Suite and standalone normal-close guards settle pending writes; a failed write offers Retry
+  or Cancel to keep the window/results open. In Process remains deliberately transient.
+- Shared type-ahead popups use their owner's monitor work area, follow window/layout changes
+  and dismiss when hidden. Negative monitor coordinates no longer force them onto the primary.
+- The user guide, related READMEs and guided tour cover these workflows. These source changes
+  are not a new installer release; installed copies need a later build/update to receive them.
+- Pre-commit validation exercised all **3,342 tests** in 22 isolated package/root groups after
+  the single-process run stopped with `Tcl_AsyncDelete` in the workbook writer thread.
+  The isolated run had 3,332 passes and 10 failures. After installing the documented missing
+  PyInstaller build dependency, five failed checks passed on targeted rerun (notices, the
+  update-clock assertion, two newest-quote checks and quote-button layout). The five previously
+  documented Windows Tk menu-index failures remain. No tests were skipped. The rebuilt
+  48-page tour, including the closeout-job page, passed its screenshot/content checks;
+  seven existing Finance/AP controls still have no tour description.
 
 ## Open work
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import tkinter as tk
 from collections.abc import Callable
 from datetime import date
+from pathlib import Path
 from tkinter import messagebox, simpledialog, ttk
 
 from crystal_ball.persistence import CrystalBallStore
@@ -12,6 +13,7 @@ from invoicing.document_packet import DocumentPart, gather_documents
 from invoicing.payment_gui import PaymentDialog
 from invoicing.persistence import InvoiceStore
 from job_traveler.folders import ensure_job_folder_by_id
+from job_traveler.job_model import Job, JobTraveler
 from job_traveler.persistence import JobStore
 from part_builder.folders import ensure_part_build_folder_by_id, ensure_revision_folder
 from po_builder.folders import ensure_purchase_order_folder_by_id
@@ -204,6 +206,7 @@ class MasterScheduleFrame(ttk.Frame):
         # Called with an invoice id to reopen an existing invoice (e.g. to override its prices).
         self._on_open_invoice = on_open_invoice
         self._on_open_job = on_open_job
+        self.on_traveler_saved: Callable[[Job, JobTraveler], tuple[Path | None, str]] | None = None
         # Called with a quote id to open that quote in Quote Builder.
         self._on_open_quote = on_open_quote
         self._on_show_crystal_ball = on_show_crystal_ball
@@ -852,6 +855,25 @@ class MasterScheduleFrame(ttk.Frame):
             messagebox.showerror(title, f"No closeout invoice was saved:\n{error}", parent=self)
             return
         self.refresh()
+        inspection_notes = []
+        if self.on_traveler_saved is not None:
+            for planned in plan.jobs:
+                job, traveler = planned.tree.job, planned.tree.traveler
+                try:
+                    path, note = self.on_traveler_saved(job, traveler)
+                    if path is None or "setup needed" in note.casefold():
+                        inspection_notes.append(f"{job.part_number}: {note}")
+                except (DatabaseError, RuntimeError, OSError, ValueError) as error:
+                    inspection_notes.append(f"{job.part_number}: {error}")
+        if inspection_notes:
+            messagebox.showwarning(
+                "Closeout Saved - Inspection Setup Needs Attention",
+                f"Closeout invoice {plan.invoice.invoice_number} and its jobs were saved.\n\n"
+                + "\n\n".join(inspection_notes)
+                + "\n\nOpen the closeout job in Job Builder and Update Traveler to retry inspection setup. "
+                "Existing inspection measurements are not replaced.",
+                parent=self,
+            )
         try:
             self._on_open_invoice(invoice_id)
         except (DatabaseError, RuntimeError, OSError, ValueError) as error:
@@ -1060,7 +1082,7 @@ class MasterScheduleFrame(ttk.Frame):
             entries.append(("Open in PO Builder...", self._open_in_po_builder, row is not None))
         if self._on_open_job is not None:
             entries.append(("Open in Job Builder...", self._open_in_job_builder,
-                            row is not None and row.order_type != "Blanket"))
+                            row is not None and (row.order_type != "Blanket" or row.is_closed_out_balance)))
         if self._on_deliver is not None:
             enabled = (row is not None and not row.closed and row.order_type != "Blanket"
                        and not row.is_component_job and row.quantity_invoiced < row.quantity)
@@ -1343,7 +1365,8 @@ class MasterScheduleFrame(ttk.Frame):
 
     def _open_in_job_builder(self) -> None:
         row = self._selected_row()
-        if row is not None and self._on_open_job is not None and row.order_type != "Blanket":
+        if (row is not None and self._on_open_job is not None
+                and (row.order_type != "Blanket" or row.is_closed_out_balance)):
             try:
                 self._on_open_job(row.purchase_order_id, row.line_id)
             except (RuntimeError, OSError, ValueError) as error:
@@ -1685,6 +1708,13 @@ class _BlanketCloseoutDialog:
             notes.append("Still open, invoiced separately as usual: " + ", ".join(open_releases) + ".")
         if not plan.total:
             notes.append("Nothing is left to bill, so this is a $0 closeout that is saved as paid.")
+        if plan.jobs:
+            notes.append(
+                f"Creates {len(plan.jobs)} closeout job(s) with travelers for Bill Now, plus any assembly components. "
+                "Use Open Closeout Job... in Invoice Builder to print travelers and prepare inspection. "
+                "Attach material certificates and save inspection reports in Quality Builder, then use "
+                "Gather Documents... on this invoice."
+            )
         notes.append("A blanket PO is closed out once. Its lines can't be changed afterwards; "
                      "the invoice opens in Invoice Builder to print.")
         ttk.Label(frame, text="\n".join(notes), style="Hint.TLabel", justify=tk.LEFT, wraplength=520).grid(

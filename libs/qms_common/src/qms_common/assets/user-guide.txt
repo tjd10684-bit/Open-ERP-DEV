@@ -177,6 +177,10 @@ After the unsaved-work checks finish, the main window hides while the close-time
 recovery snapshot and measurement-module shutdown finish. The process may remain
 running briefly; let it finish rather than ending it in Task Manager. If the
 snapshot fails, the window returns with an error and asks whether to close anyway.
+Before hiding, Open ERP waits for confirmed inspection readings to finish saving.
+A write failure offers Retry; close the workbook in Excel if it is locked.
+Cancel keeps the application open with the unsaved results. Closing does not
+submit an unfinished measurement entry.
 
 Choosing a record from a list
 Open..., Select PO... and similar windows share one chooser. Type in Search to
@@ -185,6 +189,9 @@ double-click or press Enter to choose. When the list has a Customer column, a
 Customer drop-down beside Search shows only that customer's records; it works
 together with the search text and any Show obsolete check box. Pick (All
 customers) to clear it.
+Type-ahead suggestions under part-number and other search fields stay on the
+main window's monitor, follow window moves and resizing, and disappear when
+the field is hidden. Use the arrows and Enter, or click, to choose a result.
 
 SIGNING IN AND PERMISSIONS
 --------------------------
@@ -806,7 +813,8 @@ Record incoming customer orders, line quantities and due dates.
 Blanket orders and releases
 A Blanket is the customer's total commitment, for example 300 pieces over the
 year. Enter it once with Order Type Blanket and the total quantity for each part.
-A blanket itself is never built, delivered or invoiced; it just keeps the total.
+Ordinary production and invoices use its Releases; the final blanket closeout
+is the exception for any unreleased remainder.
 
 Each time the customer calls parts off the blanket, enter a Release: choose Order
 Type Release, pick the Parent Blanket, then add the quantities and due dates being
@@ -815,7 +823,8 @@ blanket, and releases cannot add up to more than the blanket total. Travelers,
 inspection, deliveries and invoices are all made against the Release. Master
 Schedule > Blankets shows each blanket's released and remaining quantity.
 When a blanket ends with parts never released, Master Schedule > Blankets >
-Close Blanket... bills them on a closeout invoice (see Closing out a blanket
+Close Blanket... bills them on a closeout invoice and creates linked jobs for
+that final quantity (see Closing out a blanket
 under MASTER SCHEDULE). A closed-out blanket can no longer be changed or
 released from; its open releases can be edited but not increased.
 
@@ -903,9 +912,11 @@ the screen never asks to save. The Job Builder menu has no settings yet.
 
 Choosing a PO line
 Type a PO number in Find PO and pick it from the suggestions, or use Choose
-PO... to search and sort every Standard PO, Release and internal PO. Blanket
-orders are not listed: travelers are made for each Release, shown with its
-reference such as 78051-R04. POs whose lines are all closed on the Master
+PO... to search and sort every Standard PO, Release and internal PO, plus
+Blanket lines billed on a closeout invoice. Unbilled Blanket commitments are
+not listed. Releases use their permanent reference such as 78051-R04; closeout
+jobs use only the final billed quantity, not the original blanket commitment.
+POs whose lines are all closed on the Master
 Schedule are left out, as in Invoice Builder. Your first visit loads the newest
 customer PO that still has an open line.
 Refresh reloads the PO after changes in PO Builder. Master Schedule's Open in
@@ -947,13 +958,20 @@ deleted. Job Builder has no delete: PO Builder > Delete PO... removes the jobs
 and travelers made from that PO. Creating a traveler does not move the Shop
 Board card, but the saved traveler supplies the card's route.
 
+New blanket closeouts create their jobs/travelers together with the invoice.
+For an older closeout without a traveler, open its billed line here and choose
+Create Traveler; it does not make another invoice or a release. The job,
+inspection header and new PDFs keep the quantity billed on the closeout.
+The original blanket commitment stays unchanged.
+
 Missing part build link
 Each line needs a linked part build with the same part and revision. If the
 link is missing or wrong, Job Builder looks for active builds with that exact
 part number and revision. Click the suggested part, or choose one from the list
 when there are several (customer and build ID tell them apart), and confirm.
 Only this PO line's link changes. With no match, link a saved build in PO
-Builder first.
+Builder first. Billed closeout lines support the same link-only repair without
+changing the closeout invoice or its history.
 
 Assembly components
 If the PO line's part is an assembly (its build has Sub Component steps), Job Builder
@@ -1120,6 +1138,8 @@ IDs keep separate lines distinct. Scan Traveler opens the existing QC job when
 one is available, rather than starting a second copy.
 In Job Info, Choose PO / Inspection... searches PO lines and opens their saved inspection
 without a QR. Closed lines are hidden by default; uncheck Hide closed lines to show them.
+This includes billed Blanket closeout lines at their final invoice quantity,
+but not unbilled Blanket commitments.
 You can cancel while the list loads. If an open line has no inspection,
 it offers to load the part/plan and fill the PO and quantity. Load Job can also
 browse workbooks, starting at the ERP document folder.
@@ -1154,6 +1174,18 @@ Part IDs start at STOCK-001, STOCK-002 and so on. The lower table shows the curr
 part's results and each numeric reading's signed difference from the tolerance
 midpoint (measurement minus midpoint). When the next part starts, it clears back
 to PENDING. In Process results are temporary even when a job is loaded.
+
+Continuing a saved final inspection
+Reopen the job and start Inspection after the equipment review. Its last recorded
+unfinished part resumes at the first characteristic not yet recorded. If that
+part is already marked PASS, FAIL or INCOMPLETE, the next unused Part ID is
+selected instead of restarting at 001. Earlier unfinished parts are not chosen
+automatically; review them separately. An explicitly entered Part ID is kept.
+Confirmed readings are saved in the background; incomplete typed entries are
+not measurements. On normal close, Retry handles a failed write and Cancel
+keeps the application open with its unsaved results. An unreadable workbook
+reports an error rather than silently beginning a new inspection.
+In Process checks remain temporary and do not resume final-inspection history.
 
 Measurement controls (Inspection and In Process)
 - Part ID identifies the part being measured. Last Part and Next Part navigate
@@ -1458,6 +1490,12 @@ blanket history; the packing slip lists the same rows, with Qty Shipped only on
 the remaining quantity.
 Mark Paid... works as for any invoice. A $0 closeout has no lines, so Gather
 Documents... and Packing Labels... have nothing to collect for it.
+Open Closeout Job... appears when the closeout has billed lines and you have
+Job Builder access. Select an invoice line or choose the part when prompted.
+Print its traveler there, attach material certificates in Quality Builder and
+generate the saved inspection reports. Then return to this closeout's Gather
+Documents... to assemble the final packet. Other-release documents remain
+unchecked under Other PO Documents unless you deliberately include them.
 
 Gathering documents
 Gather Documents... (add a line first) opens the checklist for every
@@ -1629,13 +1667,24 @@ on the blanket PO stops the closeout until you set it in PO Builder. Releases
 that are still open are named in the preview: they are not billed here and are
 invoiced on their own as usual.
 
-Create Closeout Invoice saves the invoice (dated today, with the customer's
-Default Terms) and opens it in Invoice Builder to print. The closeout PDF is
+Each billed line needs a saved part build matching the part, revision and
+customer. Correct missing links before closing out. Create Closeout Invoice
+saves the invoice (dated today, with the customer's Default Terms) and jobs
+with travelers for Bill Now, including assembly components, together or not
+at all. It opens the invoice in Invoice Builder to print. The closeout PDF is
 titled CLOSEOUT INVOICE and lists, for each part, the blanket quantity, every
 release (R01, R02 ... with "open, invoiced separately" where it applies) and
 "Remaining on blanket" with its price and total. Releases are listed for
 reference only and keep their own invoices. When nothing is left to bill it is
-a $0 closeout, saved as paid.
+a $0 closeout, saved as paid, with no jobs.
+
+Inspection workbooks are prepared after the invoice and jobs are saved. Missing
+plans or file errors say the closeout was saved but inspection needs attention;
+use Open Closeout Job... and Update Traveler to retry after correcting setup.
+Existing inspection readings are preserved. Attach material certificates and
+save inspection reports through Quality Builder, then gather them on the final
+invoice. An older closeout can create a missing traveler in Job Builder without
+making another invoice. Its quantity stays fixed to the billed remainder.
 
 A blanket PO is closed out once. Afterwards Remaining is 0, the row is gray, and
 it is hidden unless Show used-up blankets is ticked. The button then reads Open

@@ -10,6 +10,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox, ttk
 import re
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
 
 from qms_common.gui_helpers import application_has_focus, bind_within, center_window
 from qms_common.session import jsonable, read_variables, write_variables
@@ -854,20 +856,20 @@ class InspectionFrame(ttk.Frame):
             return
         self._settle_workbook_save()
 
-    def _settle_workbook_save(self):
+    def _settle_workbook_save(self, *, closing=False):
         future, self._save_future = self._save_future, None
         if future is None:
             return
         try:
             signature = future.result()
         except Exception as error:  # anything from the writer thread must reach the inspector
-            self._retry_workbook_save(error)
+            self._retry_workbook_save(error, closing=closing)
             return
         self._save_error = None
         if signature is not None:
             self._workbook_signature = signature
 
-    def _retry_workbook_save(self, error, leaving=False):
+    def _retry_workbook_save(self, error, leaving=False, *, closing=False):
         while True:
             logger.error("Inspection workbook save failed: %s", self._workbook_path, exc_info=error)
             if not messagebox.askretrycancel(
@@ -875,7 +877,8 @@ class InspectionFrame(ttk.Frame):
                 f"Could not save the inspection workbook:\n{error}\n\n"
                 "The results are still held in this window. If the workbook is open in Excel, "
                 "close it, then Retry.\n"
-                + ("Cancel discards these unsaved results." if leaving else
+                + ("Cancel keeps Open ERP open with these unsaved results." if closing else
+                   "Cancel discards these unsaved results." if leaving else
                    "Cancel keeps them here for now; they are written with the next measurement."),
                 parent=self,
             ):
@@ -888,6 +891,15 @@ class InspectionFrame(ttk.Frame):
                 continue
             self._save_error = None
             return
+
+    def confirm_close(self) -> bool:
+        """Do not close the inspection until recorded results are safely written."""
+        if self._save_future is not None:
+            wait([self._save_future])
+            self._settle_workbook_save(closing=True)
+        elif self._save_error is not None:
+            self._retry_workbook_save(self._save_error, closing=True)
+        return self._save_error is None
 
     def _finish_workbook_saves(self):
         """Write any queued results before the frame lets go of the workbook."""
@@ -1089,7 +1101,7 @@ class InspectionFrame(ttk.Frame):
         self.capture_controls.refresh()
 
     def activate_job(self):
-        """Activate prepared job data; UI callers use start_inspection for equipment review."""
+        """Resume saved inspection progress after the equipment review."""
         if self.pending_job is None:
             return
         self._refresh_asset_tag_options()
@@ -1119,12 +1131,52 @@ class InspectionFrame(ttk.Frame):
         self.result_label.configure(text="READY", bg="#d9d9d9", fg="black")
         if not self.part_id_var.get().strip():
             self.part_id_var.set(f"{batch.batch_id}-001")
+        try:
+            self._resume_saved_progress()
+        except (ExcelStorageError, OSError, RuntimeError, ValueError, BadZipFile, ParseError) as error:
+            self.active = False
+            self.state = "Ready"
+            self.progress_var.set("Could not resume the saved inspection. Correct the workbook issue and try again.")
+            messagebox.showerror("Resume Inspection", str(error), parent=self)
+            self.capture_controls.refresh()
+            return
         self.open_pdf_button.configure(
             state="normal" if self._inspection_pdf_path() else "disabled"
         )
         self._remind_two_gauge_zeroing()
         self.show_current_characteristic()
         self._session_saved = self._session_snapshot()
+
+    def _resume_saved_progress(self):
+        if not self.job_path or self.part_id_var.get().strip() != f"{self.batch.batch_id}-001":
+            return
+        workbook = load_workbook_data(self.job_path)
+        measurements = [item for item in workbook.measurements if item.batch_id == self.batch.batch_id]
+        if not measurements:
+            return
+        self.measurement_records = [
+            {"balloon": item.balloon, "value": item.raw_measurement, "result": item.result}
+            for item in measurements
+        ]
+        parts = {part.part_id: part for part in workbook.parts if part.batch_id == self.batch.batch_id}
+        part_id = measurements[-1].part_id
+        part = parts.get(part_id)
+        if part is not None and part.status.upper() in {"PASS", "FAIL", "INCOMPLETE"}:
+            used_ids = set(parts) | {item.part_id for item in measurements}
+            while part_id in used_ids:
+                part_id = self._next_part_id(part_id)
+        else:
+            latest = {
+                item.balloon: item.result.upper() for item in measurements
+                if item.part_id == part_id and item.result.upper() in {"PASS", "FAIL", "SKIP"}
+            }
+            self.current_index = next(
+                (index for index, item in enumerate(self.characteristics) if item.balloon not in latest),
+                len(self.characteristics),
+            )
+            self.part_has_failed_result = "FAIL" in latest.values()
+            self.part_has_skipped_result = "SKIP" in latest.values()
+        self.part_id_var.set(part_id)
 
     def _remind_two_gauge_zeroing(self):
         balloons = [

@@ -973,6 +973,12 @@ class MasterShell:
                 for content in container.winfo_children():
                     if hasattr(content, "confirm_discard") and not content.confirm_discard():
                         return False
+        inspection = self._containers.get("inspection_front_end")
+        if inspection is not None:
+            from inspection_front_end.app import confirm_close
+
+            if not confirm_close(inspection):
+                return False
         if hide:
             # Disappear now: on a cloud-synced drive the snapshot and teardown take several seconds.
             self.root.withdraw()

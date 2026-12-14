@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from uuid import uuid4
 
+from job_traveler.persistence import ensure_schema as ensure_job_schema
+from job_traveler.po_review import CloseoutJobPlan, save_closeout_jobs, validate_closeout_jobs
 from po_builder.persistence import ensure_schema as ensure_po_schema
 from po_builder.po_model import order_display_number
 from qms_common.customer_links import current_customer_names, ensure_customer_link
@@ -440,13 +442,15 @@ class InvoiceStore:
         return entity_id
 
     @staticmethod
-    def save_blanket_closeout(invoice: Invoice, rows: Sequence[CloseoutRow]) -> str:
-        """Save a new blanket closeout invoice and its printed history ``rows`` in one transaction.
+    def save_blanket_closeout(
+        invoice: Invoice, rows: Sequence[CloseoutRow], *, jobs: list[CloseoutJobPlan] | None = None,
+    ) -> str:
+        """Save a closeout invoice, its printed history and reviewed job trees atomically.
 
         ``invoice.purchase_order_id`` is the blanket PO, and its lines bill what is still unreleased
         on that PO's balance lines. A blanket PO can be closed out only once. A closeout with
         nothing left to bill has no lines and is recorded as paid on its invoice date, because
-        nothing is owed.
+        nothing is owed. Inspection files are prepared by the host after the transaction commits.
         """
         if not any(row.kind == CLOSEOUT_PART for row in rows):
             raise ValueError("A blanket closeout needs at least one blanket part.")
@@ -463,6 +467,8 @@ class InvoiceStore:
         paid_date = "" if invoice.line_items else invoice_date
         with _saving_invoice(invoice_number), open_connection() as connection:
             ensure_schema(connection)
+            if jobs:
+                ensure_job_schema(connection)
             connection.commit()
             begin_write(connection)
             parent = connection.execute(
@@ -475,6 +481,18 @@ class InvoiceStore:
             existing = _closeout_number(connection, invoice.purchase_order_id)
             if existing is not None:
                 raise ValueError(f"This blanket PO was already closed out on invoice {existing}.")
+            if jobs is not None:
+                expected: dict[str, int] = {}
+                for line in invoice.line_items:
+                    key = line.purchase_order_line_item_id
+                    expected[key] = expected.get(key, 0) + line.quantity_invoiced
+                planned = {
+                    plan.tree.job.purchase_order_line_item_id: plan.tree.job.quantity for plan in jobs
+                    if plan.tree.job.purchase_order_id == invoice.purchase_order_id
+                }
+                if planned != expected or len(planned) != len(jobs):
+                    raise ValueError("Closeout jobs must match the invoice's blanket lines and quantities.")
+                validate_closeout_jobs(connection, jobs)
             po_line_ids = {
                 row["id"] for row in connection.execute(
                     "SELECT id FROM purchase_order_line_items WHERE purchase_order_id = ?",
@@ -498,6 +516,8 @@ class InvoiceStore:
                     for position, row in enumerate(rows)
                 ],
             )
+            if jobs:
+                save_closeout_jobs(connection, jobs)
         invoice.entity_id = entity_id
         invoice.paid_date = paid_date
         invoice.payment_method = ""

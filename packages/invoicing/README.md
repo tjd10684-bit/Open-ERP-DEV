@@ -233,6 +233,15 @@ module's schema follows.
   `generate_report(..., closeout=rows)` prints CLOSEOUT INVOICE with a *Type: Blanket closeout*
   header row, `› R01` / `› R02 (open, invoiced separately)` / `» Remaining on blanket` rows
   under each part and a closeout note. The packing slip ships only the remaining quantity.
+  New closeouts also save reviewed job/traveler trees for the billed quantities in that
+  transaction; inspection preparation follows in the main suite. **Open Closeout Job...**
+  appears for a nonempty closeout when Job Builder access is available. Select an invoice
+  line, or choose a part when prompted, to open its job. An older closeout with no traveler
+  can use **Create Traveler** there without another invoice or release.
+  Attach material certificates and save inspection reports in Quality Builder, then use
+  **Gather Documents...** on this invoice. The original PO-line identity links the records;
+  the job and inspection header use the frozen billed quantity, not the original blanket
+  commitment. Other-release documents remain optional, unchecked **Other PO Documents**.
 
 ## Not yet built
 

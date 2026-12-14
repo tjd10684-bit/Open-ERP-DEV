@@ -20,6 +20,7 @@ This tour follows the job pipeline in order: Part > Quote > PO > Job > Quality B
 the planning reports (Crystal Ball, Material Planner), the business operations modules (employees, time, contacts, Sales,
 expenses and finance) and finally Quality & Tooling (gauges, material certificates and the tool library).
 The next page is a quick reference for Save and the Quality Builder pedal shortcuts.
+Type-ahead search suggestions stay on the main window's monitor and follow window moves and resizing.
 Database > Company Profile also offers a separate application icon: use the existing logo or another
 PNG/JPEG, crop a square with small-icon previews, then Save. Reports and installed shortcuts keep their
 existing artwork. New example databases refresh their fictional dates when opened; real databases never do.
@@ -225,8 +226,9 @@ prepare = "po_release"
 partial = true
 ignore = ["menu:PO Builder"]
 intro = """
-A Blanket is the customer's total commitment (the example blanket EX-BL-001 is 300 pieces). It only keeps
-the total: nothing is built, delivered or invoiced against the blanket itself. Each time the customer calls
+A Blanket is the customer's total commitment (the example blanket EX-BL-001 is 300 pieces). It keeps
+the total; ordinary production and invoices use Releases. A final Close Blanket action instead creates
+the closeout invoice and jobs for the unreleased remainder. Each time the customer calls
 parts off it, enter a Release: set Order Type to Release, pick the Parent Blanket, and add the quantities and
 due dates being released. Releases must use the blanket's parts and cannot add up to more than its total.
 Release numbers: type only the customer's PO number in Customer PO # (here EX-BL-001, the same as the blanket),
@@ -252,7 +254,7 @@ Step 4. Turn a PO line into a shop traveler: the routing from the part build, pr
 the other modules can scan. Shown: the first line of EX-PO-002.
 """
 [page.items]
-"button:Choose PO..." = { what = "Pick a standard PO or blanket release. Blanket orders themselves have no traveler." }
+"button:Choose PO..." = { what = "Pick a standard PO, blanket release or billed blanket closeout. Unbilled blanket commitments are excluded. Closeout travelers use the final invoice quantity; older closeouts can create a missing traveler without another invoice." }
 "button:Refresh" = { what = "Reload the PO lines and traveler status." }
 "list:Part # [^]" = { label = "PO lines", what = "The lines of the chosen PO and whether each has a current traveler. Stock shows the Crystal Ball shelf count for the part (covers the quantity, part of it, or no count; counts over 30 days old are marked old). Select a line to build its traveler." }
 "button:Update Stock..." = { what = "Set the shelf count for the selected line's part without leaving Job Builder; today becomes the count date. Follows Crystal Ball's access permission.", links = "The same count Crystal Ball and Master Schedule > Blankets use. Stock is shown, not reserved or subtracted from the job." }
@@ -376,6 +378,10 @@ ignore = ["tab:Job Info", "tab:Inspection Plan", "tab:In Process", "tab:Inspecti
 intro = """
 The formal inspection. Same controls as In Process, but each measurement is saved to the job workbook
 in the background when confirmed; Ctrl+S is not measurement submission.
+Reopening resumes the last recorded unfinished part at its first unrecorded balloon, or selects the next unused
+Part ID if that part was completed. Explicitly entered IDs are kept; earlier unfinished parts need separate review.
+Closing waits for pending writes. On a write failure, Retry tries again and Cancel keeps the window open with
+unsaved results. In Process checks stay temporary and never resume final-inspection history.
 
 Ctrl+R retries only the current measurement (also Remeasure in the failure dialog); it never changes saved results
 or revisits a passed balloon. Ctrl+M captures from the assigned gauge when a measurement module is installed and
@@ -500,7 +506,25 @@ intro = "Blanket orders with their total, released and remaining quantities."
 "list:Customer" = { label = "Blankets", what = "Each blanket: customer, part, total, released, remaining." }
 "button:Show on Schedule" = { what = "Switch to the Schedule tab with this blanket's balance line selected (to deliver against it, etc.)." }
 "button:Temporary Traveler..." = { what = "Print a temporary traveler for making stock ahead of releases (blanket total, remaining, stock, parts to make). Saved to your Downloads folder only; nothing is stored." }
-"button:Close Blanket..." = { what = "Finish the blanket PO without a made-up release: preview, then save one closeout invoice that bills what was never released at the blanket price and lists every release. Opens it in Invoice Builder to print; a closed-out blanket is locked.", links = "Releases still open keep their own invoices." }
+"button:Close Blanket..." = { what = "Finish the blanket PO without a made-up release: preview, then save its final invoice and jobs/travelers together for Bill Now, including assembly components. Matching saved part builds are required. Opens Invoice Builder to print and open the closeout jobs; a closed-out blanket is locked.", links = "Attach material certificates and save inspection reports in Quality Builder, then gather the closeout packet. Inspection setup failures leave the invoice/jobs saved and can be retried with Update Traveler. Open releases keep their own invoices; a zero-balance closeout creates no jobs." }
+
+[[page]]
+module = "invoicing"
+title = "Blanket Closeout Jobs"
+section = "Master Schedule"
+prepare = "closeout_invoice"
+partial = true
+intro = """
+After closing the example blanket, the original commitment stays at 300 pieces and its 60- and 40-piece
+releases keep their own invoices. The closeout bills the 200-piece remainder and saves a job/traveler for
+that quantity. No release is invented. Open the closeout job to print its traveler, then attach material
+certificates and save inspection reports in Quality Builder before gathering this invoice's final packet.
+Older closeouts can use Create Traveler in Job Builder without creating another invoice.
+"""
+[page.items]
+"button:Open Closeout Job..." = { what = "Open the selected billed line in Job Builder, or choose a part when prompted. Available with Job Builder access. Create a missing traveler for an older closeout, or Update Traveler to retry inspection preparation after correcting a missing plan or file problem.", links = "Job Builder and Quality Builder use the frozen billed quantity, not the original blanket commitment." }
+"button:Gather Documents..." = { what = "Gather the saved closeout traveler, inspection reports and material certificates through the original PO-line links. Other-release documents stay unchecked under Other PO Documents unless selected." }
+"button:Generate Invoice" = { what = "Print the closeout invoice and release history. Its billed quantities are fixed; dates, terms and Attn can still change." }
 
 [[page]]
 module = "master_schedule"

@@ -357,6 +357,16 @@ python -m inspection_front_end
 
 ## Continuing to the next part
 
+- Reopen the saved job and start Inspection to restore its recorded progress. The last recorded
+  unfinished part resumes at its first unrecorded characteristic. If that part is already marked
+  PASS, FAIL or INCOMPLETE, the next unused Part ID is selected instead of restarting at 001.
+  Earlier unfinished parts are not automatically selected; review them separately. Explicitly
+  entered Part IDs are preserved. In Process checks remain temporary and do not resume final
+  inspection history.
+- Normal window close waits for confirmed measurements' background writes. If writing fails,
+  **Retry** tries again (close the workbook in Excel first if it is locked); **Cancel** keeps
+  the application open with the unsaved results. This does not submit unfinished measurement
+  input. An unreadable saved workbook reports an error instead of silently starting over.
 - Choose **Button** (default) or **Timer** beside the next-part controls.
 - **Button** waits for **Space**, **Enter**, or **Next Part** after completion.
 - **Timer** starts the next part **2 seconds after completion**; Space, Enter or Next Part
@@ -452,7 +462,9 @@ can repeat across suppliers, so use the supplier/heat/ID to choose the correct b
 
 ## Choosing a PO for inspection
 
-**Choose PO / Inspection...** searches Standard and Release PO lines. Closed lines are hidden
+**Choose PO / Inspection...** searches Standard, Release and billed Blanket closeout lines.
+Closeout quantities come from the final invoice; unbilled Blanket commitments remain excluded.
+Closed lines are hidden
 by default; uncheck **Hide closed lines** to find completed work.
 While the list loads, the loading dialog remains responsive and can be cancelled.
 Choose a line to open its saved inspection and measurements without a QR. If no

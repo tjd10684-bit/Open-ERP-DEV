@@ -465,12 +465,10 @@ class JobInfoFrame(ttk.Frame):
             return []
         records = []
         closed = PurchaseOrderStore.closed_line_ids()
-        for summary in PurchaseOrderStore.list_summaries(exclude_fully_closed=True, exclude_blankets=True):
+        for summary in po_review.production_order_summaries():
             if summary["customer"].strip().casefold() != customer:
                 continue
-            order = PurchaseOrderStore.load(summary["id"])
-            if order is None:
-                raise ValueError("A purchase order changed while loading the list. Search again.")
+            order = po_review.load_production_order(summary["id"])
             for position, line in enumerate(order.line_items, start=1):
                 if line.entity_id in closed or (
                     line.part_number.strip().casefold(), line.revision.strip().casefold()

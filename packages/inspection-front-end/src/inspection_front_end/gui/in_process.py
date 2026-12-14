@@ -288,6 +288,10 @@ class _InProcessInspectionFrame(InspectionFrame):
         super().activate_job()
         self.results_callback(self.measurement_records)
 
+    def _resume_saved_progress(self):
+        # Temporary checks must not inherit the final inspection's progress or results.
+        return
+
     def _persist_asset_tags(self, characteristics, *, wait_for_save=False):
         # Equipment belongs to this temporary plan copy, never the job workbook or plan editor.
         return True

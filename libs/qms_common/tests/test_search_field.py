@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from qms_common import window_geometry
 from qms_common.search_field import RecordSearch, SearchField, SearchResult, matching_records, searchable_combobox
 
 
@@ -260,3 +261,88 @@ def test_record_search_reads_once_per_visit_to_the_field(root):
     root.update()
     field.suggestions.show()
     assert len(loads) == 2 and [r.id for r in field.suggestions.results] == ["one", "two"]
+
+
+@pytest.mark.parametrize("area,origin,expected", [
+    ((1920, 0, 3840, 1040), (2200, 300), (2200, 324)),
+    ((-1920, 0, 0, 1040), (-1700, 300), (-1700, 324)),
+    ((0, -1080, 1920, -40), (200, -100), (200, -174)),
+    ((0, 1080, 1920, 2120), (200, 1300), (200, 1324)),
+    ((-1880, -1080, 0, -40), (-100, -100), (-580, -174)),
+])
+def test_popup_stays_on_owning_monitor_and_within_its_work_area(root, monkeypatch, area, origin, expected):
+    field, variable, _ = make_field(root)
+    monkeypatch.setattr(window_geometry, "_work_area", lambda parent: area)
+    monkeypatch.setattr(field, "winfo_rootx", lambda: origin[0])
+    monkeypatch.setattr(field, "winfo_rooty", lambda: origin[1])
+    monkeypatch.setattr(field, "winfo_width", lambda: 200)
+    monkeypatch.setattr(field, "winfo_height", lambda: 24)
+    variable.set("P-1")
+    field.suggestions.show()
+    root.update()
+
+    popup = field.suggestions.popup
+    assert (popup.winfo_rootx(), popup.winfo_rooty()) == expected
+    assert (popup.winfo_width(), popup.winfo_height()) == (580, 74)
+
+
+def test_open_popup_follows_window_and_field_layout_without_restarting_search(root, monkeypatch):
+    monkeypatch.setattr(window_geometry, "_work_area", lambda parent: (0, 0, 1600, 1000))
+    root.geometry("800x400+100+100")
+    searches = []
+    results = [SearchResult("one", "P-1 A", "P-1"), SearchResult("two", "P-1 B", "P-1")]
+    field, variable, picked = make_field(root, search=lambda query: searches.append(query) or results)
+    variable.set("P-1")
+    field.suggestions.show()
+    field.suggestions.move(1)
+    root.update()
+    popup = field.suggestions.popup
+
+    for change in (
+        lambda: root.geometry("800x400+300+200"),
+        lambda: root.geometry("900x400+400+250"),
+        lambda: field.pack_configure(padx=40, pady=60),
+    ):
+        change()
+        root.update()
+        assert field.suggestions.popup is popup
+        assert (popup.winfo_rootx(), popup.winfo_rooty()) == (
+            field.winfo_rootx(), field.winfo_rooty() + field.winfo_height(),
+        )
+        assert popup.winfo_width() == field.winfo_width()
+        assert field.suggestions.listbox.curselection() == (1,)
+
+    assert searches == ["P-1"]
+    assert root.focus_get() == field
+    field.suggestions.accept()
+    assert picked == [results[1]]
+
+
+@pytest.mark.parametrize("hide_target", ["field", "window"])
+def test_popup_hides_with_owner_and_leaves_existing_window_bindings_intact(root, hide_target):
+    calls, errors = [], []
+    root.report_callback_exception = lambda *error: errors.append(error)
+    root.bind("<Configure>", lambda event: calls.append(event.widget))
+    original_binding = root.bind("<Configure>")
+    field, variable, _ = make_field(root)
+    variable.set("P-1")
+    field.suggestions.show()
+    root.update()
+    popup = field.suggestions.popup
+
+    if hide_target == "field":
+        field.pack_forget()
+    else:
+        root.withdraw()
+    root.update()
+    assert field.suggestions.popup is None
+    assert not popup.winfo_exists()
+    assert root.bind("<Configure>").strip() == original_binding.strip()
+
+    field.destroy()
+    root.deiconify()
+    calls.clear()
+    root.geometry("900x500+100+100")
+    root.update()
+    assert root in calls
+    assert not errors

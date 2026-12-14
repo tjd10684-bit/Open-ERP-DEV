@@ -29,7 +29,9 @@ def frame(tmp_path, monkeypatch):
     monkeypatch.setattr(inspection, "load_asset_tag_options", lambda: [])
     root = tk.Tk()
     root.withdraw()
-    plan = InspectionPlan("P", characteristics=[Characteristic(1), Characteristic(2)])
+    plan = InspectionPlan("P", characteristics=[
+        Characteristic(1, measurement_type="visual"), Characteristic(2, measurement_type="visual"),
+    ])
     batch = Batch("B")
     job = create_workbook(tmp_path / "job.xlsx", InspectionWorkbook(plan, batch))
     screen = inspection.InspectionFrame(root)
@@ -102,3 +104,98 @@ def test_leaving_a_job_with_unsaved_results_asks_before_discarding(frame, monkey
 
     assert len(asked) == 2 and "discards" in asked[1]
     assert not screen.has_unsaved_changes()
+
+
+@pytest.mark.parametrize("status", ["In Progress", "PASS", "FAIL", "INCOMPLETE"])
+def test_reopening_continues_saved_inspection_without_reusing_part_ids(frame, status):
+    screen, job = frame
+    assert screen.record_measurement(screen.characteristics[0], None, "PASS")
+    if status != "In Progress":
+        assert screen.record_measurement(screen.characteristics[1], None, "SKIP" if status == "INCOMPLETE" else status)
+        assert screen._complete_current_part(status)
+    saved = load_workbook_data(job)
+    screen.destroy()
+
+    resumed = inspection.InspectionFrame(screen.master)
+    resumed.set_job(saved.plan, saved.batch, job)
+    resumed.activate_job()
+
+    assert resumed.part_id_var.get() == ("B-001" if status == "In Progress" else "B-002")
+    assert resumed.current_index == (1 if status == "In Progress" else 0)
+    assert len(load_workbook_data(job).measurements) == len(saved.measurements)
+    assert resumed.record_measurement(resumed.characteristics[resumed.current_index], None, "PASS")
+    updated = load_workbook_data(job)
+    assert updated.measurements[:-1] == saved.measurements
+    assert updated.measurements[-1].part_id == resumed.part_id_var.get()
+    assert updated.measurements[-1].balloon == (2 if status == "In Progress" else 1)
+    resumed.destroy()
+
+
+def test_resume_finishes_a_part_if_closed_between_its_last_reading_and_completion(frame):
+    screen, job = frame
+    for characteristic in screen.characteristics:
+        assert screen.record_measurement(characteristic, None, "PASS")
+    saved = load_workbook_data(job)
+    assert saved.parts[0].status == "In Progress"
+    screen.destroy()
+
+    resumed = inspection.InspectionFrame(screen.master)
+    resumed.set_job(saved.plan, saved.batch, job)
+    resumed.activate_job()
+    assert resumed.part_id_var.get() == "B-001" and resumed.state == "Complete"
+    updated = load_workbook_data(job)
+    assert updated.parts[0].status == "PASS" and updated.measurements == saved.measurements
+    resumed.start_next_part()
+    assert resumed.part_id_var.get() == "B-002"
+    resumed.destroy()
+
+
+def test_resume_after_remeasurement_skips_already_recorded_part_ids(frame):
+    screen, job = frame
+    for part_id in ("B-001", "B-002"):
+        screen.part_id_var.set(part_id)
+        for characteristic in screen.characteristics:
+            assert screen.record_measurement(characteristic, None, "PASS")
+        assert screen._complete_current_part("PASS")
+    screen.part_id_var.set("B-001")
+    assert screen.record_measurement(screen.characteristics[0], None, "PASS")
+    saved = load_workbook_data(job)
+    screen.destroy()
+
+    resumed = inspection.InspectionFrame(screen.master)
+    resumed.set_job(saved.plan, saved.batch, job)
+    resumed.activate_job()
+    assert resumed.part_id_var.get() == "B-003" and resumed.current_index == 0
+    assert load_workbook_data(job) == saved
+    resumed.destroy()
+
+
+def test_unreadable_workbook_does_not_restart_inspection_at_the_first_part(frame, monkeypatch):
+    screen, job = frame
+    screen.destroy()
+    job.write_bytes(b"unreadable workbook")
+    errors = []
+    monkeypatch.setattr(inspection.messagebox, "showerror", lambda *args, **kwargs: errors.append(args))
+    resumed = inspection.InspectionFrame(screen.master)
+    resumed.set_job(screen.plan, screen.batch, job)
+    resumed.activate_job()
+    assert errors[0][0] == "Resume Inspection"
+    assert not resumed.active and resumed.state == "Ready"
+    assert "Could not resume" in resumed.progress_var.get()
+    assert job.read_bytes() == b"unreadable workbook"
+    resumed.destroy()
+
+
+def test_in_process_does_not_resume_or_change_saved_final_inspection(frame):
+    from inspection_front_end.gui.in_process import _InProcessInspectionFrame
+
+    screen, job = frame
+    assert screen.record_measurement(screen.characteristics[0], None, "PASS")
+    saved = load_workbook_data(job)
+    temporary = _InProcessInspectionFrame(screen.master, lambda records: None)
+    temporary.set_job(saved.plan, saved.batch, job)
+    temporary.activate_job()
+    assert temporary.part_id_var.get() == "B-001" and temporary.current_index == 0
+    assert temporary.measurement_records == []
+    assert load_workbook_data(job) == saved
+    temporary.destroy()

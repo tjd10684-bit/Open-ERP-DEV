@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 import sqlite3
 
 from part_builder.part_model import PartBuild, component_quantity
 from part_builder.persistence import PartBuildStore
 from part_builder.operation_rates import OperationRates
-from po_builder.persistence import PurchaseOrderStore
+from po_builder.persistence import PurchaseOrderStore, closeout_line_quantities
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import open_connection, begin_write, table_names
 
@@ -44,16 +45,102 @@ def differences(po: PurchaseOrder, line: PurchaseOrderLineItem, job: Job, travel
     return result
 
 
-def load_line(po_id: str, line_id: str) -> tuple[PurchaseOrder, PurchaseOrderLineItem]:
+def production_order_summaries() -> list[dict[str, str]]:
+    summaries = PurchaseOrderStore.list_summaries(exclude_fully_closed=True)
+    with open_connection() as connection:
+        return [
+            row for row in summaries
+            if row["order_type"] != "Blanket" or closeout_line_quantities(connection, row["id"])
+        ]
+
+
+def load_production_order(po_id: str) -> PurchaseOrder:
     po = PurchaseOrderStore.load(po_id)
     if po is None:
         raise ValueError("The selected PO no longer exists. Refresh the PO list.")
-    if po.order_type == "Blanket":
+    with open_connection() as connection:
+        quantities = closeout_line_quantities(connection, po_id)
+    if po.order_type == "Blanket" and not quantities:
         raise ValueError("Choose a Standard PO or a Release, not a Blanket commitment.")
+    return replace(po, line_items=[
+        replace(line, quantity=quantities.get(line.entity_id, line.quantity))
+        for line in po.line_items if po.order_type != "Blanket" or line.entity_id in quantities
+    ])
+
+
+def load_line(po_id: str, line_id: str) -> tuple[PurchaseOrder, PurchaseOrderLineItem]:
+    po = load_production_order(po_id)
     line = next((line for line in po.line_items if line.entity_id == line_id), None)
     if line is None:
         raise ValueError("This PO line was removed. Refresh the PO before continuing.")
     return po, line
+
+
+@dataclass
+class CloseoutJobPlan:
+    tree: JobTree
+    source_version: tuple
+
+
+def _closeout_source(connection: sqlite3.Connection, po_id: str, line_id: str) -> tuple:
+    releases = tuple(tuple(row) for row in connection.execute(
+        """SELECT p.id,p.updated_at,l.id,l.part_number,l.revision,l.quantity
+           FROM purchase_orders p JOIN purchase_order_line_items l ON l.purchase_order_id=p.id
+           WHERE p.blanket_order_id=? ORDER BY p.id,l.id""", (po_id,),
+    ))
+    invoices = tuple(tuple(row) for row in connection.execute(
+        """SELECT i.id,i.updated_at,l.id,l.purchase_order_line_item_id,l.quantity_invoiced
+           FROM invoices i JOIN invoice_line_items l ON l.invoice_id=i.id
+           JOIN purchase_orders p ON p.id=i.purchase_order_id
+           WHERE p.id=? OR p.blanket_order_id=? ORDER BY i.id,l.id""", (po_id, po_id),
+    ))
+    return _source(connection, po_id, line_id), releases, invoices
+
+
+def prepare_closeout_jobs(po_id: str, quantities: dict[str, int]) -> list[CloseoutJobPlan]:
+    """Preview normal job trees for only the quantities billed by a new closeout."""
+    versions: dict[str, tuple] = {}
+    for line_id in quantities:
+        source_version(po_id, line_id)
+        with open_connection() as connection:
+            connection.execute("BEGIN")
+            versions[line_id] = _closeout_source(connection, po_id, line_id)
+    po = PurchaseOrderStore.load(po_id)
+    if po is None:
+        raise ValueError("The blanket PO no longer exists.")
+    plans: list[CloseoutJobPlan] = []
+    for line_id, quantity in quantities.items():
+        line = next((item for item in po.line_items if item.entity_id == line_id), None)
+        if line is None or quantity <= 0 or quantity > line.quantity:
+            raise ValueError("The blanket quantities changed. Refresh before closing out.")
+        if any(row["purchase_order_line_item_id"] == line_id for row in JobStore.list_for_purchase_order(po_id)):
+            raise ValueError(f"{line.part_number} already has a job on its blanket balance. Review it before closing out.")
+        try:
+            build = build_for_line(line)
+            if build.customer.strip() and build.customer.strip().casefold() != po.customer.strip().casefold():
+                raise ValueError("The linked build belongs to a different customer. Correct the PO build link first.")
+            tree = build_review_tree(po, replace(line, quantity=quantity), build)
+        except ValueError as error:
+            raise ValueError(f"Closeout job for {line.part_number} Rev {line.revision or '-'}: {error}") from error
+        plans.append(CloseoutJobPlan(tree, versions[line_id]))
+    return plans
+
+
+def validate_closeout_jobs(connection: sqlite3.Connection, plans: list[CloseoutJobPlan]) -> None:
+    for plan in plans:
+        job = plan.tree.job
+        if _closeout_source(connection, job.purchase_order_id, job.purchase_order_line_item_id) != plan.source_version:
+            raise ValueError(
+                "The blanket PO, releases, invoices, part build or job changed since preview. "
+                "Refresh and close out again."
+            )
+
+
+def save_closeout_jobs(connection: sqlite3.Connection, plans: list[CloseoutJobPlan]) -> None:
+    for plan in plans:
+        _save_job_tree_with_connection(
+            connection, plan.tree, as_new=False, allow_component_removal=False,
+        )
 
 
 def build_for_line(line: PurchaseOrderLineItem) -> PartBuild:
@@ -73,7 +160,7 @@ def matching_builds(line: PurchaseOrderLineItem) -> list[dict[str, str]]:
 
 
 def relink_build(po_id: str, line_id: str, build_id: str, *, reviewed_version: tuple) -> None:
-    """Repair only the existing line's build link without replacing its identity or history."""
+    """Repair a production line's build link, including billed blanket closeout lines."""
     with open_connection() as connection:
         ensure_schema(connection)
         connection.commit()
@@ -81,11 +168,14 @@ def relink_build(po_id: str, line_id: str, build_id: str, *, reviewed_version: t
         if _source(connection, po_id, line_id) != reviewed_version:
             raise ValueError("Records changed since review. Refresh before relinking.")
         line = connection.execute(
-            """SELECT l.* FROM purchase_order_line_items l JOIN purchase_orders p
-               ON p.id=l.purchase_order_id WHERE l.id=? AND p.id=? AND p.order_type!='Blanket'""",
+            """SELECT l.*, p.order_type FROM purchase_order_line_items l JOIN purchase_orders p
+               ON p.id=l.purchase_order_id WHERE l.id=? AND p.id=?""",
             (line_id, po_id),
         ).fetchone()
-        if line is None:
+        if line is None or (
+            line["order_type"] == "Blanket"
+            and line_id not in closeout_line_quantities(connection, po_id)
+        ):
             raise ValueError("The selected production PO line no longer exists.")
         existing = connection.execute(
             "SELECT part_number, revision FROM part_builds WHERE id=?", (line["part_build_id"],),
@@ -404,6 +494,7 @@ def _sync_issues(connection: sqlite3.Connection, po_id: str | None) -> dict[str,
     builds = {row["id"]: row for row in connection.execute("SELECT id,part_number,revision FROM part_builds")}
     expenses = grouped("part_build_expenses", "part_build_id")
     requirements = grouped("job_purchased_component_requirements", "parent_job_id")
+    closeout_quantities = closeout_line_quantities(connection, po_id)
     result: dict[str, list[str]] = {}
     for line in connection.execute(
         """SELECT l.*,p.customer,p.po_number FROM purchase_order_line_items l
@@ -475,9 +566,10 @@ def _sync_issues(connection: sqlite3.Connection, po_id: str | None) -> dict[str,
                         job["id"], child_due, (*ancestors, build_id))
 
         for job in roots.get(line["id"], []):
-            if any(job[name] != line[name] for name in HEADER_FIELDS):
+            quantity = closeout_quantities.get(line["id"], line["quantity"])
+            if any(job[name] != (quantity if name == "quantity" else line[name]) for name in HEADER_FIELDS):
                 issues.add("PO header")
-            compare(job, line["part_build_id"], line["quantity"], 1, "", line["due_date"], ())
+            compare(job, line["part_build_id"], quantity, 1, "", line["due_date"], ())
         if issues:
             result[line["id"]] = sorted(issues)
     return result
