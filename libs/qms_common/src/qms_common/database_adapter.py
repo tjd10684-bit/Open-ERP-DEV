@@ -35,6 +35,8 @@ def _raise_mapped_driver_error(error: Exception) -> None:
 
 
 def hybrid_row_factory(cursor):
+    if cursor.description is None:
+        return lambda values: values
     names = tuple(column.name for column in cursor.description)
 
     def make_row(values):
@@ -54,6 +56,11 @@ def qmark_to_pyformat(statement: str) -> str:
     while index < length:
         char = statement[index]
         next_char = statement[index + 1] if index + 1 < length else ""
+
+        if char == "%":
+            output.extend(("%", "%"))
+            index += 1
+            continue
 
         if state == "normal":
             if char == "'":
@@ -176,6 +183,11 @@ class PostgreSQLConnection:
 
     def __init__(self, connection) -> None:
         self._connection = connection
+        self._total_changes = 0
+
+    @property
+    def total_changes(self) -> int:
+        return self._total_changes
 
     @property
     def in_transaction(self) -> bool:
@@ -184,6 +196,11 @@ class PostgreSQLConnection:
     def execute(self, statement: str, parameters: Sequence[Any] = ()) -> PostgreSQLCursor:
         try:
             cursor = self._connection.execute(qmark_to_pyformat(statement), parameters)
+            if cursor.rowcount > 0 and re.match(
+                r"^(?:INSERT|UPDATE|DELETE|MERGE)\b",
+                getattr(cursor, "statusmessage", "") or "",
+            ):
+                self._total_changes += cursor.rowcount
             return PostgreSQLCursor(cursor)
         except Exception as error:
             _raise_mapped_driver_error(error)
@@ -192,6 +209,11 @@ class PostgreSQLConnection:
         try:
             cursor = self._connection.cursor()
             cursor.executemany(qmark_to_pyformat(statement), parameters)
+            if cursor.rowcount > 0 and re.match(
+                r"^(?:INSERT|UPDATE|DELETE|MERGE)\b",
+                getattr(cursor, "statusmessage", "") or "",
+            ):
+                self._total_changes += cursor.rowcount
             return PostgreSQLCursor(cursor)
         except Exception as error:
             _raise_mapped_driver_error(error)

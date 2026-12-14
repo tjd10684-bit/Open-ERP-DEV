@@ -80,9 +80,9 @@ def invoice_statuses(
     """
     params: tuple[str, ...] = ()
     if number.strip():
-        query += " WHERE i.invoice_number = ? COLLATE NOCASE"
+        query += " WHERE LOWER(i.invoice_number) = LOWER(?)"
         params = (number.strip(),)
-    rows = connection.execute(query + " ORDER BY i.date, i.invoice_number COLLATE NOCASE", params).fetchall()
+    rows = connection.execute(query + " ORDER BY i.date, LOWER(i.invoice_number)", params).fetchall()
     names = current_customer_names(connection)
     statuses = []
     for row in rows:

@@ -12,12 +12,13 @@ from tkinter import Menu, Widget
 from .gui import CustomerRegistryFrame
 
 
-def build_content(parent: Widget) -> CustomerRegistryFrame:
+def build_content(parent: Widget, store=None) -> CustomerRegistryFrame:
     """Build this module's screen inside ``parent``.
 
+    ``store`` replaces the local ``CustomerStore`` (e.g. with the API-backed store).
     Returns the ``CustomerRegistryFrame`` widget; callers are responsible for packing/gridding it.
     """
-    return CustomerRegistryFrame(parent)
+    return CustomerRegistryFrame(parent) if store is None else CustomerRegistryFrame(parent, store)
 
 
 def add_menu(menu_bar: Menu, dialog_parent: Widget) -> None:

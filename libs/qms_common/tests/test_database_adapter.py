@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import keyring
 import pytest
@@ -31,6 +32,12 @@ def test_qmark_adapter_ignores_literals_comments_and_postgresql_dollar_quotes():
 def test_qmark_adapter_does_not_change_postgresql_json_operators():
     assert qmark_to_pyformat("SELECT payload ?| array['a', 'b'] WHERE id = ?") == (
         "SELECT payload ?| array['a', 'b'] WHERE id = %s"
+    )
+
+
+def test_qmark_adapter_escapes_percent_literals_for_psycopg():
+    assert qmark_to_pyformat("SELECT strftime('%Y-%m-%d', ?), '100%'") == (
+        "SELECT strftime('%%Y-%%m-%%d', %s), '100%%'"
     )
 
 
@@ -235,6 +242,9 @@ def test_postgresql_connection_adapts_placeholders_and_row_access():
 
 def test_postgresql_table_metadata_uses_information_schema():
     class Cursor:
+        rowcount = -1
+        statusmessage = "SELECT"
+
         def __init__(self, rows):
             self.rows = rows
 
@@ -275,6 +285,86 @@ def test_postgresql_table_metadata_uses_information_schema():
     assert driver.calls[2][1] == ("widgets",)
 
 
+def test_postgresql_schema_identity_uses_catalog_and_migration_versions():
+    class Cursor:
+        rowcount = -1
+        statusmessage = "SELECT"
+
+        def __init__(self, rows):
+            self.rows = rows
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+    class DriverConnection:
+        autocommit = False
+
+        def __init__(self):
+            self.info = SimpleNamespace(transaction_status=0)
+            self.calls = []
+
+        def execute(self, statement, parameters=()):
+            self.calls.append((statement, parameters))
+            self.info.transaction_status = 2
+            if "SELECT current_database(), current_schema()" in statement:
+                rows = [("open_erp_test", "public")]
+            elif "FROM information_schema.columns" in statement:
+                rows = [("schema-hash",)]
+            elif "FROM information_schema.tables" in statement:
+                rows = [(1,)]
+            elif "string_agg(module || '=' || version" in statement:
+                rows = [("suite=1",)]
+            else:
+                raise AssertionError(f"Unexpected schema identity query: {statement}")
+            return Cursor(rows)
+
+    driver = DriverConnection()
+    identity = database._schema_identity(PostgreSQLConnection(driver))
+
+    assert identity == ("postgresql", "open_erp_test", "public", "schema-hash", "suite=1")
+    assert all("PRAGMA" not in statement and "sqlite_master" not in statement
+               for statement, _parameters in driver.calls)
+
+
+def test_postgresql_change_counter_counts_writes_not_reads():
+    class Cursor:
+        def __init__(self, statusmessage, rowcount):
+            self.statusmessage = statusmessage
+            self.rowcount = rowcount
+
+    class DriverConnection:
+        def execute(self, statement, _parameters):
+            if statement.startswith("SELECT"):
+                return Cursor("SELECT 1", 1)
+            return Cursor("INSERT 0 2", 2)
+
+    connection = PostgreSQLConnection(DriverConnection())
+
+    connection.execute("SELECT 1")
+    assert connection.total_changes == 0
+    connection.execute("INSERT INTO widgets VALUES (?, ?)", (1, "Example"))
+    assert connection.total_changes == 2
+
+
+def test_postgresql_begin_write_takes_a_transaction_write_lock():
+    class DriverConnection:
+        def __init__(self):
+            self.calls = []
+
+        def execute(self, statement, _parameters):
+            self.calls.append(statement)
+            return SimpleNamespace(statusmessage="SELECT 1", rowcount=1)
+
+    driver = DriverConnection()
+
+    database.begin_write(PostgreSQLConnection(driver))
+
+    assert driver.calls == [
+        "SELECT pg_advisory_xact_lock(hashtext('open_erp.write'), "
+        "hashtext(current_database() || ':' || current_schema()))"
+    ]
+
+
 def test_hybrid_row_factory_uses_cursor_column_names():
     class Column:
         def __init__(self, name):
@@ -288,6 +378,14 @@ def test_hybrid_row_factory_uses_cursor_column_names():
 
     assert row[0] == 1
     assert row["label"] == "Example"
+
+
+def test_hybrid_row_factory_accepts_statements_without_result_columns():
+    class Cursor:
+        description = None
+
+    values = (1, "Example")
+    assert hybrid_row_factory(Cursor())(values) is values
 
 
 def test_open_connection_routes_postgresql_targets_without_a_local_file(monkeypatch):

@@ -76,7 +76,7 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             connection.execute(f"ALTER TABLE employees ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
     connection.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS employees_number_idx ON employees "
-        "(employee_number COLLATE NOCASE) WHERE employee_number<>''"
+        "(LOWER(employee_number)) WHERE employee_number<>''"
     )
     record_schema_version(connection, "employee_registry", 2)
 
@@ -87,8 +87,8 @@ class EmployeeStore:
         with open_connection() as connection:
             ensure_schema(connection)
             rows = connection.execute(
-                "SELECT * FROM employees WHERE active=1 OR ? ORDER BY name COLLATE NOCASE, id",
-                (include_inactive,),
+                "SELECT * FROM employees WHERE active=1 OR ? ORDER BY LOWER(name), id",
+                (int(include_inactive),),
             ).fetchall()
         return [_employee(row) for row in rows]
 
@@ -138,7 +138,7 @@ class EmployeeStore:
                 ensure_schema(connection)
                 if employee.employee_number.strip():
                     duplicate = connection.execute(
-                        "SELECT id FROM employees WHERE employee_number=? COLLATE NOCASE AND id<>?",
+                        "SELECT id FROM employees WHERE LOWER(employee_number)=LOWER(?) AND id<>?",
                         (employee.employee_number.strip(), employee.entity_id),
                     ).fetchone()
                     if duplicate:

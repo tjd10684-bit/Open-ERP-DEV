@@ -20,6 +20,7 @@ def build_content(
     on_open_quote: Callable[[str], None] | None = None,
     on_show_crystal_ball: Callable[[list[tuple[str, str, str]], str], None] | None = None,
     schedule_rows_loader: Callable[[], list[ScheduleRow]] | None = None,
+    schedule_comment_saver: Callable[[str, str], None] | None = None,
 ) -> MasterScheduleFrame:
     """Build this module's screen inside ``parent``; callers pack/grid the returned frame.
 
@@ -31,12 +32,14 @@ def build_content(
     ``limited=True`` shows only the Calendar and Board tabs, without prices or billing actions.
     ``on_open_quote(quote_id)`` opens a quote from the Quotes tab in Quote Builder.
     ``on_show_crystal_ball(parts, source)`` opens Projections for exact customer/part/revision triples.
+    ``schedule_comment_saver(line_id, comment)`` routes schedule comment saves through an API client.
     """
     return MasterScheduleFrame(parent, on_deliver=on_deliver, on_open_part=on_open_part,
                                on_open_po=on_open_po, on_open_invoice=on_open_invoice,
                                on_open_job=on_open_job, limited=limited, on_open_quote=on_open_quote,
                                on_show_crystal_ball=on_show_crystal_ball,
-                               schedule_rows_loader=schedule_rows_loader)
+                               schedule_rows_loader=schedule_rows_loader,
+                               schedule_comment_saver=schedule_comment_saver)
 
 
 def add_menu(menu_bar: Menu, dialog_parent: Widget) -> None:

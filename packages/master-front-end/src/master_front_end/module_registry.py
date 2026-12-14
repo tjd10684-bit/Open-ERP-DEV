@@ -17,10 +17,12 @@ from typing import TYPE_CHECKING, Callable, Optional
 from .access import ADMIN_PERMISSION, FULL_ACCESS, Access
 
 if TYPE_CHECKING:
+    from erp_api.client import ApiClient
     from master_schedule.schedule_model import ScheduleRow
 
 MenuBuilder = Callable[[Menu], None]
 ScheduleRowsLoader = Callable[[], list["ScheduleRow"]]
+ScheduleCommentSaver = Callable[[str, str], None]
 
 
 @dataclass(frozen=True)
@@ -47,7 +49,9 @@ _open_module: Callable[[str], bool | None] | None = None
 _content: dict[str, Widget] = {}
 _access = FULL_ACCESS
 _schedule_rows_loader: ScheduleRowsLoader | None = None
-
+_schedule_comment_saver: ScheduleCommentSaver | None = None
+# Set when screens migrated to the API should use it instead of the local database.
+_api_client: "ApiClient | None" = None
 
 def set_module_opener(open_module: Callable[[str], bool | None] | None, access: Access = FULL_ACCESS) -> None:
     """Called by the shell so modules can ask it to show (and build, if needed) another module.
@@ -64,6 +68,18 @@ def set_schedule_rows_loader(loader: ScheduleRowsLoader | None) -> None:
     """Set an optional API-backed Master Schedule loader for the development pilot."""
     global _schedule_rows_loader
     _schedule_rows_loader = loader
+
+
+def set_schedule_comment_saver(saver: ScheduleCommentSaver | None) -> None:
+    """Set an optional API-backed Master Schedule comment saver for the development pilot."""
+    global _schedule_comment_saver
+    _schedule_comment_saver = saver
+
+
+def set_api_client(client: "ApiClient | None") -> None:
+    """Route the screens migrated to the API through ``client`` (None = local database)."""
+    global _api_client
+    _api_client = client
 
 
 def _jump(module_id: str) -> bool:
@@ -207,7 +223,12 @@ def _build_invoicing(parent: Widget) -> MenuBuilder:
 def _build_customer_registry(parent: Widget) -> MenuBuilder:
     from customer_registry.app import add_menu, build_content
 
-    frame = build_content(parent)
+    store = None
+    if _api_client is not None:
+        from erp_api.client import RemoteCustomerStore
+
+        store = RemoteCustomerStore(_api_client)
+    frame = build_content(parent, store)
     frame.pack(fill="both", expand=True)
     return partial(add_menu, dialog_parent=parent)
 
@@ -284,7 +305,8 @@ def _build_master_schedule(parent: Widget) -> MenuBuilder:
                           on_open_job=allowed("job_traveler", _open_in_job_builder),
                           on_open_quote=allowed("quote_builder", _open_in_quote_builder),
                           on_show_crystal_ball=allowed("crystal_ball", _show_crystal_ball_parts),
-                          limited=_access.schedule_limited, schedule_rows_loader=_schedule_rows_loader)
+                          limited=_access.schedule_limited, schedule_rows_loader=_schedule_rows_loader,
+                          schedule_comment_saver=_schedule_comment_saver)
     frame.on_traveler_saved = _sync_traveler_inspection
     frame.pack(fill="both", expand=True)
     return partial(add_menu, dialog_parent=parent)

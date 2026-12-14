@@ -1,7 +1,7 @@
 """Permanent Customer Registry links on every record that names a customer.
 
 Each customer-bearing table keeps its ``customer`` text (the name as entered or printed) and
-gains a nullable ``customer_id`` pointing at ``customers.id``. SQLite triggers fill the link
+gains a nullable ``customer_id`` pointing at ``customers.id``. Database triggers fill the link
 whenever a record is saved with a name that matches a registry customer, so the module save code
 does not have to know about it. Walk-ins and other unregistered names stay unlinked (NULL).
 
@@ -16,6 +16,7 @@ from __future__ import annotations
 import sqlite3
 
 from .database import table_columns, table_exists
+from .database_adapter import PostgreSQLConnection
 
 LINKED_TABLES = (
     "part_builds",
@@ -34,7 +35,8 @@ SNAPSHOT_TABLES = frozenset({"quotes", "historical_quote_lines", "invoices", "ma
 
 _MATCH = (
     "(SELECT c.id FROM customers c WHERE c.is_customer = 1 AND TRIM(c.name) <> '' "
-    "AND c.name = TRIM({row}.customer) COLLATE NOCASE ORDER BY c.updated_at DESC LIMIT 1)"
+    "AND LOWER(c.name) = LOWER(TRIM({row}.customer)) "
+    "ORDER BY c.updated_at DESC LIMIT 1)"
 )
 
 
@@ -58,14 +60,35 @@ def ensure_customer_link(connection: sqlite3.Connection, table: str) -> None:
     """
     if table not in LINKED_TABLES:
         raise ValueError(f"{table} is not a customer-linked table.")
-    if connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?", (_trigger_name(table),)
-    ).fetchone() is not None:
+    if isinstance(connection, PostgreSQLConnection):
+        trigger_names = {
+            row[0]
+            for row in connection.execute(
+                """SELECT t.tgname FROM pg_trigger t
+            JOIN pg_class c ON c.oid=t.tgrelid
+            JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE t.tgname IN (?, ?) AND c.relname=? AND n.nspname=current_schema()
+              AND NOT t.tgisinternal""",
+                (f"{table}_customer_link_insert", _trigger_name(table), table),
+            )
+        }
+        exists = trigger_names.issuperset(
+            {f"{table}_customer_link_insert", _trigger_name(table)}
+        )
+    else:
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?", (_trigger_name(table),)
+        ).fetchone() is not None
+    if exists:
         return
     _set_up_link(connection, table)
 
 
 def ensure_all_customer_links(connection: sqlite3.Connection) -> None:
+    if isinstance(connection, PostgreSQLConnection):
+        for table in LINKED_TABLES:
+            _set_up_link(connection, table)
+        return
     triggers = connection.execute(
         "SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger' "
         "AND (name LIKE '%customer_link_insert' OR name LIKE '%customer_link_update')"
@@ -90,6 +113,46 @@ def _set_up_link(connection: sqlite3.Connection, table: str) -> None:
         connection.execute(f'ALTER TABLE "{table}" ADD COLUMN customer_id TEXT')
     connection.execute(f'CREATE INDEX IF NOT EXISTS "{table}_customer_id_idx" ON "{table}" (customer_id)')
     if not _registry_ready(connection):
+        return
+    if isinstance(connection, PostgreSQLConnection):
+        connection.execute(
+            """CREATE OR REPLACE FUNCTION open_erp_customer_link_sync()
+            RETURNS trigger AS $open_erp$
+            DECLARE matched_id TEXT;
+            BEGIN
+                IF TG_OP = 'INSERT' AND NEW.customer_id IS NOT NULL THEN
+                    RETURN NEW;
+                END IF;
+                IF TG_OP = 'UPDATE' AND NEW.customer IS NOT DISTINCT FROM OLD.customer THEN
+                    RETURN NEW;
+                END IF;
+                SELECT c.id INTO matched_id
+                FROM customers c
+                WHERE c.is_customer = 1 AND TRIM(c.name) <> ''
+                  AND LOWER(c.name) = LOWER(TRIM(NEW.customer))
+                ORDER BY c.updated_at DESC
+                LIMIT 1;
+                NEW.customer_id := matched_id;
+                RETURN NEW;
+            END;
+            $open_erp$ LANGUAGE plpgsql"""
+        )
+        for suffix, timing in (("insert", "BEFORE INSERT"), ("update", "BEFORE UPDATE OF customer")):
+            trigger_name = f"{table}_customer_link_{suffix}"
+            exists = connection.execute(
+                """SELECT 1 FROM pg_trigger t
+                JOIN pg_class c ON c.oid=t.tgrelid
+                JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE t.tgname=? AND c.relname=? AND n.nspname=current_schema()
+                  AND NOT t.tgisinternal""",
+                (trigger_name, table),
+            ).fetchone()
+            if exists is None:
+                connection.execute(
+                    f'''CREATE TRIGGER "{trigger_name}" {timing} ON "{table}"
+                    FOR EACH ROW EXECUTE FUNCTION open_erp_customer_link_sync()'''
+                )
+        backfill_customer_links(connection, tables=(table,))
         return
     connection.execute(
         f"""
@@ -137,7 +200,7 @@ def backfill_customer_links(
             f'UPDATE "{table}" SET customer_id = NULL WHERE customer_id IS NOT NULL '
             "AND customer_id NOT IN (SELECT id FROM customers)"
         )
-        name_filter = "AND customer = ? COLLATE NOCASE" if name is not None else ""
+        name_filter = "AND LOWER(customer) = LOWER(?)" if name is not None else ""
         cursor = connection.execute(
             f'UPDATE "{table}" AS t SET customer_id = {_MATCH.format(row="t")} '
             f"WHERE customer_id IS NULL AND TRIM(customer) <> '' {name_filter} "
@@ -155,7 +218,7 @@ def propagate_customer_rename(connection: sqlite3.Connection, customer_id: str, 
         if table in SNAPSHOT_TABLES:
             continue
         cursor = connection.execute(
-            f'UPDATE "{table}" SET customer = ? WHERE customer_id = ? AND customer IS NOT ?',
+            f'UPDATE "{table}" SET customer = ? WHERE customer_id = ? AND customer IS DISTINCT FROM ?',
             (new_name, customer_id, new_name),
         )
         changed += max(cursor.rowcount, 0)
@@ -183,7 +246,7 @@ def customer_id_for_historical_name(connection: sqlite3.Connection, name: str) -
     counts: dict[str, int] = {}
     for table in _linked_tables(connection):
         for customer_id, count in connection.execute(
-            f'SELECT customer_id, COUNT(*) FROM "{table}" WHERE customer = ? COLLATE NOCASE '
+            f'SELECT customer_id, COUNT(*) FROM "{table}" WHERE LOWER(customer) = LOWER(?) '
             "AND customer_id IN (SELECT id FROM customers) GROUP BY customer_id",
             (name,),
         ):
@@ -205,7 +268,7 @@ def customer_name_aliases(connection: sqlite3.Connection, name: str) -> list[str
     ids = {
         row[0]
         for row in connection.execute(
-            "SELECT id FROM customers WHERE is_customer = 1 AND name = ? COLLATE NOCASE", (name,)
+            "SELECT id FROM customers WHERE is_customer = 1 AND LOWER(name) = LOWER(?)", (name,)
         )
     }
     historical = customer_id_for_historical_name(connection, name)

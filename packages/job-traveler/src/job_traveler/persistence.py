@@ -22,6 +22,8 @@ from qms_common.database import (
     run_script,
     schema_setup,
     table_exists,
+    table_names,
+    table_columns,
 )
 
 from .job_model import Job, JobTree, JobTraveler, PurchasedComponentRequirement, TravelerOperationStep
@@ -48,7 +50,7 @@ def infer_component_due_date_overrides(
 def ensure_schema(connection: sqlite3.Connection) -> None:
     # Check this connection's database, not a process cache: switching/restoring databases
     # must still run migrations when required.
-    if connection.execute("PRAGMA user_version").fetchone()[0] == 1 and table_exists(connection, "schema_migrations"):
+    if table_exists(connection, "schema_migrations"):
         versions = dict(connection.execute(
             "SELECT module, version FROM schema_migrations WHERE module IN ('part_builder','po_builder','job_traveler')",
         ))
@@ -129,7 +131,7 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             ON job_traveler_operation_steps (traveler_id, position);
         """
     )
-    job_columns = {row["name"] for row in connection.execute("PRAGMA table_info(jobs)")}
+    job_columns = table_columns(connection, "jobs")
     if "parent_job_id" not in job_columns:
         connection.execute("ALTER TABLE jobs ADD COLUMN parent_job_id TEXT NOT NULL DEFAULT ''")
     if "quantity_per_parent" not in job_columns:
@@ -374,9 +376,7 @@ def _save_job_tree_with_connection(
     if removals.intersection(node.job.entity_id for node in nodes):
         raise ValueError("A retained job cannot also be removed from the component tree.")
     if removals:
-        tables = {row["name"] for row in connection.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        )}
+        tables = table_names(connection)
         for table in ("shop_board_assignments", "shop_board_steps", "shop_board_cards"):
             if table in tables:
                 connection.executemany(f'DELETE FROM "{table}" WHERE line_id=?', [(item,) for item in removals])

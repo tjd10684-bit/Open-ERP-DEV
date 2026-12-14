@@ -217,7 +217,7 @@ class CustomerStore:
                 FROM customers
                 WHERE (? = 0 OR is_customer = 1) AND (? = 0 OR is_supplier = 1)
                     AND (? = 0 OR inactive = 0)
-                ORDER BY name COLLATE NOCASE
+                ORDER BY LOWER(name)
                 """,
                 (int(customers_only), int(suppliers_only), int(active_only)),
             ).fetchall()
@@ -263,7 +263,8 @@ class CustomerStore:
         with open_connection() as connection:
             ensure_schema(connection)
             row = connection.execute(
-                "SELECT * FROM customers WHERE name = ? COLLATE NOCASE ORDER BY updated_at DESC LIMIT 1",
+                "SELECT * FROM customers WHERE LOWER(name) = LOWER(?) "
+                "ORDER BY updated_at DESC LIMIT 1",
                 (name,),
             ).fetchone()
             if row is None:

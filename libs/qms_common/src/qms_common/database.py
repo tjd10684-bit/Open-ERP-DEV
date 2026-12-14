@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 # Shared names for the connection type and its error, so modules can annotate and catch without
 # importing a driver directly. PostgreSQL exceptions are adapted to the same catch contract.
-Connection = sqlite3.Connection
+Connection = sqlite3.Connection | PostgreSQLConnection
 DatabaseDriverError = sqlite3.Error
 
 
@@ -356,8 +356,18 @@ def table_columns(connection: Connection, table: str) -> set[str]:
 
 def begin_write(connection: Connection) -> None:
     """Start a transaction that takes the write lock now, so concurrent writers wait up front
-    instead of failing midway (SQLite: ``BEGIN IMMEDIATE``)."""
-    connection.execute("BEGIN IMMEDIATE")
+    instead of failing midway (SQLite: ``BEGIN IMMEDIATE``).
+
+    PostgreSQL gets the same one-writer-at-a-time rule from a transaction-scoped advisory lock
+    per database and schema, released by the caller's commit or rollback."""
+    if isinstance(connection, PostgreSQLConnection):
+        connection.execute(
+            "SELECT pg_advisory_xact_lock("
+            "hashtext('open_erp.write'), "
+            "hashtext(current_database() || ':' || current_schema()))"
+        )
+    else:
+        connection.execute("BEGIN IMMEDIATE")
 
 
 # Schema setup runs on almost every store call. Each setup function runs once per process for a
@@ -370,7 +380,31 @@ _pending_schemas: dict[int, set[tuple[object, ...]]] = {}
 _schema_lock = threading.Lock()
 
 
-def _schema_identity(connection: sqlite3.Connection) -> tuple[object, ...] | None:
+def _schema_identity(connection: Connection) -> tuple[object, ...] | None:
+    if isinstance(connection, PostgreSQLConnection):
+        row = connection.execute(
+            "SELECT current_database(), current_schema()"
+        ).fetchone()
+        if row is None or row[1] is None:
+            return None
+        signature = connection.execute(
+            """
+            SELECT md5(COALESCE(string_agg(
+                table_name || '.' || column_name || ':' || data_type || ':' || is_nullable,
+                ',' ORDER BY table_name, ordinal_position
+            ), ''))
+            FROM information_schema.columns
+            WHERE table_schema = current_schema()
+            """
+        ).fetchone()[0]
+        versions = None
+        if table_exists(connection, "schema_migrations"):
+            versions = connection.execute(
+                "SELECT string_agg(module || '=' || version, ',' ORDER BY module) "
+                "FROM schema_migrations"
+            ).fetchone()[0]
+        return ("postgresql", row[0], row[1], signature, versions)
+
     row = connection.execute("PRAGMA database_list").fetchone()
     file_name = row[2] if row is not None else ""
     if not file_name:
@@ -407,17 +441,20 @@ def schema_setup(function: Callable[..., None]) -> Callable[..., None]:
     name = f"{function.__module__}.{function.__qualname__}"
 
     @functools.wraps(function)
-    def wrapper(connection: sqlite3.Connection, *args: object, **kwargs: object) -> None:
+    def wrapper(connection: Connection, *args: object, **kwargs: object) -> None:
         key = (name, args, tuple(sorted(kwargs.items())))
+        caller_transaction = connection.in_transaction
         identity = _schema_identity(connection)
         if identity is not None and (identity, key) in _ready_schemas:
+            if not caller_transaction and connection.in_transaction:
+                connection.commit()
             return
         pending = _pending_schemas.get(id(connection))
         if pending is not None:
             function(connection, *args, **kwargs)
             pending.add(key)
             return
-        if connection.in_transaction:
+        if caller_transaction:
             # The caller owns the transaction and may roll it back, so only a run that changed
             # nothing (the schema was already complete) can be remembered.
             changes = connection.total_changes
@@ -429,7 +466,14 @@ def schema_setup(function: Callable[..., None]) -> Callable[..., None]:
             return
         pending = _pending_schemas[id(connection)] = {key}
         try:
-            connection.execute("BEGIN IMMEDIATE")
+            if isinstance(connection, PostgreSQLConnection):
+                connection.execute(
+                    "SELECT pg_advisory_xact_lock("
+                    "hashtext('open_erp.schema_setup'), "
+                    "hashtext(current_database() || ':' || current_schema()))"
+                )
+            else:
+                connection.execute("BEGIN IMMEDIATE")
             function(connection, *args, **kwargs)
             connection.commit()
         except BaseException:
@@ -442,11 +486,13 @@ def schema_setup(function: Callable[..., None]) -> Callable[..., None]:
         if identity is not None:
             with _schema_lock:
                 _ready_schemas.update((identity, done) for done in pending)
+        if connection.in_transaction:
+            connection.commit()
 
     return wrapper
 
 
-def run_script(connection: sqlite3.Connection, script: str) -> None:
+def run_script(connection: Connection, script: str) -> None:
     """Execute SQL statements one at a time.
 
     ``executescript()`` commits any open transaction first, which would break atomic migrations.
@@ -467,7 +513,7 @@ def _has_sql(text: str) -> bool:
     return bool(code.strip().strip(";").strip())
 
 
-def record_schema_version(connection: sqlite3.Connection, module: str, version: int) -> None:
+def record_schema_version(connection: Connection, module: str, version: int) -> None:
     """Record a module's schema version, writing only when it actually changes."""
     row = connection.execute("SELECT version FROM schema_migrations WHERE module = ?", (module,)).fetchone()
     if row is not None and row[0] == version:
@@ -482,16 +528,22 @@ def record_schema_version(connection: sqlite3.Connection, module: str, version: 
 
 
 @schema_setup
-def initialize_database(connection: sqlite3.Connection) -> None:
+def initialize_database(connection: Connection) -> None:
     """Install/update the suite metadata schema; module schemas migrate independently."""
-    version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+    if isinstance(connection, PostgreSQLConnection):
+        version_row = None
+        if table_exists(connection, "schema_migrations"):
+            version_row = connection.execute(
+                "SELECT version FROM schema_migrations WHERE module='suite'"
+            ).fetchone()
+        version = int(version_row[0]) if version_row is not None else 0
+    else:
+        version = int(connection.execute("PRAGMA user_version").fetchone()[0])
     if version > 1:
         raise DatabaseError(
             f"This database schema version ({version}) is newer than this application supports."
         )
-    if version == 1 and has_suite_schema(connection) and connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
-    ).fetchone():
+    if version == 1 and has_suite_schema(connection) and table_exists(connection, "schema_migrations"):
         return
     run_script(
         connection,
@@ -509,15 +561,14 @@ def initialize_database(connection: sqlite3.Connection) -> None:
         );
         """,
     )
-    if version != 1:
+    if isinstance(connection, PostgreSQLConnection):
+        record_schema_version(connection, "suite", 1)
+    elif version != 1:
         connection.execute("PRAGMA user_version = 1")
 
 
-def has_suite_schema(connection: sqlite3.Connection) -> bool:
-    row = connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='suite_metadata'"
-    ).fetchone()
-    if row is None:
+def has_suite_schema(connection: Connection) -> bool:
+    if not table_exists(connection, "suite_metadata"):
         return False
     record = connection.execute(
         "SELECT value FROM suite_metadata WHERE key='database_type'"

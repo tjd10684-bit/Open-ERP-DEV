@@ -11,6 +11,7 @@ from master_schedule.board_model import STAGES, estimated_minutes, station_loads
 from master_schedule.board_store import BoardStore
 from master_schedule.gui import MasterScheduleFrame
 from master_schedule.persistence import ScheduleStore
+from master_schedule.schedule_model import ScheduleRow
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
 from po_builder.po_model import PurchaseOrder
@@ -489,6 +490,75 @@ def test_master_schedule_uses_injected_api_rows(order, root, monkeypatch):
 
     assert calls == [True]
     assert screen._all_rows == expected
+
+
+def test_api_preview_edit_comment_uses_injected_saver_and_refreshes(root, monkeypatch):
+    row = ScheduleRow("line", "po", "104", "Example", "SAMPLE-1", "C", 10, "")
+    saved = []
+
+    def save_comment(line_id, comment):
+        saved.append((line_id, comment))
+        row.comment = comment.strip()
+
+    monkeypatch.setattr(
+        ScheduleStore, "load_rows",
+        lambda **_kwargs: pytest.fail("The API preview must not load schedule rows directly"),
+    )
+    monkeypatch.setattr(
+        "master_schedule.gui.simpledialog.askstring",
+        lambda *_args, **kwargs: "  API comment  " if kwargs["initialvalue"] == "" else None,
+    )
+    screen = MasterScheduleFrame(
+        root, schedule_rows_loader=lambda: [row], schedule_comment_saver=save_comment, api_preview=True,
+    )
+    screen.pack()
+    root.update()
+    assert [item.line_id for item in screen._rows] == ["line"]
+    assert screen.tree.get_children() == ("line",)
+    assert not screen.comment_button.instate(["!disabled"])
+
+    screen.tree.selection_set("line")
+    assert screen.tree.selection() == ("line",)
+    assert screen._selected_row() is row
+    screen._update_buttons()
+    assert screen.comment_button.instate(["!disabled"])
+    screen.comment_button.invoke()
+
+    assert saved == [("line", "  API comment  ")]
+    assert screen._all_rows[0].comment == "API comment"
+    assert screen.tree.set("line", "comment") == "API comment"
+
+
+def test_api_schedule_preview_displays_and_filters_rows_without_local_stores(root, monkeypatch):
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("The API preview must not use local schedule stores or load other tabs")
+
+    monkeypatch.setattr(ScheduleStore, "load_rows", unexpected)
+    monkeypatch.setattr("master_schedule.gui.database_signature", unexpected)
+    monkeypatch.setattr("master_schedule.gui.CrystalBallStore.stock_counts", unexpected)
+    monkeypatch.setattr("master_schedule.gui.QuotesView", unexpected)
+    monkeypatch.setattr("master_schedule.gui.ShopBoard", unexpected)
+    opening = ScheduleRow("open", "po", "104", "Example", "SAMPLE-1", "C", 10, "")
+    closed = replace(opening, line_id="closed", line_number=2, closed=True)
+    unrelated = replace(opening, line_id="other", purchase_order_id="other-po", part_number="SAMPLE-2")
+    screen = MasterScheduleFrame(
+        root, schedule_rows_loader=lambda: [opening, closed, unrelated], api_preview=True,
+    )
+    screen.pack()
+    root.update()
+
+    screen.search_var.set("sample-1")
+    assert set(screen.tree.get_children()) == {"open", "closed"}
+    assert screen.summary_label.cget("text") == "2 matching lines   |   1 open   |   1 closed"
+    assert [screen.notebook.tab(tab, "text") for tab in screen.notebook.tabs()] == ["Schedule"]
+    assert not screen.tree.bind("<Double-1>") and not screen.tree.bind("<Button-3>")
+
+    screen.schedule_view.set("By PO")
+    (group,) = screen.tree.get_children()
+    assert set(screen.tree.get_children(group)) == {"open", "closed"}
+    screen.show_closed_var.set(False)
+    screen.refresh()
+    assert screen.tree.get_children(group) == ("open",)
 
 
 def test_drag_confirmation_distinguishes_finish_from_relocation(order, root, monkeypatch):

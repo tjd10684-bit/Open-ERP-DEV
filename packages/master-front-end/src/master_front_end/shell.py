@@ -12,7 +12,10 @@ import threading
 import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from typing import TYPE_CHECKING
 
+if TYPE_CHECKING:
+    from erp_api.client import ApiClient
 from . import __version__
 from .access import ADMIN_PERMISSION, FULL_ACCESS, Access
 from .application_icon import apply_company_icon
@@ -21,7 +24,10 @@ from .company_profile_dialog import CompanyProfileDialog
 from .diagnostics import about_text, log_dir, logger
 from .document_folder import DocumentFolderDialog, open_in_file_manager
 from .module_registry import (
-    GROUPS, MODULES, ModuleEntry, MenuBuilder, ScheduleRowsLoader, open_todo_record, set_module_opener,
+    GROUPS, MODULES, ModuleEntry, MenuBuilder, ScheduleCommentSaver, ScheduleRowsLoader, open_todo_record,
+    set_api_client,
+    set_module_opener,
+    set_schedule_comment_saver,
     set_schedule_rows_loader,
 )
 from .module_updates import ModuleUpdates
@@ -65,6 +71,8 @@ class MasterShell:
     def __init__(
         self, root: tk.Tk, access: Access = FULL_ACCESS,
         schedule_rows_loader: ScheduleRowsLoader | None = None,
+        schedule_comment_saver: ScheduleCommentSaver | None = None,
+        api_client: "ApiClient | None" = None,
     ) -> None:
         self.root = root
         self.access = access
@@ -109,6 +117,8 @@ class MasterShell:
         self._build_layout()
         set_module_opener(self.open_module, access)
         set_schedule_rows_loader(schedule_rows_loader)
+        set_schedule_comment_saver(schedule_comment_saver)
+        set_api_client(api_client)
 
         # The first permitted module (Part Builder for full access) is the default on launch.
         default_row = self._row_module_ids.index(self._modules[0].module_id)

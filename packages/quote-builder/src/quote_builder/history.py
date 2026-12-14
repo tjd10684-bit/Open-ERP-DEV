@@ -33,14 +33,14 @@ def list_history(part_number: str) -> list[dict[str, object]]:
                       li.price_each, li.extended_price, '' AS notes, 'Open ERP' AS source,
                       '' AS source_file, '' AS source_sheet, NULL AS source_row
                FROM quote_line_items li JOIN quotes q ON q.id=li.quote_id
-               WHERE trim(li.part_number)=? COLLATE NOCASE AND li.price_each > 0""",
+               WHERE LOWER(trim(li.part_number))=LOWER(?) AND li.price_each > 0""",
             (part_number.strip(),),
         ).fetchall()
         imported = connection.execute(
             """SELECT id, '' AS quote_id, customer, customer_id, part_number, revision, quoted_on,
                       quote_number, quantity, price_each, extended_price, notes,
                       'Imported Excel' AS source, source_file, source_sheet, source_row
-               FROM historical_quote_lines WHERE part_number=? COLLATE NOCASE""",
+               FROM historical_quote_lines WHERE LOWER(part_number)=LOWER(?)""",
             (part_number.strip(),),
         ).fetchall()
         names = current_customer_names(connection)

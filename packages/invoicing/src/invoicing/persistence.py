@@ -23,6 +23,7 @@ from qms_common.database import (
     begin_write,
     table_columns,
 )
+from qms_common.database_adapter import PostgreSQLConnection
 
 from .invoice_model import CLOSEOUT_PART, CloseoutRow, Invoice, InvoiceLineItem
 
@@ -104,14 +105,21 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
 
 
 def _ensure_unique_invoice_number_index(connection: sqlite3.Connection) -> None:
-    indexes = connection.execute("PRAGMA index_list(invoices)").fetchall()
-    if any(row["name"] == "invoices_invoice_number_unique_idx" for row in indexes):
+    if isinstance(connection, PostgreSQLConnection):
+        indexes = connection.execute(
+            "SELECT indexname FROM pg_indexes WHERE schemaname=current_schema() AND tablename='invoices'"
+        ).fetchall()
+        has_index = any(row[0] == "invoices_invoice_number_unique_idx" for row in indexes)
+    else:
+        indexes = connection.execute("PRAGMA index_list(invoices)").fetchall()
+        has_index = any(row["name"] == "invoices_invoice_number_unique_idx" for row in indexes)
+    if has_index:
         return
     duplicate = connection.execute(
         """
         SELECT 1 FROM invoices
         WHERE TRIM(invoice_number) != ''
-        GROUP BY invoice_number COLLATE NOCASE
+        GROUP BY LOWER(invoice_number)
         HAVING COUNT(*) > 1
         LIMIT 1
         """
@@ -121,7 +129,7 @@ def _ensure_unique_invoice_number_index(connection: sqlite3.Connection) -> None:
     connection.execute(
         """
         CREATE UNIQUE INDEX IF NOT EXISTS invoices_invoice_number_unique_idx
-        ON invoices (invoice_number COLLATE NOCASE)
+        ON invoices (LOWER(invoice_number))
         WHERE TRIM(invoice_number) != ''
         """
     )
@@ -172,7 +180,7 @@ def _check_unique_number(connection: sqlite3.Connection, invoice_number: str, in
     duplicate = connection.execute(
         """
         SELECT id FROM invoices
-        WHERE invoice_number = ? COLLATE NOCASE AND id != ?
+        WHERE LOWER(invoice_number) = LOWER(?) AND id != ?
         LIMIT 1
         """,
         (invoice_number, invoice_id),
@@ -336,7 +344,7 @@ class InvoiceStore:
                 FROM invoices i
                 LEFT JOIN purchase_orders p ON p.id=i.purchase_order_id
                 LEFT JOIN purchase_orders parent ON parent.id=p.blanket_order_id
-                ORDER BY i.invoice_number COLLATE NOCASE, i.updated_at DESC
+                ORDER BY LOWER(i.invoice_number), i.updated_at DESC
                 """
             ).fetchall()
             names = current_customer_names(connection)

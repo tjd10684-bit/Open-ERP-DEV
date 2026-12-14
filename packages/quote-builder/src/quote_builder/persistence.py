@@ -145,7 +145,7 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             UNIQUE (source_file, source_sheet, source_row, source_tier)
         );
         CREATE INDEX IF NOT EXISTS historical_quote_part_idx
-            ON historical_quote_lines (part_number COLLATE NOCASE, quoted_on);
+            ON historical_quote_lines (LOWER(part_number), quoted_on);
         """
     )
     existing_quote_columns = table_columns(connection, "quotes")
@@ -296,7 +296,7 @@ class QuoteStore:
                 """
                 SELECT id, quote_number, customer, customer_id, part_number, revision, updated_at
                 FROM quotes
-                ORDER BY quote_number COLLATE NOCASE, customer COLLATE NOCASE, updated_at DESC
+                ORDER BY LOWER(quote_number), LOWER(customer), updated_at DESC
                 """
             ).fetchall()
             names = current_customer_names(connection)
@@ -326,9 +326,9 @@ class QuoteStore:
                        li.extended_price AS extended_price
                 FROM quote_line_items li
                 JOIN quotes q ON q.id = li.quote_id
-                WHERE q.customer COLLATE NOCASE IN ({", ".join("?" for _ in names)})
-                  AND li.part_number = ? COLLATE NOCASE
-                  AND li.revision = ? COLLATE NOCASE
+                WHERE LOWER(q.customer) IN ({", ".join("LOWER(?)" for _ in names)})
+                  AND LOWER(li.part_number) = LOWER(?)
+                  AND LOWER(li.revision) = LOWER(?)
                   AND li.quantity = ?
                   AND li.price_each > 0
                 ORDER BY q.updated_at DESC
@@ -350,9 +350,9 @@ class QuoteStore:
             row = connection.execute(
                 f"""
                 SELECT id FROM quotes
-                WHERE customer COLLATE NOCASE IN ({", ".join("?" for _ in names)})
-                  AND part_number = ? COLLATE NOCASE
-                  AND revision = ? COLLATE NOCASE
+                WHERE LOWER(customer) IN ({", ".join("LOWER(?)" for _ in names)})
+                  AND LOWER(part_number) = LOWER(?)
+                  AND LOWER(revision) = LOWER(?)
                 ORDER BY updated_at DESC
                 LIMIT 1
                 """,

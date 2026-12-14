@@ -33,8 +33,10 @@ from .persistence import CustomerInUseError, CustomerStore, StaleCustomerError
 class CustomerRegistryFrame(ttk.Frame):
     """The Contact Registry tab: customer/supplier companies and their contact people."""
 
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(self, parent: tk.Misc, store=CustomerStore) -> None:
         super().__init__(parent, padding=16)
+        # CustomerStore, or an object with the same methods (e.g. the API-backed store).
+        self._store = store
         self.customer = Customer()
         # Id of the customer as stored in the database (None while unsaved). The list can be
         # filtered, so whether a row is visible says nothing about whether the record exists.
@@ -389,7 +391,7 @@ class CustomerRegistryFrame(ttk.Frame):
 
     def _refresh_list(self) -> None:
         try:
-            self._summaries = CustomerStore.list_summaries()
+            self._summaries = self._store.list_summaries()
         except (RuntimeError, OSError) as error:
             messagebox.showerror("Contact Registry", f"Could not list contacts:\n{error}", parent=self)
             return
@@ -450,7 +452,7 @@ class CustomerRegistryFrame(ttk.Frame):
                 self._suppress_select = False
             return
         try:
-            customer = CustomerStore.load(selection[0])
+            customer = self._store.load(selection[0])
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Contact Registry", f"Could not load contact:\n{error}", parent=self)
             return
@@ -466,7 +468,7 @@ class CustomerRegistryFrame(ttk.Frame):
 
     def _reload_saved_customer(self) -> None:
         try:
-            customer = CustomerStore.load(self.customer.entity_id)
+            customer = self._store.load(self.customer.entity_id)
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Contact Registry", f"Could not load contact:\n{error}", parent=self)
             return
@@ -527,7 +529,7 @@ class CustomerRegistryFrame(ttk.Frame):
         as_new = self._saved_id is None
         try:
             try:
-                CustomerStore.save(self.customer, as_new=as_new)
+                self._store.save(self.customer, as_new=as_new)
             except StaleCustomerError as error:
                 choice = messagebox.askyesnocancel(
                     title,
@@ -542,7 +544,7 @@ class CustomerRegistryFrame(ttk.Frame):
                 if not choice:
                     self._reload_saved_customer()
                     return False
-                CustomerStore.save(self.customer, as_new=as_new, overwrite=True)
+                self._store.save(self.customer, as_new=as_new, overwrite=True)
         except (DatabaseError, OSError, ValueError) as error:
             messagebox.showerror(title, f"Could not save contact:\n{error}", parent=self)
             return False
@@ -564,7 +566,7 @@ class CustomerRegistryFrame(ttk.Frame):
         entity_id = self.customer.entity_id
 
         def resolve(root):
-            saved = CustomerStore.load(entity_id)
+            saved = self._store.load(entity_id)
             if saved is None:
                 raise ValueError("This contact is no longer in the database.")
             return ensure_customer_folder(root, saved)
@@ -591,7 +593,7 @@ class CustomerRegistryFrame(ttk.Frame):
         ):
             return
         try:
-            CustomerStore.delete(selection[0])
+            self._store.delete(selection[0])
         except CustomerInUseError as error:
             messagebox.showinfo("Delete Contact", str(error), parent=self)
             return

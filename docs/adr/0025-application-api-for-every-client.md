@@ -50,9 +50,12 @@ that module, so they give the same answer.
 
 ## Rollout
 
-1. **Pilot (this branch):** read-only invoice status and Master Schedule rows, local mode only,
-   with tests against a real loopback server. Master Schedule API use is opt-in with
-   `OPEN_ERP_MASTER_SCHEDULE_API=1`; otherwise its existing direct SQLite load remains active.
+1. **Pilot:** invoice status (read), Master Schedule rows (read) and comments (write), and
+   Contact Registry (full read/create/edit/delete with stale-save and in-use checks), with tests
+   against a real loopback server and end-to-end checks of the Tk screens over PostgreSQL. API use
+   is opt-in with `OPEN_ERP_API=1` (the older `OPEN_ERP_MASTER_SCHEDULE_API=1` still works);
+   otherwise screens keep their existing direct database access. Shared writes take
+   `qms_common.database.begin_write`, which uses a transaction advisory lock on PostgreSQL.
 2. Merge to `main` with the desktop's use of the API behind a setting that is off by default.
 3. Move workflows one at a time. Reads go first, then writes that carry stale-save checks
    (ADR 0023 "Concurrent edits").

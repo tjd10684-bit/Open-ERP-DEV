@@ -755,6 +755,36 @@ def test_master_schedule_deliver_opens_the_line_in_invoice_builder(tmp_path, mon
         root.destroy()
 
 
+def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
+    from erp_api.client import ApiClient, RemoteCustomerStore
+    from master_schedule.persistence import ScheduleStore
+
+    ScheduleStore.load_rows()
+    root = tk.Tk()
+    loader = lambda: []
+    saved = []
+    saver = lambda line_id, comment: saved.append((line_id, comment))
+    client = ApiClient("http://127.0.0.1:9", "x" * 43)
+    monkeypatch.setattr(client, "customer_summaries", lambda **_kwargs: [])
+    try:
+        shell = MasterShell(
+            root, schedule_rows_loader=loader, schedule_comment_saver=saver, api_client=client,
+        )
+        shell.open_module("master_schedule")
+        root.update()
+        schedule = shell._containers["master_schedule"].winfo_children()[0]
+
+        assert schedule._schedule_rows_loader is loader
+        assert schedule._schedule_comment_saver is saver
+
+        shell.open_module("customer_registry")
+        root.update()
+        contacts = shell._containers["customer_registry"].winfo_children()[0]
+        assert isinstance(contacts._store, RemoteCustomerStore)
+    finally:
+        root.destroy()
+
+
 def test_inspection_settings_and_single_shared_guide(monkeypatch):
     from inspection_front_end import app
     from master_front_end import shell as shell_module

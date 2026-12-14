@@ -18,6 +18,7 @@ from qms_common.database import (
     table_columns,
     table_exists,
 )
+from qms_common.database_adapter import PostgreSQLConnection
 
 from .expense_model import (
     BUSINESS_FUNDS, CHARGE_CATEGORIES, DEFAULT_CATEGORIES, DEFAULT_SUPPLIERS, OWNER_FUNDS, CreditAllocation,
@@ -30,13 +31,14 @@ REFERENCE_TABLES = {"suppliers": "expense_suppliers", "categories": "expense_cat
 @schema_setup
 def ensure_schema(connection: sqlite3.Connection) -> None:
     initialize_database(connection)
-    run_script(connection, """
+    name_collation = "" if isinstance(connection, PostgreSQLConnection) else " COLLATE NOCASE"
+    run_script(connection, f"""
         CREATE TABLE IF NOT EXISTS expense_suppliers (
-            id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            id TEXT PRIMARY KEY, name TEXT NOT NULL{name_collation} UNIQUE,
             description TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1
         );
         CREATE TABLE IF NOT EXISTS expense_categories (
-            id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            id TEXT PRIMARY KEY, name TEXT NOT NULL{name_collation} UNIQUE,
             description TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1
         );
         CREATE TABLE IF NOT EXISTS expense_purchases (
@@ -59,6 +61,15 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS expense_lines_purchase_idx ON expense_lines(purchase_id, position);
     """)
+    if isinstance(connection, PostgreSQLConnection):
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS expense_suppliers_name_ci_idx "
+            "ON expense_suppliers (LOWER(name))"
+        )
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS expense_categories_name_ci_idx "
+            "ON expense_categories (LOWER(name))"
+        )
     purchase_columns = table_columns(connection, "expense_purchases")
     if "receipt" not in purchase_columns:
         connection.execute("ALTER TABLE expense_purchases ADD COLUMN receipt TEXT NOT NULL DEFAULT ''")
@@ -199,7 +210,7 @@ class ExpenseStore:
             if choice is None:
                 raise ValueError("Choose an active supplier / payee from the list.")
             existing = c.execute(
-                "SELECT id FROM expense_suppliers WHERE name = ? COLLATE NOCASE", (choice["name"],),
+                "SELECT id FROM expense_suppliers WHERE LOWER(name) = LOWER(?)", (choice["name"],),
             ).fetchone()
             if existing is not None:
                 return existing["id"]
@@ -229,7 +240,7 @@ class ExpenseStore:
             ensure_schema(connection)
             rows = connection.execute(
                 f"SELECT * FROM {table}" + (" WHERE active = 1" if active_only else "")
-                + " ORDER BY name COLLATE NOCASE"
+                + " ORDER BY LOWER(name)"
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -249,7 +260,7 @@ class ExpenseStore:
                 if name != old["name"] or not active:
                     raise ValueError("Tax and Shipping categories cannot be renamed or made inactive.")
             duplicate = connection.execute(
-                f"SELECT id FROM {table} WHERE name = ? COLLATE NOCASE AND id <> ?", (name, identity)
+                f"SELECT id FROM {table} WHERE LOWER(name) = LOWER(?) AND id <> ?", (name, identity)
             ).fetchone()
             if duplicate:
                 raise ValueError("That name already exists.")

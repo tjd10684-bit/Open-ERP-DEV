@@ -288,17 +288,21 @@ def main() -> None:
 
     schedule_api_server = None
     schedule_rows_loader = None
-    if os.environ.get("OPEN_ERP_MASTER_SCHEDULE_API", "").strip() == "1":
+    schedule_comment_saver = None
+    api_client = None
+    # OPEN_ERP_API routes every screen migrated so far through the local API;
+    # OPEN_ERP_MASTER_SCHEDULE_API is the pilot's earlier name for the same switch.
+    if any(os.environ.get(name, "").strip() == "1" for name in ("OPEN_ERP_API", "OPEN_ERP_MASTER_SCHEDULE_API")):
         try:
             from erp_api.client import ApiClient
             from erp_api.local import LocalApiServer
 
             schedule_api_server = LocalApiServer()
-            schedule_rows_loader = ApiClient(
-                schedule_api_server.base_url, schedule_api_server.token,
-            ).master_schedule_rows
+            api_client = ApiClient(schedule_api_server.base_url, schedule_api_server.token)
+            schedule_rows_loader = api_client.master_schedule_rows
+            schedule_comment_saver = api_client.set_master_schedule_comment
         except (ImportError, OSError, RuntimeError) as error:
-            logger.exception("Could not start the Master Schedule API pilot")
+            logger.exception("Could not start the Open ERP API")
             if schedule_api_server is not None:
                 schedule_api_server.stop()
             messagebox.showerror("Open ERP API Startup Failed", str(error), parent=root)
@@ -311,6 +315,7 @@ def main() -> None:
     try:
         shell = MasterShell(
             root, access=signed_in[0], schedule_rows_loader=schedule_rows_loader,
+            schedule_comment_saver=schedule_comment_saver, api_client=api_client,
         )
         root.deiconify()
         root.after(500, shell.offer_drafts)

@@ -113,7 +113,7 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
     connection.execute(
         """
         CREATE INDEX IF NOT EXISTS part_builds_customer_idx
-            ON part_builds (customer COLLATE NOCASE, part_number COLLATE NOCASE)
+            ON part_builds (LOWER(customer), LOWER(part_number))
         """
     )
     # Databases created before purchased-component or bar/plate-stock expenses were supported
@@ -177,8 +177,7 @@ class PartBuildStore:
                     status, status_changed_at, status_changed_by, status_reason
                 FROM part_builds
                 WHERE ? OR status = 'Active'
-                ORDER BY customer COLLATE NOCASE, part_number COLLATE NOCASE,
-                    revision COLLATE NOCASE, updated_at DESC
+                ORDER BY LOWER(customer), LOWER(part_number), LOWER(revision), updated_at DESC
                 """, (include_obsolete,),
             ).fetchall()
         return [dict(row) for row in rows]

@@ -190,7 +190,7 @@ def _ensure_operation_rates_schema(connection: sqlite3.Connection) -> None:
         for name, is_value_add in _DEFAULT_VALUE_ADD_BY_NAME.items():
             if not is_value_add:
                 connection.execute(
-                    "UPDATE operation_rates SET value_add = 0 WHERE TRIM(name) = ? COLLATE NOCASE",
+                    "UPDATE operation_rates SET value_add = 0 WHERE LOWER(TRIM(name)) = LOWER(?)",
                     (name,),
                 )
     next_position = connection.execute(
@@ -198,7 +198,7 @@ def _ensure_operation_rates_schema(connection: sqlite3.Connection) -> None:
     ).fetchone()[0]
     unordered = connection.execute(
         """SELECT name FROM operation_rates WHERE position < 0
-        ORDER BY value_add DESC, is_service, name COLLATE NOCASE"""
+        ORDER BY value_add DESC, is_service, LOWER(name)"""
     ).fetchall()
     connection.executemany(
         "UPDATE operation_rates SET position = ? WHERE name = ?",
@@ -283,7 +283,7 @@ class OperationRates:
         rows = connection.execute(
             """SELECT name, shop_rate_ratio, min_charge, min_cost, markup, value_add, is_service,
                       standard_minutes, standard_line_charge, work_center, routing_minutes
-               FROM operation_rates ORDER BY position, name COLLATE NOCASE"""
+               FROM operation_rates ORDER BY position, LOWER(name)"""
         ).fetchall()
         rates = cls()
         rates._snapshot = cls._parse_data({
@@ -411,7 +411,7 @@ class OperationRates:
                         """
                         SELECT name, shop_rate_ratio, min_charge, min_cost, markup, value_add, is_service,
                                standard_minutes, standard_line_charge, work_center, routing_minutes
-                        FROM operation_rates ORDER BY position, name COLLATE NOCASE
+                        FROM operation_rates ORDER BY position, LOWER(name)
                         """
                     ).fetchall()
                     operations = [

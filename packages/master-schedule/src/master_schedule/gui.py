@@ -194,7 +194,12 @@ class MasterScheduleFrame(ttk.Frame):
         on_open_quote: Callable[[str], None] | None = None,
         on_show_crystal_ball: Callable[[list[tuple[str, str, str]], str], None] | None = None,
         schedule_rows_loader: Callable[[], list[ScheduleRow]] | None = None,
+        *,
+        schedule_comment_saver: Callable[[str, str], None] | None = None,
+        api_preview: bool = False,
     ) -> None:
+        if api_preview and (schedule_rows_loader is None or limited):
+            raise ValueError("An API schedule preview requires a row loader and the Schedule tab.")
         super().__init__(parent, padding=16)
         # Shop-floor view: only the Calendar and Board tabs, with no prices or billing actions.
         self._limited = limited
@@ -212,6 +217,8 @@ class MasterScheduleFrame(ttk.Frame):
         self._on_open_quote = on_open_quote
         self._on_show_crystal_ball = on_show_crystal_ball
         self._schedule_rows_loader = schedule_rows_loader
+        self._schedule_comment_saver = schedule_comment_saver
+        self._api_preview = api_preview
         self._all_rows: list[ScheduleRow] = []
         self._quote_records: list[dict[str, str]] = []
         self._blankets: list[BlanketLine] = []
@@ -224,7 +231,8 @@ class MasterScheduleFrame(ttk.Frame):
         self._build_ui()
         self.refresh()
         # Refresh whenever the tab is shown again, e.g. after invoicing in Invoice Builder.
-        self.bind("<Map>", lambda event: self._refresh_if_changed() if event.widget is self else None)
+        if not self._api_preview:
+            self.bind("<Map>", lambda event: self._refresh_if_changed() if event.widget is self else None)
 
     # ==================================================
     # UI
@@ -258,7 +266,7 @@ class MasterScheduleFrame(ttk.Frame):
         if self._limited:
             for widget in filters.winfo_children()[-2:]:
                 widget.pack_forget()
-        self.show_closed_var = tk.BooleanVar(value=False)
+        self.show_closed_var = tk.BooleanVar(value=self._api_preview)
         ttk.Checkbutton(
             filters, text="Show closed", variable=self.show_closed_var, command=self.refresh
         ).pack(side=tk.LEFT)
@@ -274,26 +282,34 @@ class MasterScheduleFrame(ttk.Frame):
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill=tk.BOTH, expand=True)
         schedule_tab = ttk.Frame(self.notebook, padding=(0, 8, 0, 0))
-        blankets_tab = ttk.Frame(self.notebook, padding=(0, 8, 0, 0))
         self.notebook.add(schedule_tab, text="Schedule")
-        self.notebook.add(blankets_tab, text="Blankets")
-        self.notebook.bind("<<NotebookTabChanged>>", self._tab_changed)
-        self._build_blankets(blankets_tab)
+        if not self._api_preview:
+            blankets_tab = ttk.Frame(self.notebook, padding=(0, 8, 0, 0))
+            self.notebook.add(blankets_tab, text="Blankets")
+            self.notebook.bind("<<NotebookTabChanged>>", self._tab_changed)
+            self._build_blankets(blankets_tab)
 
         views = ttk.Frame(schedule_tab)
         views.pack(fill=tk.X, pady=(0, 6))
         self.schedule_view = tk.StringVar(self, value=_BY_JOB)
         self.view_switch = PillSwitch(views, self.schedule_view, (_BY_JOB, _BY_PO))
         self.view_switch.pack(side=tk.LEFT)
-        ttk.Button(views, text="Reset Column Order", command=lambda: self.column_layout.reset()).pack(side=tk.RIGHT)
-        self.selection_hint = ttk.Label(views, text="Ctrl/Shift-click lines to close together. Drag headers to reorder.",
-                                        style="Hint.TLabel")
+        if not self._api_preview:
+            ttk.Button(views, text="Reset Column Order", command=self._reset_column_order).pack(side=tk.RIGHT)
+        self.selection_hint = ttk.Label(
+            views,
+            text="Read-only API preview" if self._api_preview
+            else "Ctrl/Shift-click lines to close together. Drag headers to reorder.",
+            style="Hint.TLabel",
+        )
         self.selection_hint.pack(side=tk.LEFT, padx=10)
         self.group_controls = ttk.Frame(views)
         for label, opened in (("Expand All", True), ("Collapse All", False)):
             button = ttk.Button(self.group_controls, text=label, command=lambda value=opened: self._expand_orders(value))
             button.pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Label(self.group_controls, text="Whole-order summaries. Drag headers to reorder.",
+        ttk.Label(self.group_controls,
+                  text="Read-only API preview" if self._api_preview
+                  else "Whole-order summaries. Drag headers to reorder.",
                   style="Hint.TLabel").pack(side=tk.LEFT, padx=10)
 
         table = ttk.Frame(schedule_tab)
@@ -314,14 +330,27 @@ class MasterScheduleFrame(ttk.Frame):
         self.tree.grid(row=0, column=0, sticky="nsew")
         y_scroll.grid(row=0, column=1, sticky="ns")
         x_scroll.grid(row=1, column=0, sticky="ew")
-        self.tree.bind("<<TreeviewSelect>>", lambda _event: self._update_buttons())
-        self.tree.bind("<Double-1>", self._schedule_double_click)
-        self.tree.bind("<Button-3>", self._show_context_menu)
-        self.column_layout = ColumnLayout(self.tree)
-        if not self._limited:
+        if not self._api_preview:
+            self.tree.bind("<<TreeviewSelect>>", lambda _event: self._update_buttons())
+            self.tree.bind("<Double-1>", self._schedule_double_click)
+            self.tree.bind("<Button-3>", self._show_context_menu)
+        self.column_layout = None if self._api_preview else ColumnLayout(self.tree)
+        if self.column_layout is not None and not self._limited:
             self.column_layout.show("master-schedule-columns-job", _JOB_COLUMNS)
         add_theme_listener(self.tree, self._apply_tree_colors)
         self.schedule_view.trace_add("write", lambda *_: self._switch_schedule_view())
+        if self._api_preview:
+            actions = ttk.Frame(schedule_tab)
+            actions.pack(fill=tk.X, pady=(8, 0))
+            self.comment_button = None
+            if self._schedule_comment_saver is not None:
+                self.comment_button = ttk.Button(
+                    actions, text="Edit Comment...", command=self._edit_comment, state=tk.DISABLED,
+                )
+                self.comment_button.pack(side=tk.LEFT)
+            self.tree.bind("<<TreeviewSelect>>", lambda _event: self._update_buttons())
+            self._update_buttons()
+            return
 
         actions = ttk.Frame(schedule_tab)
         actions.pack(fill=tk.X, pady=(8, 0))
@@ -393,7 +422,7 @@ class MasterScheduleFrame(ttk.Frame):
         )
 
     def _quotes_calendar_active(self) -> bool:
-        return (not self._limited and self.notebook.select() == str(self.calendar_view)
+        return (not self._api_preview and not self._limited and self.notebook.select() == str(self.calendar_view)
                 and self.calendar_view.mode_var.get() == QUOTES)
 
     def _board_open_job(self, row: ScheduleRow) -> None:
@@ -500,8 +529,9 @@ class MasterScheduleFrame(ttk.Frame):
 
     def refresh(self) -> None:
         # Taken before loading, so a write that lands mid-load still triggers the next refresh.
-        self._loaded_signature = self._signature()
-        self.board_view.invalidate()
+        if not self._api_preview:
+            self._loaded_signature = self._signature()
+            self.board_view.invalidate()
         try:
             # Closed rows are always loaded: closed releases still count on the Blankets tab.
             self._all_rows = (
@@ -515,6 +545,10 @@ class MasterScheduleFrame(ttk.Frame):
             self._loaded_signature = None
         show_closed = self.show_closed_var.get()
         self._rows = [row for row in self._all_rows if show_closed or not row.closed]
+        if self._api_preview:
+            self._update_customer_choices()
+            self._populate()
+            return
         self._blankets = blanket_lines(self._all_rows)
         self._stock_error = False
         try:
@@ -557,7 +591,7 @@ class MasterScheduleFrame(ttk.Frame):
                  assembly=row.assembly_context,
                  invoice=" ".join(invoice.invoice_number for invoice in row.invoices))
             for row in self._visible_rows(search="")
-        ] + ([] if self._limited else [
+        ] + ([] if self._api_preview or self._limited else [
             dict(id=row.key, po=row.display_number, part=row.part_number, revision=row.revision,
                  customer=row.customer, status="Blanket")
             for row in self._visible_blankets(search="")
@@ -583,24 +617,34 @@ class MasterScheduleFrame(ttk.Frame):
         if self._limited:
             # The Schedule and Blankets tabs stay hidden; the search text filters Calendar and Board.
             return
-        tree = self.tree if self.tree.exists(result.id) else self.blanket_tree
+        tree = self.tree if self._api_preview or self.tree.exists(result.id) else self.blanket_tree
         self.notebook.select(0 if tree == self.tree else 1)
         tree.selection_set(result.id)
         tree.focus(result.id)
         tree.see(result.id)
+
+    def _reset_column_order(self) -> None:
+        if self.column_layout is not None:
+            self.column_layout.reset()
 
     def _switch_schedule_view(self) -> None:
         if self.schedule_view.get() == _BY_PO:
             self.selection_hint.pack_forget()
             self.group_controls.pack(side=tk.LEFT)
             self.tree.configure(show="tree headings", selectmode="extended" if self._on_show_crystal_ball else "browse")
-            self.column_layout.show("master-schedule-columns-po", _PO_COLUMNS)
+            if self.column_layout is not None:
+                self.column_layout.show("master-schedule-columns-po", _PO_COLUMNS)
+            else:
+                self.tree.configure(displaycolumns=_PO_COLUMNS)
             self.tree.heading("due", text="Next due / Due")
         else:
             self.group_controls.pack_forget()
             self.selection_hint.pack(side=tk.LEFT, padx=10)
             self.tree.configure(show="headings", selectmode="extended")
-            self.column_layout.show("master-schedule-columns-job", _JOB_COLUMNS)
+            if self.column_layout is not None:
+                self.column_layout.show("master-schedule-columns-job", _JOB_COLUMNS)
+            else:
+                self.tree.configure(displaycolumns=_JOB_COLUMNS)
             self.tree.heading("due", text="Due")
         self._populate_schedule(self._visible_rows(), date.today())
         self._update_buttons()
@@ -627,7 +671,7 @@ class MasterScheduleFrame(ttk.Frame):
         self._update_buttons()
 
     def _schedule_double_click(self, event: tk.Event) -> str | None:
-        if self.tree.identify_region(event.x, event.y) == "heading":
+        if self.column_layout is not None and self.tree.identify_region(event.x, event.y) == "heading":
             return self.column_layout.press(event)
         item = self.tree.identify_row(event.y)
         if item and not item.startswith(_PO_PREFIX) and self.tree.identify_region(event.x, event.y) == "cell":
@@ -732,6 +776,13 @@ class MasterScheduleFrame(ttk.Frame):
         today = date.today()
         rows = self._visible_rows()
         self._populate_schedule(rows, today)
+        if self._api_preview:
+            closed = sum(row.closed for row in rows)
+            self.summary_label.configure(
+                text=f"{len(rows):,} matching lines   |   {len(rows) - closed:,} open   |   {closed:,} closed"
+            )
+            self._update_buttons()
+            return
         self._populate_blankets()
         invoice_rows = list(self._rows)
         visible_ids = {row.line_id for row in invoice_rows}
@@ -1053,6 +1104,12 @@ class MasterScheduleFrame(ttk.Frame):
         return [row for row in self._rows if row.line_id in selected]
 
     def _update_buttons(self) -> None:
+        if self._api_preview:
+            if self.comment_button is not None:
+                self.comment_button.state(
+                    ["!disabled"] if self._selected_row() is not None else ["disabled"]
+                )
+            return
         row = self._selected_row()
         open_row = row is not None and not row.closed
 
@@ -1470,7 +1527,7 @@ class MasterScheduleFrame(ttk.Frame):
 
     def _edit_comment(self) -> None:
         row = self._selected_row()
-        if row is None:
+        if row is None or (self._api_preview and self._schedule_comment_saver is None):
             return
         comment = simpledialog.askstring(
             "Edit Comment",
@@ -1480,7 +1537,8 @@ class MasterScheduleFrame(ttk.Frame):
         )
         if comment is None:
             return
-        self._run("Edit Comment", lambda: ScheduleStore.set_comment(row.line_id, comment))
+        saver = self._schedule_comment_saver or ScheduleStore.set_comment
+        self._run("Edit Comment", lambda: saver(row.line_id, comment))
 
     def _mark_paid(self) -> None:
         row = self._selected_row()

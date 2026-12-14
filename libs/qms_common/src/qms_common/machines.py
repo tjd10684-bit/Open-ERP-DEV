@@ -12,6 +12,7 @@ from uuid import uuid4
 from .database import (
     DatabaseError, begin_write, initialize_database, open_connection, schema_setup, table_columns, table_exists,
 )
+from .database_adapter import PostgreSQLConnection
 
 MACHINE_TABLE = "shop_board_machines"
 ALIAS_TABLE = "machine_name_aliases"
@@ -88,14 +89,20 @@ def _alias(connection: sqlite3.Connection, name: str, machine_id: str) -> None:
 @schema_setup
 def ensure_schema(connection: sqlite3.Connection) -> None:
     initialize_database(connection)
+    name_collation = "" if isinstance(connection, PostgreSQLConnection) else " COLLATE NOCASE"
     connection.execute(f"""
         CREATE TABLE IF NOT EXISTS {MACHINE_TABLE} (
-            id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            id TEXT PRIMARY KEY, name TEXT NOT NULL{name_collation} UNIQUE,
             station TEXT NOT NULL,
             hours_per_day REAL NOT NULL CHECK(hours_per_day >= 0 AND hours_per_day <= 24),
             weekdays INTEGER NOT NULL CHECK(weekdays >= 0 AND weekdays <= 127)
         )
     """)
+    if isinstance(connection, PostgreSQLConnection):
+        connection.execute(
+            f"CREATE UNIQUE INDEX IF NOT EXISTS {MACHINE_TABLE}_name_ci_idx "
+            f"ON {MACHINE_TABLE}(LOWER(name))"
+        )
     connection.execute(f"""
         CREATE TABLE IF NOT EXISTS {ALIAS_TABLE} (
             name_key TEXT PRIMARY KEY,
@@ -107,7 +114,7 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
 
 def load_machines(connection: sqlite3.Connection) -> list[Machine]:
     return [machine_from_record(row) for row in connection.execute(
-        f"SELECT * FROM {MACHINE_TABLE} ORDER BY station,name COLLATE NOCASE"
+        f"SELECT * FROM {MACHINE_TABLE} ORDER BY station,LOWER(name)"
     )]
 
 
@@ -171,7 +178,26 @@ def reconcile_machine_links(connection: sqlite3.Connection) -> None:
             if identity != row["machine_id"] or name != row["machine"]:
                 updates.append((identity, name, row["id"]))
         connection.executemany("UPDATE tooling_assemblies SET machine_id=?,machine=? WHERE id=?", updates)
-        columns = [row["name"] for row in connection.execute("PRAGMA index_info(tooling_assemblies_fusion_idx)")]
+        if isinstance(connection, PostgreSQLConnection):
+            columns = [
+                row[0]
+                for row in connection.execute(
+                    """SELECT a.attname
+                    FROM pg_index i
+                    JOIN pg_class idx ON idx.oid=i.indexrelid
+                    JOIN pg_class tbl ON tbl.oid=i.indrelid
+                    JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, position) ON TRUE
+                    JOIN pg_attribute a ON a.attrelid=tbl.oid AND a.attnum=k.attnum
+                    WHERE idx.relname=? AND tbl.relname=? AND i.indisvalid
+                    ORDER BY k.position""",
+                    ("tooling_assemblies_fusion_idx", "tooling_assemblies"),
+                )
+            ]
+        else:
+            columns = [
+                row["name"]
+                for row in connection.execute("PRAGMA index_info(tooling_assemblies_fusion_idx)")
+            ]
         if columns and columns != ["machine_id", "fusion_guid"]:
             connection.execute("DROP INDEX tooling_assemblies_fusion_idx")
         connection.execute("""
