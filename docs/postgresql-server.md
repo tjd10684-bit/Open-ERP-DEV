@@ -26,6 +26,86 @@ database picker (see "Connecting a client" at the end).
 - Administrator access to that machine.
 - A fixed IP address or a stable hostname for the server, so clients can always find it.
 
+## Server network checklist
+
+- [ ] **LAN (in the shop):** Wire the server to the shop network and reserve a fixed local
+  IP for its Ethernet adapter in the main Deco router's DHCP settings. Shop devices should
+  reach the ERP application over the LAN without Tailscale.
+- [ ] **WAN (away from the shop):** Install Tailscale on the Linux server and on each
+  approved remote phone or computer. Permit access to the ERP application only, not
+  PostgreSQL or file shares. No router port forwarding or static public IP is needed.
+- [ ] Test the application from a phone on shop Wi-Fi, then from outside the shop with
+  Wi-Fi disabled and Tailscale connected.
+
+### First shop visit (before the server is installed)
+
+- [ ] Check whether the shop X20 is plugged in and powered on. In the Deco app's network
+  map, note whether it is missing, offline, or connected by Ethernet or Wi-Fi.
+- [ ] Trace the existing shop cable. Confirm it starts at the main Deco's LAN port (or
+  a switch connected to that port) and note which port it uses on the shop Netgear.
+  Record the Netgear's model and check whether it is in Router or Access Point mode.
+  Leave the working setup in place while checking.
+- [ ] If the X20 is missing, try adding it to the mesh near the main Deco first. Once
+  it shows up, test its Ethernet connection with a short known-good cable on the main
+  Deco's LAN. Then, when a brief shop outage is OK, connect it to the existing shop run
+  in place of the Netgear. Check that the app shows Ethernet and that a shop device can
+  get online. Restore the Netgear if the test fails.
+- [ ] Stand at the saw and check that a phone on shop Wi-Fi can load a page with cellular
+  data turned off. This checks coverage, not ERP access; test the ERP after installation.
+- [ ] If the existing run proves unreliable, check for clear line of sight between two
+  outdoor mounting points before buying a wireless bridge.
+
+### Planned shop network connections
+
+The current network is Comcast router -> main Deco X20 (in Wi-Fi Router mode) -> shop
+network. The main Deco should remain the only router assigning addresses to the ERP
+network. Reserve the server's address in the Deco app after connecting it by Ethernet.
+
+Use the existing Ethernet run between the buildings if it proves reliable. If it does not,
+a paired outdoor point-to-point wireless bridge can replace that run without trenching:
+
+```text
+Main Deco LAN port -> PoE injector -> house bridge
+                         ))) wireless link (((
+Shop Deco X20 <- PoE injector <- shop bridge
+```
+
+Each bridge unit needs power at its end; use the bridge kit's included PoE injector if
+powering it over Ethernet. The bridge is separate from the Deco mesh and is configured
+with its own management tools. The shop X20 remains the shop Wi-Fi access point and is
+managed in the Deco app. Prefer a wired connection from the shop bridge to the X20.
+
+Only one device should provide DHCP and routing on this network. The shop currently uses
+a Netgear router, but its model and mode have not been confirmed. If it is routing rather
+than acting as an access point, it may put shop devices on a separate subnet; verify this
+before relying on device-to-server access. Do not change its mode until its role and
+connections are understood.
+
+Tailscale is for approved devices connecting from outside the shop. Shop devices use the
+LAN directly. Keep PostgreSQL and file shares off the Tailscale access path; remote users
+should reach the ERP application, which will enforce user permissions.
+
+The direct PostgreSQL client instructions below are for controlled LAN testing of the
+current database groundwork. The planned production architecture has clients connect to
+the ERP application/API, with PostgreSQL kept on the server and unavailable to remote
+devices.
+
+### Product references discussed
+
+- [TP-Link Deco X20](https://www.tp-link.com/us/home-networking/deco/deco-x20/): the
+  existing Deco mesh units, managed through the Deco app.
+- [TP-Link EAP211-Bridge Kit](https://www.tp-link.com/us/business-networking/omada-wifi-outdoor-bridge/eap211-bridge-kit/v1/):
+  a possible dedicated building-to-building link if the existing Ethernet run is unreliable.
+  It is separate from the Deco mesh and includes passive PoE injectors.
+- [TP-Link Deco X50-Outdoor](https://www.tp-link.com/us/home-networking/deco/deco-x50-outdoor/)
+  and TP-Link's [wireless placement guidance](https://www.tp-link.com/tr/support/faq/3751/):
+  considered for same-app management, but its recommended wireless distance is much shorter
+  than the measured approximately 78 ft building separation; do not assume it will bridge
+  that gap reliably.
+- [Tailscale for Linux installation](https://tailscale.com/kb/1031/install-linux/) and
+  [current plans and pricing](https://tailscale.com/pricing): planned for approved remote
+  devices, with no router port forwarding.
+
 ## 1. Install PostgreSQL
 
 1. Download the current stable PostgreSQL installer for the server's OS from
