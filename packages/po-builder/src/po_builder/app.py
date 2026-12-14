@@ -12,12 +12,12 @@ from tkinter import Menu, Widget
 from .gui import POBuilderFrame
 
 
-def build_content(parent: Widget) -> POBuilderFrame:
+def build_content(parent: Widget, store=None, deletion=None, customer_store=None) -> POBuilderFrame:
     """Build this module's screen inside ``parent``.
 
     Returns the ``POBuilderFrame`` widget; callers are responsible for packing/gridding it.
     """
-    return POBuilderFrame(parent)
+    return POBuilderFrame(parent, store=store, deletion=deletion, customer_store=customer_store)
 
 
 def add_menu(menu_bar: Menu, dialog_parent: Widget, frame: POBuilderFrame) -> None:

@@ -243,6 +243,18 @@ module's schema follows.
   the job and inspection header use the frozen billed quantity, not the original blanket
   commitment. Other-release documents remain optional, unchecked **Other PO Documents**.
 
+## API mode
+
+When the main shell is launched with `OPEN_ERP_API=1`, Invoicing routes invoice reads, saves,
+quantity checks, invoice numbering, payment changes and payment recording through the local
+ERP API. Purchase-order and customer lookups used by the screen also use API-backed stores.
+The switch remains off by default, so standalone and normal single-user operation continue to
+use the local database stores.
+
+Pricing lookups, traveler scans, PDF and label generation, document gathering, and Master
+Schedule's blanket-closeout workflow are not part of this migration and continue to use their
+existing database paths.
+
 ## Not yet built
 
 - Linking an Invoice to the Job/Job Traveler it closes out (today it only links to the

@@ -12,12 +12,17 @@ from tkinter import Menu, Widget
 from .gui import InvoicingFrame
 
 
-def build_content(parent: Widget) -> InvoicingFrame:
+def build_content(
+    parent: Widget, store=None, purchase_order_store=None, customer_store=None,
+) -> InvoicingFrame:
     """Build this module's screen inside ``parent``.
 
     Returns the ``InvoicingFrame`` widget; callers are responsible for packing/gridding it.
+    The optional stores replace the local database stores (the shell passes API-backed ones).
     """
-    return InvoicingFrame(parent)
+    return InvoicingFrame(
+        parent, store=store, purchase_order_store=purchase_order_store, customer_store=customer_store,
+    )
 
 
 def add_menu(menu_bar: Menu, dialog_parent: Widget) -> None:

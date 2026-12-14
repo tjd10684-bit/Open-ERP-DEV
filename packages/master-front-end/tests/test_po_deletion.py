@@ -18,7 +18,7 @@ from qms_common.record_folders import JOB, PURCHASE_ORDER, ensure_record_folder,
 def selected_database(tmp_path, monkeypatch):
     path = create_database_file(tmp_path / "delete.sqlite3")
     monkeypatch.setattr(database, "_database_path", path)
-    monkeypatch.setattr(deletion, "create_recovery_snapshot", lambda: tmp_path / "snapshot.sqlite3")
+    monkeypatch.setattr(deletion, "create_recovery_snapshot", lambda _target: tmp_path / "snapshot.sqlite3")
     with open_connection() as connection:
         ensure_schedule_schema(connection)
     return path

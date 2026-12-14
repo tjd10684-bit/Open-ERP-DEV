@@ -6,6 +6,7 @@ import pytest
 
 from master_front_end.backup_dialog import BackupSettingsDialog
 from qms_common import database
+from qms_common.database_targets import PostgreSQLTarget
 
 
 @pytest.fixture
@@ -34,7 +35,6 @@ def _labels(dialog):
 def test_sqlite_backend_shows_retention_and_copy_controls(root):
     dialog = BackupSettingsDialog(root)
     try:
-        assert dialog.backend == "sqlite"
         labels = _labels(dialog)
         assert any("Keep backups" in child.cget("text") for child in dialog.window.winfo_children()
                    if child.winfo_class() == "TFrame" for child in child.winfo_children()
@@ -46,13 +46,13 @@ def test_sqlite_backend_shows_retention_and_copy_controls(root):
 
 
 def test_postgresql_backend_shows_server_managed_message(root, monkeypatch):
-    monkeypatch.setattr("master_front_end.backup_dialog.database_backend", lambda _path=None: "postgresql")
+    monkeypatch.setattr(database, "_database_path", PostgreSQLTarget("erp-host", "erp", "operator"))
     dialog = BackupSettingsDialog(root)
     try:
-        assert dialog.backend == "postgresql"
         text = "\n".join(_labels(dialog))
         assert "Backups are handled by the server" in text
-        assert "IT department" in text
+        assert "not scheduled by Open ERP" in text
+        assert "PO deletion also requires a fresh recovery snapshot" in text
         # No SQLite-only controls are offered.
         assert not any("Second drive:" in line for line in _labels(dialog))
     finally:

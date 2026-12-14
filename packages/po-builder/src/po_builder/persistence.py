@@ -186,7 +186,7 @@ class PurchaseOrderStore:
                 JOIN purchase_order_line_items l ON l.purchase_order_id = p.id
                 LEFT JOIN purchase_orders parent ON parent.id = p.blanket_order_id
                 LEFT JOIN purchase_order_line_closures c ON c.purchase_order_line_item_id = l.id
-                ORDER BY p.po_number COLLATE NOCASE, p.customer COLLATE NOCASE, p.updated_at DESC, l.position
+                ORDER BY LOWER(p.po_number), LOWER(p.customer), p.updated_at DESC, l.position
                 """
             ).fetchall()
         return [
@@ -225,7 +225,7 @@ class PurchaseOrderStore:
                            WHERE parent.id=purchase_orders.blanket_order_id), '') AS blanket_po_number
                 FROM purchase_orders
                 {where}
-                ORDER BY po_number COLLATE NOCASE, customer COLLATE NOCASE, updated_at DESC
+                ORDER BY LOWER(po_number), LOWER(customer), updated_at DESC
                 """
             ).fetchall()
         summaries = [dict(row) for row in rows]
@@ -249,10 +249,10 @@ class PurchaseOrderStore:
             row = connection.execute(
                 f"""
                 SELECT id FROM purchase_orders
-                WHERE (? = '' OR po_number NOT LIKE ? || '%')
+                WHERE (? = '' OR LOWER(po_number) NOT LIKE LOWER(?) || '%')
                   AND (? = 0 OR order_type != 'Blanket')
                   {closed_filter}
-                ORDER BY created_at DESC, rowid DESC
+                ORDER BY created_at DESC, id DESC
                 LIMIT 1
                 """,
                 (exclude_prefix, exclude_prefix, exclude_blankets),

@@ -60,15 +60,17 @@ not sufficient under PostgreSQL's default isolation level.
 
 **Numeric compatibility.** PostgreSQL floating-point columns use `DOUBLE PRECISION` where
 SQLite currently uses `REAL`, preserving the existing binary64 storage and Python-float behavior.
-An exact `NUMERIC`/`Decimal` money model is a separate, explicit migration rather than an
-implicit backend-dependent change.
+New schema DDL widens SQLite `REAL` declarations to `DOUBLE PRECISION`; database
+initialization also converts existing PostgreSQL `real` columns to `DOUBLE PRECISION` through
+their text representation so stored decimal values are preserved. An exact `NUMERIC`/`Decimal`
+money model is a separate, explicit migration rather than an implicit backend-dependent change.
 
 **Files and backups.** Customer documents use the configured shared Document Folder, not a path
 derived from the server database. Drafts for PostgreSQL are private local per-user files; SQLite
 drafts retain their existing database-adjacent location. PostgreSQL uses server-managed backups.
-Before a destructive action that previously made a local snapshot, the app must clearly ask the
-user to confirm that server backups are configured; it must not claim to have made an application
-snapshot.
+PO deletion additionally requires a successful on-demand `pg_dump` archive on the host
+performing the delete. Other destructive actions must not claim they took a snapshot until
+they have been migrated. See the [backup setup and restore guide](../postgresql-server.md#4-set-up-server-side-backups).
 
 ## Consequences
 
@@ -81,9 +83,9 @@ snapshot.
 - **Concurrency is a product decision, not a translation.** Stale edits are rejected on both
   backends. Multi-row business invariants additionally need explicit locking or serializable
   transactions with retry behavior on PostgreSQL.
-- Backups move to the server for PostgreSQL (scheduled, point-in-time, scriptable offsite).
-  The SQLite snapshot/mirror mechanism (ADR 0005) remains the single-user story. Destructive
-  actions that previously took a SQLite snapshot confirm the PostgreSQL server-backup policy.
+- Backups move to the server for PostgreSQL (scheduled archives, scriptable offsite copies, and
+  optional point-in-time recovery). The SQLite snapshot/mirror mechanism (ADR 0005) remains
+  the single-user story.
 - PostgreSQL customer documents use the shared document root; unsaved drafts remain local to
   each user.
 - Server passwords never enter `databases.json`; they are held in the OS credential vault or

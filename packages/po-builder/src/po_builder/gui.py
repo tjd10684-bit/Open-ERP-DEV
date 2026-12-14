@@ -12,8 +12,10 @@ import tkinter as tk
 from datetime import date, datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
+from typing import Protocol
 
-from customer_registry.picker import customer_combobox, is_registered
+from customer_registry.picker import CustomerPickerStore, customer_combobox, is_registered
+from customer_registry.persistence import CustomerStore
 from part_builder.persistence import PartBuildStore
 from part_builder.lifecycle import confirm_part_id, confirm_part_identity, confirm_part_use
 from qms_common.database import DatabaseError
@@ -46,6 +48,29 @@ from .po_model import (
 )
 
 
+class _PurchaseOrderStore(Protocol):
+    def list_summaries(
+        self, exclude_fully_closed: bool = False, exclude_blankets: bool = False,
+    ) -> list[dict]: ...
+
+    def newest_id(
+        self, exclude_prefix: str = "", exclude_blankets: bool = False,
+        exclude_fully_closed: bool = False,
+    ) -> str | None: ...
+
+    def load(self, entity_id: str) -> PurchaseOrder | None: ...
+
+    def line_usage(self, line_ids) -> dict[str, str]: ...
+
+    def save(self, purchase_order: PurchaseOrder, as_new: bool = False) -> str: ...
+
+
+class _PurchaseOrderDeletion(Protocol):
+    def references(self, entity_id: str) -> tuple[list[str], str]: ...
+
+    def delete_order(self, entity_id: str, expected_updated_at: str) -> tuple[Path | str, str | None]: ...
+
+
 def _to_int(text: str, label: str) -> int:
     return positive_whole_number(text, label)
 
@@ -55,9 +80,12 @@ def _quoted_unit_price(customer: str, part: str, revision: str, quantity: int) -
     return str(match["price_each"]) if match is not None else None
 
 
-def _blanket_unit_price(blanket_id: str, customer: str, part: str, revision: str) -> str | None:
+def _blanket_unit_price(
+    blanket_id: str, customer: str, part: str, revision: str,
+    store: _PurchaseOrderStore = PurchaseOrderStore,
+) -> str | None:
     """Use the first priced matching parent line in PO order, as on the Blankets tab."""
-    blanket = PurchaseOrderStore.load(blanket_id)
+    blanket = store.load(blanket_id)
     if blanket is None or blanket.order_type != "Blanket":
         raise ValueError("The selected parent is no longer a saved Blanket. Select another parent.")
     key = part_key(customer, part, revision)
@@ -75,8 +103,15 @@ def _blanket_unit_price(blanket_id: str, customer: str, part: str, revision: str
 class POBuilderFrame(ttk.Frame):
     """The PO Builder tab: PO header and a list of ordered part/quantity/due-date lines."""
 
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(
+        self, parent: tk.Misc, store: _PurchaseOrderStore | None = None,
+        deletion: _PurchaseOrderDeletion | None = None,
+        customer_store: CustomerPickerStore | None = None,
+    ) -> None:
         super().__init__(parent, padding=16)
+        self._store = store if store is not None else PurchaseOrderStore
+        self._deletion = deletion if deletion is not None else po_deletion
+        self._customer_store = customer_store if customer_store is not None else CustomerStore
         self.purchase_order = PurchaseOrder()
         self.current_po_id: str | None = None
         self._staged_part_build_id = ""
@@ -116,7 +151,7 @@ class POBuilderFrame(ttk.Frame):
         if not self._form_is_blank():
             return
         try:
-            newest_id = PurchaseOrderStore.newest_id(exclude_prefix="INT")
+            newest_id = self._store.newest_id(exclude_prefix="INT")
         except (DatabaseError, RuntimeError, OSError):
             return
         if newest_id is None or newest_id == self._last_auto_loaded_po_id:
@@ -160,7 +195,7 @@ class POBuilderFrame(ttk.Frame):
         self.po_search = SearchField(
             header, textvariable=self.po_number_var, width=28,
             search=RecordSearch(
-                lambda: PurchaseOrderStore.list_summaries(), value_key="po_number",
+                lambda: self._store.list_summaries(), value_key="po_number",
                 label_keys=("display_number", "customer", "date_received"),
             ),
             on_pick=lambda result: self._load_po(result.id),
@@ -169,7 +204,9 @@ class POBuilderFrame(ttk.Frame):
             row=0, column=1, sticky=tk.EW, padx=(0, 24), pady=4
         )
         ttk.Label(header, text="Customer").grid(row=0, column=2, sticky=tk.W, padx=(0, 8), pady=4)
-        customer_combobox(header, self.customer_var).grid(row=0, column=3, sticky=tk.EW, pady=4)
+        customer_combobox(header, self.customer_var, store=self._customer_store).grid(
+            row=0, column=3, sticky=tk.EW, pady=4,
+        )
 
         date_received_label = ttk.Label(header, text="Date Received")
         date_received_label.grid(row=1, column=0, sticky=tk.W, padx=(0, 8), pady=4)
@@ -323,7 +360,7 @@ class POBuilderFrame(ttk.Frame):
 
     def _refresh_blanket_choices(self) -> None:
         try:
-            records = PurchaseOrderStore.list_summaries()
+            records = self._store.list_summaries()
         except (RuntimeError, OSError) as error:
             messagebox.showerror("Blanket Orders", str(error), parent=self)
             return
@@ -386,7 +423,7 @@ class POBuilderFrame(ttk.Frame):
             return
         try:
             if blanket_id:
-                price = _blanket_unit_price(blanket_id, customer, part, revision)
+                price = _blanket_unit_price(blanket_id, customer, part, revision, self._store)
                 if price is not None:
                     self._unit_price_context = (context, None)
                     self.line_unit_price_var.set(price)
@@ -534,7 +571,7 @@ class POBuilderFrame(ttk.Frame):
         line_id = self.purchase_order.line_items[index].entity_id
         if self.current_po_id:
             try:
-                used_by = PurchaseOrderStore.line_usage([line_id]).get(line_id)
+                used_by = self._store.line_usage([line_id]).get(line_id)
             except (DatabaseError, OSError) as error:
                 messagebox.showerror("Remove Line", f"Could not check this line:\n{error}", parent=self)
                 return
@@ -574,8 +611,8 @@ class POBuilderFrame(ttk.Frame):
             return
         label = self.purchase_order.display_number or "(unnumbered PO)"
         try:
-            blockers, version = po_deletion.references(self.current_po_id)
-            stored = PurchaseOrderStore.load(self.current_po_id)
+            blockers, version = self._deletion.references(self.current_po_id)
+            stored = self._store.load(self.current_po_id)
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Delete PO", str(error), parent=self)
             return
@@ -604,7 +641,7 @@ class POBuilderFrame(ttk.Frame):
         if typed != "DELETE":
             return
         try:
-            snapshot, folder = po_deletion.delete_order(self.current_po_id, version)
+            snapshot, folder = self._deletion.delete_order(self.current_po_id, version)
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Delete PO", str(error), parent=self)
             return
@@ -616,7 +653,7 @@ class POBuilderFrame(ttk.Frame):
 
     def _open_po(self) -> None:
         try:
-            records = PurchaseOrderStore.list_summaries()
+            records = self._store.list_summaries()
         except (RuntimeError, OSError) as error:
             messagebox.showerror("Open PO", f"Could not list purchase orders:\n{error}", parent=self)
             return
@@ -729,7 +766,7 @@ class POBuilderFrame(ttk.Frame):
         if not self._confirm_discard_changes("Open PO"):
             return False
         try:
-            purchase_order = PurchaseOrderStore.load(entity_id)
+            purchase_order = self._store.load(entity_id)
             if purchase_order is None:
                 raise RuntimeError("The selected purchase order no longer exists in this database.")
             self.purchase_order = purchase_order
@@ -807,7 +844,7 @@ class POBuilderFrame(ttk.Frame):
                 )
                 self.date_received_entry.focus_set()
                 return
-        if not is_registered(self.purchase_order.customer) and not messagebox.askyesno(
+        if not is_registered(self.purchase_order.customer, self._customer_store) and not messagebox.askyesno(
             "Save PO",
             f'"{self.purchase_order.customer}" is not marked as a Customer in Contact Registry. '
             "Register it as a customer to keep customer choices, addresses and terms consistent.\n\nSave anyway?",
@@ -815,7 +852,7 @@ class POBuilderFrame(ttk.Frame):
         ):
             return
         try:
-            for summary in PurchaseOrderStore.list_summaries():
+            for summary in self._store.list_summaries():
                 if summary["id"] == self.current_po_id:
                     continue
                 if (
@@ -827,7 +864,7 @@ class POBuilderFrame(ttk.Frame):
                 ):
                     continue
                 if self.purchase_order.order_type == "Release":
-                    existing = PurchaseOrderStore.load(summary["id"])
+                    existing = self._store.load(summary["id"])
                     if existing is None:
                         raise ValueError("The matching PO changed. Refresh before saving.")
                     def release_lines(order):
@@ -846,7 +883,7 @@ class POBuilderFrame(ttk.Frame):
                     + " Open the existing PO and use Save; no duplicate was saved. "
                     "Existing invoice and traveler links have not been changed."
                 )
-            previous = PurchaseOrderStore.load(self.current_po_id) if self.current_po_id and not as_new else None
+            previous = self._store.load(self.current_po_id) if self.current_po_id and not as_new else None
             old_lines = {line.entity_id: line for line in previous.line_items} if previous else {}
             for line in self.purchase_order.line_items:
                 if (previous and previous.customer == self.purchase_order.customer
@@ -859,7 +896,7 @@ class POBuilderFrame(ttk.Frame):
                     self, self.purchase_order.customer, line.part_number, line.revision,
                 ):
                     return
-            self.current_po_id = PurchaseOrderStore.save(self.purchase_order, as_new=as_new)
+            self.current_po_id = self._store.save(self.purchase_order, as_new=as_new)
         except (DatabaseError, OSError, ValueError) as error:
             messagebox.showerror("Save PO", f"Could not save purchase order:\n{error}", parent=self)
             return

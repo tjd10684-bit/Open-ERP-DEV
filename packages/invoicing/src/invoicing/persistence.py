@@ -322,6 +322,14 @@ class StalePaymentError(ValueError):
     """The invoice's payment changed after the user opened it."""
 
 
+class MissingInvoiceError(DatabaseError):
+    """The invoice to mark paid is not saved in this database."""
+
+
+class PaymentConflictError(DatabaseError):
+    """A selected invoice was deleted or its payment changed while the payment dialog was open."""
+
+
 class PaidInvoiceError(ValueError):
     """Saving would change an invoice that is marked paid; retry with ``allow_paid=True`` once
     the user has confirmed the correction."""
@@ -612,7 +620,7 @@ class InvoiceStore:
         except sqlite3.Error as error:
             raise DatabaseError(f"Could not update paid date: {error}") from error
         if cursor.rowcount == 0:
-            raise DatabaseError("Save this invoice before marking it paid.")
+            raise MissingInvoiceError("Save this invoice before marking it paid.")
 
     @staticmethod
     def record_payment(
@@ -650,7 +658,7 @@ class InvoiceStore:
                         query, params,
                     )
                     if cursor.rowcount == 0:
-                        raise DatabaseError(
+                        raise PaymentConflictError(
                             "An invoice was deleted or its payment changed while this dialog was open. "
                             "No payments were updated. Close and reopen the payment dialog to review "
                             "the current record."

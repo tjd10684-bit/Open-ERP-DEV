@@ -146,7 +146,16 @@ def _build_quote_builder(parent: Widget) -> MenuBuilder:
 def _build_po_builder(parent: Widget) -> MenuBuilder:
     from po_builder.app import add_menu, build_content
 
-    frame = build_content(parent)
+    options = {}
+    if _api_client is not None:
+        from erp_api.client import RemoteCustomerStore, RemotePurchaseOrderDeletion, RemotePurchaseOrderStore
+
+        options = {
+            "store": RemotePurchaseOrderStore(_api_client),
+            "deletion": RemotePurchaseOrderDeletion(_api_client),
+            "customer_store": RemoteCustomerStore(_api_client),
+        }
+    frame = build_content(parent, **options)
     frame.pack(fill="both", expand=True)
     _content["po_builder"] = frame
     return partial(add_menu, dialog_parent=parent, frame=frame)
@@ -213,7 +222,16 @@ def _sync_traveler_inspection(job, traveler):
 def _build_invoicing(parent: Widget) -> MenuBuilder:
     from invoicing.app import add_menu, build_content
 
-    frame = build_content(parent)
+    options = {}
+    if _api_client is not None:
+        from erp_api.client import RemoteCustomerStore, RemoteInvoiceStore, RemotePurchaseOrderStore
+
+        options = {
+            "store": RemoteInvoiceStore(_api_client),
+            "purchase_order_store": RemotePurchaseOrderStore(_api_client),
+            "customer_store": RemoteCustomerStore(_api_client),
+        }
+    frame = build_content(parent, **options)
     frame.on_open_job = _open_in_job_builder if _access.module_allowed("job_traveler") else None
     frame.pack(fill="both", expand=True)
     _content["invoicing"] = frame

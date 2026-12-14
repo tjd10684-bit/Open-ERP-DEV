@@ -171,8 +171,14 @@ class _NonQuotedPriceDialog:
 class InvoicingFrame(ttk.Frame):
     """The Invoicing tab: one Purchase Order's lines, invoiced in full or in part."""
 
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(
+        self, parent: tk.Misc, store=None, purchase_order_store=None, customer_store=None,
+    ) -> None:
         super().__init__(parent, padding=16)
+        # Injected stores let the shell route this screen through the API; defaults stay local.
+        self._store = store or InvoiceStore
+        self._purchase_order_store = purchase_order_store or PurchaseOrderStore
+        self._customer_store = customer_store or CustomerStore
         self.on_open_job: Callable[[str, str], bool] | None = None
         self.invoice = Invoice()
         self.current_invoice_id: str | None = None
@@ -227,7 +233,7 @@ class InvoicingFrame(ttk.Frame):
         self.invoice_search = SearchField(
             header, textvariable=self.invoice_number_var, width=22,
             search=RecordSearch(
-                lambda: InvoiceStore.list_summaries(), value_key="invoice_number",
+                lambda: self._store.list_summaries(), value_key="invoice_number",
                 label_keys=("invoice_number", "customer", "display_po_number", "date"),
             ),
             on_pick=lambda result: self.open_invoice_id(result.id),
@@ -424,10 +430,10 @@ class InvoicingFrame(ttk.Frame):
             messagebox.showinfo("Mark Paid", "Save this invoice before marking it paid.", parent=self)
             return
         try:
-            invoice = InvoiceStore.load(self.current_invoice_id)
+            invoice = self._store.load(self.current_invoice_id)
             if invoice is None:
                 raise DatabaseError("The invoice no longer exists in this database.")
-            dialog = PaymentDialog(self, [invoice])
+            dialog = PaymentDialog(self, [invoice], store=self._store)
         except (DatabaseError, OSError, ValueError) as error:
             messagebox.showerror("Customer Payment", str(error), parent=self)
             return
@@ -454,14 +460,14 @@ class InvoicingFrame(ttk.Frame):
         if not self._lookup_selection_valid():
             return
         try:
-            InvoiceStore.set_paid_date(
+            self._store.set_paid_date(
                 self.current_invoice_id,
                 paid_date,
                 expected=(self.invoice.paid_date, self.invoice.payment_method, self.invoice.payment_document),
             )
         except StalePaymentError as error:
             messagebox.showerror("Mark Paid", str(error), parent=self)
-            latest = InvoiceStore.load(self.current_invoice_id)
+            latest = self._store.load(self.current_invoice_id)
             if latest is not None:
                 self.invoice.paid_date = latest.paid_date
                 self.invoice.payment_method = latest.payment_method
@@ -503,7 +509,7 @@ class InvoicingFrame(ttk.Frame):
             job, _traveler = po_review.require_current(identity)
             po_review.require_invoiceable(job)
             version = po_review.source_version(job.purchase_order_id, job.purchase_order_line_item_id)
-            if job.purchase_order_line_item_id in PurchaseOrderStore.closed_line_ids():
+            if job.purchase_order_line_item_id in self._purchase_order_store.closed_line_ids():
                 raise ValueError("This PO line is closed. Reopen it before starting another invoice.")
             if not self._confirm_discard_changes("Scan Traveler"):
                 self.traveler_scan_status.set("Scan canceled; current invoice retained.")
@@ -511,7 +517,7 @@ class InvoicingFrame(ttk.Frame):
             job, _traveler = po_review.require_current(identity)
             order, line = po_review.load_line(job.purchase_order_id, job.purchase_order_line_item_id)
             if (po_review.source_version(order.entity_id, line.entity_id) != version
-                    or line.entity_id in PurchaseOrderStore.closed_line_ids()):
+                    or line.entity_id in self._purchase_order_store.closed_line_ids()):
                 raise ValueError("The PO or traveler changed during the scan. Scan again.")
             self._reset_invoice()
             self._use_purchase_order(order)
@@ -531,7 +537,7 @@ class InvoicingFrame(ttk.Frame):
 
     def _select_po(self) -> None:
         try:
-            records = [row for row in PurchaseOrderStore.list_summaries(exclude_fully_closed=True)
+            records = [row for row in self._purchase_order_store.list_summaries(exclude_fully_closed=True)
                        if row["order_type"] != "Blanket"]
         except (RuntimeError, OSError) as error:
             messagebox.showerror(
@@ -573,7 +579,7 @@ class InvoicingFrame(ttk.Frame):
 
     def _pick_po_id(self, po_id: str) -> bool:
         try:
-            purchase_order = PurchaseOrderStore.load(po_id)
+            purchase_order = self._purchase_order_store.load(po_id)
             if purchase_order is None:
                 raise RuntimeError("The selected purchase order no longer exists in this database.")
         except (RuntimeError, OSError, ValueError) as error:
@@ -598,7 +604,7 @@ class InvoicingFrame(ttk.Frame):
         self.invoice.customer = purchase_order.customer
         self.invoice.customer_po_number = purchase_order.po_number
         try:
-            self._bill_to_customer = CustomerStore.for_record(
+            self._bill_to_customer = self._customer_store.for_record(
                 "purchase_orders", purchase_order.entity_id, purchase_order.customer
             )
         except (RuntimeError, OSError):
@@ -624,7 +630,7 @@ class InvoicingFrame(ttk.Frame):
     def _remaining_for_line(self, line: PurchaseOrderLineItem) -> tuple[int, int]:
         """Return ``(already_invoiced, remaining)`` for one PO line, combining what's saved in
         other invoices with what's staged (but not yet saved) on this one."""
-        already = InvoiceStore.quantity_invoiced_for_line(
+        already = self._store.quantity_invoiced_for_line(
             line.entity_id, exclude_invoice_id=self.current_invoice_id or ""
         )
         already += self._pending_quantity_for_line(line.entity_id)
@@ -672,7 +678,7 @@ class InvoicingFrame(ttk.Frame):
         if line is None:
             return
         try:
-            closed = line.entity_id in PurchaseOrderStore.closed_line_ids()
+            closed = line.entity_id in self._purchase_order_store.closed_line_ids()
         except (DatabaseError, RuntimeError, OSError) as error:
             messagebox.showerror("Add to Invoice", f"Could not check the PO line:\n{error}", parent=self)
             return
@@ -924,7 +930,7 @@ class InvoicingFrame(ttk.Frame):
         if not self._confirm_discard_changes("Open in Invoice Builder"):
             return False
         try:
-            purchase_order = PurchaseOrderStore.load(purchase_order_id)
+            purchase_order = self._purchase_order_store.load(purchase_order_id)
             if purchase_order is None:
                 raise RuntimeError("The purchase order no longer exists in this database.")
         except (RuntimeError, OSError, ValueError) as error:
@@ -942,7 +948,7 @@ class InvoicingFrame(ttk.Frame):
 
     def _open_invoice(self) -> None:
         try:
-            records = InvoiceStore.list_summaries()
+            records = self._store.list_summaries()
         except (RuntimeError, OSError) as error:
             messagebox.showerror("Open Invoice", f"Could not list invoices:\n{error}", parent=self)
             return
@@ -1011,7 +1017,7 @@ class InvoicingFrame(ttk.Frame):
         purchase_order_id = draft.get("purchase_order_id") or self.invoice.purchase_order_id
         if purchase_order_id:
             try:
-                self._purchase_order = PurchaseOrderStore.load(purchase_order_id)
+                self._purchase_order = self._purchase_order_store.load(purchase_order_id)
             except (RuntimeError, OSError, ValueError):
                 self._purchase_order = None
         if self._purchase_order is None and draft.get("purchase_order"):
@@ -1019,13 +1025,13 @@ class InvoicingFrame(ttk.Frame):
             po_lines = [PurchaseOrderLineItem(**line) for line in po_data.pop("line_items", [])]
             self._purchase_order = PurchaseOrder(**po_data, line_items=po_lines)
         try:
-            self._bill_to_customer = CustomerStore.for_record(
+            self._bill_to_customer = self._customer_store.for_record(
                 "invoices", self.current_invoice_id or "", self.invoice.customer
             )
         except (RuntimeError, OSError):
             self._bill_to_customer = None
         try:
-            self._closeout_rows = InvoiceStore.closeout_rows(self.current_invoice_id) if self.current_invoice_id else []
+            self._closeout_rows = self._store.closeout_rows(self.current_invoice_id) if self.current_invoice_id else []
         except (DatabaseError, RuntimeError, OSError):
             self._closeout_rows = []
         self.file_label.configure(text=self._invoice_label() if self.current_invoice_id else "(unsaved invoice)")
@@ -1041,12 +1047,12 @@ class InvoicingFrame(ttk.Frame):
         if not self._confirm_discard_changes("Open Invoice"):
             return False
         try:
-            invoice = InvoiceStore.load(entity_id)
+            invoice = self._store.load(entity_id)
             if invoice is None:
                 raise RuntimeError("The selected invoice no longer exists in this database.")
-            purchase_order = PurchaseOrderStore.load(invoice.purchase_order_id) if invoice.purchase_order_id else None
-            customer = CustomerStore.for_record("invoices", invoice.entity_id, invoice.customer)
-            closeout_rows = InvoiceStore.closeout_rows(invoice.entity_id)
+            purchase_order = self._purchase_order_store.load(invoice.purchase_order_id) if invoice.purchase_order_id else None
+            customer = self._customer_store.for_record("invoices", invoice.entity_id, invoice.customer)
+            closeout_rows = self._store.closeout_rows(invoice.entity_id)
         except (DatabaseError, RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Open Invoice", f"Could not open invoice:\n{error}", parent=self)
             return False
@@ -1085,7 +1091,7 @@ class InvoicingFrame(ttk.Frame):
         self._read_header_into_invoice()
 
         try:
-            order = PurchaseOrderStore.load(self.invoice.purchase_order_id)
+            order = self._purchase_order_store.load(self.invoice.purchase_order_id)
             if order is None:
                 raise ValueError("The purchase order no longer exists. Reload it before saving.")
             ordered = {line.entity_id: line.quantity for line in order.line_items}
@@ -1099,7 +1105,7 @@ class InvoicingFrame(ttk.Frame):
                     )
                 quantities[key] = quantities.get(key, 0) + line.quantity_invoiced
             for key, quantity in quantities.items():
-                billed = InvoiceStore.quantity_invoiced_for_line(
+                billed = self._store.quantity_invoiced_for_line(
                     key, exclude_invoice_id=self.current_invoice_id or "",
                 )
                 if quantity + billed > ordered[key]:
@@ -1117,14 +1123,14 @@ class InvoicingFrame(ttk.Frame):
                 if self._bill_to_customer and self._bill_to_customer.customer_code
                 else fallback_customer_code(self.invoice.customer)
             )
-            self.invoice.invoice_number = InvoiceStore.next_invoice_number(customer_code, parsed_invoice_date)
+            self.invoice.invoice_number = self._store.next_invoice_number(customer_code, parsed_invoice_date)
 
         attempts = 2 if as_new else 1
         allow_paid = False
         attempt = 0
         while True:
             try:
-                self.current_invoice_id = InvoiceStore.save(self.invoice, as_new=as_new, allow_paid=allow_paid)
+                self.current_invoice_id = self._store.save(self.invoice, as_new=as_new, allow_paid=allow_paid)
                 break
             except PaidInvoiceError as error:
                 if allow_paid or not messagebox.askyesno(
@@ -1138,7 +1144,7 @@ class InvoicingFrame(ttk.Frame):
             except ValueError as error:
                 attempt += 1
                 if attempt < attempts and "already in use" in str(error):
-                    self.invoice.invoice_number = InvoiceStore.next_invoice_number(customer_code, parsed_invoice_date)
+                    self.invoice.invoice_number = self._store.next_invoice_number(customer_code, parsed_invoice_date)
                     continue
                 messagebox.showerror("Save Invoice", f"Could not save invoice:\n{error}", parent=self)
                 return
@@ -1180,7 +1186,7 @@ class InvoicingFrame(ttk.Frame):
             return
         self._read_header_into_invoice()
         try:
-            purchase_order = PurchaseOrderStore.load(self.invoice.purchase_order_id)
+            purchase_order = self._purchase_order_store.load(self.invoice.purchase_order_id)
         except (DatabaseError, OSError, RuntimeError, ValueError) as error:
             messagebox.showerror("Gather Documents", str(error), parent=self)
             return
@@ -1219,7 +1225,7 @@ class InvoicingFrame(ttk.Frame):
         if not confirm_generated_replacement(self, "Replace Invoice", [destination]):
             return
         try:
-            order = PurchaseOrderStore.load(self.invoice.purchase_order_id)
+            order = self._purchase_order_store.load(self.invoice.purchase_order_id)
             if order is None:
                 raise ValueError("The invoice's purchase order no longer exists.")
             report_path = generate_report(self.invoice, self._bill_to_customer, destination,
@@ -1246,7 +1252,7 @@ class InvoicingFrame(ttk.Frame):
             return
         self._read_header_into_invoice()
         try:
-            order = PurchaseOrderStore.load(self.invoice.purchase_order_id)
+            order = self._purchase_order_store.load(self.invoice.purchase_order_id)
             if order is None:
                 raise ValueError("The invoice's purchase order no longer exists.")
             result = generated_destination(

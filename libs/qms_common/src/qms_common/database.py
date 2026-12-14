@@ -537,6 +537,7 @@ def initialize_database(connection: Connection) -> None:
                 "SELECT version FROM schema_migrations WHERE module='suite'"
             ).fetchone()
         version = int(version_row[0]) if version_row is not None else 0
+        _widen_postgresql_real_columns(connection)
     else:
         version = int(connection.execute("PRAGMA user_version").fetchone()[0])
     if version > 1:
@@ -565,6 +566,25 @@ def initialize_database(connection: Connection) -> None:
         record_schema_version(connection, "suite", 1)
     elif version != 1:
         connection.execute("PRAGMA user_version = 1")
+
+
+def _widen_postgresql_real_columns(connection: PostgreSQLConnection) -> None:
+    """Convert 4-byte ``real`` columns made before REAL was mapped to DOUBLE PRECISION.
+
+    Values go through their text form so a stored ``12.345`` stays ``12.345`` rather than
+    gaining the float4 binary error (``12.345000267...``).
+    """
+    columns = connection.execute(
+        "SELECT table_name, column_name FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND data_type = 'real' ORDER BY table_name, column_name"
+    ).fetchall()
+    for table, column in ((row[0], row[1]) for row in columns):
+        quoted_table = '"' + table.replace('"', '""') + '"'
+        quoted_column = '"' + column.replace('"', '""') + '"'
+        connection.execute(
+            f"ALTER TABLE {quoted_table} ALTER COLUMN {quoted_column} "
+            f"TYPE DOUBLE PRECISION USING {quoted_column}::text::double precision"
+        )
 
 
 def has_suite_schema(connection: Connection) -> bool:

@@ -41,6 +41,52 @@ def test_qmark_adapter_escapes_percent_literals_for_psycopg():
     )
 
 
+def test_postgresql_table_ddl_widens_real_columns_only():
+    class DriverConnection:
+        def __init__(self):
+            self.statements = []
+
+        def execute(self, statement, _parameters):
+            self.statements.append(statement)
+            return SimpleNamespace(statusmessage="CREATE TABLE", rowcount=-1)
+
+    driver = DriverConnection()
+    connection = PostgreSQLConnection(driver)
+
+    connection.execute(
+        "\n  -- price history\n  CREATE TABLE prices (price_each REAL, realm TEXT DEFAULT 'REAL', note TEXT) -- REAL"
+    )
+    connection.execute("ALTER TABLE prices ADD COLUMN rate real NOT NULL DEFAULT 0")
+    connection.execute("SELECT 'REAL', price_each FROM prices WHERE realm = ?", ("REAL",))
+
+    assert driver.statements == [
+        "\n  -- price history\n  CREATE TABLE prices (price_each DOUBLE PRECISION, realm TEXT DEFAULT 'REAL', "
+        "note TEXT) -- REAL",
+        "ALTER TABLE prices ADD COLUMN rate DOUBLE PRECISION NOT NULL DEFAULT 0",
+        "SELECT 'REAL', price_each FROM prices WHERE realm = %s",
+    ]
+
+
+def test_postgresql_setup_widens_existing_real_columns_from_their_text_value():
+    class DriverConnection:
+        def __init__(self):
+            self.statements = []
+
+        def execute(self, statement, _parameters=()):
+            self.statements.append(statement)
+            rows = [("invoice_line_items", "price_each")] if "data_type = 'real'" in statement else []
+            return SimpleNamespace(statusmessage="SELECT", rowcount=-1, fetchall=lambda: rows)
+
+    driver = DriverConnection()
+
+    database._widen_postgresql_real_columns(PostgreSQLConnection(driver))
+
+    assert driver.statements[-1] == (
+        'ALTER TABLE "invoice_line_items" ALTER COLUMN "price_each" '
+        'TYPE DOUBLE PRECISION USING "price_each"::text::double precision'
+    )
+
+
 def test_hybrid_row_supports_sqlite_access_and_mapping_conversion():
     row = HybridRow(("id", "name"), (4, "Example"))
 

@@ -22,13 +22,33 @@ Every request needs `Authorization: Bearer <token>`. Requests with any `Host` ot
 | --- | --- | --- |
 | GET | `/health` | Confirms the API is running and reports `api_version`. |
 | GET | `/v1/invoices/status` | Invoice payment status. Optional query: `as_of=YYYY-MM-DD`, `number=<invoice number>`, `open_only=true`. |
+| GET | `/v1/invoices` | Invoice summaries used by Invoicing. |
+| GET | `/v1/invoices/next-number` | Assigns the next number for `customer_code`; optionally pass `invoice_date=YYYY-MM-DD`. |
+| GET | `/v1/invoices/invoiced-quantity` | Returns the quantity invoiced for `line_id`; optionally exclude `exclude_invoice_id`. |
+| POST | `/v1/invoices/payments` | Records a payment for the selected invoices. 409 `conflict` if a payment changed since it was displayed. |
+| GET | `/v1/invoices/{id}` | One invoice and its frozen lines; 404 when it does not exist. |
+| GET | `/v1/invoices/{id}/closeout-rows` | Printed blanket closeout history for an invoice. |
+| POST | `/v1/invoices` | Creates an invoice and assigns server-side IDs. |
+| PUT | `/v1/invoices/{id}` | Saves an invoice. 409 `paid` if the invoice is paid and `allow_paid` is not set; 400 `invalid` for validation errors. |
+| PUT | `/v1/invoices/{id}/paid-date` | Sets or clears the payment date. 409 `stale` if another user changed the payment; 404 if the invoice does not exist. |
 | GET | `/v1/master-schedule/rows` | Complete Master Schedule row snapshot, including closed lines and component jobs. |
 | PUT | `/v1/master-schedule/rows/{line_id}/comment` | Saves a schedule-line comment. |
 | GET | `/v1/customers` | Contact Registry list. Optional query: `customers_only`, `suppliers_only`, `active_only` (`true`/`false`). |
 | GET | `/v1/customers/{id}` | One contact with its people; 404 when it does not exist. |
+| GET | `/v1/customers/lookup?name=` | Case-insensitive customer lookup, including historical names. |
+| GET | `/v1/customers/for-record` | Resolves a customer linked to a supported record using `table`, `record_id` and optional `name`. |
 | POST | `/v1/customers` | Creates a contact; returns it with its new ID and `updated_at`. |
 | PUT | `/v1/customers/{id}` | Saves a contact. 409 `stale` when someone else changed it since `updated_at`; resend with `overwrite=true` to replace their changes. 400 `invalid` for validation errors. |
 | DELETE | `/v1/customers/{id}` | Deletes a contact; 409 `in_use` with per-table `usage` counts when records still link to it. |
+| GET | `/v1/purchase-orders` | PO Builder summaries. Optional `exclude_fully_closed` and `exclude_blankets` filters. |
+| GET | `/v1/purchase-orders/newest` | Newest PO ID, with optional `exclude_prefix`, `exclude_blankets` and `exclude_fully_closed` filters. |
+| GET | `/v1/purchase-orders/{id}` | One PO and its lines; 404 when it does not exist. |
+| POST | `/v1/purchase-orders` | Creates a PO and assigns server-side IDs and Release number. |
+| PUT | `/v1/purchase-orders/{id}` | Saves a PO and its lines. |
+| POST | `/v1/purchase-orders/line-usage` | Checks whether PO lines are already used by Jobs or Invoices. |
+| GET | `/v1/purchase-orders/closed-line-ids` | Lists PO lines closed in Master Schedule. |
+| GET | `/v1/purchase-orders/{id}/deletion-check` | Lists records blocking deletion and returns the PO's current save time. |
+| DELETE | `/v1/purchase-orders/{id}` | Deletes an unused PO and its dependent shop records after verifying `expected_updated_at` and creating a recovery snapshot. Returns the snapshot path and kept folder. PostgreSQL returns 503 `backup_failed` without deleting anything if the snapshot cannot be made. |
 
 Each invoice status lists the total, due date, paid date, `outstanding`, `days_overdue` and
 `aging` (`Paid`, `Not Due`, `1-30 Days`, `31-60 Days`, `61-90 Days`, `90+ Days` or
@@ -57,6 +77,15 @@ Screens moved to the API so far:
   delete (including the in-use refusal), through `erp_api.client.RemoteCustomerStore`. Contact
   document folders are still resolved on this PC, and other modules' customer pickers still
   read the local database until those modules move.
+- **PO Builder:** list, open, create, edit, check line usage, and delete (including blocker and
+  recovery-snapshot checks) through the API. Its Part Builder and Quote Builder lookups and
+  document folders still use their existing local paths until those dependencies move.
+  PostgreSQL deletion requires [backup configuration on the API host](../../docs/postgresql-server.md#4-set-up-server-side-backups).
+- **Invoicing:** list, open, create, edit, quantity checks, invoice numbering, closeout history,
+  payment-date changes and payment recording use the API. The screen also uses API-backed PO
+  and customer stores. Quote/pricing lookups, traveler scans, report/label generation,
+  document gathering, and Master Schedule's blanket-closeout workflow still use their existing
+  local paths.
 
 `ApiError` is a `qms_common.database.DatabaseError`, so screens report an unreachable or
 failing API with the same messages they use for database errors.

@@ -62,10 +62,13 @@ def open_payment_document(parent: tk.Misc, link: str) -> None:
 class PaymentDialog:
     """Immediately save optional payment details; cancelling changes nothing."""
 
-    def __init__(self, parent: tk.Misc, invoices: list[Invoice], *, choose_invoices: bool = False) -> None:
+    def __init__(
+        self, parent: tk.Misc, invoices: list[Invoice], *, choose_invoices: bool = False, store=None,
+    ) -> None:
         if not invoices:
             raise ValueError("Select at least one invoice.")
         self.saved = False
+        self._store = store or InvoiceStore
         self._expected_payments = {
             invoice.entity_id: (invoice.paid_date, invoice.payment_method, invoice.payment_document)
             for invoice in invoices
@@ -159,7 +162,7 @@ class PaymentDialog:
             document = self._document_var.get().strip()
             if document != self._initial_document:
                 document = file_payment_document(document, paid_date, selected[0].invoice_number)
-            InvoiceStore.record_payment(
+            self._store.record_payment(
                 [invoice.entity_id for invoice in selected], paid_date, self._method_var.get(), document,
                 expected_payments=self._expected_payments,
             )

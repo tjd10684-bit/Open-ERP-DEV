@@ -1,0 +1,76 @@
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+from psycopg.conninfo import conninfo_to_dict
+
+from qms_common import postgresql_backup as backup
+from qms_common.database_targets import PostgreSQLTarget
+
+
+@pytest.fixture
+def configured_backup(tmp_path, monkeypatch):
+    executable = tmp_path / "PostgreSQL Tools" / "pg_dump.exe"
+    executable.parent.mkdir()
+    executable.touch()
+    destination = tmp_path / "archives"
+    destination.mkdir()
+    monkeypatch.setenv("OPEN_ERP_PG_DUMP", str(executable))
+    monkeypatch.setenv("OPEN_ERP_POSTGRES_BACKUP_DIR", str(destination))
+    monkeypatch.setenv("PGPASSWORD", "parent-value")
+    monkeypatch.setattr(backup.PostgreSQLCredentialStore, "load", lambda self, key: "test-vault-password")
+    return executable, destination
+
+
+def test_dump_uses_selected_target_and_only_publishes_completed_archive(configured_backup, monkeypatch):
+    executable, destination = configured_backup
+    target = PostgreSQLTarget("erp-host", "weird db='name'", "backup_account", 55432, "require")
+
+    def run(args, *, env, **kwargs):
+        assert args[0] == str(executable)
+        assert "--no-password" in args
+        assert "--format=custom" in args
+        options = dict(arg[2:].split("=", 1) for arg in args[1:] if "=" in arg)
+        connection = conninfo_to_dict(options["dbname"])
+        assert (connection["host"], connection["dbname"], connection["user"]) == (
+            target.host, target.database, target.username,
+        )
+        assert connection["port"] == str(target.port) and connection["sslmode"] == target.sslmode
+        assert "test-vault-password" not in str(args)
+        assert env["PGPASSWORD"] == "test-vault-password"
+        Path(options["file"]).write_bytes(b"PGDMP custom archive")
+        assert not list(destination.glob("*.dump"))
+        return subprocess.CompletedProcess(args, 0, stderr="")
+
+    monkeypatch.setattr(backup.subprocess, "run", run)
+    archive = backup.create_postgresql_snapshot(target)
+
+    assert archive.read_bytes() == b"PGDMP custom archive"
+    assert list(destination.iterdir()) == [archive]
+    assert os.environ["PGPASSWORD"] == "parent-value"
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [("exit", "exit 1"), ("timeout", "did not finish"), ("invalid", "valid custom archive")],
+)
+def test_unsuccessful_dump_never_leaves_a_published_archive(configured_backup, monkeypatch, failure, message):
+    _, destination = configured_backup
+
+    def run(args, *, timeout, **kwargs):
+        partial = Path(next(arg.removeprefix("--file=") for arg in args if arg.startswith("--file=")))
+        partial.write_bytes(b"unfinished")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(args, timeout)
+        if failure == "exit":
+            return subprocess.CompletedProcess(args, 1, stderr="failure test-vault-password")
+        return subprocess.CompletedProcess(args, 0, stderr="")
+
+    monkeypatch.setattr(backup.subprocess, "run", run)
+
+    with pytest.raises(backup.PostgreSQLBackupError, match=message) as exc:
+        backup.create_postgresql_snapshot(PostgreSQLTarget("erp-host", "erp", "backup"))
+
+    assert "test-vault-password" not in str(exc.value)
+    assert not list(destination.iterdir())

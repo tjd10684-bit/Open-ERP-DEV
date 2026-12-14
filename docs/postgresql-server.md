@@ -14,7 +14,7 @@ database picker (see "Connecting a client" at the end).
 ## What this gives you
 
 - Several people using Open ERP at the same time against one shared database.
-- Server-managed, scheduled, point-in-time backups (replacing the single-user file snapshots).
+- Server-managed scheduled backups, with point-in-time recovery as an option.
 - One place to secure, back up, and restore the business data.
 
 ## What you need
@@ -156,18 +156,52 @@ the internet.
 
 ## 4. Set up server-side backups
 
-On PostgreSQL, backups are the server's job, not the app's. Open ERP's Backup Settings will
-tell users this and point them here.
+Open ERP uses compressed `pg_dump` archives for both scheduled backups and PO deletion
+snapshots. They contain one database, not PostgreSQL server roles or the shared document
+folder. Back up those separately. Use the same major version of the PostgreSQL client tools
+as the server.
 
-- Use `pg_dump` for scheduled logical backups, or `pg_basebackup` with WAL archiving for
-  point-in-time recovery.
-- Schedule the backup (Task Scheduler on Windows, cron on Linux) to run at a cadence that
-  matches how much data you can afford to lose - nightly is a common starting point.
-- **Keep a copy off the server.** Follow 3-2-1: the live database on the server, a backup on
-  different storage, and one copy offsite (another machine, a network share, or cloud
-  storage). A scheduled copy of the dump to a cloud-synced folder is a simple offsite tier.
-- Test a restore before you rely on it: restore the dump into a scratch database and confirm
-  it opens.
+1. On the host running the API, create a private backup folder writable by the OS account
+   running Open ERP. Set `OPEN_ERP_POSTGRES_BACKUP_DIR` to its absolute path and make `pg_dump`
+   available on that account's `PATH`, or set `OPEN_ERP_PG_DUMP` to the executable's full path.
+   The configured PostgreSQL role must be able to read all tables in the database.
+2. Save the PostgreSQL connection in Open ERP under the OS account that will run the backup.
+   Use the connection's `credential_id` from that account's `databases.json`; the password
+   stays in the account's credential vault and is not included in the command.
+3. Run this manually first. Then schedule the same command with Windows Task Scheduler (or
+   cron on Linux), under that account with the same environment variables. Use an absolute
+   path to the Python executable from the Open ERP environment in the scheduled task.
+
+   ```powershell
+   $env:OPEN_ERP_POSTGRES_BACKUP_DIR = 'D:\OpenERPBackups'
+   $env:OPEN_ERP_PG_DUMP = 'C:\Program Files\PostgreSQL\17\bin\pg_dump.exe'
+   python -m qms_common.postgresql_backup --connection 'postgresql:<saved-credential-id>'
+   ```
+
+   The command prints the completed archive path or exits nonzero with an error. Verify it
+   runs unattended, monitor failures and available space, and configure retention and a
+   protected off-server copy of the finished `*.dump` files. The app does not register a
+   scheduled task, mirror archives, or prune PostgreSQL backups. Nightly is a starting point
+   if losing up to a day of changes is acceptable.
+
+**Before deleting a PO:** Open ERP waits for a new archive before removing any records. In
+API mode this runs on the API host (your PC in the loopback pilot). The required locks can
+briefly delay writes to PO-related tables, but reads can continue. If the backup fails, times
+out, or is not configured, nothing is deleted. This protection does not depend on the
+scheduled task having run.
+
+**Restore drill:** Create a new, empty scratch database first, then use an account with
+permission to create its objects:
+
+```powershell
+pg_restore --exit-on-error --no-owner --no-acl --host localhost --username open_erp_app `
+  --dbname open_erp_restore_test 'D:\OpenERPBackups\<archive>.dump'
+```
+
+Verify that expected records and relationships are present. For an accidental deletion,
+restore to a separate database, not over live data: the archive is not a one-click undo, and
+restoring over live data could erase later edits. If you need recovery to a specific minute
+rather than to a saved archive, set up and test base backups with WAL archiving separately.
 
 ## 5. Connecting a client
 

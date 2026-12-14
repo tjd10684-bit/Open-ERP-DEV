@@ -45,8 +45,15 @@ def hybrid_row_factory(cursor):
     return make_row
 
 
-def qmark_to_pyformat(statement: str) -> str:
-    """Translate DB-API ``?`` placeholders outside SQL literals and comments."""
+_TABLE_DDL = re.compile(r"(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*(?:CREATE|ALTER)\s+TABLE\b", re.IGNORECASE | re.DOTALL)
+
+
+def qmark_to_pyformat(statement: str, *, widen_real: bool = False) -> str:
+    """Translate DB-API ``?`` placeholders outside SQL literals and comments.
+
+    With ``widen_real``, the SQLite ``REAL`` column type becomes ``DOUBLE PRECISION``: PostgreSQL's
+    ``REAL`` is only 4 bytes and would round prices that SQLite stores exactly (ADR 0023).
+    """
     output: list[str] = []
     index = 0
     length = len(statement)
@@ -89,6 +96,13 @@ def qmark_to_pyformat(statement: str) -> str:
                     output.append(char)
             elif char == "?" and next_char not in ("|", "&"):
                 output.append("%s")
+            elif char.isalpha() or char == "_":
+                end = index + 1
+                while end < length and (statement[end].isalnum() or statement[end] in "_$"):
+                    end += 1
+                word = statement[index:end]
+                output.append("DOUBLE PRECISION" if widen_real and word.upper() == "REAL" else word)
+                index = end - 1
             else:
                 output.append(char)
         elif state == "single":
@@ -195,7 +209,9 @@ class PostgreSQLConnection:
 
     def execute(self, statement: str, parameters: Sequence[Any] = ()) -> PostgreSQLCursor:
         try:
-            cursor = self._connection.execute(qmark_to_pyformat(statement), parameters)
+            cursor = self._connection.execute(
+                qmark_to_pyformat(statement, widen_real=_TABLE_DDL.match(statement) is not None), parameters,
+            )
             if cursor.rowcount > 0 and re.match(
                 r"^(?:INSERT|UPDATE|DELETE|MERGE)\b",
                 getattr(cursor, "statusmessage", "") or "",

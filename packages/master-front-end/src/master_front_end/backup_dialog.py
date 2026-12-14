@@ -16,22 +16,24 @@ from qms_common.backup_policy import (
     prune_snapshots,
     save_backup_policy,
 )
-from qms_common.database import DatabaseError, database_backend, get_database_path
+from qms_common.database import DatabaseError, get_database_target
+from qms_common.database_targets import PostgreSQLTarget
 from qms_common.gui_helpers import center_window
 from qms_common.save_shortcut import SaveButton
 
 
 class BackupSettingsDialog:
     def __init__(self, parent: tk.Misc) -> None:
-        self.database_path = get_database_path()
-        self.backend = database_backend(self.database_path)
-        self.policy = get_backup_policy(self.database_path)
+        target = get_database_target()
+        if not isinstance(target, PostgreSQLTarget):
+            self.database_path = target
+            self.policy = get_backup_policy(target)
 
         self.window = tk.Toplevel(parent)
         self.window.title("Backup Settings")
         self.window.transient(parent)
         self.window.protocol("WM_DELETE_WINDOW", self.window.destroy)
-        if self.backend == "postgresql":
+        if isinstance(target, PostgreSQLTarget):
             self._build_server_managed()
         else:
             self._build()
@@ -46,10 +48,10 @@ class BackupSettingsDialog:
         ttk.Label(frame, text="Backups are handled by the server", font=("", 12, "bold")).pack(anchor=tk.W)
         ttk.Label(
             frame, wraplength=520, justify=tk.LEFT,
-            text="This database runs on a PostgreSQL server, which takes its own scheduled, "
-                 "point-in-time backups. Open ERP does not manage them.\n\n"
-                 "To change how backups run, contact your IT department or adjust the backup "
-                 "settings on the server directly.",
+            text="An administrator must configure and verify scheduled backups for this "
+                 "PostgreSQL database on the server. These are not scheduled by Open ERP.\n\n"
+                 "PO deletion also requires a fresh recovery snapshot. If it cannot be "
+                 "created, the purchase order is not deleted.",
         ).pack(anchor=tk.W, pady=(8, 12))
         ttk.Button(frame, text="Close", command=self.window.destroy).pack(anchor=tk.E)
 

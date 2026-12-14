@@ -756,7 +756,10 @@ def test_master_schedule_deliver_opens_the_line_in_invoice_builder(tmp_path, mon
 
 
 def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
-    from erp_api.client import ApiClient, RemoteCustomerStore
+    from erp_api.client import (
+        ApiClient, RemoteCustomerStore, RemoteInvoiceStore, RemotePurchaseOrderDeletion,
+        RemotePurchaseOrderStore,
+    )
     from master_schedule.persistence import ScheduleStore
 
     ScheduleStore.load_rows()
@@ -766,6 +769,10 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
     saver = lambda line_id, comment: saved.append((line_id, comment))
     client = ApiClient("http://127.0.0.1:9", "x" * 43)
     monkeypatch.setattr(client, "customer_summaries", lambda **_kwargs: [])
+    monkeypatch.setattr(client, "purchase_order_summaries", lambda **_kwargs: [])
+    monkeypatch.setattr(client, "newest_purchase_order_id", lambda **_kwargs: None)
+    monkeypatch.setattr(client, "invoice_summaries", lambda: [])
+    monkeypatch.setattr(client, "closed_purchase_order_line_ids", lambda: set())
     try:
         shell = MasterShell(
             root, schedule_rows_loader=loader, schedule_comment_saver=saver, api_client=client,
@@ -781,6 +788,20 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
         root.update()
         contacts = shell._containers["customer_registry"].winfo_children()[0]
         assert isinstance(contacts._store, RemoteCustomerStore)
+
+        shell.open_module("po_builder")
+        root.update()
+        po_builder = shell._containers["po_builder"].winfo_children()[0]
+        assert isinstance(po_builder._store, RemotePurchaseOrderStore)
+        assert isinstance(po_builder._deletion, RemotePurchaseOrderDeletion)
+        assert po_builder._customer_store is not None
+
+        shell.open_module("invoicing")
+        root.update()
+        invoicing = shell._containers["invoicing"].winfo_children()[0]
+        assert isinstance(invoicing._store, RemoteInvoiceStore)
+        assert isinstance(invoicing._purchase_order_store, RemotePurchaseOrderStore)
+        assert isinstance(invoicing._customer_store, RemoteCustomerStore)
     finally:
         root.destroy()
 
