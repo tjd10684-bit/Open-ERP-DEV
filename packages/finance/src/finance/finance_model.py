@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from expense_tracker.expense_model import ZERO, iso_date, money, number
 from expense_tracker.reporting import ExpenseRow
-from invoicing.invoice_model import invoice_due_date
+from invoicing.invoice_model import aging_bucket, invoice_due_date
 from master_schedule.schedule_model import ScheduleRow
 
 REVENUE_BASES = ("Invoice Date", "PO Received Date", "PO Line Due Date",
@@ -39,19 +39,7 @@ class Revenue:
         )
 
     def aging(self, as_of: date) -> str:
-        due = self.due_date
-        if due is None:
-            return "Due Date Unknown"
-        days = (as_of - date.fromisoformat(due)).days
-        if days <= 0:
-            return "Not Due"
-        if days <= 30:
-            return "1-30 Days"
-        if days <= 60:
-            return "31-60 Days"
-        if days <= 90:
-            return "61-90 Days"
-        return "90+ Days"
+        return aging_bucket(self.due_date, as_of)
 
 
 @dataclass(frozen=True)

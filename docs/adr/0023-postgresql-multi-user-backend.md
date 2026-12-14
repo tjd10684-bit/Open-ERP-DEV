@@ -1,6 +1,8 @@
 # ADR 0023: PostgreSQL multi-user backend via a bilingual data-access layer
 
-**Status:** Accepted, implementation in progress
+**Status:** Accepted, implementation in progress. Direct desktop-to-PostgreSQL connection
+superseded by ADR 0025 (clients go through the Open ERP API); the bilingual data-access layer
+still applies, behind the API.
 **Date:** 2026-10-31
 
 ## Context

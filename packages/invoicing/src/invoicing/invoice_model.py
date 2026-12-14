@@ -65,6 +65,22 @@ def invoice_due_date(invoice_date: str, terms: str) -> str | None:
     return None
 
 
+def aging_bucket(due_date: str | None, as_of: date) -> str:
+    """Receivables aging bucket for an unpaid invoice due on ``due_date``, as of ``as_of``."""
+    if due_date is None:
+        return "Due Date Unknown"
+    days = (as_of - date.fromisoformat(due_date)).days
+    if days <= 0:
+        return "Not Due"
+    if days <= 30:
+        return "1-30 Days"
+    if days <= 60:
+        return "31-60 Days"
+    if days <= 90:
+        return "61-90 Days"
+    return "90+ Days"
+
+
 @dataclass
 class InvoiceLineItem:
     """One frozen row: a specific PO line's part, shipped at some quantity and price."""

@@ -171,6 +171,11 @@ tell users this and point them here.
 
 ## 5. Connecting a client
 
+> **Planned change (ADR 0025):** clients will not connect to PostgreSQL directly. The Open ERP
+> API will run on this server next to PostgreSQL, and PostgreSQL will listen on the server
+> itself only (`listen_addresses = 'localhost'`). The steps below and the network access in
+> section 3 are for LAN testing only and will be replaced by API connection steps.
+
 Each person connects from their own PC; no server access is needed.
 
 1. Open Open ERP. In the database picker, choose **"Connect to a server database..."**.

@@ -187,6 +187,7 @@ python -m venv .venv
 .\.venv\Scripts\pip install -e .\packages\expense-tracker
 .\.venv\Scripts\pip install -e .\packages\ledger
 .\.venv\Scripts\pip install -e .\packages\finance
+.\.venv\Scripts\pip install -e .\packages\erp-api
 .\.venv\Scripts\pip install -e .\packages\master-front-end
 .\.venv\Scripts\python.exe -m pip install pytest zxing-cpp
 ```

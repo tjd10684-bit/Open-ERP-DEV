@@ -260,6 +260,9 @@ module's schema follows.
 - `src/invoicing/persistence.py` - `InvoiceStore` (SQLite CRUD in the shared database),
   including `quantity_invoiced_for_line` (partial-shipment remaining-quantity tracking) and
   `next_invoice_number` (`<CustomerCode><YYMMDD>` numbering).
+- `src/invoicing/status.py` - `invoice_statuses`: each invoice's total, due date, paid state and
+  aging as of a date. Plain rules with no screen; the Open ERP API (`packages/erp-api`) serves
+  them, and Finance shares the same `aging_bucket` from `invoice_model.py`.
 - `src/invoicing/gui.py` - `InvoicingFrame` (the screen), plus the shared `_DatePicker` and
   searchable `_RecordPicker` dialogs.
 - `src/invoicing/report_generator.py` - builds the 3-section PDF.

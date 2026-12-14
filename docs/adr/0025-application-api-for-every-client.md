@@ -1,0 +1,70 @@
+# ADR 0025: Every client reaches shop data through the Open ERP API
+
+**Status:** Accepted, pilot in progress (`api-pilot` branch)
+**Date:** 2026-12-14
+**Supersedes:** the "Desktop-to-PostgreSQL" part of ADR 0023
+
+## Context
+
+ADR 0023 planned for each desktop PC to connect straight to PostgreSQL on the shop server.
+Since then, Open ERP's clients have grown past one desktop app:
+
+- **Desktop and inspection stations.** Windows, with Mitutoyo software and USB/serial gauges.
+- **Phones and browsers.** Planned: QR material-to-job scanning at the saw, and quick status checks.
+- **Edgar,** the local AI agent (ADR 0024), which already reads shop data through a private
+  loopback API (`master_schedule.agent_api`).
+
+A phone cannot safely hold a database password. Business rules that live in Tk screens would
+also have to be rewritten for every new client. Giving every client direct database access would
+spread the database login, the stale-save checks and the rules across every device.
+
+## Decision
+
+**One door.** Every client, including the desktop, reads and writes shop data only through the
+Open ERP application API (`packages/erp-api`, FastAPI and Uvicorn). Only the API opens the database.
+
+**Two placements, one codebase.** No separate single-user and multi-user products.
+
+| Mode | Where the API runs | Database | Who can reach it |
+| --- | --- | --- | --- |
+| Single-user | On the user's PC, started by the desktop app (`erp_api.local.LocalApiServer`) | SQLite file (ADR 0005) | That PC only: `127.0.0.1`, a free port, a new random token per launch |
+| Multi-user | On the shop server, as a service | PostgreSQL on the same server, listening on localhost only | Shop devices over Tailscale |
+
+ADR 0023's bilingual data-access layer still applies; it now runs behind the API, not on each PC.
+
+**Hardware stays on the client.** Gauges, serial/USB devices, label printers, scanners and the
+Mitutoyo software stay with the station app. The station sends results to the API.
+
+**Rules live outside the screens.** Each workflow moved to the API first gets its rules as a
+plain module with no Tk (for example `invoicing.status`). Screens, the API and Edgar all call
+that module, so they give the same answer.
+
+**API conventions.**
+
+- Every route requires a bearer token, compared with `secrets.compare_digest`.
+- Requests whose `Host` header isn't on the allowed list are refused.
+- Money is sent as decimal strings, never floats.
+- Routes are versioned under `/v1/`.
+- The interactive `/docs` page and the OpenAPI schema are turned off.
+- Clients use the standard-library `erp_api.client.ApiClient`, so screens never import FastAPI.
+
+## Rollout
+
+1. **Pilot (this branch):** read-only invoice status (`GET /v1/invoices/status`), local mode
+   only, with tests against a real loopback server.
+2. Merge to `main` with the desktop's use of the API behind a setting that is off by default.
+3. Move workflows one at a time. Reads go first, then writes that carry stale-save checks
+   (ADR 0023 "Concurrent edits").
+4. Multi-user mode: run the API as a service on the shop server over PostgreSQL, with users,
+   per-user tokens and TLS through Tailscale. Port 5432 stays closed to the network.
+
+## Consequences
+
+- The database password and the multi-user rules exist in one place: the server.
+- New clients (phone/PWA, Edgar, a future non-Tk desktop) need only the API, not the database.
+- More work than direct database access: each workflow needs routes, request/response models
+  and tests, and the desktop must start and stop the local API.
+- New third-party dependencies (FastAPI, Starlette, Pydantic, Uvicorn and theirs) must
+  appear in the release notices before the API ships in a build. The PyInstaller build does
+  not include the API yet.
+- Edgar's existing `agent_api` should move onto this API over time rather than grow separately.
