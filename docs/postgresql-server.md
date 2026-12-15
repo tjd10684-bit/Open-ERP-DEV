@@ -26,6 +26,9 @@ database picker (see "Connecting a client" at the end).
 - Administrator access to that machine.
 - A fixed IP address or a stable hostname for the server, so clients can always find it.
 
+See the [shop server hardware guide](./shop-server-hardware.md) for the reference build's
+order-confirmed parts and first power-on checklist.
+
 ## Server network checklist
 
 - [ ] **LAN (in the shop):** Wire the server to the shop network and reserve a fixed local
