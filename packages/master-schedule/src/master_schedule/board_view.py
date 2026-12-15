@@ -9,19 +9,19 @@ from datetime import date
 from tkinter import messagebox, simpledialog, ttk
 
 from invoicing.document_packet import DocumentPart, collect_documents
-from po_builder.persistence import PurchaseOrderStore
 from qms_common.document_store import current_document_root
 from qms_common.documents import open_file
 from qms_common.gui_helpers import center_window
 from qms_common.save_shortcut import SaveButton
 from qms_common.theme import add_theme_listener, palette
-from job_traveler.persistence import JobStore
 
 from .board_model import BoardCard, estimated_minutes, station_loads
-from .board_store import BoardStore
+from .board_store import BoardStore, BoardStoreActions
 from .schedule_model import ScheduleRow
-from .capacity import (MachineLoad, assigned_machine, capacity_indicator, capacity_text, has_machine_choice,
-                       machine_indicator, machine_loads, station_machines)
+from .capacity import (
+    CapacityStore, MachineCapacityActions, MachineLoad, assigned_machine, capacity_indicator, capacity_text,
+    has_machine_choice, machine_indicator, machine_loads, station_machines,
+)
 from .capacity_view import MachineCapacityDialog
 
 
@@ -81,10 +81,19 @@ def _station_badge(parent, text: str, station: str, *, large: bool = False):
 
 
 class ShopBoard(ttk.Frame):
-    def __init__(self, parent, refresh, open_job) -> None:
+    def __init__(
+        self, parent, refresh, open_job, *, board_store: BoardStoreActions | None = None,
+        capacity_store: MachineCapacityActions | None = None,
+    ) -> None:
         super().__init__(parent, padding=(0, 8, 0, 0))
         self.refresh_callback = refresh
         self.open_job = open_job
+        self.board_store: BoardStoreActions | type[BoardStore] = (
+            board_store if board_store is not None else BoardStore
+        )
+        self.capacity_store: MachineCapacityActions | type[CapacityStore] = (
+            capacity_store if capacity_store is not None else CapacityStore
+        )
         self.cards: list[BoardCard] = []
         self.stages: tuple[str, ...] = ()
         self.machines = []
@@ -146,7 +155,7 @@ class ShopBoard(ttk.Frame):
                  source_rows: list[ScheduleRow] | None = None) -> None:
         try:
             if reload or self._cached_cards is None:
-                self.stages, cards, self.machines = BoardStore.load_state(
+                self.stages, cards, self.machines = self.board_store.load_state(
                     rows if source_rows is None else source_rows
                 )
                 self._cached_cards = {card.row.line_id: card for card in cards}
@@ -343,7 +352,7 @@ class ShopBoard(ttk.Frame):
                 machines.add_radiobutton(
                     label=machine.name if machine else "Any machine (unassigned)",
                     value=machine.entity_id if machine else "", variable=machines.choice,
-                    command=lambda item=machine: self._run(lambda: BoardStore.assign_machines(
+                    command=lambda item=machine: self._run(lambda: self.board_store.assign_machines(
                         card, {card.current_index: item.entity_id if item else ""})),
                 )
             menu.add_cascade(label=f"Op {current.operation_number} Machine", menu=machines,
@@ -396,7 +405,7 @@ class ShopBoard(ttk.Frame):
         def save():
             selected = {index: names.get(variable.get(), "") for index, (variable, names) in choices.items()}
             try:
-                BoardStore.assign_machines(card, selected)
+                self.board_store.assign_machines(card, selected)
             except (RuntimeError, OSError, ValueError) as error:
                 messagebox.showerror("Assign Machines", str(error), parent=dialog)
                 return
@@ -443,12 +452,12 @@ class ShopBoard(ttk.Frame):
             )
             if answer is None:
                 return
-            self._run(lambda: BoardStore.advance(card) if answer else BoardStore.relocate(card, stage))
+            self._run(lambda: self.board_store.advance(card) if answer else self.board_store.relocate(card, stage))
         elif messagebox.askokcancel(
             "Relocate Only", f"Move to {stage} without completing any operations?\n"
             "Outstanding work will remain in the load totals.", parent=self,
         ):
-            self._run(lambda: BoardStore.relocate(card, stage))
+            self._run(lambda: self.board_store.relocate(card, stage))
 
     def _selection_changed(self) -> None:
         card = self.selected
@@ -489,7 +498,7 @@ class ShopBoard(ttk.Frame):
         if card is None or self.readonly.get():
             return
         try:
-            source, proposed, warning = BoardStore.proposal(card)
+            source, proposed, warning = self.board_store.proposal(card)
             if warning:
                 raise ValueError(warning)
         except (RuntimeError, OSError, ValueError) as error:
@@ -590,7 +599,7 @@ class ShopBoard(ttk.Frame):
             ):
                 return
             try:
-                BoardStore.review(card, source, route)
+                self.board_store.review(card, source, route)
             except (RuntimeError, OSError, ValueError) as error:
                 messagebox.showerror("Review Route", str(error), parent=dialog)
                 return
@@ -605,7 +614,7 @@ class ShopBoard(ttk.Frame):
 
     def advance(self) -> None:
         if self.selected:
-            self._run(lambda: BoardStore.advance(self.selected))
+            self._run(lambda: self.board_store.advance(self.selected))
 
     def finish_through(self) -> FinishThroughDialog | None:
         card = self.selected
@@ -627,7 +636,7 @@ class ShopBoard(ttk.Frame):
             "Finish Operations", f"Mark {span} finished and {destination}?\n"
             "Use this only when all of that work was actually completed.", parent=self,
         ):
-            self._run(lambda: BoardStore.advance(card, through=target - 1))
+            self._run(lambda: self.board_store.advance(card, through=target - 1))
 
     def relocate(self) -> None:
         card = self.selected
@@ -636,26 +645,26 @@ class ShopBoard(ttk.Frame):
         station = simpledialog.askstring("Move Only", "Column name (no operations will be completed):\n"
                                         + ", ".join(self.stages), parent=self)
         if station is not None:
-            self._run(lambda: BoardStore.relocate(card, station.strip()))
+            self._run(lambda: self.board_store.relocate(card, station.strip()))
 
     def undo(self) -> None:
         if self.selected and not self.readonly.get() and messagebox.askyesno(
             "Reopen Operation", "Reopen the last finished operation and return the card to its work center?", parent=self,
         ):
-            self._run(lambda: BoardStore.undo(self.selected))
+            self._run(lambda: self.board_store.undo(self.selected))
 
     def add_station(self) -> None:
         if self.readonly.get():
             return
         name = simpledialog.askstring("Add Work Center", "Name for the additional work center:", parent=self)
         if name is not None:
-            self._run(lambda: BoardStore.add_station(name))
+            self._run(lambda: self.board_store.add_station(name))
 
     def machine_capacity(self) -> None:
         if self.readonly.get():
             return
         try:
-            MachineCapacityDialog(self, self.stages, self.refresh_callback)
+            MachineCapacityDialog(self, self.stages, self.refresh_callback, store=self.capacity_store)
         except (RuntimeError, ValueError, OSError) as error:
             messagebox.showerror("Machine Capacity", str(error), parent=self)
 
@@ -667,7 +676,7 @@ class ShopBoard(ttk.Frame):
         if self.selected is None:
             return
         try:
-            rows = BoardStore.history(self.selected)
+            rows = self.board_store.history(self.selected)
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Board History", str(error), parent=self)
             return
@@ -699,22 +708,10 @@ class ShopBoard(ttk.Frame):
             root = current_document_root()
             if root is None:
                 raise ValueError("Set up Database > Document Folder before opening job documents.")
-            po = PurchaseOrderStore.load(card.row.purchase_order_id)
-            if po is None:
-                raise ValueError("This PO no longer exists.")
-            if card.row.is_component_job:
-                job = JobStore.load(card.row.job_id)
-                if job is None:
-                    raise ValueError("This component job no longer exists.")
-                source_line_id, build_id = job.entity_id, job.part_build_id
-            else:
-                line = next((line for line in po.line_items if line.entity_id == card.row.line_id), None)
-                if line is None:
-                    raise ValueError("This PO line no longer exists.")
-                source_line_id, build_id = line.entity_id, line.part_build_id
+            source_line_id = card.row.job_id if card.row.is_component_job else card.row.line_id
             gathered = collect_documents(root, card.row.customer, [
-                DocumentPart(card.row.part_number, card.row.revision, source_line_id, build_id),
-            ], purchase_order_id=po.entity_id)
+                DocumentPart(card.row.part_number, card.row.revision, source_line_id, card.row.part_build_id),
+            ], purchase_order_id=card.row.purchase_order_id)
             priorities = {"Manufacturing Drawings": 0, "Inspection Drawings": 0, "Travelers": 1, "PO Attachments": 2}
             paths = sorted(gathered.paths, key=lambda path: (
                 priorities.get(gathered.categories.get(path.resolve(), ""), 3), path.name.casefold(),

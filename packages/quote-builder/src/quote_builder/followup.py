@@ -134,18 +134,28 @@ class FollowUpStore:
             ensure_schema(connection)
             rows = connection.execute(
                 """
-                SELECT f.quote_id, q.quote_number, q.customer, q.salesperson_id,
+                SELECT f.quote_id, q.quote_number, q.customer, COALESCE(q.salesperson_id, '') AS salesperson_id,
                        COALESCE(e.name, '') AS salesperson, f.sent_date, f.follow_up_date, f.status,
-                       COALESCE((SELECT GROUP_CONCAT(part_number, ', ') FROM (
-                           SELECT DISTINCT part_number FROM quote_line_items
-                           WHERE quote_id = q.id AND part_number <> '' ORDER BY position
-                       )), '') AS parts
+                       li.part_number
                 FROM quote_follow_ups f
                 JOIN quotes q ON q.id = f.quote_id
                 LEFT JOIN employees e ON e.id = q.salesperson_id
+                LEFT JOIN quote_line_items li ON li.quote_id = q.id AND li.part_number <> ''
                 WHERE f.sent_date <> ''
+                ORDER BY f.quote_id, li.position
                 """
             ).fetchall()
-        records = [dict(row) for row in rows]
+        by_quote: dict[str, dict[str, str]] = {}
+        parts: dict[str, dict[str, None]] = {}
+        for row in rows:
+            identity = row["quote_id"]
+            if identity not in by_quote:
+                record = dict(row)
+                del record["part_number"]
+                by_quote[identity] = record
+                parts[identity] = {}
+            if row["part_number"] is not None:
+                parts[identity][row["part_number"]] = None
+        records = [{**record, "parts": ", ".join(parts[identity])} for identity, record in by_quote.items()]
         records.sort(key=lambda r: (r["status"] != OPEN, r["follow_up_date"] or "9999", r["quote_number"]))
         return records

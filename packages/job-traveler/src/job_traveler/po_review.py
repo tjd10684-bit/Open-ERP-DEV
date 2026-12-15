@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
+import json
 import sqlite3
+from typing import Protocol
 
 from part_builder.part_model import PartBuild, component_quantity
 from part_builder.persistence import PartBuildStore
@@ -21,6 +24,45 @@ from .persistence import (
 )
 
 HEADER_FIELDS = ("po_number", "customer", "part_number", "revision", "quantity", "due_date")
+
+
+@dataclass
+class OrderReview:
+    order: PurchaseOrder
+    covered_lines: set[str]
+    out_of_sync: set[str]
+    selected_line_id: str = ""
+    component_job_id: str = ""
+
+
+@dataclass
+class LineReview:
+    order: PurchaseOrder
+    version: str
+    build: PartBuild | None
+    choices: list[dict[str, str | int]]
+    relink_candidates: list[dict[str, str]]
+    tree: JobTree | None = None
+    job: Job | None = None
+    traveler: JobTraveler | None = None
+    changes: list[str] = field(default_factory=list)
+
+
+class ReviewStore(Protocol):
+    def production_order_summaries(self) -> list[dict[str, str]]: ...
+    def newest_order_id(self) -> str | None: ...
+    def review_order(self, po_id: str, *, target_id: str = "") -> OrderReview: ...
+    def review_line(
+        self, po_id: str, line_id: str, traveler_id: str | None = None, *,
+        reviewed_version: str | None = None, due_date_overrides: dict[tuple[str, ...], str] | None = None,
+        received_overrides: dict[tuple[str, ...], bool] | None = None,
+    ) -> LineReview: ...
+    def save_reviewed(
+        self, po_id: str, line_id: str, traveler_id: str | None = None, *, reviewed_version: str,
+        due_date_overrides: dict[tuple[str, ...], str] | None = None,
+        received_overrides: dict[tuple[str, ...], bool] | None = None, allow_component_removal: bool = False,
+    ) -> tuple[Job, JobTraveler]: ...
+    def relink_build(self, po_id: str, line_id: str, build_id: str, *, reviewed_version: str) -> None: ...
 
 
 def expected_header(po: PurchaseOrder, line: PurchaseOrderLineItem) -> dict[str, object]:
@@ -54,6 +96,10 @@ def production_order_summaries() -> list[dict[str, str]]:
         ]
 
 
+def newest_order_id() -> str | None:
+    return PurchaseOrderStore.newest_id(exclude_prefix="INT", exclude_blankets=True, exclude_fully_closed=True)
+
+
 def load_production_order(po_id: str) -> PurchaseOrder:
     po = PurchaseOrderStore.load(po_id)
     if po is None:
@@ -76,6 +122,23 @@ def load_line(po_id: str, line_id: str) -> tuple[PurchaseOrder, PurchaseOrderLin
     with open_connection() as connection:
         require_active_line(connection, line_id)
     return po, line
+
+
+def review_order(po_id: str, *, target_id: str = "") -> OrderReview:
+    order = load_production_order(po_id)
+    selected_line_id, component_job_id = target_id, ""
+    if target_id and all(line.entity_id != target_id for line in order.line_items):
+        component = JobStore.load(target_id)
+        if component is not None and component.parent_job_id:
+            root = JobStore.top_level(component.entity_id)
+            if root is None or root.purchase_order_id != po_id:
+                raise ValueError("This component no longer belongs to the selected order.")
+            selected_line_id, component_job_id = root.purchase_order_line_item_id, component.entity_id
+    with open_connection() as connection:
+        ensure_schema(connection)
+        mismatches = out_of_sync_lines(connection, po_id)
+    covered = {row["purchase_order_line_item_id"] for row in JobStore.list_for_purchase_order(po_id)}
+    return OrderReview(order, covered, mismatches, selected_line_id, component_job_id)
 
 
 @dataclass
@@ -161,14 +224,15 @@ def matching_builds(line: PurchaseOrderLineItem) -> list[dict[str, str]]:
     ]
 
 
-def relink_build(po_id: str, line_id: str, build_id: str, *, reviewed_version: tuple) -> None:
+def relink_build(po_id: str, line_id: str, build_id: str, *, reviewed_version: str | tuple) -> None:
     """Repair a production line's build link, including billed blanket closeout lines."""
     with open_connection() as connection:
         ensure_schema(connection)
         connection.commit()
         begin_write(connection)
-        if _source(connection, po_id, line_id) != reviewed_version:
+        if not _matches_version(_source(connection, po_id, line_id), reviewed_version):
             raise ValueError("Records changed since review. Refresh before relinking.")
+        require_active_line(connection, line_id)
         line = connection.execute(
             """SELECT l.*, p.order_type FROM purchase_order_line_items l JOIN purchase_orders p
                ON p.id=l.purchase_order_id WHERE l.id=? AND p.id=?""",
@@ -365,15 +429,66 @@ def source_version(po_id: str, line_id: str) -> tuple:
         return _source(connection, po_id, line_id)
 
 
+def review_stamp(version: tuple | list) -> str:
+    """Keep the internal row snapshot off the wire and out of new drafts."""
+    return sha256(json.dumps(version, allow_nan=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _matches_version(current: tuple, reviewed: str | tuple) -> bool:
+    return review_stamp(current) == reviewed if isinstance(reviewed, str) else current == reviewed
+
+
+def review_line(
+    po_id: str, line_id: str, traveler_id: str | None = None, *,
+    reviewed_version: str | None = None, due_date_overrides: dict[tuple[str, ...], str] | None = None,
+    received_overrides: dict[tuple[str, ...], bool] | None = None,
+) -> LineReview:
+    before = source_version(po_id, line_id)
+    version = review_stamp(before)
+    if reviewed_version is not None and version != reviewed_version:
+        raise ValueError("The PO, part build or traveler changed since review. Refresh and review it again.")
+    po, line = load_line(po_id, line_id)
+    try:
+        build = build_for_line(line)
+    except ValueError:
+        # A missing or mismatched build can be repaired from the review screen.
+        build = None
+    choices = JobTravelerStore.list_for_po_line(po_id, line_id)
+    result = LineReview(po, version, build, choices, matching_builds(line) if build is None else [])
+    if traveler_id is None and len(choices) == 1:
+        traveler_id = str(choices[0]["id"])
+    if traveler_id is not None:
+        if traveler_id not in {row["id"] for row in choices}:
+            raise ValueError("The requested traveler is not linked to this PO line.")
+        traveler = JobTravelerStore.load(traveler_id)
+        job = JobStore.load(traveler.job_id) if traveler else None
+        if traveler is None or job is None:
+            raise ValueError("The saved job/traveler is no longer available.")
+        result.job, result.traveler = job, traveler
+        result.changes = sorted(set(differences(po, line, job, traveler) + tree_changes(po_id, line_id)))
+    elif not choices and any(
+        row["purchase_order_line_item_id"] == line_id for row in JobStore.list_for_purchase_order(po_id)
+    ):
+        raise ValueError("This line has a saved job but no traveler. Repair the record before creating another job.")
+    if build is not None and (not choices or result.job is not None):
+        result.tree = build_review_tree(
+            po, line, build, existing_job=result.job, existing_traveler=result.traveler,
+            due_date_overrides=due_date_overrides, received_overrides=received_overrides,
+        )
+    if source_version(po_id, line_id) != before:
+        raise ValueError("Records changed while loading. Refresh to review the latest data.")
+    return result
+
+
 def save_reviewed(
-    po_id: str, line_id: str, traveler_id: str | None = None, *, reviewed_version: tuple,
+    po_id: str, line_id: str, traveler_id: str | None = None, *, reviewed_version: str | tuple,
     due_date_overrides: dict[tuple[str, ...], str] | None = None,
     received_overrides: dict[tuple[str, ...], bool] | None = None,
     allow_component_removal: bool = False,
 ) -> tuple[Job, JobTraveler]:
     """Create once or update the explicitly reviewed saved traveler under a write lock."""
     before = source_version(po_id, line_id)
-    if before != reviewed_version:
+    if not _matches_version(before, reviewed_version):
         raise ValueError("The PO, part build or traveler changed since review. Refresh and review it again.")
     po, line = load_line(po_id, line_id)
     if line.quantity <= 0:

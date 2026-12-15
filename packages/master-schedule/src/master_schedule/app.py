@@ -5,7 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from tkinter import Menu, Widget
 
+from .board_store import BoardStoreActions
+from .capacity import MachineCapacityActions
 from .gui import MasterScheduleFrame, ScheduleActions, ScheduleInvoices
+from .quotes_view import FollowUpQuoteLookup, QuoteFollowUpActions
 from .schedule_model import ScheduleRow
 
 
@@ -23,6 +26,10 @@ def build_content(
     schedule_comment_saver: Callable[[str, str], None] | None = None,
     schedule_store: ScheduleActions | None = None,
     invoice_store: ScheduleInvoices | None = None,
+    board_store: BoardStoreActions | None = None,
+    capacity_store: MachineCapacityActions | None = None,
+    quote_store: FollowUpQuoteLookup | None = None,
+    quote_follow_up_store: QuoteFollowUpActions | None = None,
 ) -> MasterScheduleFrame:
     """Build this module's screen inside ``parent``; callers pack/grid the returned frame.
 
@@ -44,7 +51,9 @@ def build_content(
                                on_show_crystal_ball=on_show_crystal_ball,
                                schedule_rows_loader=schedule_rows_loader,
                                schedule_comment_saver=schedule_comment_saver,
-                               schedule_store=schedule_store, invoice_store=invoice_store)
+                               schedule_store=schedule_store, invoice_store=invoice_store,
+                               board_store=board_store, capacity_store=capacity_store,
+                               quote_store=quote_store, quote_follow_up_store=quote_follow_up_store)
 
 
 def add_menu(menu_bar: Menu, dialog_parent: Widget) -> None:

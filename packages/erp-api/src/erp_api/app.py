@@ -16,6 +16,11 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerInUseError, CustomerStore, StaleCustomerError
 from employee_registry.persistence import Employee, EmployeeStore
+from job_traveler import po_review
+from job_traveler.job_model import Job, JobTraveler, JobTree
+from master_schedule.board_model import BoardCard, BoardStep
+from master_schedule.board_store import BoardStore
+from master_schedule.capacity import CapacityStore, Machine
 from master_schedule.persistence import ScheduleStore
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 from part_builder import deletion as part_deletion
@@ -167,6 +172,120 @@ class ScheduleRowOut(BaseModel):
 
 class ScheduleRowsOut(BaseModel):
     rows: list[ScheduleRowOut]
+
+
+class BoardStepModel(BaseModel):
+    station: str
+    op_type: str
+    description: str
+    minutes_each: float | None = None
+    completed: bool = False
+    operation_number: int = 0
+    machine_id: str = ""
+
+    def to_step(self) -> BoardStep:
+        return BoardStep(**self.model_dump())
+
+
+class BoardCardModel(BaseModel):
+    row: ScheduleRowOut
+    location: str = "New"
+    version: int = 0
+    source: str = ""
+    steps: list[BoardStepModel] = Field(default_factory=list)
+    warning: str = ""
+    reviewed: bool = False
+
+    def to_card(self) -> BoardCard:
+        values = self.row.model_dump()
+        values["invoices"] = [
+            InvoiceRef(**{**invoice, "price_each": float(invoice["price_each"])})
+            for invoice in values["invoices"]
+        ]
+        for field in ("quoted_price", "po_unit_price"):
+            if values[field] is not None:
+                values[field] = float(values[field])
+        return BoardCard(
+            row=ScheduleRow(**values), location=self.location, version=self.version, source=self.source,
+            steps=[step.to_step() for step in self.steps], warning=self.warning, reviewed=self.reviewed,
+        )
+
+    @classmethod
+    def from_card(cls, card: BoardCard) -> "BoardCardModel":
+        return cls(
+            row=ScheduleRowOut.from_row(card.row), location=card.location, version=card.version,
+            source=card.source, steps=[BoardStepModel(**asdict(step)) for step in card.steps],
+            warning=card.warning, reviewed=card.reviewed,
+        )
+
+
+class MachineModel(BaseModel):
+    name: str
+    station: str
+    hours_per_day: float = 8
+    weekdays: tuple[int, ...] = (0, 1, 2, 3, 4)
+    entity_id: str
+
+    def to_machine(self) -> Machine:
+        return Machine(**self.model_dump())
+
+    @classmethod
+    def from_machine(cls, machine: Machine) -> "MachineModel":
+        return cls(**asdict(machine))
+
+
+class BoardSnapshotOut(BaseModel):
+    stages: list[str]
+    cards: list[BoardCardModel]
+    machines: list[MachineModel]
+
+
+class BoardProposalOut(BaseModel):
+    source: str
+    steps: list[BoardStepModel]
+    warning: str
+
+
+class BoardReviewIn(BaseModel):
+    card: BoardCardModel
+    source: str
+    steps: list[BoardStepModel]
+
+
+class BoardActionIn(BaseModel):
+    card: BoardCardModel
+
+
+class BoardRelocateIn(BoardActionIn):
+    station: str
+
+
+class BoardAdvanceIn(BoardActionIn):
+    through: int | None = None
+
+
+class BoardAssignmentsIn(BoardActionIn):
+    choices: list[str]
+
+
+class BoardStationIn(BaseModel):
+    name: str
+
+
+class MachineIdIn(BaseModel):
+    entity_id: str
+
+
+def _board_call(action):
+    try:
+        return action()
+    except ValueError as error:
+        raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+    except (DatabaseError, sqlite3.Error) as error:
+        logger.exception("Shop Board API operation failed")
+        raise HTTPException(503, {
+            "error": "unavailable", "message": "The Shop Board operation could not be completed.",
+        }) from error
 
 
 class ScheduleCommentIn(BaseModel):
@@ -516,6 +635,62 @@ class PurchaseOrderList(BaseModel):
     purchase_orders: list[dict[str, object]]
 
 
+class JobOrderReviewOut(BaseModel):
+    order: PurchaseOrderModel
+    covered_lines: set[str]
+    out_of_sync: set[str]
+    selected_line_id: str
+    component_job_id: str
+
+
+ReviewStamp = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+JobReviewId = Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class ComponentDateIn(BaseModel):
+    path: tuple[str, ...]
+    value: str
+
+
+class ComponentReceiptIn(BaseModel):
+    path: tuple[str, ...]
+    value: bool
+
+
+class JobPreviewIn(BaseModel):
+    traveler_id: JobReviewId | None = None
+    reviewed_version: ReviewStamp | None = None
+    dates: list[ComponentDateIn] = Field(default_factory=list)
+    receipts: list[ComponentReceiptIn] = Field(default_factory=list)
+
+
+class SaveJobReviewIn(JobPreviewIn):
+    reviewed_version: ReviewStamp
+    allow_component_removal: bool = False
+
+
+class RelinkJobBuildIn(BaseModel):
+    build_id: JobReviewId
+    reviewed_version: ReviewStamp
+
+
+class JobLineReviewOut(BaseModel):
+    order: PurchaseOrderModel
+    version: ReviewStamp
+    build: PartBuildModel | None
+    choices: list[dict[str, str | int]]
+    relink_candidates: list[dict[str, str]]
+    tree: JobTree | None
+    job: Job | None
+    traveler: JobTraveler | None
+    changes: list[str]
+
+
+class SavedJobOut(BaseModel):
+    job: Job
+    traveler: JobTraveler
+
+
 class PurchaseOrderLineUsageIn(BaseModel):
     line_ids: list[str]
 
@@ -845,6 +1020,78 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
         )
         return ScheduleRowsOut(rows=[ScheduleRowOut.from_row(row) for row in rows])
 
+    @app.get("/v1/shop-board")
+    def shop_board_snapshot() -> BoardSnapshotOut:
+        def load():
+            rows = ScheduleStore.load_rows(
+                include_closed=True,
+                include_components=True,
+                prepare=database_backend() != "postgresql",
+            )
+            stages, cards, machines = BoardStore.load_state(rows)
+            return BoardSnapshotOut(
+                stages=list(stages),
+                cards=[BoardCardModel.from_card(card) for card in cards],
+                machines=[MachineModel.from_machine(machine) for machine in machines],
+            )
+
+        return _board_call(load)
+
+    @app.post("/v1/shop-board/proposal")
+    def shop_board_proposal(payload: BoardActionIn) -> BoardProposalOut:
+        source, steps, warning = _board_call(lambda: BoardStore.proposal(payload.card.to_card()))
+        return BoardProposalOut(
+            source=source, steps=[BoardStepModel(**asdict(step)) for step in steps], warning=warning,
+        )
+
+    @app.post("/v1/shop-board/review", status_code=204)
+    def shop_board_review(payload: BoardReviewIn) -> None:
+        _board_call(lambda: BoardStore.review(
+            payload.card.to_card(), payload.source, [step.to_step() for step in payload.steps],
+        ))
+
+    @app.post("/v1/shop-board/advance", status_code=204)
+    def shop_board_advance(payload: BoardAdvanceIn) -> None:
+        _board_call(lambda: BoardStore.advance(payload.card.to_card(), through=payload.through))
+
+    @app.post("/v1/shop-board/relocate", status_code=204)
+    def shop_board_relocate(payload: BoardRelocateIn) -> None:
+        _board_call(lambda: BoardStore.relocate(payload.card.to_card(), payload.station))
+
+    @app.post("/v1/shop-board/undo", status_code=204)
+    def shop_board_undo(payload: BoardActionIn) -> None:
+        _board_call(lambda: BoardStore.undo(payload.card.to_card()))
+
+    @app.post("/v1/shop-board/assign-machines", status_code=204)
+    def shop_board_assign_machines(payload: BoardAssignmentsIn) -> None:
+        _board_call(lambda: BoardStore.assign_machines(payload.card.to_card(), payload.choices))
+
+    @app.post("/v1/shop-board/stations", status_code=204)
+    def shop_board_add_station(payload: BoardStationIn) -> None:
+        _board_call(lambda: BoardStore.add_station(payload.name))
+
+    @app.post("/v1/shop-board/history")
+    def shop_board_history(payload: BoardActionIn) -> list[str]:
+        return _board_call(lambda: BoardStore.history(payload.card.to_card()))
+
+    @app.get("/v1/shop-board/machines")
+    def shop_board_machines() -> list[MachineModel]:
+        return _board_call(lambda: [MachineModel.from_machine(machine) for machine in CapacityStore.load()])
+
+    @app.put("/v1/shop-board/machines", status_code=204)
+    def shop_board_save_machine(payload: MachineModel) -> None:
+        _board_call(lambda: CapacityStore.save(payload.to_machine()))
+
+    machine_id = Annotated[str, Path(min_length=1, max_length=128)]
+
+    @app.get("/v1/shop-board/machines/{entity_id}/assigned-operations")
+    def shop_board_assigned_operations(entity_id: machine_id) -> int:
+        return _board_call(lambda: CapacityStore.assigned_operations(entity_id))
+
+    @app.delete("/v1/shop-board/machines/{entity_id}", status_code=204)
+    def shop_board_delete_machine(entity_id: machine_id) -> None:
+        _board_call(lambda: CapacityStore.delete(entity_id))
+
     schedule_line_id = Annotated[str, Path(min_length=1, max_length=128)]
 
     @app.put("/v1/master-schedule/rows/{line_id}/comment", status_code=204)
@@ -931,6 +1178,14 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
     @app.put("/v1/quotes/sales-contact", status_code=204)
     def save_quote_sales_contact(payload: QuoteSalesContactIn) -> None:
         QuoteSettingsStore.save_sales_contact(**payload.model_dump())
+
+    @app.get("/v1/quotes/follow-ups")
+    def sent_quote_follow_ups() -> QuoteList:
+        try:
+            return QuoteList(quotes=FollowUpStore.list_sent())
+        except (DatabaseError, sqlite3.Error) as error:
+            logger.exception("Could not load sent quote follow-ups")
+            raise HTTPException(503, "Could not load sent quote follow-ups.") from error
 
     @app.get("/v1/quotes/{entity_id}/follow-up")
     def get_quote_follow_up(entity_id: Annotated[str, Path(min_length=1, max_length=128)]) -> QuoteFollowUpModel:
@@ -1325,5 +1580,58 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
         except ValueError as error:
             raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
         return PurchaseOrderDeleted(snapshot=str(snapshot), folder=folder)
+
+    @app.get("/v1/job-review/orders")
+    def job_review_orders() -> PurchaseOrderList:
+        return PurchaseOrderList(purchase_orders=po_review.production_order_summaries())
+
+    @app.get("/v1/job-review/orders/{po_id}")
+    def job_order_review(po_id: customer_id, target_id: Annotated[str, Query(max_length=128)] = "") -> JobOrderReviewOut:
+        try:
+            review = po_review.review_order(po_id, target_id=target_id)
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        return JobOrderReviewOut(
+            order=PurchaseOrderModel.from_purchase_order(review.order),
+            covered_lines=review.covered_lines, out_of_sync=review.out_of_sync,
+            selected_line_id=review.selected_line_id, component_job_id=review.component_job_id,
+        )
+
+    @app.post("/v1/job-review/orders/{po_id}/lines/{line_id}/preview")
+    def job_line_review(po_id: customer_id, line_id: customer_id, payload: JobPreviewIn) -> JobLineReviewOut:
+        try:
+            review = po_review.review_line(
+                po_id, line_id, payload.traveler_id, reviewed_version=payload.reviewed_version,
+                due_date_overrides={item.path: item.value for item in payload.dates},
+                received_overrides={item.path: item.value for item in payload.receipts},
+            )
+        except ValueError as error:
+            raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+        return JobLineReviewOut(
+            order=PurchaseOrderModel.from_purchase_order(review.order), version=review.version,
+            build=PartBuildModel.from_part_build(review.build) if review.build is not None else None,
+            choices=review.choices, relink_candidates=review.relink_candidates,
+            tree=review.tree, job=review.job, traveler=review.traveler, changes=review.changes,
+        )
+
+    @app.post("/v1/job-review/orders/{po_id}/lines/{line_id}/save")
+    def save_job_review(po_id: customer_id, line_id: customer_id, payload: SaveJobReviewIn) -> SavedJobOut:
+        try:
+            job, traveler = po_review.save_reviewed(
+                po_id, line_id, payload.traveler_id, reviewed_version=payload.reviewed_version,
+                due_date_overrides={item.path: item.value for item in payload.dates},
+                received_overrides={item.path: item.value for item in payload.receipts},
+                allow_component_removal=payload.allow_component_removal,
+            )
+        except ValueError as error:
+            raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+        return SavedJobOut(job=job, traveler=traveler)
+
+    @app.put("/v1/job-review/orders/{po_id}/lines/{line_id}/build-link", status_code=204)
+    def relink_job_build(po_id: customer_id, line_id: customer_id, payload: RelinkJobBuildIn) -> None:
+        try:
+            po_review.relink_build(po_id, line_id, payload.build_id, reviewed_version=payload.reviewed_version)
+        except ValueError as error:
+            raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
 
     return app

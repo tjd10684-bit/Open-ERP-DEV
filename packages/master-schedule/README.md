@@ -173,6 +173,11 @@ Crystal Ball access in the main app; it does not reserve stock or change any ord
 
 ## Shop Board
 
+With `OPEN_ERP_API=1`, the board snapshot, route review, production progress, history,
+work-center setup and machine-capacity changes run through the authenticated application API;
+the server rechecks board versions and source routes before writes. Shop-floor document discovery
+still uses the configured local document folder.
+
 **Board** is an operation-aware Kanban view: one card per open Standard/Release PO line
 and manufactured component job. Component jobs finish at Complete, never Delivered.
 Closed lines and Blanket commitments are excluded. Search, customer and schedule-status filters
@@ -587,6 +592,10 @@ left out, and search filters Calendar/Board instead of switching tabs.
 `quotes_view.QuotesView` (tab order: Schedule, Blankets, **Quotes**, Calendar, Board) lists every
 quote that has been sent, from Quote Builder's `FollowUpStore.list_sent()`. Generate Quote starts
 a reminder 14 days out; see Quote Builder's README ("Follow-up reminders").
+
+With `OPEN_ERP_API=1`, the Quotes tab and quote calendar load sent quotes and edit follow-up
+dates and status through the application API. Salesperson filtering remains in the desktop
+screen, and the follow-up notepad still uses the local document folder.
 
 - Columns: Quote #, Customer, Part(s), Salesperson, Sent, Next reminder, how late/soon, Status.
   Red = reminder late, amber = due within 3 days, gray = closed. The tab title shows

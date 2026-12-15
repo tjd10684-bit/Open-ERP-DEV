@@ -10,8 +10,8 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from part_builder.lifecycle import confirm_part_use
-from po_builder.persistence import PurchaseOrderStore
-from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
+from part_builder.persistence import PartBuildStore
+from po_builder.po_model import PurchaseOrder
 from qms_common.database import DatabaseError
 from qms_common.document_window import open_record_documents
 from qms_common.file_field import register_file_drop
@@ -34,7 +34,7 @@ from .folders import ensure_job_folder_by_id, job_target
 from .report_generator import default_report_filename, generate_report
 from .stock_check import COVERS, NONE, PARTIAL, StockStatus, load_counts, save_count, stock_status
 from .stock_dialog import StockDialog
-from .traveler_factory import build_job_tree, validate_due_date
+from .traveler_factory import validate_due_date
 from . import po_review
 
 
@@ -43,8 +43,10 @@ class POReviewFrame(ttk.Frame):
 
     session_key = "job_traveler.job"
 
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(self, parent: tk.Misc, *, review_store: po_review.ReviewStore = po_review, part_store=PartBuildStore) -> None:
         super().__init__(parent, padding=16)
+        self._review_store = review_store
+        self._part_store = part_store
         self.job = Job()
         self.traveler = JobTraveler()
         self.job_tree: JobTree | None = None
@@ -72,7 +74,7 @@ class POReviewFrame(ttk.Frame):
             self.after_idle(self.auto_load_newest_po)
 
     def _build_ui(self) -> None:
-        self._reviewed_version: tuple | None = None
+        self._reviewed_version: str | None = None
         self._review_line_id = ""
         self._loading_lines = False
         self._selection_valid = False
@@ -85,7 +87,7 @@ class POReviewFrame(ttk.Frame):
             toolbar, textvariable=self.po_lookup_var, width=24,
             search=RecordSearch(
                 # Fully closed POs drop out, as in Invoice Builder (Master Schedule > Close Line).
-                po_review.production_order_summaries,
+                self._review_store.production_order_summaries,
                 value_key="display_number", label_keys=("display_number", "customer", "date_received", "order_type"),
             ),
             on_pick=lambda result: self._load_purchase_order_for_review(result.id),
@@ -297,14 +299,15 @@ class POReviewFrame(ttk.Frame):
             self.job_tree = None
             self._refresh_component_tree()
             return
-        tree = po_review.build_review_tree(
-            self._active_purchase_order, self._active_purchase_order.line_items[self._po_line_index],
-            self._review_build,
-            existing_job=self.job if self.current_traveler_id else None,
-            existing_traveler=self.traveler if self.current_traveler_id else None,
+        preview = self._review_store.review_line(
+            self._selected_po_id, self._review_line_id, self.current_traveler_id,
+            reviewed_version=self._reviewed_version,
             due_date_overrides=self._due_date_overrides,
             received_overrides=self._received_overrides,
         )
+        tree = preview.tree
+        if tree is None:
+            raise ValueError("The component preview is no longer available. Refresh the PO line.")
         self.job_tree = tree
         if not self.current_traveler_id:
             self.job, self.traveler = tree.job, tree.traveler
@@ -381,9 +384,7 @@ class POReviewFrame(ttk.Frame):
         if self._selected_po_id:
             return
         try:
-            newest = PurchaseOrderStore.newest_id(
-                exclude_prefix="INT", exclude_blankets=True, exclude_fully_closed=True,
-            )
+            newest = self._review_store.newest_order_id()
             if newest:
                 self._load_purchase_order_for_review(newest)
         except (DatabaseError, OSError, RuntimeError, ValueError, BadZipFile, ParseError) as error:
@@ -393,7 +394,7 @@ class POReviewFrame(ttk.Frame):
         try:
             selected = RecordPicker(
                 self, "Choose PO for Traveler Review",
-                po_review.production_order_summaries(),
+                self._review_store.production_order_summaries(),
                 (("display_number", "PO / Release", 170), ("customer", "Customer", 240),
                  ("date_received", "Received", 140), ("order_type", "Type", 100)),
             ).result
@@ -410,6 +411,7 @@ class POReviewFrame(ttk.Frame):
 
     def _load_purchase_order_for_review(
         self, purchase_order_id: str, line_id: str = "", traveler_id: str | None = None,
+        *, review: po_review.OrderReview | None = None,
     ) -> bool:
         if not self._confirm_discard_components():
             return False
@@ -417,14 +419,9 @@ class POReviewFrame(ttk.Frame):
         for button in self._review_buttons:
             button.configure(state="disabled")
         try:
-            po = po_review.load_production_order(purchase_order_id)
-            from qms_common.database import open_connection
-            from .persistence import ensure_schema
-            with open_connection() as connection:
-                ensure_schema(connection)
-                mismatches = po_review.out_of_sync_lines(connection, po.entity_id)
-            jobs = JobStore.list_for_purchase_order(po.entity_id)
-            covered = {job["purchase_order_line_item_id"] for job in jobs}
+            if review is None:
+                review = self._review_store.review_order(purchase_order_id)
+            po = review.order
             self._stock_counts = self._read_stock_counts()
             records = []
             for line in po.line_items:
@@ -433,8 +430,8 @@ class POReviewFrame(ttk.Frame):
                     id=line.entity_id, part_number=line.part_number, revision=line.revision,
                     quantity=line.quantity, due_date=line.due_date,
                     stock=status.column_text if status else "-",
-                    review_status="OUT OF SYNC" if line.entity_id in mismatches else
-                    ("Saved traveler" if line.entity_id in covered else "Not created"),
+                    review_status="OUT OF SYNC" if line.entity_id in review.out_of_sync else
+                    ("Saved traveler" if line.entity_id in review.covered_lines else "Not created"),
                 ))
             self._active_purchase_order = po
             self._selected_po_id = po.entity_id
@@ -468,6 +465,7 @@ class POReviewFrame(ttk.Frame):
         self.save_button.configure(text="Create Traveler")
         self._selection_valid = False
         self._review_line_id = ""
+        self._reviewed_version = None
         self.current_traveler_id = None
         self.job, self.traveler = Job(), JobTraveler()
         self.job_tree = None
@@ -579,8 +577,8 @@ class POReviewFrame(ttk.Frame):
         self._relink_candidates = []
         self._relink_version = None
 
-    def _offer_relink(self, line: PurchaseOrderLineItem, version: tuple) -> None:
-        self._relink_candidates = po_review.matching_builds(line)
+    def _offer_relink(self, candidates: list[dict[str, str]], version: str) -> None:
+        self._relink_candidates = candidates
         self._relink_version = version
         if not self._relink_candidates:
             self.review_status.configure(
@@ -620,7 +618,7 @@ class POReviewFrame(ttk.Frame):
         ):
             return
         try:
-            po_review.relink_build(
+            self._review_store.relink_build(
                 self._selected_po_id, self._review_line_id, build["id"],
                 reviewed_version=self._relink_version,
             )
@@ -649,46 +647,39 @@ class POReviewFrame(ttk.Frame):
         self._clear_review()
         try:
             po_id = self._selected_po_id
-            version = po_review.source_version(po_id, line_id)
-            po, line = po_review.load_line(po_id, line_id)
+            review = self._review_store.review_line(po_id, line_id, traveler_id)
+            po = review.order
             self._active_purchase_order = po
             self._review_line_id = line_id
             self._po_line_index = next(i for i, item in enumerate(po.line_items) if item.entity_id == line_id)
+            line = po.line_items[self._po_line_index]
             for name, value in po_review.expected_header(po, line).items():
                 getattr(self, {"part_number": "part_number_var", "revision": "revision_var",
                                "quantity": "quantity_var", "due_date": "due_date_var",
                                "customer": "customer_var", "po_number": "po_number_var"}[name]).set(str(value))
             self.po_number_var.set(po.display_number)
             self._show_stock()
-            try:
-                build = po_review.build_for_line(line)
-            except ValueError:
-                build = None
-            self._review_build = build
-            saved = JobTravelerStore.list_for_po_line(po_id, line_id)
-            if saved:
-                if traveler_id is None and len(saved) > 1:
-                    traveler_id = RecordPicker(
-                        self, "Choose Saved Traveler", saved,
-                        (("id", "Traveler ID", 300), ("quantity", "Qty", 80),
-                         ("due_date", "Due Date", 140), ("updated_at", "Last Saved", 170)),
-                        prompt="Older duplicate travelers exist for this PO line. Choose one; no copies will be deleted.",
-                    ).result
-                    if traveler_id is None:
-                        self.review_status.configure(text="Double-click the line or Refresh to choose a saved traveler.")
-                        return False
-                traveler_id = traveler_id or saved[0]["id"]
-                if traveler_id not in {row["id"] for row in saved}:
-                    raise ValueError("The requested traveler is not linked to this PO line.")
-                traveler = JobTravelerStore.load(traveler_id)
-                job = JobStore.load(traveler.job_id) if traveler else None
+            if traveler_id is None and len(review.choices) > 1:
+                traveler_id = RecordPicker(
+                    self, "Choose Saved Traveler", review.choices,
+                    (("id", "Traveler ID", 300), ("quantity", "Qty", 80),
+                     ("due_date", "Due Date", 140), ("updated_at", "Last Saved", 170)),
+                    prompt="Older duplicate travelers exist for this PO line. Choose one; no copies will be deleted.",
+                ).result
+                if traveler_id is None:
+                    self.review_status.configure(text="Double-click the line or Refresh to choose a saved traveler.")
+                    return False
+                review = self._review_store.review_line(po_id, line_id, traveler_id, reviewed_version=review.version)
+            self._review_build = review.build
+            self.job_tree = review.tree
+            if review.choices:
+                job, traveler = review.job, review.traveler
                 if traveler is None or job is None:
                     raise ValueError("The saved job/traveler is no longer available.")
                 self.job, self.traveler = job, traveler
                 self.current_traveler_id = traveler.entity_id
                 self.save_button.configure(text="Update Traveler")
-                changes = sorted(set(po_review.differences(po, line, job, traveler)
-                                     + po_review.tree_changes(po_id, line_id)))
+                changes = review.changes
                 self.file_label.configure(text=f"Saved traveler [{traveler.entity_id[:8]}]")
                 self.part_build_label.configure(text="Showing saved operation instructions.")
                 self.review_status.configure(
@@ -700,31 +691,23 @@ class POReviewFrame(ttk.Frame):
                 self.report_button.configure(state="disabled" if changes else "normal")
                 self.packet_button.configure(state="disabled" if changes else "normal")
             else:
-                if any(row["purchase_order_line_item_id"] == line_id
-                       for row in JobStore.list_for_purchase_order(po_id)):
-                    raise ValueError("This line has a saved job but no traveler. Repair the record before creating another job.")
-                if build is None:
-                    self._offer_relink(line, version)
+                if review.tree is None:
+                    self._offer_relink(review.relink_candidates, review.version)
                     return False
-                self.job_tree = build_job_tree(
-                    build, line.quantity, line.due_date, po.customer, po.po_number, po_id, line_id,
-                )
-                self.job, self.traveler = self.job_tree.job, self.job_tree.traveler
+                self.job, self.traveler = review.tree.job, review.tree.traveler
                 self.file_label.configure(text="Preview only - traveler not created")
                 self.part_build_label.configure(text="Preview from the linked part build; browsing does not save it.")
                 self.review_status.configure(text="No saved traveler. Review operations, then Create Traveler.", style="Hint.TLabel")
                 self.save_button.configure(state="normal")
-            if build is None:
-                self._offer_relink(line, version)
+            if review.build is None:
+                self._offer_relink(review.relink_candidates, review.version)
                 self.save_button.configure(state="disabled")
                 self.report_button.configure(state="disabled")
                 self.packet_button.configure(state="disabled")
-            if po_review.source_version(po_id, line_id) != version:
-                raise ValueError("Records changed while loading. Refresh to review the latest data.")
-            self._reviewed_version = version
+            self._reviewed_version = review.version
             self._selection_valid = True
             self._refresh_operation_steps()
-            self._refresh_job_tree()
+            self._refresh_component_tree()
             return True
         except (DatabaseError, OSError, RuntimeError, ValueError) as error:
             self._hide_relink()
@@ -734,14 +717,16 @@ class POReviewFrame(ttk.Frame):
             return False
 
     def _save_selected(self) -> None:
-        if not self._selection_valid or self._reviewed_version is None:
+        po = self._active_purchase_order
+        build = self._review_build
+        if not self._selection_valid or self._reviewed_version is None or po is None or build is None:
             messagebox.showerror("Traveler Review", "Select and review a PO line first.", parent=self)
             return
         updating = self.current_traveler_id is not None
         try:
-            po, line = po_review.load_line(self._selected_po_id, self._review_line_id)
+            line = po.line_items[self._po_line_index]
             rebuild = not updating or po_review.needs_rebuild(line, self.job, self.traveler)
-            if rebuild and not confirm_part_use(self, po_review.build_for_line(line)):
+            if rebuild and not confirm_part_use(self, build, store=self._part_store):
                 return
             if updating and not messagebox.askyesno(
                 "Update Traveler",
@@ -766,7 +751,7 @@ class POReviewFrame(ttk.Frame):
                 parent=self,
             ):
                 return
-            job, traveler = po_review.save_reviewed(
+            job, traveler = self._review_store.save_reviewed(
                 po.entity_id, line.entity_id,
                 self.current_traveler_id if updating else None, reviewed_version=self._reviewed_version,
                 due_date_overrides=self._due_date_overrides,
@@ -808,12 +793,12 @@ class POReviewFrame(ttk.Frame):
         try:
             if not self._selection_valid or not self.current_traveler_id:
                 raise ValueError("Select a PO line and create its traveler before printing.")
-            if po_review.source_version(self._selected_po_id, self._review_line_id) != self._reviewed_version:
+            if self._current_review_stamp() != self._reviewed_version:
                 raise ValueError("The PO, part build or traveler changed since review. Review the refreshed line before printing.")
             job, traveler = po_review.require_current(self.current_traveler_id)
             if (job.purchase_order_id, job.purchase_order_line_item_id) != (self._selected_po_id, self._review_line_id):
                 raise ValueError("The selected PO line changed. Refresh before printing.")
-            if po_review.source_version(self._selected_po_id, self._review_line_id) != self._reviewed_version:
+            if self._current_review_stamp() != self._reviewed_version:
                 raise ValueError("Records changed while preparing the traveler. Refresh before printing.")
             self.job, self.traveler = job, traveler
             return True
@@ -821,6 +806,9 @@ class POReviewFrame(ttk.Frame):
             messagebox.showerror("Traveler Review", str(error), parent=self)
             self._refresh_review()
             return False
+
+    def _current_review_stamp(self) -> str:
+        return po_review.review_stamp(po_review.source_version(self._selected_po_id, self._review_line_id))
 
     def _report_component_context(
         self, job: Job | None = None,
@@ -964,21 +952,18 @@ class POReviewFrame(ttk.Frame):
         if not self._selection_valid or not self.current_traveler_id:
             raise ValueError("The review selection changed. Reopen the traveler packet.")
         po_review.require_current(self.current_traveler_id)
-        if po_review.source_version(self._selected_po_id, self._review_line_id) != self._reviewed_version:
+        if self._current_review_stamp() != self._reviewed_version:
             raise ValueError("Records changed while the packet was open. Close it and refresh the traveler review.")
 
     def open_po_line(self, purchase_order_id: str, line_id: str) -> bool:
         try:
-            component = JobStore.load(line_id)
-            if component is None or not component.parent_job_id:
-                return self._load_purchase_order_for_review(purchase_order_id, line_id)
-            root = JobStore.top_level(component.entity_id)
-            if root is None or root.purchase_order_id != purchase_order_id:
-                raise ValueError("This component no longer belongs to the selected order.")
-            if not self._load_purchase_order_for_review(purchase_order_id, root.purchase_order_line_item_id):
+            review = self._review_store.review_order(purchase_order_id, target_id=line_id)
+            if not self._load_purchase_order_for_review(purchase_order_id, review.selected_line_id, review=review):
                 return False
+            if not review.component_job_id:
+                return True
             for iid, (_kind, item) in self._component_rows.items():
-                if isinstance(item, JobTree) and item.job.entity_id == component.entity_id:
+                if isinstance(item, JobTree) and item.job.entity_id == review.component_job_id:
                     self.component_tree.selection_set(iid)
                     self.component_tree.focus(iid)
                     self.component_tree.see(iid)
@@ -1053,7 +1038,10 @@ class POReviewFrame(ttk.Frame):
             raise ValueError("Could not restore the PO review. The legacy draft is retained.")
         edits = draft.get("component_edits")
         if edits:
-            if edits["version"] != jsonable(self._reviewed_version):
+            version = edits["version"]
+            if isinstance(version, list):
+                version = po_review.review_stamp(version)
+            if version != self._reviewed_version:
                 raise ValueError("Records changed since the component draft. The draft is retained; review the saved assembly.")
             self._due_date_overrides = {
                 tuple(item["path"]): validate_due_date(item["value"]) for item in edits["dates"]

@@ -12,12 +12,12 @@ from tkinter import Menu, Widget
 from .review_screen import POReviewFrame
 
 
-def build_content(parent: Widget) -> POReviewFrame:
+def build_content(parent: Widget, **options) -> POReviewFrame:
     """Build this module's screen inside ``parent``.
 
     Returns the PO-driven review widget; callers are responsible for packing/gridding it.
     """
-    return POReviewFrame(parent)
+    return POReviewFrame(parent, **options)
 
 
 def add_menu(menu_bar: Menu, dialog_parent: Widget) -> None:

@@ -189,7 +189,7 @@ def test_double_click_and_buttons_open_the_follow_up_and_the_quote(data, tk_root
     quotes, _, _ = data
     opened, launched = [], []
     monkeypatch.setattr(quotes_view, "open_follow_up",
-                        lambda parent, quote_id, on_change=None: opened.append((quote_id, on_change)))
+                        lambda parent, quote_id, on_change=None, **_stores: opened.append((quote_id, on_change)))
     view = QuotesView(tk_root, on_open_quote=launched.append)
     view.refresh()
     assert str(view.follow_up_button.cget("state")) == "disabled"
@@ -312,7 +312,7 @@ def test_quotes_pill_displays_future_reminders_with_shared_filters_details_and_c
 def test_calendar_context_targets_a_future_quote_and_follow_up_changes_refresh_both_views(data, tk_root, monkeypatch):
     opened, launched, menus = [], [], []
     monkeypatch.setattr(quotes_view, "open_follow_up",
-                        lambda parent, quote_id, on_change=None: opened.append((quote_id, on_change)))
+                        lambda parent, quote_id, on_change=None, **_stores: opened.append((quote_id, on_change)))
     frame = MasterScheduleFrame(tk_root, on_open_quote=launched.append)
     frame.pack(fill=tk.BOTH, expand=True)
     tk_root.attributes("-alpha", 0)

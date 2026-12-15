@@ -757,9 +757,11 @@ def test_master_schedule_deliver_opens_the_line_in_invoice_builder(tmp_path, mon
 
 def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
     from erp_api.client import (
-        ApiClient, RemoteCustomerStore, RemoteEmployeeRegistryStore, RemoteEmployeeStore, RemoteInvoiceStore,
+        ApiClient, RemoteBoardStore, RemoteCustomerStore, RemoteEmployeeRegistryStore, RemoteEmployeeStore,
+        RemoteInvoiceStore, RemoteJobReviewStore, RemoteMachineCapacityStore,
         RemotePurchaseOrderDeletion, RemoteOperationRates, RemotePartBuildDeletion, RemotePartBuildStore,
-        RemotePurchaseOrderStore, RemoteQuoteSettingsStore, RemoteQuoteStore, RemoteScheduleStore, RemoteSessionStore,
+        RemotePurchaseOrderStore, RemoteQuoteFollowUpStore, RemoteQuoteSettingsStore, RemoteQuoteStore,
+        RemoteScheduleStore, RemoteSessionStore,
     )
     from master_schedule.persistence import ScheduleStore
 
@@ -771,6 +773,7 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
     client = ApiClient("http://127.0.0.1:9", "x" * 43)
     monkeypatch.setattr(client, "master_schedule_rows", loader)
     monkeypatch.setattr(client, "set_master_schedule_comment", saver)
+    monkeypatch.setattr(client, "sent_quote_follow_ups", lambda: [])
     monkeypatch.setattr(client, "customer_summaries", lambda **_kwargs: [])
     monkeypatch.setattr(client, "purchase_order_summaries", lambda **_kwargs: [])
     monkeypatch.setattr(client, "newest_purchase_order_id", lambda **_kwargs: None)
@@ -791,6 +794,10 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
         assert schedule._schedule_comment_saver is saver
         assert isinstance(schedule._schedule_store, RemoteScheduleStore)
         assert isinstance(schedule._invoice_store, RemoteInvoiceStore)
+        assert isinstance(schedule.board_view.board_store, RemoteBoardStore)
+        assert isinstance(schedule.board_view.capacity_store, RemoteMachineCapacityStore)
+        assert isinstance(schedule.quotes_view._quote_store, RemoteQuoteStore)
+        assert isinstance(schedule.quotes_view._follow_up_store, RemoteQuoteFollowUpStore)
 
         shell.open_module("customer_registry")
         root.update()
@@ -812,6 +819,12 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
         assert po_builder._customer_store is not None
         assert isinstance(po_builder._part_store, RemotePartBuildStore)
         assert isinstance(po_builder._quote_store, RemoteQuoteStore)
+
+        shell.open_module("job_traveler")
+        root.update()
+        job_builder = shell._containers["job_traveler"].winfo_children()[0]
+        assert isinstance(job_builder._review_store, RemoteJobReviewStore)
+        assert isinstance(job_builder._part_store, RemotePartBuildStore)
 
         shell.open_module("invoicing")
         root.update()

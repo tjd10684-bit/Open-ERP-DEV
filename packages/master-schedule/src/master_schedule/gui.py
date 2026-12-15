@@ -40,8 +40,10 @@ from .blanket_traveler import (
     validate_run_quantity,
 )
 from .calendar_view import QUOTES, CalendarEntry, QuoteReminder, ScheduleCalendar
+from .board_store import BoardStoreActions
 from .board_view import ShopBoard
-from .quotes_view import ALL_OPEN, QuotesView, filter_quotes, needs_follow_up
+from .capacity import MachineCapacityActions
+from .quotes_view import ALL_OPEN, FollowUpQuoteLookup, QuoteFollowUpActions, QuotesView, filter_quotes, needs_follow_up
 from .schedule_model import (
     ALL_STATUSES,
     BLANKET,
@@ -215,6 +217,10 @@ class MasterScheduleFrame(ttk.Frame):
         schedule_store: ScheduleActions | None = None,
         invoice_store: ScheduleInvoices | None = None,
         api_preview: bool = False,
+        board_store: BoardStoreActions | None = None,
+        capacity_store: MachineCapacityActions | None = None,
+        quote_store: FollowUpQuoteLookup | None = None,
+        quote_follow_up_store: QuoteFollowUpActions | None = None,
     ) -> None:
         if api_preview and (schedule_rows_loader is None or limited):
             raise ValueError("An API schedule preview requires a row loader and the Schedule tab.")
@@ -239,6 +245,10 @@ class MasterScheduleFrame(ttk.Frame):
         self._schedule_store = schedule_store if schedule_store is not None else ScheduleStore
         self._invoice_store = invoice_store if invoice_store is not None else InvoiceStore
         self._api_preview = api_preview
+        self._board_store = board_store
+        self._capacity_store = capacity_store
+        self._quote_store = quote_store
+        self._quote_follow_up_store = quote_follow_up_store
         self._all_rows: list[ScheduleRow] = []
         self._quote_records: list[dict[str, str]] = []
         self._blankets: list[BlanketLine] = []
@@ -401,6 +411,7 @@ class MasterScheduleFrame(ttk.Frame):
         self._update_buttons()
         self.quotes_view = QuotesView(
             self.notebook, self._on_open_quote, self._quotes_due_changed, on_records=self._quotes_refreshed,
+            quote_store=self._quote_store, follow_up_store=self._quote_follow_up_store,
         )
         self.notebook.add(self.quotes_view, text="Quotes")
         self.calendar_view = ScheduleCalendar(
@@ -408,7 +419,10 @@ class MasterScheduleFrame(ttk.Frame):
         )
         self.notebook.add(self.calendar_view, text="Calendar")
         self.calendar_view.mode_var.trace_add("write", lambda *_: self._update_summary(date.today()))
-        self.board_view = ShopBoard(self.notebook, self.refresh, self._board_open_job)
+        self.board_view = ShopBoard(
+            self.notebook, self.refresh, self._board_open_job,
+            board_store=self._board_store, capacity_store=self._capacity_store,
+        )
         self.notebook.add(self.board_view, text="Board")
         if self._limited:
             self.notebook.hide(schedule_tab)

@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from .customer_links import ensure_customer_link
 from .database import initialize_database, open_connection, run_script, schema_setup
+from .database_adapter import PostgreSQLConnection
 
 StockCounts = dict[tuple[str, str, str], tuple[int, str]]
 
@@ -29,14 +30,16 @@ def _now() -> str:
 @schema_setup
 def ensure_part_stock_schema(connection: sqlite3.Connection) -> None:
     initialize_database(connection)
+    postgresql = isinstance(connection, PostgreSQLConnection)
+    collation = "" if postgresql else " COLLATE NOCASE"
     run_script(
         connection,
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS crystal_ball_parts (
             id TEXT PRIMARY KEY,
-            customer TEXT NOT NULL COLLATE NOCASE,
-            part_number TEXT NOT NULL COLLATE NOCASE,
-            revision TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+            customer TEXT NOT NULL{collation},
+            part_number TEXT NOT NULL{collation},
+            revision TEXT NOT NULL DEFAULT ''{collation},
             treatment TEXT NOT NULL DEFAULT '',
             stock INTEGER CHECK (stock IS NULL OR stock >= 0),
             stock_checked TEXT NOT NULL DEFAULT '',
@@ -46,6 +49,11 @@ def ensure_part_stock_schema(connection: sqlite3.Connection) -> None:
         );
         """
     )
+    if postgresql:
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS crystal_ball_parts_identity "
+            "ON crystal_ball_parts (LOWER(customer), LOWER(part_number), LOWER(revision))"
+        )
     ensure_customer_link(connection, "crystal_ball_parts")
 
 
@@ -54,9 +62,12 @@ def ensure_part(connection: sqlite3.Connection, customer: str, part_number: str,
     customer, part_number, revision = customer.strip(), part_number.strip(), revision.strip()
     if not customer or not part_number:
         raise ValueError("Customer and part number are required.")
+    match = (
+        "LOWER(customer) = LOWER(?) AND LOWER(part_number) = LOWER(?) AND LOWER(revision) = LOWER(?)"
+        if isinstance(connection, PostgreSQLConnection) else "customer = ? AND part_number = ? AND revision = ?"
+    )
     row = connection.execute(
-        "SELECT id FROM crystal_ball_parts WHERE customer = ? AND part_number = ? AND revision = ?",
-        (customer, part_number, revision),
+        f"SELECT id FROM crystal_ball_parts WHERE {match}", (customer, part_number, revision),
     ).fetchone()
     if row is not None:
         return row[0]

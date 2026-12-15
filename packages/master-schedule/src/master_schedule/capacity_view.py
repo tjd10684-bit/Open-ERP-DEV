@@ -6,12 +6,17 @@ from tkinter import messagebox, ttk
 from qms_common.gui_helpers import center_window
 from qms_common.save_shortcut import SaveButton
 
-from .capacity import CapacityStore, Machine, WEEKDAYS, daily_hours
+from .capacity import CapacityStore, Machine, MachineCapacityActions, WEEKDAYS, daily_hours
 
 
 class MachineCapacityDialog(tk.Toplevel):
-    def __init__(self, parent, stages, refresh) -> None:
+    def __init__(
+        self, parent, stages, refresh, *, store: MachineCapacityActions | None = None,
+    ) -> None:
         super().__init__(parent)
+        self.store: MachineCapacityActions | type[CapacityStore] = (
+            store if store is not None else CapacityStore
+        )
         self.title("Machine Capacity")
         self.transient(parent.winfo_toplevel())
         self.geometry("850x560")
@@ -63,7 +68,7 @@ class MachineCapacityDialog(tk.Toplevel):
         self.grab_set()
 
     def reload(self):
-        self.machines = CapacityStore.load()
+        self.machines = self.store.load()
         self.table.delete(*self.table.get_children())
         for machine in self.machines:
             self.table.insert("", tk.END, iid=machine.entity_id, values=(
@@ -97,7 +102,7 @@ class MachineCapacityDialog(tk.Toplevel):
             identity = {"entity_id": self.current_id} if self.current_id else {}
             machine = Machine(self.name.get().strip(), self.station.get(), daily_hours(self.hours.get()),
                               tuple(index for index, day in enumerate(self.days) if day.get()), **identity)
-            CapacityStore.save(machine)
+            self.store.save(machine)
             self.current_id = machine.entity_id
             self.reload()
             self.table.selection_set(machine.entity_id)
@@ -110,7 +115,7 @@ class MachineCapacityDialog(tk.Toplevel):
             messagebox.showinfo("Machine Capacity", "Select a machine to remove.", parent=self)
             return
         try:
-            assigned = CapacityStore.assigned_operations(self.current_id)
+            assigned = self.store.assigned_operations(self.current_id)
         except (RuntimeError, OSError) as error:
             messagebox.showerror("Machine Capacity", str(error), parent=self)
             return
@@ -120,7 +125,7 @@ class MachineCapacityDialog(tk.Toplevel):
                                  "Production routes and progress are not changed." + unassign, parent=self):
             return
         try:
-            CapacityStore.delete(self.current_id)
+            self.store.delete(self.current_id)
             self.new()
             self.reload()
             self.refresh_board()

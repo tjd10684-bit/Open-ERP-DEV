@@ -206,7 +206,15 @@ def _build_po_builder(parent: Widget) -> MenuBuilder:
 def _build_job_traveler(parent: Widget) -> MenuBuilder:
     from job_traveler.app import add_menu, build_content
 
-    frame = build_content(parent)
+    options = {}
+    if _api_client is not None:
+        from erp_api.client import RemoteJobReviewStore, RemotePartBuildStore
+
+        options = {
+            "review_store": RemoteJobReviewStore(_api_client),
+            "part_store": RemotePartBuildStore(_api_client),
+        }
+    frame = build_content(parent, **options)
     frame.on_traveler_saved = _sync_traveler_inspection
     frame.stock_update_allowed = lambda: _access.module_allowed("crystal_ball")
     frame.pack(fill="both", expand=True)
@@ -387,13 +395,20 @@ def _build_master_schedule(parent: Widget) -> MenuBuilder:
     comment_saver = _schedule_comment_saver
     options = {}
     if _api_client is not None:
-        from erp_api.client import RemoteInvoiceStore, RemoteScheduleStore
+        from erp_api.client import (
+            RemoteBoardStore, RemoteInvoiceStore, RemoteMachineCapacityStore, RemoteQuoteFollowUpStore,
+            RemoteQuoteStore, RemoteScheduleStore,
+        )
 
         rows_loader = rows_loader or _api_client.master_schedule_rows
         comment_saver = comment_saver or _api_client.set_master_schedule_comment
         options = {
             "schedule_store": RemoteScheduleStore(_api_client),
             "invoice_store": RemoteInvoiceStore(_api_client),
+            "board_store": RemoteBoardStore(_api_client),
+            "capacity_store": RemoteMachineCapacityStore(_api_client),
+            "quote_store": RemoteQuoteStore(_api_client),
+            "quote_follow_up_store": RemoteQuoteFollowUpStore(_api_client),
         }
     frame = build_content(parent, on_deliver=allowed("invoicing", _deliver_in_invoice_builder),
                           on_open_part=allowed("part_builder", _open_in_part_builder),

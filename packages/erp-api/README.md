@@ -72,6 +72,7 @@ Every request needs `Authorization: Bearer <token>`. Requests with any `Host` ot
 | GET | `/v1/quotes/settings` | Rounding, closing-message, default-salesperson and sales-contact settings. |
 | PUT | `/v1/quotes/settings` | Saves rounding and closing-message settings. |
 | PUT | `/v1/quotes/sales-contact` | Saves the quote PDF sales-contact details. |
+| GET | `/v1/quotes/follow-ups` | Lists sent quote follow-ups for Master Schedule's Quotes tab and calendar, with salesperson and distinct parts in quote-line order. |
 | GET/PUT/DELETE | `/v1/quotes/{id}/follow-up` | Reads, saves or clears a quote's follow-up status and dates. |
 | POST | `/v1/quotes/{id}/follow-up/sent` | Starts a quote's follow-up clock when its PDF is generated. |
 | GET | `/v1/purchase-orders` | PO Builder summaries. Optional `exclude_fully_closed` and `exclude_blankets` filters. |
@@ -87,6 +88,11 @@ Every request needs `Authorization: Bearer <token>`. Requests with any `Host` ot
 | POST | `/v1/purchase-orders/{id}/lines/{line_id}/date-changes` | Records a new due date with the expected `old_date`, employee attribution, and supporting filenames. The job and traveler keep their existing dates for review. |
 | POST | `/v1/purchase-orders/{id}/lines/{line_id}/cancellation` | Requires `expected_updated_at` and a JSON body containing `action` with `confirmation: "CANCEL"`, plus an optional `documents` list of filenames already filed with the PO. A linked job, shop activity, material plan, or invoice puts the line on hold. Send `finalize=true` with the current version and a new action after reviewing those records. |
 | GET | `/v1/purchase-orders/{id}/actions` | Audit history, newest first. Available even after a PO is deleted. |
+| GET | `/v1/job-review/orders` | Lists open production POs, including billed blanket closeouts. |
+| GET | `/v1/job-review/orders/{po_id}` | Returns the production PO and its saved/out-of-sync line IDs. Optional `target_id` resolves a PO line or a saved component job to its parent line. |
+| POST | `/v1/job-review/orders/{po_id}/lines/{line_id}/preview` | Returns the reviewed line, saved traveler choices, and an unsaved job tree. Carries component date/receipt overrides and an optional selected traveler ID. Returns an opaque `version` for saving or refreshing the preview. |
+| POST | `/v1/job-review/orders/{po_id}/lines/{line_id}/save` | Creates or updates the reviewed job tree in one transaction. Requires `reviewed_version`; rejects stale reviews and cancellation holds. |
+| PUT | `/v1/job-review/orders/{po_id}/lines/{line_id}/build-link` | Repairs a missing or mismatched part-build link using `build_id` and `reviewed_version`. Does not update the saved traveler. |
 
 Both PO actions require `employee_id`, `employee_name`, `reason`, and `confirmation`.
 The desktop supplies the employee from sign-in; direct API callers supply the attribution
@@ -119,8 +125,11 @@ Screens moved to the API so far:
 
 - **Master Schedule:** schedule rows, comments, manual status, single and bulk line closures,
   and reopening use the API. Record Payment loads invoices and saves payments through the same
-  API as Invoice Builder. Shop Board, stock, the Quotes tab, blanket travelers, blanket closeout
-  and document handling still use local workflows.
+  API as Invoice Builder. Shop Board cards, route review, production progress, history, work-center
+  setup and machine capacity also use the API. The Quotes tab and quote calendar use it to list
+  sent quotes and edit follow-up dates and status. Salesperson visibility is still filtered by
+  the screen, not enforced by the pilot's shared token. Shop-floor documents, follow-up notes,
+  stock, blanket travelers and blanket closeout still use local workflows.
 - **Part Builder:** part search, open, create, edit, status changes, assembly-component lookups and
   operation rates use the API. Deletion reference checks and recovery snapshots also use the API;
   the API host must be able to access the configured document root to scan inspection folders.
@@ -145,6 +154,12 @@ Screens moved to the API so far:
   Part Builder lookups and exact historical Quote line-price lookups also use the API.
   Document folders remain local. PostgreSQL deletion requires
   [backup configuration on the API host](../../docs/postgresql-server.md#4-set-up-server-side-backups).
+- **Job Builder:** production PO search, saved job/traveler review, component previews, build
+  relinking, and Create/Update Traveler use the API. Stock controls, printing, document folders
+  and inspection sync remain local.
+- **Shop Board:** board reads, route review, production progress, history, work-center setup and
+  machine capacity use the API. Production mutations revalidate current server-side board state;
+  document-file access remains local to the desktop.
 - **Invoicing:** list, open, create, edit, quantity checks, invoice numbering, closeout history,
   payment-date changes, payment recording and recovery-protected deletion use the API. The
   screen also uses API-backed PO and customer stores. Exact Quote line prices, latest-Quote

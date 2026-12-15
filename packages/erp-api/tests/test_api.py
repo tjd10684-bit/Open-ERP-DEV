@@ -14,6 +14,8 @@ from invoicing.persistence import (
     InvoiceStore, MissingInvoiceError, PaidInvoiceError, PaymentConflictError, StalePaymentError,
 )
 from master_schedule.persistence import ScheduleStore
+from master_schedule.board_store import BoardStore
+from master_schedule.capacity import Machine
 from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerInUseError, CustomerStore, StaleCustomerError
 from invoicing.pricing import find_pricing_basis
@@ -25,10 +27,10 @@ from quote_builder.quote_model import Quote, QuoteLineItem, QuantityTier
 
 from erp_api.app import create_app
 from erp_api.client import (
-    ApiClient, ApiError, RemoteCustomerStore, RemoteEmployeeRegistryStore, RemoteEmployeeStore,
-    RemoteInvoiceStore, RemotePurchaseOrderDeletion, RemoteOperationRates, RemotePartBuildDeletion,
+    ApiClient, ApiError, RemoteBoardStore, RemoteCustomerStore, RemoteEmployeeRegistryStore, RemoteEmployeeStore,
+    RemoteInvoiceStore, RemoteJobReviewStore, RemotePurchaseOrderDeletion, RemoteOperationRates, RemotePartBuildDeletion,
     RemotePartBuildStore, RemotePurchaseOrderStore, RemoteQuoteFollowUpStore, RemoteQuoteSettingsStore,
-    RemoteQuoteStore, RemoteScheduleStore, RemoteSessionStore,
+    RemoteQuoteStore, RemoteScheduleStore, RemoteSessionStore, RemoteMachineCapacityStore,
 )
 from erp_api.local import LocalApiServer
 from employee_registry.persistence import Employee, EmployeeStore
@@ -69,6 +71,41 @@ def test_client_schedule_rows_match_the_direct_store(server, sample_invoice):
     actual = ApiClient(server.base_url, server.token).master_schedule_rows()
 
     assert actual == expected
+
+
+def test_remote_shop_board_routes_progress_and_machine_capacity(server, sample_invoice):
+    client = ApiClient(server.base_url, server.token)
+    build = PartBuild(customer="Remote Board", part_number="BOARD", revision="A", operation_lines=[
+        OperationLine(op_type="Saw Cut", description="Cut stock", total_minutes=2),
+    ])
+    PartBuildStore.save(build)
+    order = PurchaseOrder(customer="Remote Board", po_number="REMOTE-BOARD")
+    line = order.add_line_item("BOARD", "A", 3, "2027-01-15", build.entity_id)
+    PurchaseOrderStore.save(order)
+    remote = RemoteBoardStore(client)
+
+    stages, cards, machines = remote.load_state(client.master_schedule_rows())
+    local_stages, local_cards, local_machines = BoardStore.load_state(client.master_schedule_rows())
+    assert (stages, cards, machines) == (local_stages, local_cards, local_machines)
+    card = next(card for card in cards if card.row.line_id == line.entity_id)
+    source, steps, warning = remote.proposal(card)
+    assert not warning
+    remote.review(card, source, steps)
+
+    reviewed = next(card for card in remote.load_state([])[1] if card.row.line_id == line.entity_id)
+    remote.advance(reviewed)
+    with pytest.raises(ValueError, match="Refresh"):
+        remote.relocate(reviewed, "New")
+    current = next(card for card in remote.load_state([])[1] if card.row.line_id == line.entity_id)
+    assert current.location == "Saw"
+
+    capacity = RemoteMachineCapacityStore(client)
+    machine = Machine("Remote Saw", "Saw", 8, (0, 1, 2, 3, 4))
+    capacity.save(machine)
+    assert machine in capacity.load()
+    assert capacity.assigned_operations(machine.entity_id) == 0
+    capacity.delete(machine.entity_id)
+    assert machine not in capacity.load()
 
 
 def test_client_saves_schedule_comment_through_api_and_reads_it_back(server, sample_invoice):
@@ -252,6 +289,111 @@ def test_remote_date_change_preserves_history_and_rejects_stale_writes(server, s
     ]
 
 
+def test_job_builder_screen_reviews_rescheduled_traveler_and_saves_through_api(server, sample_invoice, monkeypatch):
+    import tkinter as tk
+    from job_traveler import review_screen
+    from job_traveler.persistence import JobStore, JobTravelerStore
+    from qms_common.part_stock import set_stock
+
+    client = ApiClient(server.base_url, server.token)
+    store = RemoteJobReviewStore(client)
+    parts = RemotePartBuildStore(client)
+    orders = RemotePurchaseOrderStore(client)
+    build = PartBuild(
+        customer="Sampleton", part_number="JOB-API", revision="A",
+        operation_lines=[OperationLine(op_type="Mill", description="Original steps", total_minutes=5)],
+    )
+    parts.save(build, as_new=True)
+    po = PurchaseOrder(po_number="JOB-API", customer=build.customer)
+    line = po.add_line_item(build.part_number, build.revision, 2, "2026-10-20", build.entity_id)
+    orders.save(po, as_new=True)
+    keys = po.entity_id, line.entity_id
+    assert po.entity_id in {row["id"] for row in store.production_order_summaries()}
+    assert store.newest_order_id() == po.entity_id
+    set_stock(po.customer, line.part_number, line.revision, 9)
+    set_stock(po.customer.lower(), line.part_number.lower(), line.revision.lower(), 11)
+    with suite_database.open_connection() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM crystal_ball_parts").fetchone()[0] == 1
+
+    monkeypatch.setattr(review_screen, "JobStore", None)
+    monkeypatch.setattr(review_screen, "JobTravelerStore", None)
+    monkeypatch.setattr(review_screen, "offer_folder_move", lambda *_args: None)
+    monkeypatch.setattr(review_screen.messagebox, "askyesno", lambda *_args, **_kwargs: True)
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        screen = review_screen.POReviewFrame(root, review_store=store, part_store=parts)
+        assert screen.open_po_line(*keys)
+        assert "11 on the shelf" in screen.stock_label.cget("text")
+        assert screen.traveler.operation_steps[0].description == "Original steps"
+        assert JobStore.list_for_purchase_order(po.entity_id) == []
+        screen._save_selected()
+        original_job, original_traveler = screen.job, screen.traveler
+        assert screen.current_traveler_id == original_traveler.entity_id
+        stale = store.review_line(*keys, original_traveler.entity_id)
+
+        new_date = "2026-11-02"
+        orders.change_due_date(*keys, DueDateChange(line.due_date, new_date, "E1", "Employee One", ["notice.pdf"]))
+        assert store.review_order(po.entity_id).out_of_sync == {line.entity_id}
+        assert JobTravelerStore.load(original_traveler.entity_id) == original_traveler
+        with pytest.raises(ValueError, match="changed since review"):
+            store.save_reviewed(*keys, original_traveler.entity_id, reviewed_version=stale.version)
+        assert screen.open_po_line(*keys)
+        assert "OUT OF SYNC" in screen.review_status.cget("text")
+        assert screen.traveler.due_date == line.due_date
+        screen._save_selected()
+        assert (screen.job.entity_id, screen.traveler.entity_id) == (original_job.entity_id, original_traveler.entity_id)
+        assert screen.job.due_date == screen.traveler.due_date == new_date
+        assert screen.traveler.operation_steps == original_traveler.operation_steps
+        assert JobTravelerStore.load(original_traveler.entity_id) == screen.traveler
+        assert store.review_order(po.entity_id).out_of_sync == set()
+    finally:
+        root.destroy()
+
+
+def test_job_review_relinks_and_persists_component_edits_through_api(server, sample_invoice):
+    client = ApiClient(server.base_url, server.token)
+    store = RemoteJobReviewStore(client)
+    child = PartBuild(customer="Sampleton", part_number="JOB-CHILD", revision="A")
+    PartBuildStore.save(child)
+    operation = OperationLine(op_type="Sub Component")
+    purchased = ExpenseLine(name="Fasteners", package_quantity=20, assembly_quantity=3, cost_per_package=5)
+    assembly = PartBuild(
+        customer=child.customer, part_number="JOB-ASSEMBLY", revision="A", operation_lines=[operation],
+        expense_lines=[
+            ExpenseLine(
+                name="Sub Component", linked_operation_id=operation.entity_id, component_build_id=child.entity_id,
+                component_quantity=2,
+            ),
+            purchased,
+        ],
+    )
+    PartBuildStore.save(assembly)
+    po = PurchaseOrder(po_number="JOB-ASSEMBLY", customer=assembly.customer)
+    line = po.add_line_item(assembly.part_number, assembly.revision, 5, "2026-11-20")
+    PurchaseOrderStore.save(po)
+    keys = po.entity_id, line.entity_id
+    unlinked = store.review_line(*keys)
+    assert unlinked.tree is None
+    assert [build["id"] for build in unlinked.relink_candidates] == [assembly.entity_id]
+    store.relink_build(*keys, assembly.entity_id, reviewed_version=unlinked.version)
+    review = store.review_line(*keys)
+    edits = {
+        "due_date_overrides": {(child.entity_id,): "2026-11-12"},
+        "received_overrides": {(purchased.entity_id,): True},
+    }
+    preview = store.review_line(*keys, reviewed_version=review.version, **edits)
+    assert preview.tree.children[0].job.due_date == "2026-11-12"
+    assert preview.tree.purchased_requirements[0].received
+    _, traveler = store.save_reviewed(*keys, reviewed_version=review.version, **edits)
+    saved = store.review_line(*keys, traveler.entity_id)
+    component = saved.tree.children[0].job
+    assert (component.due_date, component.quantity) == ("2026-11-12", 10)
+    assert saved.tree.purchased_requirements[0].received
+    selection = store.review_order(po.entity_id, target_id=component.entity_id)
+    assert (selection.selected_line_id, selection.component_job_id) == (line.entity_id, component.entity_id)
+
+
 def test_remote_purchase_order_store_matches_the_local_store(server, sample_invoice):
     client = ApiClient(server.base_url, server.token)
     store = RemotePurchaseOrderStore(client)
@@ -380,10 +522,15 @@ def test_remote_cancellation_of_unused_line_does_not_hold_other_lines(server, sa
     store = RemotePurchaseOrderStore(client)
     deletion = RemotePurchaseOrderDeletion(client)
     order = PurchaseOrder(po_number="API-CANCEL-UNUSED", customer="Sampleton")
-    order.add_line_item("PART-A", "B", 3, "2027-01-15")
+    part = PartBuild(customer=order.customer, part_number="PART-A", revision="B")
+    PartBuildStore.save(part)
+    order.add_line_item("PART-A", "B", 3, "2027-01-15", part.entity_id)
     order.add_line_item("PART-B", "A", 4, "2027-01-18")
     store.save(order, as_new=True)
     first, second = order.line_items
+    job_review = RemoteJobReviewStore(client)
+    keys = order.entity_id, first.entity_id
+    review = job_review.review_line(*keys)
     _, version = deletion.references(order.entity_id)
     with pytest.raises(ValueError, match="Enter a reason"):
         store.cancel_line(order.entity_id, first.entity_id, version, OrderAction("E1", "", " ", "CANCEL"))
@@ -395,6 +542,11 @@ def test_remote_cancellation_of_unused_line_does_not_hold_other_lines(server, sa
     assert not rows[second.entity_id].cancellation_state
     with pytest.raises(StaleRecordError, match="has been cancelled"):
         RemoteScheduleStore(client).set_manual_status(first.entity_id, "BLANKET", expected="")
+    with pytest.raises(ValueError, match="has been cancelled"):
+        job_review.review_line(*keys)
+    with pytest.raises(ValueError, match="changed since review"):
+        job_review.save_reviewed(*keys, reviewed_version=review.version)
+    assert job_review.review_order(order.entity_id).covered_lines == set()
     first.quantity = 1
     with pytest.raises(ValueError, match="cannot be edited"):
         store.save(order)
@@ -798,6 +950,73 @@ def test_remote_quote_settings_and_follow_up_round_trip(server, sample_invoice):
     assert follow_up.get(quote_id) == sent
     follow_up.clear(quote_id)
     assert follow_up.get(quote_id).sent_date == ""
+
+
+def test_schedule_quotes_and_calendar_refresh_after_api_follow_up_edit(server, sample_invoice, monkeypatch):
+    import tkinter as tk
+
+    from master_schedule.calendar_view import QUOTES
+    from master_schedule.gui import MasterScheduleFrame
+
+    client = ApiClient(server.base_url, server.token)
+    quotes = RemoteQuoteStore(client)
+    follow_ups = RemoteQuoteFollowUpStore(client)
+    salesperson = Employee(name="Dana")
+    EmployeeStore.save(salesperson)
+    due = Quote(
+        customer="Sampleton",
+        quote_number="API-DUE",
+        salesperson_id=salesperson.entity_id,
+        line_items=[QuoteLineItem(part_number=part, quantity=quantity) for part, quantity in (
+            ("Z", 1), ("A", 1), ("Z", 5),
+        )],
+    )
+    due_id = quotes.save(due, as_new=True)
+    closed_id = quotes.save(Quote(customer="Sampleton", quote_number="API-WON"), as_new=True)
+    quotes.save(Quote(customer="Sampleton", quote_number="API-UNSENT"), as_new=True)
+    sent = follow_ups.mark_sent(due_id, date(2000, 1, 1))
+    follow_ups.save(closed_id, sent_date=sent.sent_date, follow_up_date="", status="Won")
+    first, second = follow_ups.list_sent()
+    assert first == {
+        "quote_id": due_id, "quote_number": "API-DUE", "customer": "Sampleton",
+        "salesperson_id": salesperson.entity_id, "salesperson": "Dana",
+        "sent_date": sent.sent_date, "follow_up_date": sent.follow_up_date, "status": "Open",
+        "parts": "Z, A",
+    }
+    assert (second["quote_id"], second["parts"], second["salesperson_id"]) == (closed_id, "", "")
+
+    loaded = []
+    load_quote = client.quote
+
+    def tracked_quote(entity_id):
+        loaded.append(entity_id)
+        return load_quote(entity_id)
+
+    monkeypatch.setattr(client, "quote", tracked_quote)
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        screen = MasterScheduleFrame(
+            root, schedule_rows_loader=client.master_schedule_rows,
+            quote_store=quotes, quote_follow_up_store=follow_ups,
+        )
+        screen.calendar_view.mode_var.set(QUOTES)
+        assert screen.notebook.tab(screen.quotes_view, "text") == "Quotes (1 due)"
+        assert [reminder.record["quote_id"] for reminder in screen.calendar_view.groups] == [due_id]
+        assert screen.quotes_view.tree.set(due_id, "parts") == "Z, A"
+
+        dialog = screen.quotes_view.open_follow_up(due_id)
+        assert dialog is not None and loaded == [due_id]
+        dialog.status_var.set("Lost")
+        assert dialog.save()
+        dialog.close()
+
+        assert follow_ups.get(due_id).status == "Lost"
+        assert screen.notebook.tab(screen.quotes_view, "text") == "Quotes"
+        assert not screen.quotes_view.tree.get_children()
+        assert not screen.calendar_view.groups
+    finally:
+        root.destroy()
 
 
 def test_invoicing_pricing_basis_uses_remote_quote_part_and_rate_stores(server, sample_invoice):

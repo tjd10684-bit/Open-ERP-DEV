@@ -33,9 +33,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   and the README setup steps were cleaned up.
 - **0.3.0 development milestone:** The opt-in loopback API (`OPEN_ERP_API=1`) now handles
   Part Builder part reads/writes, lifecycle status, safe deletion and operation rates; Master
-  Schedule rows, comments, status edits, payments, closing and reopening lines; Contact
+  Schedule rows, comments, status edits, payments, closing and reopening lines, and the Quotes
+  tab/calendar follow-up workflow; Contact
   Registry; Employee Registry (with a "changed by someone else" save prompt) and Time Tracker
-  sessions; core PO Builder workflows; and core Invoicing reads,
+  sessions; core PO Builder workflows; Job Builder PO review, component previews, build
+  relinking and transactional traveler saves; Shop Board reads, route review, production progress,
+  history, work-center setup and machine capacity; and core Invoicing reads,
   writes, payments and historical Quote/Part pricing lookups. PO Builder Part Builder lookups
   and exact Quote line-price lookups also use the API. Quote Builder quote reads/writes,
   stale-edit checks, pricing lookups, rounding/PDF settings and follow-up records use the API.
@@ -45,18 +48,23 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   PostgreSQL PO deletion requires a successful recovery snapshot, and PostgreSQL `real`
   columns widen to `DOUBLE PRECISION` to match SQLite's floating-point precision.
   Invoice read/write and payment flows and a PO backup/restore drill were verified with
-  disposable PostgreSQL training data. The full API test file (`packages/erp-api/tests/test_api.py`)
-  also ran against disposable PostgreSQL 17 databases: 33 of 34 pass. The remaining failure is
-  Master Schedule's local stock-count lookup. Its shared part-stock table, plus the Material Certificates, Material
-  Planner, Tooling Library, Users & Permissions, Metrology asset-tag and Crystal Ball schemas, use
-  SQLite-only `COLLATE NOCASE` and cannot be created on PostgreSQL yet; Quote follow-up listing
-  also uses SQLite-only SQL. On PostgreSQL, driver errors escaping `open_connection` stay
+  disposable PostgreSQL training data. The sent-quote query now uses portable SQL, preserving
+  distinct parts in quote-line order. All 42 application API tests pass against disposable
+  PostgreSQL 17, including the Master Schedule payment and quote follow-up screens, Job Builder
+  review/save and Shop Board progress checks.
+  Some other module schemas (including Material Certificates, Material Planner, Tooling Library,
+  Users & Permissions and Metrology asset tags) still use SQLite-only `COLLATE NOCASE`.
+  On PostgreSQL, driver errors escaping `open_connection` stay
   `sqlite3.Error` rather than becoming `DatabaseError`, so some screens' error handling misses them.
   Other workflows still use direct access; separate-server
   multi-user operation is not ready for production. See the [API pilot](./packages/erp-api/README.md)
   and [PostgreSQL backup guide](./docs/postgresql-server.md#4-set-up-server-side-backups).
-  Full suite before the version bump: **3,398 passed, 6 failed**, matching the known Windows Tk
-  menu and intermittent Finance GUI failures. No 0.3.0 tag, installer or tester release yet.
+  Shop Board's focused SQLite tests and API/shell wiring pass; a disposable PostgreSQL API
+  round trip also passed for snapshot, proposal, review, advance, stale-action rejection and
+  machine capacity. Shop-floor document files remain local to the desktop.
+  Full SQLite suite after the Quotes follow-up migration: **3,443 passed, 6 failed** (five known
+  Windows Tk menu failures and one intermittent Finance calendar test that passed on rerun).
+  No 0.3.0 tag, installer or tester release yet.
 - Tags `v0.2.0` to `v0.2.16` belong to the earlier history; their source zips are on the Downloads
   releases. Version 0.2.17 is the first release tagged here.
 - Version 0.2.23 adds the Finance cash-basis General Ledger (postings preview, manual journals,

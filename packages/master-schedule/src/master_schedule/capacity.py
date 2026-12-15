@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from typing import Protocol
 
 from qms_common.machines import (
     Machine, delete_machine, load_machines, save_machine,
@@ -15,6 +16,13 @@ from .board_model import StationLoad
 from .persistence import board_connection
 
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+class MachineCapacityActions(Protocol):
+    def load(self) -> list[Machine]: ...
+    def save(self, machine: Machine) -> None: ...
+    def assigned_operations(self, entity_id: str) -> int: ...
+    def delete(self, entity_id: str) -> None: ...
 
 
 class CapacityStore:

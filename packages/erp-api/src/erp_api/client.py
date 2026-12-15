@@ -20,6 +20,10 @@ from customer_registry.persistence import CustomerInUseError, StaleCustomerError
 from employee_registry.persistence import Employee
 from invoicing.invoice_model import CloseoutRow, Invoice, InvoiceLineItem
 from invoicing.persistence import MissingInvoiceError, PaidInvoiceError, PaymentConflictError, StalePaymentError
+from job_traveler.job_model import Job, JobTraveler, JobTree, PurchasedComponentRequirement, TravelerOperationStep
+from job_traveler.po_review import LineReview, OrderReview
+from master_schedule.board_model import BoardCard, BoardStep
+from master_schedule.capacity import Machine
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 from part_builder.operation_rates import OperationRate, OperationRates
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
@@ -258,6 +262,22 @@ class ApiClient:
 
     def save_quote_sales_contact(self, sales_contact: Mapping[str, str]) -> None:
         self._put("/v1/quotes/sales-contact", dict(sales_contact))
+
+    def sent_quote_follow_ups(self) -> list[dict[str, str]]:
+        fields = (
+            "quote_id", "quote_number", "customer", "salesperson_id", "salesperson",
+            "sent_date", "follow_up_date", "status", "parts",
+        )
+        try:
+            quotes = self._get("/v1/quotes/follow-ups")["quotes"]
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid quote follow-up list.") from error
+        if not isinstance(quotes, list) or any(
+            not isinstance(item, dict) or any(not isinstance(item.get(field), str) for field in fields)
+            for item in quotes
+        ):
+            raise ApiError("The Open ERP API returned an invalid quote follow-up list.")
+        return [{field: item[field] for field in fields} for item in quotes]
 
     def quote_follow_up(self, quote_id: str) -> FollowUp:
         try:
@@ -829,6 +849,143 @@ class RemoteScheduleStore:
         self._client.close_master_schedule_lines(line_ids)
 
 
+def _schedule_row_from_json(item: dict[str, Any]) -> ScheduleRow:
+    values = dict(item)
+    values["invoices"] = [
+        InvoiceRef(**{**invoice, "price_each": float(invoice["price_each"])})
+        for invoice in values["invoices"]
+    ]
+    for field in ("quoted_price", "po_unit_price"):
+        if values[field] is not None:
+            values[field] = float(values[field])
+    return ScheduleRow(**values)
+
+
+def _board_card_to_json(card: BoardCard) -> dict[str, Any]:
+    values = asdict(card)
+    row = values["row"]
+    row["invoices"] = [
+        {**invoice, "price_each": _decimal_text(invoice["price_each"])}
+        for invoice in row["invoices"]
+    ]
+    for field in ("quoted_price", "po_unit_price"):
+        if row[field] is not None:
+            row[field] = _decimal_text(row[field])
+    return values
+
+
+def _board_card_from_json(payload: dict[str, Any]) -> BoardCard:
+    values = dict(payload)
+    values["row"] = _schedule_row_from_json(values["row"])
+    values["steps"] = [BoardStep(**step) for step in values["steps"]]
+    return BoardCard(**values)
+
+
+class RemoteBoardStore:
+    """Shop Board reads and production progress actions, backed by the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def _request(self, method: str, path: str, payload: Any = None) -> Any:
+        try:
+            return self._client._request(method, path, payload=payload)
+        except ApiError as error:
+            if error.status == 409 and _error_kind(error) == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def load_state(self, _rows: list[ScheduleRow]) -> tuple[tuple[str, ...], list[BoardCard], list[Machine]]:
+        try:
+            payload = self._client._get("/v1/shop-board")
+            return (
+                tuple(payload["stages"]),
+                [_board_card_from_json(card) for card in payload["cards"]],
+                [Machine(**{**machine, "weekdays": tuple(machine["weekdays"])}) for machine in payload["machines"]],
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid Shop Board response.") from error
+
+    def proposal(self, card: BoardCard) -> tuple[str, list[BoardStep], str]:
+        payload = self._request(
+            "POST", "/v1/shop-board/proposal", payload={"card": _board_card_to_json(card)},
+        )
+        try:
+            return payload["source"], [BoardStep(**step) for step in payload["steps"]], payload["warning"]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid Shop Board route proposal.") from error
+
+    def review(self, card: BoardCard, source: str, steps: list[BoardStep]) -> None:
+        self._request("POST", "/v1/shop-board/review", {
+            "card": _board_card_to_json(card), "source": source, "steps": [asdict(step) for step in steps],
+        })
+
+    def advance(self, card: BoardCard, through: int | None = None) -> None:
+        self._request("POST", "/v1/shop-board/advance", {
+            "card": _board_card_to_json(card), "through": through,
+        })
+
+    def relocate(self, card: BoardCard, station: str) -> None:
+        self._request("POST", "/v1/shop-board/relocate", {
+            "card": _board_card_to_json(card), "station": station,
+        })
+
+    def undo(self, card: BoardCard) -> None:
+        self._request("POST", "/v1/shop-board/undo", {"card": _board_card_to_json(card)})
+
+    def assign_machines(self, card: BoardCard, choices: list[str]) -> None:
+        self._request("POST", "/v1/shop-board/assign-machines", {
+            "card": _board_card_to_json(card), "choices": choices,
+        })
+
+    def add_station(self, name: str) -> None:
+        self._request("POST", "/v1/shop-board/stations", {"name": name})
+
+    def history(self, card: BoardCard) -> list[str]:
+        payload = self._request(
+            "POST", "/v1/shop-board/history", {"card": _board_card_to_json(card)},
+        )
+        if not isinstance(payload, list) or any(not isinstance(item, str) for item in payload):
+            raise ApiError("The Open ERP API returned an invalid Shop Board history response.")
+        return payload
+
+
+class RemoteMachineCapacityStore:
+    """Machine capacity registry operations, backed by the Shop Board API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def _request(self, method: str, path: str, payload: Any = None) -> Any:
+        try:
+            return self._client._request(method, path, payload=payload)
+        except ApiError as error:
+            if error.status == 409 and _error_kind(error) == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def load(self) -> list[Machine]:
+        try:
+            payload = self._client._get("/v1/shop-board/machines")
+            return [Machine(**{**machine, "weekdays": tuple(machine["weekdays"])}) for machine in payload]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid machine capacity data.") from error
+
+    def save(self, machine: Machine) -> None:
+        self._request("PUT", "/v1/shop-board/machines", asdict(machine))
+
+    def assigned_operations(self, entity_id: str) -> int:
+        payload = self._client._get(
+            f"/v1/shop-board/machines/{quote(entity_id, safe='')}/assigned-operations"
+        )
+        if type(payload) is not int or payload < 0:
+            raise ApiError("The Open ERP API returned an invalid assigned-operation count.")
+        return payload
+
+    def delete(self, entity_id: str) -> None:
+        self._request("DELETE", f"/v1/shop-board/machines/{quote(entity_id, safe='')}")
+
+
 class RemotePartBuildStore:
     """PartBuildStore's screen-facing operations, backed by the API."""
 
@@ -943,6 +1100,9 @@ class RemoteQuoteFollowUpStore:
 
     def __init__(self, client: ApiClient) -> None:
         self._client = client
+
+    def list_sent(self) -> list[dict[str, str]]:
+        return self._client.sent_quote_follow_ups()
 
     def get(self, quote_id: str) -> FollowUp | None:
         try:
@@ -1163,6 +1323,117 @@ class RemotePurchaseOrderDeletion:
 
     def delete_order(self, entity_id: str, expected_updated_at: str, action: OrderAction) -> tuple[str, str | None]:
         return self._client.delete_purchase_order(entity_id, expected_updated_at, action)
+
+
+class RemoteJobReviewStore:
+    """PO-driven Job Builder review and transactional save through the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    @staticmethod
+    def _order_path(po_id: str) -> str:
+        return f"/v1/job-review/orders/{quote(po_id, safe='')}"
+
+    def _request(
+        self, method: str, path: str, payload: dict[str, object] | None = None, *, params: dict[str, str] | None = None,
+    ) -> Any:
+        try:
+            return self._client._request(method, path, payload=payload, params=params)
+        except ApiError as error:
+            if error.status in (400, 409) and _error_kind(error) == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def production_order_summaries(self) -> list[dict[str, str]]:
+        result = self._request("GET", "/v1/job-review/orders")
+        try:
+            return result["purchase_orders"]
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid Job Builder PO list.") from error
+
+    def newest_order_id(self) -> str | None:
+        return self._client.newest_purchase_order_id(
+            exclude_prefix="INT", exclude_blankets=True, exclude_fully_closed=True,
+        )
+
+    def review_order(self, po_id: str, *, target_id: str = "") -> OrderReview:
+        result = self._request("GET", self._order_path(po_id), params={"target_id": target_id} if target_id else None)
+        try:
+            return OrderReview(
+                _purchase_order_from_json(result["order"]), set(result["covered_lines"]), set(result["out_of_sync"]),
+                result["selected_line_id"], result["component_job_id"],
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid Job Builder PO review.") from error
+
+    def review_line(
+        self, po_id: str, line_id: str, traveler_id: str | None = None, *,
+        reviewed_version: str | None = None, due_date_overrides: dict[tuple[str, ...], str] | None = None,
+        received_overrides: dict[tuple[str, ...], bool] | None = None,
+    ) -> LineReview:
+        result = self._request(
+            "POST", f"{self._order_path(po_id)}/lines/{quote(line_id, safe='')}/preview",
+            _job_review_payload(traveler_id, reviewed_version, due_date_overrides, received_overrides),
+        )
+        try:
+            return LineReview(
+                order=_purchase_order_from_json(result["order"]), version=result["version"],
+                build=_part_build_from_json(result["build"]) if result["build"] is not None else None,
+                choices=result["choices"], relink_candidates=result["relink_candidates"], changes=result["changes"],
+                tree=_job_tree_from_json(result["tree"]) if result["tree"] is not None else None,
+                job=Job(**result["job"]) if result["job"] is not None else None,
+                traveler=_traveler_from_json(result["traveler"]) if result["traveler"] is not None else None,
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid Job Builder line review.") from error
+
+    def save_reviewed(
+        self, po_id: str, line_id: str, traveler_id: str | None = None, *, reviewed_version: str,
+        due_date_overrides: dict[tuple[str, ...], str] | None = None,
+        received_overrides: dict[tuple[str, ...], bool] | None = None, allow_component_removal: bool = False,
+    ) -> tuple[Job, JobTraveler]:
+        payload = _job_review_payload(traveler_id, reviewed_version, due_date_overrides, received_overrides)
+        payload["allow_component_removal"] = allow_component_removal
+        result = self._request("POST", f"{self._order_path(po_id)}/lines/{quote(line_id, safe='')}/save", payload)
+        try:
+            return Job(**result["job"]), _traveler_from_json(result["traveler"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid Job Builder save response.") from error
+
+    def relink_build(self, po_id: str, line_id: str, build_id: str, *, reviewed_version: str) -> None:
+        result = self._request(
+            "PUT", f"{self._order_path(po_id)}/lines/{quote(line_id, safe='')}/build-link",
+            {"build_id": build_id, "reviewed_version": reviewed_version},
+        )
+        if result is not None:
+            raise ApiError("The Open ERP API returned an unexpected Job Builder relink response.")
+
+
+def _job_review_payload(
+    traveler_id: str | None, reviewed_version: str | None, due_date_overrides: dict[tuple[str, ...], str] | None,
+    received_overrides: dict[tuple[str, ...], bool] | None,
+) -> dict[str, object]:
+    return {
+        "traveler_id": traveler_id, "reviewed_version": reviewed_version,
+        "dates": [{"path": path, "value": value} for path, value in (due_date_overrides or {}).items()],
+        "receipts": [{"path": path, "value": value} for path, value in (received_overrides or {}).items()],
+    }
+
+
+def _traveler_from_json(payload: dict[str, Any]) -> JobTraveler:
+    return JobTraveler(**{
+        **payload, "operation_steps": [TravelerOperationStep(**step) for step in payload["operation_steps"]],
+    })
+
+
+def _job_tree_from_json(payload: dict[str, Any]) -> JobTree:
+    return JobTree(
+        job=Job(**payload["job"]), traveler=_traveler_from_json(payload["traveler"]),
+        children=[_job_tree_from_json(child) for child in payload["children"]],
+        purchased_requirements=[PurchasedComponentRequirement(**item) for item in payload["purchased_requirements"]],
+        component_path=tuple(payload["component_path"]), removed_job_ids=payload["removed_job_ids"],
+    )
 
 
 class RemoteInvoiceStore:

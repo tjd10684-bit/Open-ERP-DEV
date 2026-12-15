@@ -6,12 +6,15 @@ import tkinter as tk
 from collections.abc import Callable, Sequence
 from datetime import date
 from tkinter import messagebox, ttk
+from typing import Protocol
 
 from qms_common.administrator import restricted_to_self, signed_in_employee
 from qms_common.database import DatabaseError
 from qms_common.theme import add_theme_listener
-from quote_builder.followup import CLOSED_STATUSES, OPEN, FollowUpStore
+from quote_builder.followup import CLOSED_STATUSES, OPEN, FollowUp, FollowUpStore
 from quote_builder.followup_window import open_follow_up
+from quote_builder.persistence import QuoteStore
+from quote_builder.quote_model import Quote
 
 NEEDS_FOLLOW_UP = "Needs follow-up"
 ALL_OPEN = "All open"
@@ -99,6 +102,17 @@ def filter_quotes(
     return result
 
 
+class FollowUpQuoteLookup(Protocol):
+    def load(self, entity_id: str) -> Quote | None: ...
+
+
+class QuoteFollowUpActions(Protocol):
+    def list_sent(self) -> list[dict[str, str]]: ...
+    def get(self, quote_id: str) -> FollowUp | None: ...
+    def save(self, quote_id: str, *, sent_date: str, follow_up_date: str, status: str) -> FollowUp: ...
+    def clear(self, quote_id: str) -> None: ...
+
+
 class QuotesView(ttk.Frame):
     """The list. Double-click or Follow-up... opens the quote's follow-up window."""
 
@@ -106,11 +120,15 @@ class QuotesView(ttk.Frame):
         self, parent: tk.Misc, on_open_quote: Callable[[str], None] | None = None,
         on_count: Callable[[int], None] | None = None,
         *, on_records: Callable[[list[dict[str, str]]], None] | None = None,
+        quote_store: FollowUpQuoteLookup | None = None,
+        follow_up_store: QuoteFollowUpActions | None = None,
     ) -> None:
         super().__init__(parent, padding=(0, 8, 0, 0))
         self._on_open_quote = on_open_quote
         self._on_count = on_count
         self._on_records = on_records
+        self._quote_store = quote_store if quote_store is not None else QuoteStore
+        self._follow_up_store = follow_up_store if follow_up_store is not None else FollowUpStore
         self._records: list[dict[str, str]] = []
         self._names: dict[str, str] = {}
         self._sort_column = "due"
@@ -182,7 +200,7 @@ class QuotesView(ttk.Frame):
 
     def refresh(self) -> None:
         try:
-            records = FollowUpStore.list_sent()
+            records = self._follow_up_store.list_sent()
         except (DatabaseError, OSError, RuntimeError) as error:
             messagebox.showerror("Quotes", f"Could not load the quotes:\n{error}", parent=self)
             records = []
@@ -290,7 +308,10 @@ class QuotesView(ttk.Frame):
     def open_follow_up(self, identity: str):
         if not self._can_open(identity):
             return None
-        return open_follow_up(self, identity, on_change=self.refresh)
+        return open_follow_up(
+            self, identity, on_change=self.refresh,
+            quote_store=self._quote_store, follow_up_store=self._follow_up_store,
+        )
 
     def _can_open(self, identity: str) -> bool:
         if any(record["quote_id"] == identity

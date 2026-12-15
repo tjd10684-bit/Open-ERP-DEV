@@ -149,6 +149,17 @@ Pending component edits are protected and recoverable as drafts; create/update i
 Legacy drafts can reopen their linked saved PO, but unsaved legacy edits are explicitly not
 applied. Unlinked drafts are retained with a repair message.
 
+## API mode
+
+With `OPEN_ERP_API=1` in the Open ERP shell, Job Builder searches and opens production POs,
+loads saved jobs and travelers, previews component edits, repairs build links, and creates or
+updates the reviewed job tree through the application API. The server rechecks the reviewed PO,
+part build and traveler before saving. Changing a PO due date does not update the traveler
+automatically; it stays out of sync until reviewed and updated.
+
+The desktop still handles stock controls, printing, document folders and inspection sync
+locally. Standalone and default single-user operation continue to use local stores.
+
 ## Not yet built
 
 - Live shop-floor tracking (operator sign-off per step, qty good/scrap, due-date status) -

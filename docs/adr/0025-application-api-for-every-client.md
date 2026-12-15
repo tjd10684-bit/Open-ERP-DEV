@@ -51,16 +51,20 @@ that module, so they give the same answer.
 ## Rollout
 
 1. **Pilot:** invoice reads, saves, pricing and payments; Master Schedule rows, comments,
-   manual status, payments, single and bulk line closures and reopening; Contact
+   manual status, payments, single and bulk line closures, reopening and quote follow-ups
+   (Quotes tab and calendar); Contact
    Registry (full read/create/edit/delete with stale-save and in-use checks), Part Builder
    part reads/writes, status changes, deletion, assembly lookups and operation rates; PO Builder purchase
    order workflows and Part Builder/Quote line-price lookups; and Quote Builder quote reads/writes,
    quantity-tier pricing, stale-save checks, historical price lookups, settings and follow-up
-   records. Employee Registry profiles (with stale-save checks) and Time Tracker sessions use the
+   records. Job Builder production PO review, job/traveler previews, part-build relinking and
+   transactional traveler saves use the API. Shop Board reads, route review, production progress,
+   history and machine capacity also use the API; mutations are revalidated against current server
+   state. Printing, stock controls, inspection sync and shop-floor document files stay local.
+   Employee Registry profiles (with stale-save checks) and Time Tracker sessions use the
    API; employee endpoints carry pay and personal details and need per-user permissions before
-   multi-user use. Shop Board, blanket closeout, quote
-   PDF/document operations and other document-folder operations are not yet
-   API-backed. API use is opt-in with `OPEN_ERP_API=1` (the older
+   multi-user use. Blanket closeout, quote PDF/document operations and other document-folder
+   operations are not yet API-backed. API use is opt-in with `OPEN_ERP_API=1` (the older
    `OPEN_ERP_MASTER_SCHEDULE_API=1` still works); otherwise screens keep their existing direct
    database access. Shared writes take `qms_common.database.begin_write`, which uses a transaction
    advisory lock on PostgreSQL.

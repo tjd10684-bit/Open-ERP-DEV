@@ -633,7 +633,7 @@ class JobStore:
 
 class JobTravelerStore:
     @staticmethod
-    def list_for_po_line(purchase_order_id: str, line_id: str) -> list[dict[str, str]]:
+    def list_for_po_line(purchase_order_id: str, line_id: str) -> list[dict[str, str | int]]:
         """Find saved travelers by explicit PO/line identity, not matching display text."""
         with open_connection() as connection:
             ensure_schema(connection)
