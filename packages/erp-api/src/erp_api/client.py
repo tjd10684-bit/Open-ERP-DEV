@@ -17,11 +17,18 @@ from urllib.request import Request, urlopen
 
 from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerInUseError, StaleCustomerError
+from employee_registry.persistence import Employee
 from invoicing.invoice_model import CloseoutRow, Invoice, InvoiceLineItem
 from invoicing.persistence import MissingInvoiceError, PaidInvoiceError, PaymentConflictError, StalePaymentError
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
+from part_builder.operation_rates import OperationRate, OperationRates
+from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
+from part_builder.persistence import StaleRecordError
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import DatabaseError
+from quote_builder.quote_model import Quote
+from quote_builder.followup import FollowUp
+from tooling_library.churn import ChurnProfile
 
 
 class ApiError(DatabaseError):
@@ -138,6 +145,212 @@ class ApiClient:
             f"/v1/master-schedule/rows/{quote(line_id, safe='')}/comment",
             {"comment": comment},
         )
+
+    def part_build_summaries(self, *, include_obsolete: bool = True) -> list[dict[str, str]]:
+        try:
+            return [dict(item) for item in self._get(
+                "/v1/part-builds", {"include_obsolete": _flag(include_obsolete)},
+            )["parts"]]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid part-build list.") from error
+
+    def quote_summaries(self) -> list[dict[str, str]]:
+        try:
+            return [dict(item) for item in self._get("/v1/quotes")["quotes"]]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid quote list.") from error
+
+    def quote(self, entity_id: str) -> Quote | None:
+        try:
+            return _quote_from_json(self._get(f"/v1/quotes/{quote(entity_id, safe='')}"))
+        except ApiError as error:
+            if error.status == 404:
+                return None
+            raise
+
+    def save_quote(self, saved_quote: Quote, *, as_new: bool = False) -> Quote:
+        payload = _quote_to_json(saved_quote)
+        try:
+            if as_new:
+                response = self._request("POST", "/v1/quotes", payload=payload)
+            else:
+                response = self._request(
+                    "PUT", f"/v1/quotes/{quote(saved_quote.entity_id, safe='')}", payload=payload,
+                )
+            return _quote_from_json(response)
+        except ApiError as error:
+            kind = _error_kind(error)
+            if error.status == 409 and kind == "stale":
+                raise StaleRecordError(_error_message(error)) from error
+            if error.status == 400 and kind == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def quote_line_price(
+        self, customer: str, part_number: str, revision: str, quantity: int,
+    ) -> dict[str, str] | None:
+        try:
+            result = self._get("/v1/quotes/line-price", {
+                "customer": customer,
+                "part_number": part_number,
+                "revision": revision,
+                "quantity": str(quantity),
+            })
+            return None if result is None else dict(result)
+        except (TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid quote price.") from error
+
+    def latest_quote_for_part(self, customer: str, part_number: str, revision: str = "") -> Quote | None:
+        result = self._get("/v1/quotes/latest-for-part", {
+            "customer": customer,
+            "part_number": part_number,
+            "revision": revision,
+        })
+        return _quote_from_json(result) if result is not None else None
+
+    def quote_settings(self) -> dict[str, Any]:
+        try:
+            result = self._get("/v1/quotes/settings")
+            return {
+                "rounding_increment": float(result["rounding_increment"]),
+                "closing_messages": tuple(result["closing_messages"]),
+                "default_salesperson_id": result["default_salesperson_id"],
+                "sales_contact": dict(result["sales_contact"]),
+            }
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid Quote Builder settings.") from error
+
+    def save_quote_settings(self, rounding_increment: float, closing_messages: str) -> None:
+        try:
+            self._put("/v1/quotes/settings", {
+                "rounding_increment": _decimal_text(rounding_increment),
+                "closing_messages": closing_messages,
+            })
+        except ApiError as error:
+            if error.status == 400 and _error_kind(error) == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def save_quote_sales_contact(self, sales_contact: Mapping[str, str]) -> None:
+        self._put("/v1/quotes/sales-contact", dict(sales_contact))
+
+    def quote_follow_up(self, quote_id: str) -> FollowUp:
+        try:
+            return FollowUp(**self._get(f"/v1/quotes/{quote(quote_id, safe='')}/follow-up"))
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid quote follow-up data.") from error
+
+    def save_quote_follow_up(
+        self, quote_id: str, *, sent_date: str, follow_up_date: str, status: str,
+    ) -> FollowUp:
+        try:
+            result = self._request(
+                "PUT", f"/v1/quotes/{quote(quote_id, safe='')}/follow-up",
+                payload={
+                    "sent_date": sent_date, "follow_up_date": follow_up_date, "status": status,
+                },
+            )
+            return FollowUp(**result)
+        except ApiError as error:
+            if error.status == 400 and _error_kind(error) == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def clear_quote_follow_up(self, quote_id: str) -> None:
+        self._request("DELETE", f"/v1/quotes/{quote(quote_id, safe='')}/follow-up")
+
+    def mark_quote_sent(self, quote_id: str, sent_date: date | None = None) -> FollowUp:
+        params = {"sent_date": sent_date.isoformat()} if sent_date else None
+        try:
+            result = self._request(
+                "POST", f"/v1/quotes/{quote(quote_id, safe='')}/follow-up/sent", params=params,
+            )
+            return FollowUp(**result)
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid quote follow-up data.") from error
+
+    def employee_choices(self, *, include_inactive: bool = False) -> list[Employee]:
+        try:
+            return [
+                Employee(entity_id=item["entity_id"], name=item["name"], active=item["active"])
+                for item in self._get("/v1/employees/choices", {
+                    "include_inactive": _flag(include_inactive),
+                })["employees"]
+            ]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid employee choices.") from error
+
+    def part_build(self, entity_id: str) -> PartBuild | None:
+        try:
+            return _part_build_from_json(
+                self._get(f"/v1/part-builds/{quote(entity_id, safe='')}")
+            )
+        except ApiError as error:
+            if error.status == 404:
+                return None
+            raise
+
+    def save_part_build(self, build: PartBuild, *, as_new: bool = False) -> PartBuild:
+        payload = _part_build_to_json(build)
+        try:
+            if as_new:
+                response = self._request("POST", "/v1/part-builds", payload=payload)
+            else:
+                response = self._request(
+                    "PUT", f"/v1/part-builds/{quote(build.entity_id, safe='')}", payload=payload,
+                )
+            return _part_build_from_json(response)
+        except ApiError as error:
+            kind = _error_kind(error)
+            if error.status == 409 and kind == "stale":
+                raise StaleRecordError(_error_message(error)) from error
+            if error.status == 400 and kind == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def set_part_build_status(
+        self, entity_id: str, status: str, reason: str, expected_version: str,
+    ) -> None:
+        try:
+            self._put(
+                f"/v1/part-builds/{quote(entity_id, safe='')}/status",
+                {"status": status, "reason": reason, "expected_version": expected_version},
+            )
+        except ApiError as error:
+            kind = _error_kind(error)
+            if error.status == 409 and kind == "stale":
+                raise StaleRecordError(_error_message(error)) from error
+            if error.status == 400 and kind == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def operation_rates(self) -> tuple[float, list[OperationRate]]:
+        try:
+            payload = self._get("/v1/part-builder/operation-rates")
+            return float(payload["shop_rate_per_hour"]), [
+                _operation_rate_from_json(item) for item in payload["operations"]
+            ]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid operation rates.") from error
+
+    def save_operation_rates(self, shop_rate_per_hour: float, operations: list[OperationRate]) -> None:
+        body = {
+            "shop_rate_per_hour": _decimal_text(shop_rate_per_hour),
+            "operations": [_operation_rate_to_json(operation) for operation in operations],
+        }
+        try:
+            if self._request("PUT", "/v1/part-builder/operation-rates", payload=body) is not None:
+                raise ApiError("The Open ERP API returned an unexpected response.")
+        except ApiError as error:
+            if error.status == 400 and _error_kind(error) == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def part_builder_work_centers(self) -> list[str]:
+        try:
+            return list(self._get("/v1/part-builder/work-centers")["choices"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid work-center choices.") from error
 
     def customer_summaries(
         self, *, customers_only: bool = False, suppliers_only: bool = False, active_only: bool = False,
@@ -401,6 +614,163 @@ class ApiClient:
             raise
 
 
+class RemotePartBuildStore:
+    """PartBuildStore's screen-facing operations, backed by the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def list_summaries(self, *, include_obsolete: bool = True) -> list[dict[str, str]]:
+        return self._client.part_build_summaries(include_obsolete=include_obsolete)
+
+    def find_id(self, customer: str, part_number: str, revision: str) -> str | None:
+        def normalize(text: str | None) -> str:
+            return (text or "").strip().casefold()
+
+        matches = [
+            summary for summary in self.list_summaries()
+            if normalize(summary.get("part_number")) == normalize(part_number)
+            and normalize(summary.get("revision")) == normalize(revision)
+        ]
+        if not matches:
+            return None
+        same_customer = [
+            summary for summary in matches if normalize(summary.get("customer")) == normalize(customer)
+        ]
+        candidates = same_customer or matches
+        return max(candidates, key=lambda summary: summary.get("updated_at") or "")["id"]
+
+    def load(self, entity_id: str) -> PartBuild | None:
+        return self._client.part_build(entity_id)
+
+    def save(self, build: PartBuild, as_new: bool = False) -> str:
+        saved = self._client.save_part_build(build, as_new=as_new)
+        build.entity_id = saved.entity_id
+        build.loaded_version = saved.loaded_version
+        for name in ("status", "status_changed_at", "status_changed_by", "status_reason"):
+            setattr(build, name, getattr(saved, name))
+        for line, stored in zip(build.operation_lines, saved.operation_lines):
+            line.entity_id = stored.entity_id
+        for expense, stored in zip(build.expense_lines, saved.expense_lines):
+            expense.entity_id = stored.entity_id
+            expense.linked_operation_id = stored.linked_operation_id
+        return saved.entity_id
+
+    def set_status(
+        self, entity_id: str, status: str, reason: str = "", expected_version: str | None = None,
+    ) -> None:
+        if not expected_version:
+            raise StaleRecordError("Reload this part build before changing its status.")
+        self._client.set_part_build_status(entity_id, status, reason, expected_version)
+
+
+class RemoteQuoteStore:
+    """QuoteStore's screen-facing operations, backed by the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def list_summaries(self) -> list[dict[str, str]]:
+        return self._client.quote_summaries()
+
+    def load(self, entity_id: str) -> Quote | None:
+        return self._client.quote(entity_id)
+
+    def save(self, quote_record: Quote, as_new: bool = False) -> str:
+        saved = self._client.save_quote(quote_record, as_new=as_new)
+        for field_name in saved.__dataclass_fields__:
+            setattr(quote_record, field_name, getattr(saved, field_name))
+        return saved.entity_id
+
+    def find_line_item(
+        self, customer: str, part_number: str, revision: str, quantity: int,
+    ) -> dict[str, str] | None:
+        return self._client.quote_line_price(customer, part_number, revision, quantity)
+
+    def find_latest_for_part(self, customer: str, part_number: str, revision: str = "") -> Quote | None:
+        return self._client.latest_quote_for_part(customer, part_number, revision)
+
+
+class RemoteQuoteSettingsStore:
+    """QuoteSettingsStore's screen-facing operations, backed by the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def get_rounding_increment(self) -> float:
+        return self._client.quote_settings()["rounding_increment"]
+
+    def get_closing_messages(self) -> tuple[str, ...]:
+        return self._client.quote_settings()["closing_messages"]
+
+    def get_default_salesperson_id(self) -> str:
+        return self._client.quote_settings()["default_salesperson_id"]
+
+    def get_sales_contact(self) -> dict[str, str]:
+        return self._client.quote_settings()["sales_contact"]
+
+    def save_settings(self, rounding_increment: float, closing_messages: str) -> None:
+        self._client.save_quote_settings(rounding_increment, closing_messages)
+
+    def save_sales_contact(self, **sales_contact: str) -> None:
+        self._client.save_quote_sales_contact(sales_contact)
+
+
+class RemoteQuoteFollowUpStore:
+    """FollowUpStore's database operations, backed by the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def get(self, quote_id: str) -> FollowUp | None:
+        try:
+            return self._client.quote_follow_up(quote_id)
+        except ApiError as error:
+            if error.status == 404:
+                return None
+            raise
+
+    def save(self, quote_id: str, *, sent_date: str, follow_up_date: str, status: str) -> FollowUp:
+        return self._client.save_quote_follow_up(
+            quote_id, sent_date=sent_date, follow_up_date=follow_up_date, status=status,
+        )
+
+    def clear(self, quote_id: str) -> None:
+        self._client.clear_quote_follow_up(quote_id)
+
+    def mark_sent(self, quote_id: str, sent: date | None = None) -> FollowUp:
+        return self._client.mark_quote_sent(quote_id, sent)
+
+
+class RemoteEmployeeStore:
+    """Read-only employee choices for screens using the API database."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def list_employees(self, *, include_inactive: bool = False) -> list[Employee]:
+        return self._client.employee_choices(include_inactive=include_inactive)
+
+
+class RemoteOperationRates(OperationRates):
+    """OperationRates interface backed by the API instead of a client database connection."""
+
+    def __init__(self, client: ApiClient) -> None:
+        super().__init__()
+        self._client = client
+
+    def load(self) -> tuple[float, list[OperationRate]]:
+        return self._snapshot if self._snapshot is not None else self._client.operation_rates()
+
+    def save(self, shop_rate_per_hour: float, operations: list[OperationRate]) -> None:
+        self._validate_save_input(operations)
+        self._client.save_operation_rates(shop_rate_per_hour, operations)
+        self._snapshot = None
+
+    def work_center_choices(self) -> list[str]:
+        return self._client.part_builder_work_centers()
+
+
 class RemoteCustomerStore:
     """``CustomerStore``'s interface for screens, backed by the API instead of the database."""
 
@@ -543,6 +913,85 @@ def _flag(value: bool) -> str:
 
 def _error_kind(error: ApiError) -> str:
     return error.detail.get("error", "") if isinstance(error.detail, dict) else ""
+
+
+def _error_message(error: ApiError) -> str:
+    return error.detail.get("message", str(error)) if isinstance(error.detail, dict) else str(error)
+
+
+def _decimal_text(value: float) -> str:
+    return format(Decimal(str(value)), "f")
+
+
+_QUOTE_AMOUNT_FIELDS = {
+    "part_cost_snapshot", "value_add_cost_snapshot", "non_value_add_cost_snapshot",
+    "price_each", "extended_price", "calculated_price_each", "min_charge", "min_cost",
+    "value_add_cost", "other_cost", "total_cost", "rounding_increment",
+}
+
+
+def _quote_amounts(value: Any, convert) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: convert(item) if key in _QUOTE_AMOUNT_FIELDS and item is not None
+            else _quote_amounts(item, convert)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_quote_amounts(item, convert) for item in value]
+    return value
+
+
+def _quote_to_json(quote_record: Quote) -> dict[str, Any]:
+    return _quote_amounts(quote_record.to_dict(), _decimal_text)
+
+
+def _quote_from_json(payload: dict[str, Any]) -> Quote:
+    return Quote.from_dict(_quote_amounts(payload, float))
+
+
+def _part_build_to_json(build: PartBuild) -> dict[str, Any]:
+    values = asdict(build)
+    for line in values["operation_lines"]:
+        line["line_charge"] = _decimal_text(line["line_charge"])
+    for line in values["expense_lines"]:
+        for field in ("cost", "cost_per_package", "cost_per_container"):
+            line[field] = _decimal_text(line[field])
+    return values
+
+
+def _part_build_from_json(payload: Any) -> PartBuild:
+    try:
+        values = dict(payload)
+        operation_lines = []
+        for line in values.pop("operation_lines"):
+            item = dict(line)
+            item["line_charge"] = float(item["line_charge"])
+            operation_lines.append(OperationLine(**item))
+        expense_lines = []
+        for line in values.pop("expense_lines"):
+            item = dict(line)
+            for field in ("cost", "cost_per_package", "cost_per_container"):
+                item[field] = float(item[field])
+            expense_lines.append(ExpenseLine(**item))
+        values["tooling_churn"] = [ChurnProfile.from_dict(item) for item in values["tooling_churn"]]
+        return PartBuild(**values, operation_lines=operation_lines, expense_lines=expense_lines)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ApiError("The Open ERP API returned an invalid part build.") from error
+
+
+def _operation_rate_to_json(operation: OperationRate) -> dict[str, Any]:
+    values = asdict(operation)
+    for field in ("min_charge", "min_cost", "standard_line_charge"):
+        values[field] = _decimal_text(values[field])
+    return values
+
+
+def _operation_rate_from_json(payload: Any) -> OperationRate:
+    values = dict(payload)
+    for field in ("min_charge", "min_cost", "standard_line_charge"):
+        values[field] = float(values[field])
+    return OperationRate(**values)
 
 
 def _customer_from_json(payload: Any) -> Customer:

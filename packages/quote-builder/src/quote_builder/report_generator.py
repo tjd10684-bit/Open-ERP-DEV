@@ -18,7 +18,13 @@ from qms_common.document_store import sanitize_component
 REPORT_BLACK = "#111111"
 
 
-def generate_report(quote: Quote, output_path: str | Path, company: CompanyProfile | None = None) -> Path:
+def generate_report(
+    quote: Quote,
+    output_path: str | Path,
+    company: CompanyProfile | None = None,
+    *,
+    closing_messages: tuple[str, ...] | None = None,
+) -> Path:
     """Build a PDF quote report from ``quote``'s frozen Quote Lines and return its path."""
     try:
         from reportlab.lib import colors
@@ -220,7 +226,10 @@ def generate_report(quote: Quote, output_path: str | Path, company: CompanyProfi
         def draw(self):
             self.tagline.drawOn(self.canv, 0, (self.height - self._text_height) / 2)
 
-    messages = QuoteSettingsStore.get_closing_messages()
+    messages = (
+        QuoteSettingsStore.get_closing_messages()
+        if closing_messages is None else closing_messages
+    )
     if messages:
         story.append(ClosingMessage(choice(messages)))
     if reasons is not None:

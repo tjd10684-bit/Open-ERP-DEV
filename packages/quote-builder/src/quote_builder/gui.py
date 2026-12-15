@@ -131,8 +131,12 @@ class _QuantityTierDialog:
 class _QuoteSettingsDialog:
     """Edit shared pricing and PDF closing-message preferences."""
 
-    def __init__(self, parent: tk.Misc, rounding_increment: float, closing_messages: tuple[str, ...]) -> None:
+    def __init__(
+        self, parent: tk.Misc, rounding_increment: float, closing_messages: tuple[str, ...],
+        settings_store=QuoteSettingsStore,
+    ) -> None:
         self.result: float | None = None
+        self.settings_store = settings_store
 
         dialog = tk.Toplevel(parent)
         self._dialog = dialog
@@ -184,7 +188,7 @@ class _QuoteSettingsDialog:
     def _save(self) -> None:
         try:
             rounding_increment = _to_float(self.rounding_increment.get(), "Rounding Increment")
-            QuoteSettingsStore.save_settings(
+            self.settings_store.save_settings(
                 rounding_increment, self.closing_messages.get("1.0", "end-1c")
             )
         except (DatabaseError, OSError, ValueError) as error:
@@ -282,9 +286,21 @@ class QuoteBuilderFrame(ttk.Frame):
     """The Quote Builder tab: customer/quote header, a loaded part build's Part Cost, and a
     Quantity & Pricing table producing a Price Each per quantity tier."""
 
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(
+        self, parent: tk.Misc, *, quote_store=QuoteStore, part_store=PartBuildStore,
+        rates=None, settings_store=QuoteSettingsStore, customer_store=CustomerStore,
+        employee_store=EmployeeStore, follow_up_store=FollowUpStore,
+    ) -> None:
         super().__init__(parent, padding=16)
-        self.quote = Quote(salesperson_id=QuoteSettingsStore.get_default_salesperson_id())
+        self.quote_store = quote_store
+        self.part_store = part_store
+        self.rates = rates or OperationRates()
+        self.settings_store = settings_store
+        self.customer_store = customer_store
+        self.employee_store = employee_store
+        self.follow_up_store = follow_up_store
+        self._employee_edit_enabled = employee_store is EmployeeStore
+        self.quote = Quote(salesperson_id=self.settings_store.get_default_salesperson_id())
         self.current_quote_id: str | None = None
         # Set when a PDF is generated before the quote is saved; applied when it is first saved.
         self._pending_sent_date: date | None = None
@@ -297,10 +313,9 @@ class QuoteBuilderFrame(ttk.Frame):
         self._set_session_saved()
         add_margin_limits_listener(self, self._reload_margin_limits)
 
-    @staticmethod
-    def _load_rounding_increment() -> float:
+    def _load_rounding_increment(self) -> float:
         try:
-            return QuoteSettingsStore.get_rounding_increment()
+            return self.settings_store.get_rounding_increment()
         except (DatabaseError, OSError, ValueError):
             return DEFAULT_ROUNDING_INCREMENT
 
@@ -342,6 +357,7 @@ class QuoteBuilderFrame(ttk.Frame):
             header,
             self.customer_var,
             on_selected=lambda customer: self.customer_code_var.set(customer.customer_code),
+            store=self.customer_store,
         ).grid(row=0, column=1, sticky=tk.EW, padx=(0, 24), pady=4)
         fields = (
             ("Cust Code", self.customer_code_var, 0, 2),
@@ -352,7 +368,7 @@ class QuoteBuilderFrame(ttk.Frame):
             field = SearchField(
                 header, textvariable=var, width=28,
                 search=RecordSearch(
-                    lambda: QuoteStore.list_summaries(), value_key="quote_number",
+                    lambda: self.quote_store.list_summaries(), value_key="quote_number",
                     label_keys=("quote_number", "customer", "part_number", "revision"),
                 ),
                 on_pick=lambda result: self._open_quote_id(result.id),
@@ -390,9 +406,12 @@ class QuoteBuilderFrame(ttk.Frame):
         )
         self.salesperson_combo.grid(row=3, column=1, sticky=tk.EW, padx=(0, 24), pady=4)
         self.salesperson_combo.bind("<<ComboboxSelected>>", self._select_salesperson)
-        ttk.Button(header, text="Employee Registry...", command=self._edit_employees).grid(
+        employee_button = ttk.Button(header, text="Employee Registry...", command=self._edit_employees)
+        employee_button.grid(
             row=4, column=1, sticky=tk.W, pady=4
         )
+        if not self._employee_edit_enabled:
+            employee_button.state(["disabled"])
         ttk.Label(header, text="Lead Time (weeks)").grid(row=3, column=2, sticky=tk.W, padx=(0, 8), pady=4)
         self.lead_time_entry = ttk.Entry(header, textvariable=self.lead_time_var, width=10)
         self.lead_time_entry.grid(row=3, column=3, sticky=tk.W, pady=4)
@@ -419,7 +438,7 @@ class QuoteBuilderFrame(ttk.Frame):
         self.part_search = SearchField(
             part_frame, textvariable=self.part_number_var, width=28,
             search=RecordSearch(
-                lambda: PartBuildStore.list_summaries(include_obsolete=False), value_key="part_number",
+                lambda: self.part_store.list_summaries(include_obsolete=False), value_key="part_number",
                 label_keys=("part_number", "revision", "customer", "description"),
             ),
             on_pick=lambda result: self._stage_part_build_id(result.id),
@@ -598,7 +617,7 @@ class QuoteBuilderFrame(ttk.Frame):
         if not name:
             return
         try:
-            customer = CustomerStore.find_by_name(name)
+            customer = self.customer_store.find_by_name(name)
         except DatabaseError as error:
             messagebox.showerror("Requested By Contacts", str(error), parent=self)
             return
@@ -620,7 +639,7 @@ class QuoteBuilderFrame(ttk.Frame):
     def _refresh_salespeople(self) -> None:
         selected = self.salesperson_id_var.get()
         try:
-            employees = EmployeeStore.list_employees(include_inactive=True)
+            employees = self.employee_store.list_employees(include_inactive=True)
         except (DatabaseError, OSError) as error:
             messagebox.showerror("Salesperson", str(error), parent=self)
             return
@@ -643,6 +662,11 @@ class QuoteBuilderFrame(ttk.Frame):
         self.quote.salesperson_id = self.salesperson_id_var.get()
 
     def _edit_employees(self) -> None:
+        if not self._employee_edit_enabled:
+            messagebox.showinfo(
+                "Employee Registry", "Employee editing is not available in API mode.", parent=self
+            )
+            return
         show_registry(self)
         self._refresh_salespeople()
 
@@ -715,11 +739,13 @@ class QuoteBuilderFrame(ttk.Frame):
 
     def _open_settings(self) -> None:
         try:
-            messages = QuoteSettingsStore.get_closing_messages()
+            messages = self.settings_store.get_closing_messages()
         except (DatabaseError, OSError, ValueError) as error:
             messagebox.showerror("Quote Builder Settings", f"Could not load settings:\n{error}", parent=self)
             return
-        result = _QuoteSettingsDialog(self, self.rounding_increment, messages).result
+        result = _QuoteSettingsDialog(
+            self, self.rounding_increment, messages, self.settings_store
+        ).result
         if result is None:
             return
         self.rounding_increment = result
@@ -784,7 +810,7 @@ class QuoteBuilderFrame(ttk.Frame):
 
     def _load_part_build(self) -> None:
         try:
-            records = PartBuildStore.list_summaries()
+            records = self.part_store.list_summaries()
             entity_id = _RecordPicker(
                 self,
                 "Load Part Build",
@@ -808,13 +834,13 @@ class QuoteBuilderFrame(ttk.Frame):
 
     def _stage_part_build_id(self, entity_id: str) -> bool:
         try:
-            part_build = PartBuildStore.load(entity_id)
+            part_build = self.part_store.load(entity_id)
             if part_build is None:
                 raise RuntimeError("The selected part build no longer exists in this database.")
-            if not confirm_part_use(self, part_build):
+            if not confirm_part_use(self, part_build, self.part_store):
                 return False
-            with OperationRates().snapshot() as rates:
-                self.quote.stage_part_build(part_build, rates)
+            with self.rates.snapshot() as rates:
+                self.quote.stage_part_build(part_build, rates, self.part_store.load)
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Load Part Build", f"Could not load part build:\n{error}", parent=self)
             return False
@@ -1076,7 +1102,9 @@ class QuoteBuilderFrame(ttk.Frame):
             messagebox.showinfo("Add to Quote", "Load a part build first.", parent=self)
             return
         try:
-            if self.quote.part_build_id and not confirm_part_id(self, self.quote.part_build_id):
+            if self.quote.part_build_id and not confirm_part_id(
+                self, self.quote.part_build_id, self.part_store
+            ):
                 return
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Add to Quote", str(error), parent=self)
@@ -1201,7 +1229,9 @@ class QuoteBuilderFrame(ttk.Frame):
         ):
             return
         try:
-            report_path = generate_report(self.quote, destination)
+            report_path = generate_report(
+                self.quote, destination, closing_messages=self.settings_store.get_closing_messages()
+            )
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Generate Quote Error", str(error), parent=self)
             return
@@ -1232,7 +1262,7 @@ class QuoteBuilderFrame(ttk.Frame):
     def _new_quote(self) -> None:
         if not self._confirm_discard_changes("New Quote"):
             return
-        self.quote = Quote(salesperson_id=QuoteSettingsStore.get_default_salesperson_id())
+        self.quote = Quote(salesperson_id=self.settings_store.get_default_salesperson_id())
         self.current_quote_id = None
         self._pending_sent_date = None
         self._obsolete_part_approvals = set()
@@ -1245,7 +1275,7 @@ class QuoteBuilderFrame(ttk.Frame):
 
     def _open_quote(self) -> None:
         try:
-            records = QuoteStore.list_summaries()
+            records = self.quote_store.list_summaries()
             entity_id = _RecordPicker(
                 self,
                 "Open Quote",
@@ -1273,7 +1303,7 @@ class QuoteBuilderFrame(ttk.Frame):
         if not self._confirm_discard_changes("Open Quote"):
             return False
         try:
-            quote = QuoteStore.load(entity_id)
+            quote = self.quote_store.load(entity_id)
             if quote is None:
                 raise RuntimeError("The selected quote no longer exists in this database.")
             self.quote = quote
@@ -1319,22 +1349,26 @@ class QuoteBuilderFrame(ttk.Frame):
                 summary["id"] != self.current_quote_id
                 and summary["customer"].strip().casefold() == self.quote.customer.strip().casefold()
                 and summary["quote_number"].strip().casefold() == self.quote.quote_number.strip().casefold()
-                for summary in QuoteStore.list_summaries()
+                for summary in self.quote_store.list_summaries()
             ):
                 raise ValueError(
                     "This customer already has a quote with that number. "
                     "Open the existing quote and use Save; no duplicate was saved."
                 )
-            previous = QuoteStore.load(self.current_quote_id) if self.current_quote_id and not as_new else None
+            previous = self.quote_store.load(self.current_quote_id) if self.current_quote_id and not as_new else None
             old_lines = {line.entity_id: line for line in previous.line_items} if previous else {}
             for line in self.quote.line_items:
                 if previous and previous.customer == self.quote.customer and old_lines.get(line.entity_id) == line:
                     continue
-                if not confirm_part_identity(self, self.quote.customer, line.part_number, line.revision):
+                if not confirm_part_identity(
+                    self, self.quote.customer, line.part_number, line.revision, self.part_store
+                ):
                     return
-            if not previous and self.quote.part_build_id and not confirm_part_id(self, self.quote.part_build_id):
+            if not previous and self.quote.part_build_id and not confirm_part_id(
+                self, self.quote.part_build_id, self.part_store
+            ):
                 return
-            self.current_quote_id = QuoteStore.save(self.quote, as_new=as_new)
+            self.current_quote_id = self.quote_store.save(self.quote, as_new=as_new)
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Save Quote", f"Could not save quote:\n{error}", parent=self)
             return
@@ -1346,7 +1380,10 @@ class QuoteBuilderFrame(ttk.Frame):
         if self.current_quote_id is None:
             messagebox.showinfo("Quote Follow-up", "Save the quote first.", parent=self)
             return
-        open_follow_up(self, self.current_quote_id)
+        open_follow_up(
+            self, self.current_quote_id, quote_store=self.quote_store,
+            follow_up_store=self.follow_up_store,
+        )
 
     def _mark_quote_sent(self) -> None:
         """Start the follow-up clock; for a quote not saved yet, wait until it is saved."""
@@ -1362,7 +1399,7 @@ class QuoteBuilderFrame(ttk.Frame):
 
     def _record_sent(self, quote_id: str, sent: date) -> None:
         try:
-            FollowUpStore.mark_sent(quote_id, sent)
+            self.follow_up_store.mark_sent(quote_id, sent)
         except (DatabaseError, OSError, ValueError) as error:
             messagebox.showwarning(
                 "Quote Follow-up", f"The quote was generated, but its follow-up reminder could not be started:\n{error}",

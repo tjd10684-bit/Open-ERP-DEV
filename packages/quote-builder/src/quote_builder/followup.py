@@ -10,7 +10,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
-from qms_common.database import open_connection
+from qms_common.database import begin_write, open_connection
 
 from .persistence import ensure_schema
 
@@ -88,6 +88,8 @@ class FollowUpStore:
         now = datetime.now(timezone.utc).isoformat()
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             if connection.execute("SELECT 1 FROM quotes WHERE id = ?", (quote_id,)).fetchone() is None:
                 raise ValueError("Save the quote before setting a follow-up.")
             connection.execute(
@@ -121,6 +123,8 @@ class FollowUpStore:
         """Mark a quote as not sent: remove its reminder entirely."""
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             connection.execute("DELETE FROM quote_follow_ups WHERE quote_id = ?", (quote_id,))
 
     @staticmethod

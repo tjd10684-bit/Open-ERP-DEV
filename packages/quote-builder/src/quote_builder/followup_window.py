@@ -57,10 +57,14 @@ class QuoteFollowUpWindow:
 
     _open: dict[str, "QuoteFollowUpWindow"] = {}
 
-    def __init__(self, parent: tk.Misc, quote, follow_up: FollowUp, on_change: Callable[[], None] | None) -> None:
+    def __init__(
+        self, parent: tk.Misc, quote, follow_up: FollowUp, on_change: Callable[[], None] | None,
+        *, follow_up_store=FollowUpStore,
+    ) -> None:
         self.parent = parent
         self.quote = quote
         self.on_change = on_change
+        self.follow_up_store = follow_up_store
         self.window = tk.Toplevel(parent)
         label = quote.quote_number.strip() or "(unnumbered quote)"
         self.window.title(f"{_TITLE} - {label} ({quote.customer.strip() or 'no customer'})")
@@ -210,15 +214,15 @@ class QuoteFollowUpWindow:
         """Save the status and dates, then the notes. Returns False when something is left unsaved."""
         try:
             if self.sent_date:
-                FollowUpStore.save(
+                self.follow_up_store.save(
                     self.quote.entity_id, sent_date=self.sent_date,
                     follow_up_date=self.reminder_var.get(), status=self.status_var.get(),
                 )
-                saved = FollowUpStore.get(self.quote.entity_id)
+                saved = self.follow_up_store.get(self.quote.entity_id)
                 if saved is not None:
                     self.reminder_var.set(saved.follow_up_date)
             else:
-                FollowUpStore.clear(self.quote.entity_id)
+                self.follow_up_store.clear(self.quote.entity_id)
         except _ERRORS as error:
             messagebox.showerror(_TITLE, str(error), parent=self.window)
             return False
@@ -286,6 +290,7 @@ class QuoteFollowUpWindow:
 
 def open_follow_up(
     parent: tk.Misc, quote_id: str, on_change: Callable[[], None] | None = None,
+    *, quote_store=QuoteStore, follow_up_store=FollowUpStore,
 ) -> QuoteFollowUpWindow | None:
     """Open (or raise) the follow-up window for a saved quote; problems are shown in a message box."""
     existing = QuoteFollowUpWindow._open.get(quote_id)
@@ -294,13 +299,15 @@ def open_follow_up(
         existing.window.focus_force()
         return existing
     try:
-        quote = QuoteStore.load(quote_id)
+        quote = quote_store.load(quote_id)
         if quote is None:
             raise ValueError("This quote is no longer in the database.")
-        follow_up = FollowUpStore.get(quote_id) or FollowUp(quote_id)
+        follow_up = follow_up_store.get(quote_id) or FollowUp(quote_id)
     except _ERRORS as error:
         messagebox.showerror(_TITLE, f"Could not open the follow-up:\n{error}", parent=parent)
         return None
-    window = QuoteFollowUpWindow(parent, quote, follow_up, on_change)
+    window = QuoteFollowUpWindow(
+        parent, quote, follow_up, on_change, follow_up_store=follow_up_store
+    )
     QuoteFollowUpWindow._open[quote_id] = window
     return window

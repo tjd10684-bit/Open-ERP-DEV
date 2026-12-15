@@ -83,6 +83,11 @@ def _to_float(text: str, label: str) -> float:
         raise ValueError(f"{label} must be a number.") from error
 
 
+def _rate_work_center_choices(rates: OperationRates) -> tuple[str, ...]:
+    loader = getattr(rates, "work_center_choices", None)
+    return tuple(loader()) if callable(loader) else work_center_choices()
+
+
 class _OperationLineDialog:
     """Add/Edit dialog for one ordered build-step row."""
 
@@ -771,10 +776,13 @@ class _ExpenseLineDialog:
 
 
 class _SubComponentDialog(simpledialog.Dialog):
-    def __init__(self, parent, rates: OperationRates, expense: ExpenseLine, assembly: PartBuild):
+    def __init__(
+        self, parent, rates: OperationRates, expense: ExpenseLine, assembly: PartBuild, store=PartBuildStore,
+    ):
         self._rates = rates
         self._expense = expense
         self._assembly = assembly
+        self._store = store
         self._component_id = expense.component_build_id or ""
         super().__init__(parent, title="Edit Sub Component")
 
@@ -809,7 +817,10 @@ class _SubComponentDialog(simpledialog.Dialog):
 
     def _pick_part(self):
         try:
-            selected = choose_part_build(self)
+            selected = (
+                choose_part_build(self) if self._store is PartBuildStore
+                else choose_part_build(self, self._store)
+            )
             if selected:
                 self._component_id = selected
                 self._refresh_preview()
@@ -823,8 +834,8 @@ class _SubComponentDialog(simpledialog.Dialog):
             self._expense, component_build_id=self._component_id,
             component_quantity=component_quantity(self.quantity_var.get()),
         )
-        component = expense.load_component()
-        requirements = component.component_requirements()
+        component = expense.load_component(self._store.load)
+        requirements = component.component_requirements(self._store.load)
         if any(build.entity_id == self._assembly.entity_id for build, _quantity in requirements):
             raise ValueError("Circular Sub Component link: an assembly cannot contain itself.")
         return expense, component
@@ -836,8 +847,8 @@ class _SubComponentDialog(simpledialog.Dialog):
                 text=f"{component.customer}\n{component.part_number} Rev {component.revision}\n{component.description}"
             )
             with self._rates.snapshot():
-                value_add = component.value_add_cost(self._rates)
-                other = component.non_value_add_cost(self._rates)
+                value_add = component.value_add_cost(self._rates, self._store.load)
+                other = component.non_value_add_cost(self._rates, self._store.load)
             self.cost_label.configure(text=(
                 f"Build cost each: ${value_add + other:.2f}\n"
                 f"Contribution per assembly ({expense.component_quantity}): "
@@ -852,7 +863,7 @@ class _SubComponentDialog(simpledialog.Dialog):
     def validate(self):
         try:
             self._candidate, _component = self._read_component()
-            self._candidate.total_cost(self._rates)
+            self._candidate.total_cost(self._rates, load_component=self._store.load)
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Sub Component", str(error), parent=self)
             return False
@@ -874,22 +885,25 @@ class _PartBuildPicker(RecordPicker):
         ("updated_at", "Last Saved", 170),
     )
 
-    def __init__(self, parent: tk.Misc, *, title: str = "Open Part Build", action_label: str = "Open") -> None:
+    def __init__(
+        self, parent: tk.Misc, *, title: str = "Open Part Build", action_label: str = "Open",
+        store=PartBuildStore,
+    ) -> None:
         super().__init__(
-            parent, title, PartBuildStore.list_summaries(), self._COLUMNS,
+            parent, title, store.list_summaries(), self._COLUMNS,
             action_label=action_label,
             filter_toggle=("Show obsolete", lambda record: record.get("status", "Active") == "Active"),
         )
 
 
-def choose_part_build(parent: tk.Misc) -> str | None:
+def choose_part_build(parent: tk.Misc, store=PartBuildStore) -> str | None:
     """Use the saved-part picker without opening the selected build in Part Builder."""
-    entity_id = _PartBuildPicker(parent, title="Select Part", action_label="Select").result
+    entity_id = _PartBuildPicker(parent, title="Select Part", action_label="Select", store=store).result
     if entity_id:
-        build = PartBuildStore.load(entity_id)
+        build = store.load(entity_id)
         if build is None:
             raise ValueError("The selected part build no longer exists.")
-        if not confirm_part_use(parent, build):
+        if not confirm_part_use(parent, build, store):
             return None
     return entity_id
 
@@ -898,7 +912,7 @@ class _WorkCenterDialog(simpledialog.Dialog):
     def body(self, master):
         ttk.Label(master, text="Default work-center type (blank = unassigned).\n"
                   "Add custom types in Master Schedule > Board > Add Work Center.").pack(padx=12, pady=8)
-        self.choice = ttk.Combobox(master, values=("", *work_center_choices()), state="readonly", width=32)
+        self.choice = ttk.Combobox(master, values=("", *self.choices), state="readonly", width=32)
         self.choice.set(self.initial_center)
         self.choice.pack(padx=12, pady=8)
         ttk.Label(master, text="Default Routing Min/Piece (used when the build time is 0).\n"
@@ -908,9 +922,10 @@ class _WorkCenterDialog(simpledialog.Dialog):
         self.minutes.pack(padx=12, pady=8)
         return self.choice
 
-    def __init__(self, parent, initial_center, initial_minutes=0.0):
+    def __init__(self, parent, initial_center, initial_minutes=0.0, choices=None):
         self.initial_center = initial_center
         self.initial_minutes = initial_minutes
+        self.choices = choices if choices is not None else work_center_choices()
         super().__init__(parent, title="Default Work Center")
 
     def validate(self):
@@ -927,10 +942,12 @@ class _WorkCenterDialog(simpledialog.Dialog):
 
 class _OperationRateDialog(simpledialog.Dialog):
     def __init__(self, parent: tk.Misc, initial: OperationRate | None,
-                 other_names: list[str], save: Callable[[OperationRate], None]) -> None:
+                 other_names: list[str], save: Callable[[OperationRate], None],
+                 work_centers: tuple[str, ...] | None = None) -> None:
         self.initial = initial or OperationRate("", 1.0, value_add=False)
         self.other_names = {name.strip().casefold() for name in other_names}
         self.save_operation = save
+        self.work_centers = work_centers if work_centers is not None else work_center_choices()
         self.candidate: OperationRate | None = None
         super().__init__(parent, title="Edit Operation" if initial else "Add Operation")
 
@@ -960,7 +977,7 @@ class _OperationRateDialog(simpledialog.Dialog):
         self.classification.set("Service" if self.initial.is_service else "Yes" if self.initial.value_add else "No")
         self.classification.grid(row=8, column=1, sticky=tk.EW, padx=8, pady=4)
         ttk.Label(master, text="Work Center Type").grid(row=9, column=0, sticky=tk.W, padx=8, pady=4)
-        choices = work_center_choices()
+        choices = list(self.work_centers)
         if self.initial.work_center and self.initial.work_center not in choices:
             choices += (self.initial.work_center,)
         self.work_center = ttk.Combobox(master, values=("", *choices), state="readonly", width=29)
@@ -1172,7 +1189,10 @@ class _OperationRateEditor(ttk.Frame):
             return
         try:
             operation = self._operations[index]
-            result = _WorkCenterDialog(self, operation.work_center, operation.routing_minutes).result
+            result = _WorkCenterDialog(
+                self, operation.work_center, operation.routing_minutes,
+                _rate_work_center_choices(self._rates_store),
+            ).result
             if result is None:
                 return
             center, minutes = result
@@ -1242,6 +1262,7 @@ class _OperationRateEditor(ttk.Frame):
 
         return _OperationRateDialog(
             self, initial, [op.name for i, op in enumerate(self._operations) if i != index], save,
+            _rate_work_center_choices(self._rates_store),
         ).result
 
     def _add(self) -> None:
@@ -1276,7 +1297,7 @@ class _OperationRateEditor(ttk.Frame):
         self._persist()
 
 
-def open_manage_operation_rates_dialog(parent: tk.Misc) -> None:
+def open_manage_operation_rates_dialog(parent: tk.Misc, rates: OperationRates | None = None) -> None:
     """Open a dialog for setting the Shop Rate and each Op Type's Shop Rate Ratio, persisting
     every change immediately to the selected Open ERP database."""
     dialog = tk.Toplevel(parent)
@@ -1300,7 +1321,7 @@ def open_manage_operation_rates_dialog(parent: tk.Misc) -> None:
         justify=tk.LEFT,
     ).pack(fill=tk.X, pady=(0, 12))
 
-    editor = _OperationRateEditor(container, OperationRates())
+    editor = _OperationRateEditor(container, rates or OperationRates())
     editor.pack(fill=tk.BOTH, expand=True)
 
     actions = ttk.Frame(container)
@@ -1367,9 +1388,11 @@ class PartBuilderFrame(ttk.Frame):
     """The Part Builder tab: Part Info, Operations, and Additional Expenses - describing how a
     part is built and its part-specific costs, independent of customer/quantity pricing."""
 
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(self, parent: tk.Misc, *, store=PartBuildStore, rates: OperationRates | None = None) -> None:
         super().__init__(parent, padding=16)
-        self.rates = OperationRates()
+        self.store = store
+        self.rates = rates or OperationRates()
+        self.delete_enabled = store is PartBuildStore
         self.part_build = PartBuild()
         self.current_build_id: str | None = None
         self._build_ui()
@@ -1419,7 +1442,7 @@ class PartBuilderFrame(ttk.Frame):
         self.part_search = SearchField(
             header, textvariable=self.part_number_var, width=28,
             search=RecordSearch(
-                lambda: PartBuildStore.list_summaries(include_obsolete=self.show_obsolete_var.get()),
+                lambda: self.store.list_summaries(include_obsolete=self.show_obsolete_var.get()),
                 value_key="part_number",
                 label_keys=("part_number", "revision", "customer", "description", "status"),
             ),
@@ -1765,7 +1788,7 @@ class PartBuilderFrame(ttk.Frame):
         if reason is None:
             return
         try:
-            PartBuildStore.set_status(
+            self.store.set_status(
                 self.current_build_id,
                 status,
                 reason,
@@ -1776,6 +1799,12 @@ class PartBuilderFrame(ttk.Frame):
             messagebox.showerror("Part Lifecycle", str(error), parent=self)
 
     def _delete_part_build(self) -> None:
+        if not self.delete_enabled:
+            messagebox.showinfo(
+                "Delete Part", "Permanent part deletion is not yet available through the API. "
+                "Mark the part Obsolete instead.", parent=self,
+            )
+            return
         if not self._lifecycle_ready():
             return
         try:
@@ -2020,9 +2049,9 @@ class PartBuilderFrame(ttk.Frame):
             cost_text = ""
             if expense.is_sub_component:
                 try:
-                    component = expense.load_component()
+                    component = expense.load_component(self.store.load)
                     basis = f"{expense.component_quantity} x {component.part_number} Rev {component.revision}"
-                    cost_text = f"{expense.total_cost(self.rates):.2f}"
+                    cost_text = f"{expense.total_cost(self.rates, load_component=self.store.load):.2f}"
                 except (RuntimeError, OSError, ValueError) as error:
                     basis = str(error)
                     cost_text = "--"
@@ -2062,7 +2091,10 @@ class PartBuilderFrame(ttk.Frame):
                 "",
                 tk.END,
                 iid=str(index),
-                values=(expense.name, basis, cost_text or f"{expense.total_cost(self.rates):.2f}"),
+                values=(
+                    expense.name, basis,
+                    cost_text or f"{expense.total_cost(self.rates, load_component=self.store.load):.2f}",
+                ),
             )
         for index, profile in enumerate(self.part_build.tooling_churn):
             minutes = self.part_build.minutes_for_type(profile.op_type)
@@ -2145,7 +2177,7 @@ class PartBuilderFrame(ttk.Frame):
         expense = self.part_build.expense_lines[index]
         if expense.is_sub_component:
             self._read_header_into_part_build()
-            result = _SubComponentDialog(self, self.rates, expense, self.part_build).result
+            result = _SubComponentDialog(self, self.rates, expense, self.part_build, self.store).result
         else:
             result = _ExpenseLineDialog(self, self.rates, expense).result
         if result is None:
@@ -2174,9 +2206,12 @@ class PartBuilderFrame(ttk.Frame):
     @_with_rate_snapshot
     def _refresh_part_cost(self) -> None:
         try:
-            requirements = self.part_build.component_requirements()
+            requirements = self.part_build.component_requirements(self.store.load)
             value_add_cost = sum(build.own_value_add_cost(self.rates) * quantity for build, quantity in requirements)
-            other_cost = sum(build.own_non_value_add_cost(self.rates) * quantity for build, quantity in requirements)
+            other_cost = sum(
+                build.own_non_value_add_cost(self.rates, self.store.load) * quantity
+                for build, quantity in requirements
+            )
         except (RuntimeError, OSError, ValueError) as error:
             self.value_add_cost_label.configure(text="")
             self.other_cost_label.configure(text="")
@@ -2212,7 +2247,10 @@ class PartBuilderFrame(ttk.Frame):
 
     def _open_part_build(self) -> None:
         try:
-            entity_id = _PartBuildPicker(self).result
+            picker = _PartBuildPicker(self) if self.store is PartBuildStore else _PartBuildPicker(
+                self, store=self.store,
+            )
+            entity_id = picker.result
         except (RuntimeError, OSError) as error:
             messagebox.showerror("Open Part Build", f"Could not list saved part builds:\n{error}", parent=self)
             return
@@ -2222,7 +2260,7 @@ class PartBuilderFrame(ttk.Frame):
 
     def _load_part_build(self, entity_id: str) -> bool:
         try:
-            part_build = PartBuildStore.load(entity_id)
+            part_build = self.store.load(entity_id)
             if part_build is None:
                 raise RuntimeError("The selected part build no longer exists in this database.")
             self.part_build = part_build
@@ -2259,11 +2297,11 @@ class PartBuilderFrame(ttk.Frame):
         Returns False if the user keeps the build they were working on.
         """
         try:
-            if part_build_id and PartBuildStore.load(part_build_id) is None:
+            if part_build_id and self.store.load(part_build_id) is None:
                 if require_existing:
                     raise RuntimeError("The selected saved part build no longer exists.")
                 part_build_id = ""
-            entity_id = part_build_id or PartBuildStore.find_id(customer, part_number, revision)
+            entity_id = part_build_id or self.store.find_id(customer, part_number, revision)
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Open in Part Builder", f"Could not look up part builds:\n{error}", parent=self)
             return False
@@ -2357,7 +2395,7 @@ class PartBuilderFrame(ttk.Frame):
             build_identity = identity(
                 build.customer, build.part_number, build.revision
             )
-            summaries = PartBuildStore.list_summaries()
+            summaries = self.store.list_summaries()
             saved_identity = next(
                 (identity(summary["customer"], summary["part_number"], summary["revision"])
                  for summary in summaries if summary["id"] == self.current_build_id),
@@ -2373,7 +2411,7 @@ class PartBuilderFrame(ttk.Frame):
                     "A part build already exists for this customer, part number and revision. "
                     "Open that part build and use Save to update it; no duplicate was saved."
                 )
-            build_id = PartBuildStore.save(build, as_new=as_new)
+            build_id = self.store.save(build, as_new=as_new)
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Save Part Build", f"Could not save part build:\n{error}", parent=self)
             return False

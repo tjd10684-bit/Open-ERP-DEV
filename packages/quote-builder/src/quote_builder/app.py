@@ -10,14 +10,15 @@ from qms_common.cpi_updates import add_update_command
 from .gui import QuoteBuilderFrame
 
 
-def build_content(parent: Widget) -> QuoteBuilderFrame:
+def build_content(parent: Widget, **options) -> QuoteBuilderFrame:
     """Build this module's screen inside ``parent``."""
-    return QuoteBuilderFrame(parent)
+    return QuoteBuilderFrame(parent, **options)
 
 
-def add_menu(menu_bar: Menu, dialog_parent: Widget) -> None:
+def add_menu(menu_bar: Menu, dialog_parent: Widget, *, allow_employee_edit: bool = True) -> None:
     """Offer shared employee profiles from the Quote Builder ribbon."""
     menu = Menu(menu_bar, tearoff=False)
-    menu.add_command(label="Employee Registry...", command=lambda: show_registry(dialog_parent))
+    if allow_employee_edit:
+        menu.add_command(label="Employee Registry...", command=lambda: show_registry(dialog_parent))
     add_update_command(menu, dialog_parent)
     menu_bar.add_cascade(label="Quote Builder", menu=menu)

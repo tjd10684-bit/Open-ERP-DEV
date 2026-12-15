@@ -14,8 +14,12 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerInUseError, CustomerStore, StaleCustomerError
+from employee_registry.persistence import EmployeeStore
 from master_schedule.persistence import ScheduleStore
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
+from part_builder.operation_rates import OperationRate, OperationRates, work_center_choices
+from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
+from part_builder.persistence import PartBuildStore, ensure_schema as ensure_part_schema
 from invoicing.invoice_model import Invoice, InvoiceLineItem
 from invoicing.persistence import (
     InvoiceStore, MissingInvoiceError, PaidInvoiceError, PaymentConflictError, StalePaymentError,
@@ -24,8 +28,12 @@ from invoicing.status import InvoiceStatus, invoice_statuses
 from po_builder import deletion as po_deletion
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
-from qms_common.database import database_backend
+from qms_common.database import StaleRecordError, database_backend, open_connection
 from qms_common.postgresql_backup import PostgreSQLBackupError
+from quote_builder.persistence import QuoteSettingsStore, QuoteStore
+from quote_builder.quote_model import Quote
+from quote_builder.followup import FollowUp, FollowUpStore
+from tooling_library.churn import ChurnProfile
 
 API_VERSION = "1"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
@@ -65,6 +73,25 @@ class InvoiceStatusList(BaseModel):
 
 def _decimal_text(value: float) -> str:
     return format(Decimal(str(value)), "f")
+
+
+_QUOTE_AMOUNT_FIELDS = {
+    "part_cost_snapshot", "value_add_cost_snapshot", "non_value_add_cost_snapshot",
+    "price_each", "extended_price", "calculated_price_each", "min_charge", "min_cost",
+    "value_add_cost", "other_cost", "total_cost", "rounding_increment",
+}
+
+
+def _quote_amounts(value: object, convert) -> object:
+    if isinstance(value, dict):
+        return {
+            key: convert(item) if key in _QUOTE_AMOUNT_FIELDS and item is not None
+            else _quote_amounts(item, convert)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_quote_amounts(item, convert) for item in value]
+    return value
 
 
 class ScheduleInvoiceOut(BaseModel):
@@ -138,6 +165,229 @@ class ScheduleRowsOut(BaseModel):
 
 class ScheduleCommentIn(BaseModel):
     comment: str
+
+
+class PartOperationLineModel(BaseModel):
+    op_type: str = ""
+    description: str = ""
+    total_minutes: float = 0.0
+    line_charge: str = "0"
+    entity_id: str
+    work_center: str = ""
+
+    @classmethod
+    def from_line(cls, line: OperationLine) -> "PartOperationLineModel":
+        return cls(**{**asdict(line), "line_charge": _decimal_text(line.line_charge)})
+
+    def to_line(self) -> OperationLine:
+        values = self.model_dump()
+        values["line_charge"] = float(values["line_charge"])
+        return OperationLine(**values)
+
+
+class PartExpenseLineModel(BaseModel):
+    name: str = ""
+    cost: str = "0"
+    package_quantity: float = 0.0
+    assembly_quantity: float = 0.0
+    cost_per_package: str = "0"
+    parts_per_container: float = 0.0
+    cost_per_container: str = "0"
+    stock_kind: str = ""
+    bar_length_ft: float = 0.0
+    bar_length_in: float = 0.0
+    cut_length_in: float = 0.0
+    part_dimension_x: float = 0.0
+    part_dimension_y: float = 0.0
+    plate_dimension_x: float = 0.0
+    plate_dimension_y: float = 0.0
+    entity_id: str
+    linked_operation_id: str | None = None
+    component_build_id: str | None = None
+    component_quantity: int = 1
+
+    @classmethod
+    def from_line(cls, line: ExpenseLine) -> "PartExpenseLineModel":
+        values = asdict(line)
+        for field in ("cost", "cost_per_package", "cost_per_container"):
+            values[field] = _decimal_text(values[field])
+        return cls(**values)
+
+    def to_line(self) -> ExpenseLine:
+        values = self.model_dump()
+        for field in ("cost", "cost_per_package", "cost_per_container"):
+            values[field] = float(values[field])
+        return ExpenseLine(**values)
+
+
+class PartBuildModel(BaseModel):
+    entity_id: str
+    part_number: str = ""
+    revision: str = ""
+    description: str = ""
+    customer: str = ""
+    assembly_pricing_policy: str = "component_quantities"
+    status: str = "Active"
+    status_changed_at: str = ""
+    status_changed_by: str = ""
+    status_reason: str = ""
+    loaded_version: str | None = None
+    tooling_churn: list[dict[str, object]] = []
+    operation_lines: list[PartOperationLineModel]
+    expense_lines: list[PartExpenseLineModel]
+
+    @classmethod
+    def from_part_build(cls, build: PartBuild) -> "PartBuildModel":
+        values = asdict(build)
+        values["operation_lines"] = [PartOperationLineModel.from_line(line) for line in build.operation_lines]
+        values["expense_lines"] = [PartExpenseLineModel.from_line(line) for line in build.expense_lines]
+        return cls(**values)
+
+    def to_part_build(self) -> PartBuild:
+        values = self.model_dump(exclude={"operation_lines", "expense_lines"})
+        values["tooling_churn"] = [ChurnProfile.from_dict(item) for item in values["tooling_churn"]]
+        return PartBuild(
+            **values,
+            operation_lines=[line.to_line() for line in self.operation_lines],
+            expense_lines=[line.to_line() for line in self.expense_lines],
+        )
+
+
+class PartBuildList(BaseModel):
+    parts: list[dict[str, str]]
+
+
+class QuoteModel(BaseModel):
+    entity_id: str
+    customer: str = ""
+    customer_code: str = ""
+    quote_number: str = ""
+    date_requested: str = ""
+    requested_by: str = ""
+    salesperson_id: str = ""
+    lead_time_weeks: int = 4
+    updated_at: str = ""
+    part_number: str = ""
+    revision: str = ""
+    part_build_id: str = ""
+    part_build_path: str = ""
+    part_cost_snapshot: str = "0"
+    value_add_cost_snapshot: str | None = None
+    non_value_add_cost_snapshot: str = "0"
+    assembly_pricing_snapshot: dict[str, object] = {}
+    quantity_tiers: list[dict[str, object]] = []
+    service_operations: list[dict[str, object]] = []
+    line_items: list[dict[str, object]] = []
+
+    @classmethod
+    def from_quote(cls, quote: Quote) -> "QuoteModel":
+        return cls(**_quote_amounts(quote.to_dict(), _decimal_text))
+
+    def to_quote(self) -> Quote:
+        values = _quote_amounts(self.model_dump(), float)
+        return Quote.from_dict(values)
+
+
+class QuoteList(BaseModel):
+    quotes: list[dict[str, str]]
+
+
+class QuoteLinePriceOut(BaseModel):
+    quote_number: str
+    price_each: str
+    extended_price: str
+
+
+class QuoteSettingsOut(BaseModel):
+    rounding_increment: str
+    closing_messages: list[str]
+    default_salesperson_id: str
+    sales_contact: dict[str, str]
+
+
+class QuoteSettingsIn(BaseModel):
+    rounding_increment: str
+    closing_messages: str
+
+
+class QuoteSalesContactIn(BaseModel):
+    sales_name: str
+    sales_address: str
+    sales_phone: str
+    sales_email: str
+
+
+class QuoteFollowUpModel(BaseModel):
+    quote_id: str
+    sent_date: str = ""
+    follow_up_date: str = ""
+    status: str = "Open"
+
+    @classmethod
+    def from_follow_up(cls, follow_up: FollowUp) -> "QuoteFollowUpModel":
+        return cls(
+            quote_id=follow_up.quote_id,
+            sent_date=follow_up.sent_date,
+            follow_up_date=follow_up.follow_up_date,
+            status=follow_up.status,
+        )
+
+
+class QuoteFollowUpIn(BaseModel):
+    sent_date: str
+    follow_up_date: str
+    status: str
+
+
+class EmployeeChoices(BaseModel):
+    employees: list[dict[str, object]]
+
+
+class PartBuildStatusIn(BaseModel):
+    status: str
+    reason: str = ""
+    expected_version: str
+
+
+class OperationRateModel(BaseModel):
+    name: str
+    shop_rate_ratio: float
+    min_charge: str = "0"
+    min_cost: str = "0"
+    markup: float = 1.0
+    value_add: bool = True
+    is_service: bool = False
+    standard_minutes: float = 0.0
+    standard_line_charge: str = "0"
+    work_center: str = ""
+    routing_minutes: float = 0.0
+
+    @classmethod
+    def from_rate(cls, rate: OperationRate) -> "OperationRateModel":
+        values = asdict(rate)
+        for field in ("min_charge", "min_cost", "standard_line_charge"):
+            values[field] = _decimal_text(values[field])
+        return cls(**values)
+
+    def to_rate(self) -> OperationRate:
+        values = self.model_dump()
+        for field in ("min_charge", "min_cost", "standard_line_charge"):
+            values[field] = float(values[field])
+        return OperationRate(**values)
+
+
+class OperationRatesModel(BaseModel):
+    shop_rate_per_hour: str
+    operations: list[OperationRateModel]
+
+
+class OperationRatesIn(BaseModel):
+    shop_rate_per_hour: str
+    operations: list[OperationRateModel]
+
+
+class WorkCenterChoicesOut(BaseModel):
+    choices: list[str]
 
 
 class ContactModel(BaseModel):
@@ -376,6 +626,31 @@ def _save_invoice(invoice: Invoice, *, as_new: bool, allow_paid: bool) -> Invoic
     return InvoiceModel.from_invoice(invoice)
 
 
+def _save_part_build(build: PartBuild, *, as_new: bool) -> PartBuildModel:
+    try:
+        PartBuildStore.save(build, as_new=as_new, reject_duplicate_identity=True)
+    except StaleRecordError as error:
+        raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
+    except ValueError as error:
+        raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+    return PartBuildModel.from_part_build(build)
+
+
+def _save_quote(quote: Quote, *, as_new: bool) -> QuoteModel:
+    try:
+        QuoteStore.save(
+            quote,
+            as_new=as_new,
+            reject_stale=True,
+            reject_duplicate_identity=True,
+        )
+    except StaleRecordError as error:
+        raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
+    except ValueError as error:
+        raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+    return QuoteModel.from_quote(quote)
+
+
 def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> FastAPI:
     if len(token) < 32:
         raise ValueError("The API token must be at least 32 characters.")
@@ -500,6 +775,188 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
         if not any(row.line_id == line_id for row in rows):
             raise HTTPException(404, "Schedule line not found.")
         ScheduleStore.set_comment(line_id, payload.comment)
+
+    @app.get("/v1/quotes")
+    def quote_summaries() -> QuoteList:
+        return QuoteList(quotes=QuoteStore.list_summaries())
+
+    @app.get("/v1/quotes/line-price")
+    def quote_line_price(
+        customer: Annotated[str, Query(max_length=200)],
+        part_number: Annotated[str, Query(max_length=128)],
+        quantity: Annotated[int, Query(gt=0)],
+        revision: Annotated[str, Query(max_length=32)] = "",
+    ) -> QuoteLinePriceOut | None:
+        result = QuoteStore.find_line_item(customer, part_number, revision, quantity)
+        if result is None:
+            return None
+        return QuoteLinePriceOut(
+            quote_number=result["quote_number"],
+            price_each=_decimal_text(float(result["price_each"])),
+            extended_price=_decimal_text(float(result["extended_price"])),
+        )
+
+    @app.get("/v1/quotes/latest-for-part")
+    def latest_quote_for_part(
+        customer: Annotated[str, Query(max_length=200)],
+        part_number: Annotated[str, Query(max_length=128)],
+        revision: Annotated[str, Query(max_length=32)] = "",
+    ) -> QuoteModel | None:
+        quote = QuoteStore.find_latest_for_part(customer, part_number, revision)
+        return QuoteModel.from_quote(quote) if quote is not None else None
+
+    @app.get("/v1/quotes/settings")
+    def quote_settings() -> QuoteSettingsOut:
+        return QuoteSettingsOut(
+            rounding_increment=_decimal_text(QuoteSettingsStore.get_rounding_increment()),
+            closing_messages=list(QuoteSettingsStore.get_closing_messages()),
+            default_salesperson_id=QuoteSettingsStore.get_default_salesperson_id(),
+            sales_contact=QuoteSettingsStore.get_sales_contact(),
+        )
+
+    @app.put("/v1/quotes/settings", status_code=204)
+    def save_quote_settings(payload: QuoteSettingsIn) -> None:
+        try:
+            QuoteSettingsStore.save_settings(float(payload.rounding_increment), payload.closing_messages)
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.put("/v1/quotes/sales-contact", status_code=204)
+    def save_quote_sales_contact(payload: QuoteSalesContactIn) -> None:
+        QuoteSettingsStore.save_sales_contact(**payload.model_dump())
+
+    @app.get("/v1/quotes/{entity_id}/follow-up")
+    def get_quote_follow_up(entity_id: Annotated[str, Path(min_length=1, max_length=128)]) -> QuoteFollowUpModel:
+        if QuoteStore.load(entity_id) is None:
+            raise HTTPException(404, {"error": "not_found", "message": "Quote not found."})
+        return QuoteFollowUpModel.from_follow_up(FollowUpStore.get(entity_id) or FollowUp(entity_id))
+
+    @app.put("/v1/quotes/{entity_id}/follow-up")
+    def save_quote_follow_up(
+        payload: QuoteFollowUpIn,
+        entity_id: Annotated[str, Path(min_length=1, max_length=128)],
+    ) -> QuoteFollowUpModel:
+        if QuoteStore.load(entity_id) is None:
+            raise HTTPException(404, {"error": "not_found", "message": "Quote not found."})
+        try:
+            follow_up = FollowUpStore.save(
+                entity_id, sent_date=payload.sent_date,
+                follow_up_date=payload.follow_up_date, status=payload.status,
+            )
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        return QuoteFollowUpModel.from_follow_up(follow_up)
+
+    @app.delete("/v1/quotes/{entity_id}/follow-up", status_code=204)
+    def clear_quote_follow_up(entity_id: Annotated[str, Path(min_length=1, max_length=128)]) -> None:
+        if QuoteStore.load(entity_id) is None:
+            raise HTTPException(404, {"error": "not_found", "message": "Quote not found."})
+        FollowUpStore.clear(entity_id)
+
+    @app.post("/v1/quotes/{entity_id}/follow-up/sent")
+    def mark_quote_sent(
+        entity_id: Annotated[str, Path(min_length=1, max_length=128)],
+        sent_date: date | None = None,
+    ) -> QuoteFollowUpModel:
+        if QuoteStore.load(entity_id) is None:
+            raise HTTPException(404, {"error": "not_found", "message": "Quote not found."})
+        try:
+            follow_up = FollowUpStore.mark_sent(entity_id, sent_date)
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        return QuoteFollowUpModel.from_follow_up(follow_up)
+
+    @app.get("/v1/quotes/{entity_id}")
+    def get_quote(entity_id: Annotated[str, Path(min_length=1, max_length=128)]) -> QuoteModel:
+        quote = QuoteStore.load(entity_id)
+        if quote is None:
+            raise HTTPException(404, {"error": "not_found", "message": "Quote not found."})
+        return QuoteModel.from_quote(quote)
+
+    @app.post("/v1/quotes", status_code=201)
+    def create_quote(payload: QuoteModel) -> QuoteModel:
+        return _save_quote(payload.to_quote(), as_new=True)
+
+    @app.put("/v1/quotes/{entity_id}")
+    def update_quote(
+        payload: QuoteModel,
+        entity_id: Annotated[str, Path(min_length=1, max_length=128)],
+    ) -> QuoteModel:
+        if payload.entity_id != entity_id:
+            raise HTTPException(400, {"error": "invalid", "message": "Quote ID does not match the URL."})
+        if QuoteStore.load(entity_id) is None:
+            raise HTTPException(404, {"error": "not_found", "message": "Quote not found."})
+        return _save_quote(payload.to_quote(), as_new=False)
+
+    @app.get("/v1/employees/choices")
+    def employee_choices(include_inactive: bool = False) -> EmployeeChoices:
+        return EmployeeChoices(employees=[
+            {"entity_id": employee.entity_id, "name": employee.name, "active": employee.active}
+            for employee in EmployeeStore.list_employees(include_inactive=include_inactive)
+        ])
+
+    @app.get("/v1/part-builds")
+    def part_build_summaries(include_obsolete: bool = True) -> PartBuildList:
+        with open_connection() as connection:
+            ensure_part_schema(connection)
+        return PartBuildList(parts=PartBuildStore.list_summaries(include_obsolete=include_obsolete))
+
+    @app.get("/v1/part-builds/{entity_id}")
+    def part_build(entity_id: Annotated[str, Path(min_length=1, max_length=128)]) -> PartBuildModel:
+        build = PartBuildStore.load(entity_id)
+        if build is None:
+            raise HTTPException(404, {"error": "not_found", "message": "Part build not found."})
+        return PartBuildModel.from_part_build(build)
+
+    @app.post("/v1/part-builds", status_code=201)
+    def create_part_build(payload: PartBuildModel) -> PartBuildModel:
+        return _save_part_build(payload.to_part_build(), as_new=True)
+
+    @app.put("/v1/part-builds/{entity_id}")
+    def update_part_build(
+        payload: PartBuildModel,
+        entity_id: Annotated[str, Path(min_length=1, max_length=128)],
+    ) -> PartBuildModel:
+        if payload.entity_id != entity_id:
+            raise HTTPException(400, {"error": "invalid", "message": "Part build ID does not match the URL."})
+        return _save_part_build(payload.to_part_build(), as_new=False)
+
+    @app.put("/v1/part-builds/{entity_id}/status", status_code=204)
+    def set_part_build_status(
+        payload: PartBuildStatusIn,
+        entity_id: Annotated[str, Path(min_length=1, max_length=128)],
+    ) -> None:
+        try:
+            PartBuildStore.set_status(
+                entity_id, payload.status, payload.reason, expected_version=payload.expected_version,
+            )
+        except StaleRecordError as error:
+            raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.get("/v1/part-builder/operation-rates")
+    def operation_rates() -> OperationRatesModel:
+        shop_rate, operations = OperationRates().load()
+        return OperationRatesModel(
+            shop_rate_per_hour=_decimal_text(shop_rate),
+            operations=[OperationRateModel.from_rate(rate) for rate in operations],
+        )
+
+    @app.put("/v1/part-builder/operation-rates", status_code=204)
+    def save_operation_rates(payload: OperationRatesIn) -> None:
+        rates = OperationRates()
+        try:
+            rates.save(
+                float(payload.shop_rate_per_hour),
+                [operation.to_rate() for operation in payload.operations],
+            )
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.get("/v1/part-builder/work-centers")
+    def part_builder_work_centers() -> WorkCenterChoicesOut:
+        return WorkCenterChoicesOut(choices=list(work_center_choices()))
 
     customer_id = Annotated[str, Path(min_length=1, max_length=128)]
 

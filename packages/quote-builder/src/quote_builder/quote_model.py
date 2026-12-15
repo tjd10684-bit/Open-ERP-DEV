@@ -255,6 +255,7 @@ class Quote:
     requested_by: str = ""
     salesperson_id: str = ""
     lead_time_weeks: int = 4
+    updated_at: str = ""
     part_number: str = ""
     revision: str = ""
     entity_id: str = field(default_factory=lambda: str(uuid4()))
@@ -287,7 +288,7 @@ class Quote:
             return 0.0
         return self.non_value_add_cost_snapshot
 
-    def stage_part_build(self, part_build, rates) -> None:
+    def stage_part_build(self, part_build, rates, load=None) -> None:
         """Snapshot ``part_build``'s current costs (priced with ``rates``) as this quote's
         staged part, including its Service ops' pricing inputs.
 
@@ -299,7 +300,7 @@ class Quote:
                 part_build_id=build.entity_id, customer=build.customer,
                 part_number=build.part_number, revision=build.revision,
                 quantity_per_assembly=quantity, value_add_cost=build.own_value_add_cost(rates),
-                other_cost=build.own_non_value_add_cost(rates),
+                other_cost=build.own_non_value_add_cost(rates, load),
                 service_operations=[
                     ServiceOperationSnapshot(
                         op_type=line.op_type, min_charge=rates.get_rate(line.op_type).min_charge,
@@ -309,7 +310,7 @@ class Quote:
                     for line in build.operation_lines if line.is_service(rates)
                 ],
             )
-            for build, quantity in part_build.component_requirements()
+            for build, quantity in part_build.component_requirements(load)
         ]
         self.part_number = part_build.part_number
         self.revision = part_build.revision
@@ -463,6 +464,7 @@ class Quote:
             "requested_by": self.requested_by,
             "salesperson_id": self.salesperson_id,
             "lead_time_weeks": self.lead_time_weeks,
+            "updated_at": self.updated_at,
             "part_number": self.part_number,
             "revision": self.revision,
             "part_build_id": self.part_build_id,
@@ -519,6 +521,7 @@ class Quote:
             requested_by=str(data.get("requested_by", "")),
             salesperson_id=str(data.get("salesperson_id") or ""),
             lead_time_weeks=data.get("lead_time_weeks", 4),
+            updated_at=str(data.get("updated_at", "")),
             part_number=str(data.get("part_number", "")),
             revision=str(data.get("revision", "")),
             part_build_id=str(data.get("part_build_id", "")),
@@ -559,7 +562,11 @@ class Quote:
                     markup_percent_applied=float(item.get("markup_percent_applied", 0.0)),
                     price_each=float(item.get("price_each", 0.0)),
                     extended_price=float(item.get("extended_price", 0.0)),
-                    calculated_price_each=item.get("calculated_price_each"),
+                    calculated_price_each=(
+                        float(item["calculated_price_each"])
+                        if item.get("calculated_price_each") is not None
+                        else None
+                    ),
                     price_overridden=bool(item.get("price_overridden", False)),
                     no_quote_reason=str(item.get("no_quote_reason") or ""),
                     assembly_pricing_snapshot=deepcopy(item.get("assembly_pricing_snapshot", {})),

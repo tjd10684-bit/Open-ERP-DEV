@@ -758,7 +758,7 @@ def test_master_schedule_deliver_opens_the_line_in_invoice_builder(tmp_path, mon
 def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
     from erp_api.client import (
         ApiClient, RemoteCustomerStore, RemoteInvoiceStore, RemotePurchaseOrderDeletion,
-        RemotePurchaseOrderStore,
+        RemotePartBuildStore, RemotePurchaseOrderStore, RemoteQuoteStore,
     )
     from master_schedule.persistence import ScheduleStore
 
@@ -773,6 +773,8 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
     monkeypatch.setattr(client, "newest_purchase_order_id", lambda **_kwargs: None)
     monkeypatch.setattr(client, "invoice_summaries", lambda: [])
     monkeypatch.setattr(client, "closed_purchase_order_line_ids", lambda: set())
+    from part_builder.operation_rates import OperationRates
+    monkeypatch.setattr(client, "operation_rates", lambda: OperationRates().load())
     try:
         shell = MasterShell(
             root, schedule_rows_loader=loader, schedule_comment_saver=saver, api_client=client,
@@ -795,6 +797,8 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
         assert isinstance(po_builder._store, RemotePurchaseOrderStore)
         assert isinstance(po_builder._deletion, RemotePurchaseOrderDeletion)
         assert po_builder._customer_store is not None
+        assert isinstance(po_builder._part_store, RemotePartBuildStore)
+        assert isinstance(po_builder._quote_store, RemoteQuoteStore)
 
         shell.open_module("invoicing")
         root.update()

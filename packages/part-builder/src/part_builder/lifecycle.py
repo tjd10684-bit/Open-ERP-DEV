@@ -19,13 +19,13 @@ from .reference_checks import database_references as _database_references
 from .reference_checks import inspection_references as _inspection_references
 
 
-def confirm_part_use(parent: tk.Misc, build: PartBuild) -> bool:
+def confirm_part_use(parent: tk.Misc, build: PartBuild, store=PartBuildStore) -> bool:
     """Recheck status even if a part was staged before another user retired it."""
-    current = PartBuildStore.load(build.entity_id)
+    current = store.load(build.entity_id)
     if current is None:
         raise ValueError("The selected part build no longer exists. Choose another part.")
     approvals = getattr(parent, "_obsolete_part_approvals", set())
-    for current, _quantity in current.component_requirements():
+    for current, _quantity in current.component_requirements(store.load):
         key = (current.entity_id, current.status_changed_at)
         if not current.is_obsolete or key in approvals:
             continue
@@ -42,20 +42,22 @@ def confirm_part_use(parent: tk.Misc, build: PartBuild) -> bool:
     return True
 
 
-def confirm_part_id(parent: tk.Misc, entity_id: str) -> bool:
-    build = PartBuildStore.load(entity_id)
+def confirm_part_id(parent: tk.Misc, entity_id: str, store=PartBuildStore) -> bool:
+    build = store.load(entity_id)
     if build is None:
         raise ValueError("The linked part build no longer exists. Choose another part.")
-    return confirm_part_use(parent, build)
+    return confirm_part_use(parent, build, store)
 
 
-def confirm_part_identity(parent: tk.Misc, customer: str, part_number: str, revision: str) -> bool:
+def confirm_part_identity(
+    parent: tk.Misc, customer: str, part_number: str, revision: str, store=PartBuildStore,
+) -> bool:
     identity = tuple(value.strip().casefold() for value in (customer, part_number, revision))
-    for record in PartBuildStore.list_summaries():
+    for record in store.list_summaries():
         if (
             tuple(record[key].strip().casefold() for key in ("customer", "part_number", "revision")) == identity
             and record["status"] == "Obsolete"
-            and not confirm_part_id(parent, record["id"])
+            and not confirm_part_id(parent, record["id"], store)
         ):
             return False
     return True

@@ -10,6 +10,7 @@ from pathlib import Path
 from qms_common.database import (
     Connection,
     DatabaseError,
+    begin_write,
     initialize_database,
     open_connection,
     run_script,
@@ -353,6 +354,8 @@ class OperationRates:
             with open_connection() as connection:
                 initialize_database(connection)
                 _ensure_operation_rates_schema(connection)
+                connection.commit()
+                begin_write(connection)
                 settings = connection.execute(
                     "SELECT shop_rate_per_hour FROM operation_rate_settings WHERE id = 1"
                 ).fetchone()
@@ -468,12 +471,7 @@ class OperationRates:
         return self.cost_per_hour(name) / 60.0
 
     def save(self, shop_rate_per_hour: float, operations: list[OperationRate]) -> None:
-        for operation in operations:
-            validate_work_center(operation.work_center)
-            validate_routing_minutes(operation.routing_minutes)
-            for value in (operation.standard_minutes, operation.standard_line_charge):
-                if not math.isfinite(value) or value < 0:
-                    raise ValueError("Standard operation minutes and line charge must be finite and non-negative.")
+        self._validate_save_input(operations)
         if self.data_path is None:
             self._save_database(shop_rate_per_hour, operations)
             return
@@ -497,11 +495,22 @@ class OperationRates:
             ],
         )
 
+    @staticmethod
+    def _validate_save_input(operations: list[OperationRate]) -> None:
+        for operation in operations:
+            validate_work_center(operation.work_center)
+            validate_routing_minutes(operation.routing_minutes)
+            for value in (operation.standard_minutes, operation.standard_line_charge):
+                if not math.isfinite(value) or value < 0:
+                    raise ValueError("Standard operation minutes and line charge must be finite and non-negative.")
+
     def _save_database(self, shop_rate_per_hour: float, operations: list[OperationRate]) -> None:
         try:
             with open_connection() as connection:
                 initialize_database(connection)
                 _ensure_operation_rates_schema(connection)
+                connection.commit()
+                begin_write(connection)
                 connection.execute(
                     """
                     INSERT INTO operation_rate_settings (id, shop_rate_per_hour) VALUES (1, ?)

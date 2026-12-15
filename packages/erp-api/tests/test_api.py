@@ -16,11 +16,17 @@ from invoicing.persistence import (
 from master_schedule.persistence import ScheduleStore
 from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerInUseError, CustomerStore, StaleCustomerError
+from part_builder.operation_rates import OperationRate, OperationRates
+from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
+from part_builder.persistence import PartBuildStore, StaleRecordError
+from quote_builder.persistence import QuoteStore
+from quote_builder.quote_model import Quote, QuoteLineItem, QuantityTier
 
 from erp_api.app import create_app
 from erp_api.client import (
     ApiClient, ApiError, RemoteCustomerStore, RemoteInvoiceStore, RemotePurchaseOrderDeletion,
-    RemotePurchaseOrderStore,
+    RemoteOperationRates, RemotePartBuildStore, RemotePurchaseOrderStore, RemoteQuoteFollowUpStore,
+    RemoteQuoteSettingsStore, RemoteQuoteStore,
 )
 from erp_api.local import LocalApiServer
 
@@ -410,6 +416,177 @@ def test_postgresql_schedule_api_skips_sqlite_schema_setup(server, monkeypatch):
         "include_components": True,
         "prepare": False,
     }]
+
+
+def test_remote_part_build_store_round_trips_and_rejects_stale_saves(server, sample_invoice):
+    remote = RemotePartBuildStore(ApiClient(server.base_url, server.token))
+    build = PartBuild(
+        customer="Sampleton",
+        part_number="API-PART-1",
+        revision="A",
+        description="Part from the API",
+        operation_lines=[OperationLine(op_type="Mill", total_minutes=2.5, line_charge=1.25)],
+        expense_lines=[ExpenseLine(name="Material", cost=3.75)],
+    )
+
+    entity_id = remote.save(build, as_new=True)
+
+    assert build.entity_id == entity_id and build.loaded_version
+    assert remote.load(entity_id) == PartBuildStore.load(entity_id)
+    assert remote.list_summaries(include_obsolete=False) == [
+        row for row in PartBuildStore.list_summaries(include_obsolete=False)
+        if row["id"] == entity_id
+    ]
+
+    stale_copy = remote.load(entity_id)
+    current_copy = PartBuildStore.load(entity_id)
+    current_copy.description = "Updated elsewhere"
+    PartBuildStore.save(current_copy)
+    stale_copy.description = "Stale edit"
+    with pytest.raises(StaleRecordError, match="changed after you opened it"):
+        remote.save(stale_copy)
+    assert PartBuildStore.load(entity_id).description == "Updated elsewhere"
+
+
+def test_remote_part_build_rejects_duplicate_identity_and_resolves_assembly_components(server, sample_invoice):
+    remote = RemotePartBuildStore(ApiClient(server.base_url, server.token))
+    child = PartBuild(
+        customer="Sampleton",
+        part_number="API-COMPONENT",
+        revision="A",
+        expense_lines=[ExpenseLine(name="Material", cost=4.25)],
+    )
+    remote.save(child, as_new=True)
+
+    assembly = PartBuild(
+        customer="Sampleton",
+        part_number="API-ASSEMBLY",
+        revision="A",
+        operation_lines=[OperationLine(op_type="Sub Component")],
+        expense_lines=[
+            ExpenseLine(
+                name="Sub Component",
+                linked_operation_id="",
+                component_build_id=child.entity_id,
+                component_quantity=3,
+            ),
+        ],
+    )
+    assembly.expense_lines[0].linked_operation_id = assembly.operation_lines[0].entity_id
+    remote.save(assembly, as_new=True)
+    loaded = remote.load(assembly.entity_id)
+    assert loaded.part_cost(OperationRates(), load=remote.load) == 12.75
+
+    duplicate = PartBuild(customer="Sampleton", part_number="API-COMPONENT", revision="A")
+    with pytest.raises(ValueError, match="already exists"):
+        remote.save(duplicate, as_new=True)
+
+
+def test_remote_quote_store_round_trips_and_rejects_stale_or_duplicate_saves(server, sample_invoice):
+    remote = RemoteQuoteStore(ApiClient(server.base_url, server.token))
+    quote = Quote(
+        customer="Sampleton",
+        quote_number="API-Q-1",
+        part_number="API-PART",
+        revision="A",
+        part_cost_snapshot=12.5,
+        value_add_cost_snapshot=10.0,
+        non_value_add_cost_snapshot=2.5,
+        quantity_tiers=[QuantityTier(quantity=10, markup_percent=40)],
+        line_items=[
+            QuoteLineItem(
+                part_number="API-PART",
+                revision="A",
+                quantity=10,
+                markup_percent_applied=40,
+                price_each=16.5,
+                extended_price=165,
+                calculated_price_each=16.5,
+            ),
+        ],
+    )
+
+    entity_id = remote.save(quote, as_new=True)
+
+    assert quote.updated_at
+    assert remote.load(entity_id) == QuoteStore.load(entity_id)
+    assert remote.find_line_item("Sampleton", "API-PART", "A", 10) == {
+        "quote_number": "API-Q-1",
+        "price_each": "16.5",
+        "extended_price": "165.0",
+    }
+    assert remote.find_latest_for_part("Sampleton", "API-PART", "A") == QuoteStore.load(entity_id)
+
+    stale_copy = remote.load(entity_id)
+    changed_copy = QuoteStore.load(entity_id)
+    changed_copy.requested_by = "Updated elsewhere"
+    QuoteStore.save(changed_copy)
+    stale_copy.requested_by = "Stale edit"
+    with pytest.raises(StaleRecordError, match="changed after you opened it"):
+        remote.save(stale_copy)
+    assert QuoteStore.load(entity_id).requested_by == "Updated elsewhere"
+
+    duplicate = Quote(customer="Sampleton", quote_number="API-Q-1")
+    with pytest.raises(ValueError, match="already has a quote"):
+        remote.save(duplicate, as_new=True)
+    with pytest.raises(ApiError) as missing:
+        remote.save(Quote(entity_id="missing-quote"), as_new=False)
+    assert missing.value.status == 404
+
+
+def test_remote_quote_settings_and_follow_up_round_trip(server, sample_invoice):
+    client = ApiClient(server.base_url, server.token)
+    settings = RemoteQuoteSettingsStore(client)
+    settings.save_settings(0.25, "First\nSecond")
+    assert settings.get_rounding_increment() == 0.25
+    assert settings.get_closing_messages() == ("First", "Second")
+
+    quote_store = RemoteQuoteStore(client)
+    quote_id = quote_store.save(Quote(customer="Sampleton", quote_number="API-Q-FOLLOW"), as_new=True)
+    follow_up = RemoteQuoteFollowUpStore(client)
+    sent = follow_up.mark_sent(quote_id, date(2026, 11, 1))
+    assert sent.sent_date == "2026-11-01"
+    assert follow_up.get(quote_id) == sent
+    follow_up.clear(quote_id)
+    assert follow_up.get(quote_id).sent_date == ""
+
+
+def test_remote_part_build_status_requires_current_version(server, sample_invoice):
+    remote = RemotePartBuildStore(ApiClient(server.base_url, server.token))
+    build = PartBuild(customer="Sampleton", part_number="API-PART-2", revision="B")
+    remote.save(build, as_new=True)
+    stale_version = build.loaded_version
+
+    changed = PartBuildStore.load(build.entity_id)
+    changed.description = "Changed elsewhere"
+    PartBuildStore.save(changed)
+
+    with pytest.raises(StaleRecordError, match="changed after you opened it"):
+        remote.set_status(build.entity_id, "Obsolete", "Outdated", stale_version)
+    assert PartBuildStore.load(build.entity_id).status == "Active"
+
+
+def test_remote_operation_rates_preserve_values_and_use_server_work_centers(server, sample_invoice):
+    client = ApiClient(server.base_url, server.token)
+    local = OperationRates()
+    expected = local.load()
+    remote = RemoteOperationRates(client)
+
+    assert remote.load() == expected
+    assert remote.work_center_choices() == client.part_builder_work_centers()
+
+    shop_rate, operations = expected
+    first = operations[0]
+    operations[0] = OperationRate(
+        **{
+            **first.__dict__,
+            "min_charge": 12.34,
+            "standard_line_charge": 5.67,
+        }
+    )
+    remote.save(shop_rate, operations)
+
+    assert OperationRates().load() == (shop_rate, operations)
 
 
 def test_wrong_token_is_rejected(server):

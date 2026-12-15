@@ -75,14 +75,17 @@ def _to_int(text: str, label: str) -> int:
     return positive_whole_number(text, label)
 
 
-def _quoted_unit_price(customer: str, part: str, revision: str, quantity: int) -> str | None:
-    match = QuoteStore.find_line_item(customer, part, revision, quantity)
+def _quoted_unit_price(
+    customer: str, part: str, revision: str, quantity: int, quote_store=QuoteStore,
+) -> str | None:
+    match = quote_store.find_line_item(customer, part, revision, quantity)
     return str(match["price_each"]) if match is not None else None
 
 
 def _blanket_unit_price(
     blanket_id: str, customer: str, part: str, revision: str,
     store: _PurchaseOrderStore = PurchaseOrderStore,
+    quote_store=QuoteStore,
 ) -> str | None:
     """Use the first priced matching parent line in PO order, as on the Blankets tab."""
     blanket = store.load(blanket_id)
@@ -94,7 +97,9 @@ def _blanket_unit_price(
             continue
         if line.unit_price is not None:
             return str(line.unit_price)
-        price = _quoted_unit_price(blanket.customer, line.part_number, line.revision, line.quantity)
+        price = _quoted_unit_price(
+            blanket.customer, line.part_number, line.revision, line.quantity, quote_store
+        )
         if price is not None:
             return price
     return None
@@ -107,11 +112,15 @@ class POBuilderFrame(ttk.Frame):
         self, parent: tk.Misc, store: _PurchaseOrderStore | None = None,
         deletion: _PurchaseOrderDeletion | None = None,
         customer_store: CustomerPickerStore | None = None,
+        part_store=None,
+        quote_store=None,
     ) -> None:
         super().__init__(parent, padding=16)
         self._store = store if store is not None else PurchaseOrderStore
         self._deletion = deletion if deletion is not None else po_deletion
         self._customer_store = customer_store if customer_store is not None else CustomerStore
+        self._part_store = part_store if part_store is not None else PartBuildStore
+        self._quote_store = quote_store if quote_store is not None else QuoteStore
         self.purchase_order = PurchaseOrder()
         self.current_po_id: str | None = None
         self._staged_part_build_id = ""
@@ -263,7 +272,7 @@ class POBuilderFrame(ttk.Frame):
         self.part_search = SearchField(
             add_line_frame, textvariable=self.part_number_var, width=24,
             search=RecordSearch(
-                lambda: PartBuildStore.list_summaries(include_obsolete=False), value_key="part_number",
+                lambda: self._part_store.list_summaries(include_obsolete=False), value_key="part_number",
                 label_keys=("part_number", "revision", "customer", "description"),
             ),
             on_pick=lambda result: self._stage_part_build_id(result.id),
@@ -423,7 +432,9 @@ class POBuilderFrame(ttk.Frame):
             return
         try:
             if blanket_id:
-                price = _blanket_unit_price(blanket_id, customer, part, revision, self._store)
+                price = _blanket_unit_price(
+                    blanket_id, customer, part, revision, self._store, self._quote_store
+                )
                 if price is not None:
                     self._unit_price_context = (context, None)
                     self.line_unit_price_var.set(price)
@@ -432,7 +443,7 @@ class POBuilderFrame(ttk.Frame):
                 quantity = _to_int(quantity_text, "Quantity")
             except (ValueError, OverflowError):
                 return
-            price = _quoted_unit_price(customer, part, revision, quantity)
+            price = _quoted_unit_price(customer, part, revision, quantity, self._quote_store)
         except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
             messagebox.showerror("PO Unit Price", f"Could not look up unit price:\n{error}", parent=self)
             return
@@ -461,7 +472,7 @@ class POBuilderFrame(ttk.Frame):
 
     def _load_part_build(self) -> None:
         try:
-            records = PartBuildStore.list_summaries()
+            records = self._part_store.list_summaries()
         except (RuntimeError, OSError) as error:
             messagebox.showerror("Load Part Build", f"Could not list part builds:\n{error}", parent=self)
             return
@@ -488,10 +499,10 @@ class POBuilderFrame(ttk.Frame):
 
     def _stage_part_build_id(self, entity_id: str) -> bool:
         try:
-            part_build = PartBuildStore.load(entity_id)
+            part_build = self._part_store.load(entity_id)
             if part_build is None:
                 raise RuntimeError("The selected part build no longer exists in this database.")
-            if not confirm_part_use(self, part_build):
+            if not confirm_part_use(self, part_build, self._part_store):
                 return False
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Load Part Build", f"Could not load part build:\n{error}", parent=self)
@@ -516,7 +527,7 @@ class POBuilderFrame(ttk.Frame):
             messagebox.showinfo("Add to PO", "Load a part build first.", parent=self)
             return
         try:
-            if not confirm_part_id(self, self._staged_part_build_id):
+            if not confirm_part_id(self, self._staged_part_build_id, self._part_store):
                 return
             quantity = _to_int(self.line_quantity_var.get(), "Quantity")
             unit_price = optional_unit_price(self.line_unit_price_var.get())
@@ -890,10 +901,10 @@ class POBuilderFrame(ttk.Frame):
                         and old_lines.get(line.entity_id) == line):
                     continue
                 if line.part_build_id:
-                    if not confirm_part_id(self, line.part_build_id):
+                    if not confirm_part_id(self, line.part_build_id, self._part_store):
                         return
                 elif not confirm_part_identity(
-                    self, self.purchase_order.customer, line.part_number, line.revision,
+                    self, self.purchase_order.customer, line.part_number, line.revision, self._part_store,
                 ):
                     return
             self.current_po_id = self._store.save(self.purchase_order, as_new=as_new)

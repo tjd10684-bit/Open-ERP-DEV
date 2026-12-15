@@ -14,6 +14,7 @@ from qms_common.customer_links import ensure_customer_link
 from qms_common.database import (
     DatabaseError,
     StaleRecordError,
+    begin_write,
     initialize_database,
     open_connection,
     record_schema_version,
@@ -285,7 +286,9 @@ class PartBuildStore:
         )
 
     @staticmethod
-    def save(part_build: PartBuild, as_new: bool = False) -> str:
+    def save(
+        part_build: PartBuild, as_new: bool = False, *, reject_duplicate_identity: bool = False,
+    ) -> str:
         if part_build.status not in ("Active", "Obsolete"):
             raise ValueError("Part status must be Active or Obsolete.")
         part_build.validate_tooling_churn()
@@ -310,8 +313,11 @@ class PartBuildStore:
         try:
             with open_connection() as connection:
                 ensure_schema(connection)
+                connection.commit()
+                begin_write(connection)
                 previous = connection.execute(
-                    "SELECT created_at, edit_version FROM part_builds WHERE id = ?", (entity_id,)
+                    "SELECT created_at, edit_version, customer, part_number, revision "
+                    "FROM part_builds WHERE id = ?", (entity_id,)
                 ).fetchone()
                 if previous is not None and not as_new:
                     if part_build.loaded_version is None:
@@ -321,6 +327,37 @@ class PartBuildStore:
                     if previous["edit_version"] != part_build.loaded_version:
                         raise StaleRecordError(
                             "This part build changed after you opened it. Reload it and reapply your changes."
+                        )
+                identity_changed = (
+                    as_new or previous is None
+                    or (
+                        part_build.customer.strip(),
+                        part_build.part_number.strip(),
+                        part_build.revision.strip(),
+                    )
+                    != (previous["customer"], previous["part_number"], previous["revision"])
+                )
+                if reject_duplicate_identity and identity_changed:
+                    identity_conflict = connection.execute(
+                        """
+                        SELECT 1 FROM part_builds
+                        WHERE LOWER(TRIM(customer))=LOWER(?)
+                          AND LOWER(TRIM(part_number))=LOWER(?)
+                          AND LOWER(TRIM(revision))=LOWER(?)
+                          AND id<>?
+                        LIMIT 1
+                        """,
+                        (
+                            part_build.customer.strip(),
+                            part_build.part_number.strip(),
+                            part_build.revision.strip(),
+                            entity_id,
+                        ),
+                    ).fetchone()
+                    if identity_conflict is not None:
+                        raise ValueError(
+                            "A part build already exists for this customer, part number and revision. "
+                            "Open that part build and use Save to update it; no duplicate was saved."
                         )
                 created_at = previous["created_at"] if previous else now
                 edit_version = str(uuid4())
@@ -473,6 +510,8 @@ class PartBuildStore:
             raise ValueError("Part status must be Active or Obsolete.")
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             current = connection.execute(
                 "SELECT edit_version FROM part_builds WHERE id=?",
                 (entity_id,),

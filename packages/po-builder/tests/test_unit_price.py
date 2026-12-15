@@ -94,6 +94,49 @@ def quote(price=15, quantity=10, customer="Acme", part="PART", revision="A"):
     ))
 
 
+def test_price_and_part_lookups_use_injected_stores(frame, monkeypatch):
+    part = PartBuild(entity_id="remote-part", customer="Acme", part_number="PART", revision="A")
+    quote_calls = []
+
+    class RemotePartStore:
+        def list_summaries(self, *, include_obsolete=True):
+            return []
+
+        def load(self, entity_id):
+            return part if entity_id == part.entity_id else None
+
+    class RemoteQuoteStore:
+        def find_line_item(self, customer, part_number, revision, quantity):
+            quote_calls.append((customer, part_number, revision, quantity))
+            return {"price_each": "18.25"}
+
+    monkeypatch.setattr(
+        PartBuildStore, "load",
+        lambda *_args, **_kwargs: pytest.fail("PO Builder bypassed its injected Part Builder store"),
+    )
+    monkeypatch.setattr(
+        QuoteStore, "find_line_item",
+        lambda *_args, **_kwargs: pytest.fail("PO Builder bypassed its injected Quote store"),
+    )
+    frame._part_store = RemotePartStore()
+    frame._quote_store = RemoteQuoteStore()
+    frame.customer_var.set("Acme")
+    assert frame._stage_part_build_id(part.entity_id)
+    frame.line_quantity_var.set("8")
+
+    assert frame.line_unit_price_var.get() == "18.25"
+    assert quote_calls == [("Acme", "PART", "A", 8)]
+
+    frame.line_due_date_var.set("2026-12-01")
+    frame._add_to_po()
+    assert frame.purchase_order.line_items[0].part_build_id == part.entity_id
+    frame.po_number_var.set("PO-1")
+    monkeypatch.setattr("po_builder.gui.is_registered", lambda *_args: True)
+    monkeypatch.setattr(frame._store, "save", lambda order, as_new: order.entity_id)
+    frame._save_po()
+    assert frame.current_po_id == frame.purchase_order.entity_id
+
+
 def saved_blanket(price):
     blanket = PurchaseOrder(customer="Acme", po_number="B-1", order_type="Blanket")
     blanket.add_line_item("PART", "A", 100, "2026-12-31", unit_price=price)

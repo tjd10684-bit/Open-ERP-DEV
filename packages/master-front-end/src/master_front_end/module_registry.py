@@ -128,7 +128,15 @@ def _build_tooling_library(parent: Widget) -> None:
 def _build_part_builder(parent: Widget) -> MenuBuilder:
     from part_builder.app import add_menu, build_content
 
-    frame = build_content(parent)
+    options = {}
+    if _api_client is not None:
+        from erp_api.client import RemoteOperationRates, RemotePartBuildStore
+
+        options = {
+            "store": RemotePartBuildStore(_api_client),
+            "rates": RemoteOperationRates(_api_client),
+        }
+    frame = build_content(parent, **options)
     frame.pack(fill="both", expand=True)
     _content["part_builder"] = frame
     return partial(add_menu, dialog_parent=parent, frame=frame)
@@ -137,10 +145,31 @@ def _build_part_builder(parent: Widget) -> MenuBuilder:
 def _build_quote_builder(parent: Widget) -> MenuBuilder:
     from quote_builder.app import add_menu, build_content
 
-    frame = build_content(parent)
+    options = {}
+    if _api_client is not None:
+        from erp_api.client import (
+            RemoteCustomerStore,
+            RemoteEmployeeStore,
+            RemoteOperationRates,
+            RemotePartBuildStore,
+            RemoteQuoteFollowUpStore,
+            RemoteQuoteSettingsStore,
+            RemoteQuoteStore,
+        )
+
+        options = {
+            "quote_store": RemoteQuoteStore(_api_client),
+            "part_store": RemotePartBuildStore(_api_client),
+            "rates": RemoteOperationRates(_api_client),
+            "settings_store": RemoteQuoteSettingsStore(_api_client),
+            "customer_store": RemoteCustomerStore(_api_client),
+            "employee_store": RemoteEmployeeStore(_api_client),
+            "follow_up_store": RemoteQuoteFollowUpStore(_api_client),
+        }
+    frame = build_content(parent, **options)
     frame.pack(fill="both", expand=True)
     _content["quote_builder"] = frame
-    return partial(add_menu, dialog_parent=parent)
+    return partial(add_menu, dialog_parent=parent, allow_employee_edit=_api_client is None)
 
 
 def _build_po_builder(parent: Widget) -> MenuBuilder:
@@ -148,12 +177,20 @@ def _build_po_builder(parent: Widget) -> MenuBuilder:
 
     options = {}
     if _api_client is not None:
-        from erp_api.client import RemoteCustomerStore, RemotePurchaseOrderDeletion, RemotePurchaseOrderStore
+        from erp_api.client import (
+            RemoteCustomerStore,
+            RemotePartBuildStore,
+            RemotePurchaseOrderDeletion,
+            RemotePurchaseOrderStore,
+            RemoteQuoteStore,
+        )
 
         options = {
             "store": RemotePurchaseOrderStore(_api_client),
             "deletion": RemotePurchaseOrderDeletion(_api_client),
             "customer_store": RemoteCustomerStore(_api_client),
+            "part_store": RemotePartBuildStore(_api_client),
+            "quote_store": RemoteQuoteStore(_api_client),
         }
     frame = build_content(parent, **options)
     frame.pack(fill="both", expand=True)

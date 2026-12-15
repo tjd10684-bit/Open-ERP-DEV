@@ -493,6 +493,7 @@ def test_part_builder_screen_cleanup_and_menu_actions(screen, monkeypatch):
     assert frame.show_obsolete_var.get()
     menu.invoke("Show obsolete in part search")
     assert not frame.show_obsolete_var.get()
+    frame.tk.call(menu.cget("postcommand"))
     menu.invoke("Delete Part Build...")
     assert calls == ["delete"]
     frame.current_build_id = None

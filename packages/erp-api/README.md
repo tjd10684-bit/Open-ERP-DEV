@@ -33,6 +33,14 @@ Every request needs `Authorization: Bearer <token>`. Requests with any `Host` ot
 | PUT | `/v1/invoices/{id}/paid-date` | Sets or clears the payment date. 409 `stale` if another user changed the payment; 404 if the invoice does not exist. |
 | GET | `/v1/master-schedule/rows` | Complete Master Schedule row snapshot, including closed lines and component jobs. |
 | PUT | `/v1/master-schedule/rows/{line_id}/comment` | Saves a schedule-line comment. |
+| GET | `/v1/part-builds` | Part Builder summaries. Optional `include_obsolete` filter. |
+| GET | `/v1/part-builds/{id}` | One part build, including operation steps, expenses and assembly links. |
+| POST | `/v1/part-builds` | Creates a part build; rejects duplicate customer/part/revision identities. |
+| PUT | `/v1/part-builds/{id}` | Saves a part build; 409 `stale` if it changed after it was opened. |
+| PUT | `/v1/part-builds/{id}/status` | Marks a part Active/Obsolete; requires its expected edit version. |
+| GET | `/v1/part-builder/operation-rates` | Shop rate and ordered operation-rate settings. |
+| PUT | `/v1/part-builder/operation-rates` | Saves shop-wide operation-rate settings. |
+| GET | `/v1/part-builder/work-centers` | Work-center choices used by Part Builder. |
 | GET | `/v1/customers` | Contact Registry list. Optional query: `customers_only`, `suppliers_only`, `active_only` (`true`/`false`). |
 | GET | `/v1/customers/{id}` | One contact with its people; 404 when it does not exist. |
 | GET | `/v1/customers/lookup?name=` | Case-insensitive customer lookup, including historical names. |
@@ -40,6 +48,18 @@ Every request needs `Authorization: Bearer <token>`. Requests with any `Host` ot
 | POST | `/v1/customers` | Creates a contact; returns it with its new ID and `updated_at`. |
 | PUT | `/v1/customers/{id}` | Saves a contact. 409 `stale` when someone else changed it since `updated_at`; resend with `overwrite=true` to replace their changes. 400 `invalid` for validation errors. |
 | DELETE | `/v1/customers/{id}` | Deletes a contact; 409 `in_use` with per-table `usage` counts when records still link to it. |
+| GET | `/v1/employees/choices` | Read-only employee choices for Quote Builder; optionally include inactive employees. |
+| GET | `/v1/quotes` | Quote summaries for Quote Builder. |
+| GET | `/v1/quotes/{id}` | One quote with its tiers, service operations and priced lines. |
+| POST | `/v1/quotes` | Creates a quote and assigns server-side IDs. |
+| PUT | `/v1/quotes/{id}` | Saves a quote; 409 `stale` if it changed after it was opened, 400 for duplicate customer/quote-number identities. |
+| GET | `/v1/quotes/line-price` | Historical line price by customer, part, revision and quantity. |
+| GET | `/v1/quotes/latest-for-part` | Latest customer quote with a matching staged part and cost snapshot. |
+| GET | `/v1/quotes/settings` | Rounding, closing-message, default-salesperson and sales-contact settings. |
+| PUT | `/v1/quotes/settings` | Saves rounding and closing-message settings. |
+| PUT | `/v1/quotes/sales-contact` | Saves the quote PDF sales-contact details. |
+| GET/PUT/DELETE | `/v1/quotes/{id}/follow-up` | Reads, saves or clears a quote's follow-up status and dates. |
+| POST | `/v1/quotes/{id}/follow-up/sent` | Starts a quote's follow-up clock when its PDF is generated. |
 | GET | `/v1/purchase-orders` | PO Builder summaries. Optional `exclude_fully_closed` and `exclude_blankets` filters. |
 | GET | `/v1/purchase-orders/newest` | Newest PO ID, with optional `exclude_prefix`, `exclude_blankets` and `exclude_fully_closed` filters. |
 | GET | `/v1/purchase-orders/{id}` | One PO and its lines; 404 when it does not exist. |
@@ -73,14 +93,21 @@ Screens moved to the API so far:
 
 - **Master Schedule:** the schedule-row snapshot and Edit Comment saves. Other Master Schedule
   queries and edits still use their existing local paths.
+- **Part Builder:** part search, open, create, edit, status changes, assembly-component lookups and
+  operation rates use the API. Permanent deletion is disabled in API mode until its backup and
+  dependency checks are moved safely; document-folder work remains local to the desktop.
+- **Quote Builder:** quote list/open/create/edit, quote tiers and lines, stale-edit checks,
+  historical pricing lookups, rounding and PDF-message settings, and follow-up records use the
+  API. Employee choices are read-only through the API; employee editing is disabled in this mode.
+  PDF generation, quote/follow-up notes and document-folder operations remain local to the desktop.
 - **Contact Registry:** list, open, save (including the "changed by someone else" prompt) and
   delete (including the in-use refusal), through `erp_api.client.RemoteCustomerStore`. Contact
   document folders are still resolved on this PC, and other modules' customer pickers still
   read the local database until those modules move.
-- **PO Builder:** list, open, create, edit, check line usage, and delete (including blocker and
-  recovery-snapshot checks) through the API. Its Part Builder and Quote Builder lookups and
-  document folders still use their existing local paths until those dependencies move.
-  PostgreSQL deletion requires [backup configuration on the API host](../../docs/postgresql-server.md#4-set-up-server-side-backups).
+- **PO Builder:** list, open, create, edit, check line usage, delete (including blocker and
+  recovery-snapshot checks), Part Builder lookups and exact historical Quote line-price lookups
+  use the API. Document folders remain local. PostgreSQL deletion requires
+  [backup configuration on the API host](../../docs/postgresql-server.md#4-set-up-server-side-backups).
 - **Invoicing:** list, open, create, edit, quantity checks, invoice numbering, closeout history,
   payment-date changes and payment recording use the API. The screen also uses API-backed PO
   and customer stores. Quote/pricing lookups, traveler scans, report/label generation,

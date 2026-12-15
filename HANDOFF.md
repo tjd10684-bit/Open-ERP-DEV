@@ -32,8 +32,14 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
 - **0.3.0 development milestone:** The opt-in loopback API (`OPEN_ERP_API=1`) now handles
-  Master Schedule reads and comment edits, Contact Registry, core PO Builder workflows, and
-  core Invoicing reads, writes and payments. The default SQLite workflow is unchanged.
+  Part Builder part reads/writes, lifecycle status and operation rates; Master Schedule reads
+  and comment edits; Contact Registry; core PO Builder workflows; and core Invoicing reads,
+  writes and payments. PO Builder Part Builder lookups and exact Quote line-price lookups also
+  use the API. Quote Builder quote reads/writes, stale-edit checks, pricing lookups, rounding/PDF
+  settings and follow-up records use the API. Part deletion is disabled in API mode until it can
+  take a safe pre-delete backup and check references through the API. PDFs, follow-up notes and
+  other document-folder work remain local.
+  The default SQLite workflow is unchanged.
   PostgreSQL PO deletion requires a successful recovery snapshot, and PostgreSQL `real`
   columns widen to `DOUBLE PRECISION` to match SQLite's floating-point precision.
   Invoice read/write and payment flows and a PO backup/restore drill were verified with
@@ -124,9 +130,14 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Open work
 
-- [ ] **API / PostgreSQL:** make schema setup and migrations PostgreSQL-capable, then prove a
-  Master Schedule write with stale-edit protection before migrating more workflows. Continue
-  checking read/write parity on SQLite and PostgreSQL.
+- [ ] **Part Builder API:** move permanent deletion and its reference/folder checks behind the API
+  with verified pre-delete backups on both backends; API mode currently disables deletion and
+  keeps document-folder work local.
+- [ ] **API / PostgreSQL:** finish the Part Builder deletion boundary (safe backup and reference
+  checks through the API), then migrate Invoicing historical Quote/Part pricing lookups.
+  PO Builder pricing and Quote Builder's core database workflow are API-backed; employee profile
+  editing and local PDF/document operations remain outside that boundary. Keep SQLite as the
+  single-user path and verify schema migrations and read/write parity on PostgreSQL as workflows move.
 - [ ] **Owner acceptance testing of assemblies** (shipped in 0.2.16): Part Builder Sub Component
   BOM and pricing policies, Quote Builder assembly price boxes, component jobs, travelers and Shop
   Board cards, Master Schedule hierarchy. Every PC must run 0.2.16 or later before using

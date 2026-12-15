@@ -13,6 +13,8 @@ from employee_registry.persistence import ensure_schema as ensure_employee_schem
 from qms_common.customer_links import current_customer_names, customer_name_aliases, ensure_customer_link
 from qms_common.database import (
     DatabaseError,
+    StaleRecordError,
+    begin_write,
     initialize_database,
     open_connection,
     record_schema_version,
@@ -217,6 +219,8 @@ class QuoteSettingsStore:
         messages = "\n".join(line.strip() for line in closing_messages.splitlines() if line.strip())
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             connection.execute(
                 """INSERT INTO quote_builder_settings (id, rounding_increment, closing_messages)
                    VALUES (1, ?, ?)
@@ -251,6 +255,8 @@ class QuoteSettingsStore:
     def save_sales_contact(*, sales_name: str, sales_address: str, sales_phone: str, sales_email: str) -> None:
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             connection.execute(
                 """INSERT INTO quote_builder_settings (id, sales_name, sales_address, sales_phone, sales_email)
                    VALUES (1, ?, ?, ?, ?)
@@ -277,6 +283,8 @@ class QuoteSettingsStore:
             raise ValueError("rounding_increment must be at least 0.01.")
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             connection.execute(
                 """
                 INSERT INTO quote_builder_settings (id, rounding_increment)
@@ -400,6 +408,7 @@ class QuoteStore:
             requested_by=record["requested_by"],
             salesperson_id=record["salesperson_id"] or "",
             lead_time_weeks=record["lead_time_weeks"],
+            updated_at=record["updated_at"],
             part_number=record["part_number"],
             revision=record["revision"],
             part_build_id=record["part_build_id"] or "",
@@ -446,7 +455,10 @@ class QuoteStore:
         )
 
     @staticmethod
-    def save(quote: Quote, as_new: bool = False) -> str:
+    def save(
+        quote: Quote, as_new: bool = False, *, reject_stale: bool = False,
+        reject_duplicate_identity: bool = False,
+    ) -> str:
         if type(quote.lead_time_weeks) is not int or quote.lead_time_weeks <= 0:
             raise ValueError("Lead time must be a whole number of weeks greater than zero.")
         entity_id = str(uuid4()) if as_new else quote.entity_id
@@ -466,9 +478,34 @@ class QuoteStore:
         try:
             with open_connection() as connection:
                 ensure_schema(connection)
+                connection.commit()
+                begin_write(connection)
                 previous = connection.execute(
-                    "SELECT created_at, salesperson_id FROM quotes WHERE id = ?", (entity_id,)
+                    "SELECT created_at, salesperson_id, updated_at, customer, quote_number "
+                    "FROM quotes WHERE id = ?", (entity_id,)
                 ).fetchone()
+                if reject_stale and previous is not None and quote.updated_at != previous["updated_at"]:
+                    raise StaleRecordError(
+                        "This quote changed after you opened it. Reload it and reapply your changes."
+                    )
+                identity_changed = (
+                    as_new or previous is None
+                    or (quote.customer.strip(), quote.quote_number.strip())
+                    != (previous["customer"], previous["quote_number"])
+                )
+                if reject_duplicate_identity and identity_changed:
+                    duplicate = connection.execute(
+                        """
+                        SELECT 1 FROM quotes WHERE LOWER(TRIM(customer))=LOWER(?)
+                          AND LOWER(TRIM(quote_number))=LOWER(?) AND id<>? LIMIT 1
+                        """,
+                        (quote.customer.strip(), quote.quote_number.strip(), entity_id),
+                    ).fetchone()
+                    if duplicate is not None:
+                        raise ValueError(
+                            "This customer already has a quote with that number. "
+                            "Open the existing quote and use Save; no duplicate was saved."
+                        )
                 if quote.salesperson_id:
                     employee = connection.execute(
                         "SELECT active FROM employees WHERE id=?", (quote.salesperson_id,)
@@ -597,6 +634,7 @@ class QuoteStore:
         except sqlite3.Error as error:
             raise DatabaseError(f"Could not save quote: {error}") from error
         quote.entity_id = entity_id
+        quote.updated_at = now
         if as_new:
             for tier, tier_id in zip(quote.quantity_tiers, tier_ids):
                 tier.entity_id = tier_id

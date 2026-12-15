@@ -198,13 +198,17 @@ class ExpenseLine:
     def is_sub_component(self) -> bool:
         return self.component_build_id is not None
 
-    def load_component(self) -> PartBuild:
-        from .persistence import PartBuildStore
-
+    def load_component(
+        self, load: Callable[[str], PartBuild | None] | None = None,
+    ) -> PartBuild:
         component_quantity(self.component_quantity)
         if not self.component_build_id:
             raise ValueError(f"{self.name or 'Sub Component'}: select a saved component part.")
-        build = PartBuildStore.load(self.component_build_id)
+        if load is None:
+            from .persistence import PartBuildStore
+
+            load = PartBuildStore.load
+        build = load(self.component_build_id)
         if build is None:
             raise ValueError(f"{self.name or 'Sub Component'}: the linked part no longer exists.")
         return build
@@ -237,14 +241,19 @@ class ExpenseLine:
             return operation.markup if operation is not None else 1.0
         return 1.0
 
-    def total_cost(self, rates: OperationRates | None = None) -> float:
+    def total_cost(
+        self, rates: OperationRates | None = None,
+        *, load_component: Callable[[str], PartBuild | None] | None = None,
+    ) -> float:
         """This line's contribution to Part Cost: :meth:`raw_cost`, marked up by the relevant
         Op Type's Service Markup when ``rates`` is supplied and this is a purchased component
         or bar/plate stock line."""
         if self.is_sub_component:
             if rates is None:
                 raise ValueError("Operation rates are required to cost a Sub Component.")
-            return self.load_component().part_cost(rates) * component_quantity(self.component_quantity)
+            return self.load_component(load_component).part_cost(
+                rates, load=load_component,
+            ) * component_quantity(self.component_quantity)
         return self.raw_cost() * self.markup_factor(rates)
 
 
@@ -303,9 +312,11 @@ class PartBuild:
             if line.is_value_add(rates)
         )
 
-    def value_add_cost(self, rates: OperationRates) -> float:
+    def value_add_cost(
+        self, rates: OperationRates, load: Callable[[str], PartBuild | None] | None = None,
+    ) -> float:
         return sum(build.own_value_add_cost(rates) * quantity
-                   for build, quantity in self.component_requirements())
+                   for build, quantity in self.component_requirements(load))
 
     def non_value_add_operation_cost(self, rates: OperationRates) -> float:
         linked_operation_ids = {
@@ -319,8 +330,12 @@ class PartBuild:
             if not line.is_value_add(rates) and line.entity_id not in linked_operation_ids
         )
 
-    def total_expense_cost(self, rates: OperationRates | None = None) -> float:
-        return sum(line.total_cost(rates) for line in self.expense_lines) + self.tooling_churn_cost()
+    def total_expense_cost(
+        self, rates: OperationRates | None = None,
+        load: Callable[[str], PartBuild | None] | None = None,
+    ) -> float:
+        return sum(line.total_cost(rates, load_component=load) for line in self.expense_lines) \
+            + self.tooling_churn_cost()
 
     def minutes_for_type(self, op_type: str) -> float:
         key = op_type.strip().casefold()
@@ -378,18 +393,27 @@ class PartBuild:
             linked_expenses.append(expense)
         self.expense_lines = manual_expenses + linked_expenses
 
-    def own_non_value_add_cost(self, rates: OperationRates) -> float:
+    def own_non_value_add_cost(
+        self, rates: OperationRates, load: Callable[[str], PartBuild | None] | None = None,
+    ) -> float:
         return (self.non_value_add_operation_cost(rates) + self.tooling_churn_cost()
-                + sum(line.total_cost(rates) for line in self.expense_lines if not line.is_sub_component))
+                + sum(line.total_cost(rates, load_component=load)
+                      for line in self.expense_lines if not line.is_sub_component))
 
-    def non_value_add_cost(self, rates: OperationRates) -> float:
-        return sum(build.own_non_value_add_cost(rates) * quantity
-                   for build, quantity in self.component_requirements())
+    def non_value_add_cost(
+        self, rates: OperationRates, load: Callable[[str], PartBuild | None] | None = None,
+    ) -> float:
+        return sum(build.own_non_value_add_cost(rates, load) * quantity
+                   for build, quantity in self.component_requirements(load))
 
-    def part_cost(self, rates: OperationRates) -> float:
+    def part_cost(
+        self, rates: OperationRates, load: Callable[[str], PartBuild | None] | None = None,
+    ) -> float:
         """Fixed per-part cost to build one, before any customer markup: labor + expenses."""
-        return sum((build.own_value_add_cost(rates) + build.own_non_value_add_cost(rates)) * quantity
-                   for build, quantity in self.component_requirements())
+        return sum(
+            (build.own_value_add_cost(rates) + build.own_non_value_add_cost(rates, load)) * quantity
+            for build, quantity in self.component_requirements(load)
+        )
 
     def component_requirements(
         self, load: Callable[[str], PartBuild | None] | None = None,
