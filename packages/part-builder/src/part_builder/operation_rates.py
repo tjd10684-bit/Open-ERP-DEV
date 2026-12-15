@@ -350,15 +350,17 @@ class OperationRates:
         return shop_rate_per_hour, operations
 
     def _load_database(self) -> tuple[float, list[OperationRate]]:
+        settings_query = "SELECT shop_rate_per_hour FROM operation_rate_settings WHERE id = 1"
         try:
             with open_connection() as connection:
                 initialize_database(connection)
                 _ensure_operation_rates_schema(connection)
                 connection.commit()
-                begin_write(connection)
-                settings = connection.execute(
-                    "SELECT shop_rate_per_hour FROM operation_rate_settings WHERE id = 1"
-                ).fetchone()
+                settings = connection.execute(settings_query).fetchone()
+                if settings is None:
+                    # Only first-time seeding writes; recheck under the lock so two PCs can't both seed.
+                    begin_write(connection)
+                    settings = connection.execute(settings_query).fetchone()
                 if settings is None:
                     shop_rate = DEFAULT_SHOP_RATE_PER_HOUR
                     operations = [

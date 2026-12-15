@@ -29,7 +29,7 @@ from invoicing.status import InvoiceStatus, invoice_statuses
 from po_builder import deletion as po_deletion
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
-from qms_common.database import StaleRecordError, database_backend, open_connection
+from qms_common.database import DatabaseError, StaleRecordError, database_backend, open_connection
 from qms_common.document_store import DocumentStoreError
 from qms_common.postgresql_backup import PostgreSQLBackupError
 from quote_builder.persistence import QuoteSettingsStore, QuoteStore
@@ -647,9 +647,13 @@ def _save_invoice(invoice: Invoice, *, as_new: bool, allow_paid: bool) -> Invoic
     return InvoiceModel.from_invoice(invoice)
 
 
+def _folder_error(error: OSError) -> str:
+    return f"Could not check the part's document folder for inspection history: {error}"
+
+
 def _save_part_build(build: PartBuild, *, as_new: bool) -> PartBuildModel:
     try:
-        PartBuildStore.save(build, as_new=as_new, reject_duplicate_identity=True)
+        PartBuildStore.save(build, as_new=as_new, reject_duplicate_identity=True, reject_missing=True)
     except StaleRecordError as error:
         raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
     except ValueError as error:
@@ -990,6 +994,8 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
             raise HTTPException(404, {"error": "not_found", "message": str(error)}) from error
         except DocumentStoreError as error:
             raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+        except OSError as error:
+            raise HTTPException(409, {"error": "invalid", "message": _folder_error(error)}) from error
         return PartBuildDeletionCheck(blockers=blockers, expected_version=expected_version)
 
     @app.delete("/v1/part-builds/{entity_id}")
@@ -1017,6 +1023,13 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
             raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
         except DocumentStoreError as error:
             raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+        except OSError as error:
+            raise HTTPException(409, {"error": "invalid", "message": _folder_error(error)}) from error
+        except DatabaseError as error:
+            logger.exception("Part Build deletion failed")
+            raise HTTPException(
+                503, {"error": "not_deleted", "message": f"The Part Build was not deleted. {error}"},
+            ) from error
         return PartBuildDeleted(snapshot=str(snapshot), folder=str(folder) if folder is not None else None)
 
     @app.get("/v1/part-builder/operation-rates")

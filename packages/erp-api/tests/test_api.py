@@ -544,6 +544,14 @@ def test_remote_part_build_store_round_trips_and_rejects_stale_saves(server, sam
         remote.save(stale_copy)
     assert PartBuildStore.load(entity_id).description == "Updated elsewhere"
 
+    latest = remote.load(entity_id)
+    with suite_database.open_connection() as connection:
+        connection.execute("DELETE FROM part_builds WHERE id=?", (entity_id,))
+    latest.description = "Edited after another computer deleted it"
+    with pytest.raises(StaleRecordError, match="was deleted after you opened it"):
+        remote.save(latest)
+    assert PartBuildStore.load(entity_id) is None
+
 
 def test_remote_part_build_rejects_duplicate_identity_and_resolves_assembly_components(server, sample_invoice):
     remote = RemotePartBuildStore(ApiClient(server.base_url, server.token))
@@ -711,6 +719,15 @@ def test_remote_part_build_status_requires_current_version(server, sample_invoic
         remote.set_status(build.entity_id, "Obsolete", "Outdated", stale_version)
     assert PartBuildStore.load(build.entity_id).status == "Active"
 
+    legacy = PartBuild(customer="Sampleton", part_number="API-LEGACY-STATUS", revision="A")
+    PartBuildStore.save(legacy, as_new=True)
+    with suite_database.open_connection() as connection:
+        connection.execute("UPDATE part_builds SET edit_version='' WHERE id=?", (legacy.entity_id,))
+    loaded = remote.load(legacy.entity_id)
+    assert loaded.loaded_version == ""
+    remote.set_status(legacy.entity_id, "Obsolete", "Legacy record", loaded.loaded_version)
+    assert PartBuildStore.load(legacy.entity_id).status == "Obsolete"
+
 
 def test_remote_part_build_deletion_checks_and_deletes_with_recovery_snapshot(server, sample_invoice):
     build = PartBuild(customer="Sampleton", part_number="API-DELETE-PART", revision="A")
@@ -803,6 +820,51 @@ def test_remote_part_build_deletion_rejects_stale_confirmation_and_accepts_legac
 
     deletion.delete_unused(legacy.entity_id, legacy_version)
     assert PartBuildStore.load(legacy.entity_id) is None
+
+
+def test_remote_part_build_deletion_reports_server_reasons(server, sample_invoice, monkeypatch):
+    from part_builder import deletion as part_deletion
+    from qms_common.database import DatabaseError
+    from qms_common.document_store import DocumentStoreError
+
+    deletion = RemotePartBuildDeletion(ApiClient(server.base_url, server.token))
+    with pytest.raises(ValueError, match="no longer exists"):
+        deletion.references("missing-part")
+    with pytest.raises(ValueError, match="no longer exists"):
+        deletion.delete_unused("missing-part", "")
+
+    build = PartBuild(customer="Sampleton", part_number="API-DELETE-REASONS", revision="A")
+    PartBuildStore.save(build, as_new=True)
+
+    def attempts():
+        return (lambda: deletion.references(build.entity_id),
+                lambda: deletion.delete_unused(build.entity_id, build.loaded_version))
+
+    def unavailable(_build):
+        raise DocumentStoreError("The linked part folder is unavailable. Restore the folder/link.")
+
+    def unreadable(_folder):
+        raise PermissionError("Access is denied")
+
+    def failed_snapshot(_target):
+        raise DatabaseError("Could not create recovery snapshot: disk full")
+
+    for name, failure, message in (
+        ("document_folder", unavailable, "linked part folder is unavailable"),
+        ("inspection_references", unreadable, "document folder for inspection history: Access is denied"),
+    ):
+        original = getattr(part_deletion, name)
+        monkeypatch.setattr(part_deletion, name, failure)
+        for attempt in attempts():
+            with pytest.raises(ValueError, match=message):
+                attempt()
+        monkeypatch.setattr(part_deletion, name, original)
+
+    monkeypatch.setattr(part_deletion, "create_recovery_snapshot", failed_snapshot)
+    with pytest.raises(ApiError, match="not deleted. Could not create recovery snapshot: disk full") as error:
+        deletion.delete_unused(build.entity_id, build.loaded_version)
+    assert error.value.status == 503
+    assert PartBuildStore.load(build.entity_id) is not None
 
 
 def test_part_builder_screen_deletes_through_the_injected_api(server, sample_invoice, monkeypatch):

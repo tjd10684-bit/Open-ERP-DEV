@@ -338,6 +338,33 @@ def test_unused_part_without_created_folder_can_be_deleted_with_document_root_co
     assert PartBuildStore.load(build.entity_id) is None
 
 
+def test_postgresql_lock_timeout_reports_that_nothing_was_deleted(shop, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from part_builder import deletion
+    from qms_common.database_targets import PostgreSQLTarget
+    from qms_common.postgresql_backup import PostgreSQLBackupError
+
+    build, _db = shop
+
+    def lock_timeout(*_args):
+        raise sqlite3.OperationalError("canceling statement due to lock timeout")
+
+    @contextmanager
+    def server_connection(_target):
+        yield SimpleNamespace(commit=lambda: None, execute=lock_timeout)
+
+    monkeypatch.setattr(deletion, "get_database_target", lambda: PostgreSQLTarget("erp-host", "erp", "erp_user"))
+    monkeypatch.setattr(deletion, "open_connection", server_connection)
+    for name in ("ensure_schema", "ensure_folder_schema", "ensure_cleanup_schema"):
+        monkeypatch.setattr(deletion, name, lambda _connection: None)
+
+    with pytest.raises(PostgreSQLBackupError, match="Could not lock Part Build records"):
+        deletion.delete_unused(build.entity_id, build.loaded_version)
+    assert PartBuildStore.load(build.entity_id) is not None
+
+
 def test_unused_mistake_without_customer_has_no_managed_folder_and_can_be_deleted(shop, tmp_path):
     document_store.setup_document_root(tmp_path / "Documents")
     build = PartBuild(part_number="MISTAKE")

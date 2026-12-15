@@ -288,7 +288,9 @@ class PartBuildStore:
     @staticmethod
     def save(
         part_build: PartBuild, as_new: bool = False, *, reject_duplicate_identity: bool = False,
+        reject_missing: bool = False,
     ) -> str:
+        """``reject_missing`` refuses to recreate a loaded build that was deleted after it was opened."""
         if part_build.status not in ("Active", "Obsolete"):
             raise ValueError("Part status must be Active or Obsolete.")
         part_build.validate_tooling_churn()
@@ -319,6 +321,11 @@ class PartBuildStore:
                     "SELECT created_at, edit_version, customer, part_number, revision "
                     "FROM part_builds WHERE id = ?", (entity_id,)
                 ).fetchone()
+                if previous is None and not as_new and reject_missing and part_build.loaded_version is not None:
+                    raise StaleRecordError(
+                        "This part build was deleted after you opened it. "
+                        "Use Save As to keep your changes as a new part build."
+                    )
                 if previous is not None and not as_new:
                     if part_build.loaded_version is None:
                         raise StaleRecordError(

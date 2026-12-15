@@ -359,7 +359,9 @@ class ApiClient:
             if not isinstance(expected_version, str):
                 raise TypeError("expected_version must be text")
             return blockers, expected_version
-        except ApiError:
+        except ApiError as error:
+            if error.status in (404, 409) and _error_kind(error) in ("not_found", "invalid"):
+                raise ValueError(_error_message(error)) from error
             raise
         except (KeyError, TypeError, ValueError) as error:
             raise ApiError("The Open ERP API returned an invalid Part Build deletion check.") from error
@@ -378,9 +380,9 @@ class ApiClient:
             return snapshot, folder
         except ApiError as error:
             kind = _error_kind(error)
-            if error.status == 409 and kind == "invalid":
+            if (error.status, kind) in ((404, "not_found"), (409, "invalid")):
                 raise ValueError(_error_message(error)) from error
-            if error.status == 503 and kind == "backup_failed":
+            if error.status == 503 and kind in ("backup_failed", "not_deleted"):
                 raise ApiError(_error_message(error), status=error.status, detail=error.detail) from error
             raise
         except (KeyError, TypeError, ValueError) as error:
@@ -740,7 +742,7 @@ class RemotePartBuildStore:
     def set_status(
         self, entity_id: str, status: str, reason: str = "", expected_version: str | None = None,
     ) -> None:
-        if not expected_version:
+        if expected_version is None:
             raise StaleRecordError("Reload this part build before changing its status.")
         self._client.set_part_build_status(entity_id, status, reason, expected_version)
 

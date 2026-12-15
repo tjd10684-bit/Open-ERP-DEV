@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from qms_common.database import (
@@ -13,7 +14,7 @@ from qms_common.document_cleanup import ensure_schema as ensure_cleanup_schema
 from qms_common.document_store import (
     DocumentRootNotConfigured, DocumentStoreError, current_document_root, resolve_link,
 )
-from qms_common.postgresql_backup import create_postgresql_snapshot
+from qms_common.postgresql_backup import PostgreSQLBackupError, create_postgresql_snapshot
 from qms_common.record_folders import PART_BUILD, get_record_folder, ensure_schema as ensure_folder_schema
 
 from .folder_cleanup import record_deleted_folder
@@ -105,16 +106,22 @@ def delete_unused(entity_id: str, expected_version: str | None = None) -> Path:
         ensure_cleanup_schema(connection)
         connection.commit()
         if isinstance(target, PostgreSQLTarget):
-            connection.execute("SET LOCAL lock_timeout = '5s'")
-        begin_write(connection)
-        tables = table_names(connection)
-        if isinstance(target, PostgreSQLTarget):
-            locked = ", ".join(
-                '"' + table.replace('"', '""') + '"'
-                for table in _tables_to_lock(connection, tables)
-            )
-            if locked:
-                connection.execute(f"LOCK TABLE {locked} IN SHARE ROW EXCLUSIVE MODE")
+            try:
+                connection.execute("SET LOCAL lock_timeout = '5s'")
+                begin_write(connection)
+                tables = table_names(connection)
+                locked = ", ".join(
+                    '"' + table.replace('"', '""') + '"'
+                    for table in _tables_to_lock(connection, tables)
+                )
+                if locked:
+                    connection.execute(f"LOCK TABLE {locked} IN SHARE ROW EXCLUSIVE MODE")
+            except sqlite3.Error as error:
+                raise PostgreSQLBackupError(
+                    f"Could not lock Part Build records for a recovery snapshot: {error}"
+                ) from error
+        else:
+            begin_write(connection)
 
         build = _build_in_transaction(connection, entity_id)
         if expected_version is not None and build.loaded_version != expected_version:

@@ -39,10 +39,10 @@ Every request needs `Authorization: Bearer <token>`. Requests with any `Host` ot
 | GET | `/v1/part-builds` | Part Builder summaries. Optional `include_obsolete` filter. |
 | GET | `/v1/part-builds/{id}` | One part build, including operation steps, expenses and assembly links. |
 | POST | `/v1/part-builds` | Creates a part build; rejects duplicate customer/part/revision identities. |
-| PUT | `/v1/part-builds/{id}` | Saves a part build; 409 `stale` if it changed after it was opened. |
+| PUT | `/v1/part-builds/{id}` | Saves a part build; 409 `stale` if it changed after it was opened, or was deleted after it was opened (it is not recreated). |
 | PUT | `/v1/part-builds/{id}/status` | Marks a part Active/Obsolete; requires its expected edit version. |
-| GET | `/v1/part-builds/{id}/deletion-check` | Checks database and inspection-folder references and returns the edit version to confirm. |
-| DELETE | `/v1/part-builds/{id}` | Requires `expected_version` (blank is accepted for legacy records); rechecks references, creates a recovery snapshot and deletes the Part Build and owned database rows. Returns 409 if the part changed/is in use, or 503 if the PostgreSQL snapshot fails. Document files are kept. |
+| GET | `/v1/part-builds/{id}/deletion-check` | Checks database and inspection-folder references and returns the edit version to confirm. 404 if the part no longer exists; 409 `invalid` with the reason if its document folder can't be checked. |
+| DELETE | `/v1/part-builds/{id}` | Requires `expected_version` (blank is accepted for legacy records); rechecks references, creates a recovery snapshot and deletes the Part Build and owned database rows. Returns 404 if the part no longer exists, 409 if it changed, is in use or its document folder can't be checked, 503 `backup_failed` if the PostgreSQL lock or snapshot fails, or 503 `not_deleted` with the reason for other database failures such as a SQLite snapshot error. Document files are kept. |
 | GET | `/v1/part-builder/operation-rates` | Shop rate and ordered operation-rate settings. |
 | PUT | `/v1/part-builder/operation-rates` | Saves shop-wide operation-rate settings. |
 | GET | `/v1/part-builder/work-centers` | Work-center choices used by Part Builder. |

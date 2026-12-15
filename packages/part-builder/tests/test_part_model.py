@@ -998,6 +998,20 @@ def test_default_operation_rates_are_stored_in_the_shared_database(selected_data
     assert black_ox.is_service is True
 
 
+def test_operation_rate_reads_take_the_write_lock_only_to_seed_defaults(selected_database, monkeypatch):
+    from part_builder import operation_rates
+
+    locks = []
+    take_lock = operation_rates.begin_write
+    monkeypatch.setattr(operation_rates, "begin_write", lambda connection: locks.append(1) or take_lock(connection))
+
+    OperationRates().load()
+    assert locks == [1]
+    rates = OperationRates()
+    assert rates.get_rate("Mill") is not None and rates.get_names()
+    assert locks == [1]
+
+
 def test_operation_rates_migrates_existing_database_with_legacy_rate_columns(selected_database):
     with open_connection(selected_database) as connection:
         connection.execute(
