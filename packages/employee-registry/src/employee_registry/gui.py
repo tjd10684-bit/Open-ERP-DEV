@@ -7,7 +7,7 @@ from dataclasses import asdict
 from tkinter import messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from qms_common.database import DatabaseError
+from qms_common.database import DatabaseError, StaleRecordError
 from qms_common.document_window import open_record_documents
 from qms_common.gui_helpers import center_window
 from qms_common.save_shortcut import SaveButton
@@ -20,13 +20,13 @@ from .folders import ensure_employee_folder
 from .persistence import EMPLOYMENT_TYPES, PAY_BASES, Employee, EmployeeStore
 
 
-def show_registry(parent: tk.Misc) -> None:
+def show_registry(parent: tk.Misc, store=None) -> None:
     dialog = tk.Toplevel(parent)
     dialog.title("Employee Registry")
     dialog.transient(parent.winfo_toplevel())
     dialog.geometry("1000x760")
     dialog.minsize(760, 600)
-    frame = EmployeeRegistryFrame(dialog)
+    frame = EmployeeRegistryFrame(dialog, store=store)
     frame.pack(fill=tk.BOTH, expand=True)
 
     def close() -> None:
@@ -44,8 +44,10 @@ class EmployeeRegistryFrame(ttk.Frame):
     session_key = "employee_registry.employee"
     session_module_id = "employee_registry"
 
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(self, parent: tk.Misc, store=None) -> None:
         super().__init__(parent, padding=16)
+        # An injected store routes this screen through the API; the default stays local.
+        self._store = store if store is not None else EmployeeStore
         self.employee = Employee()
         toolbar = ttk.Frame(self)
         toolbar.pack(fill=tk.X, pady=(0, 12))
@@ -84,7 +86,7 @@ class EmployeeRegistryFrame(ttk.Frame):
         notebook.pack(fill=tk.BOTH, expand=True)
         self.field_vars = {
             key: tk.StringVar(self, value=value)
-            for key, value in asdict(self.employee).items() if key not in ("entity_id", "active")
+            for key, value in asdict(self.employee).items() if key not in ("entity_id", "active", "updated_at")
         }
         self.name_var = self.field_vars["name"]
         self.cell_var = self.field_vars["cell_phone"]
@@ -157,7 +159,7 @@ class EmployeeRegistryFrame(ttk.Frame):
 
     def refresh(self) -> None:
         try:
-            employees = EmployeeStore.list_employees(include_inactive=self.show_inactive.get())
+            employees = self._store.list_employees(include_inactive=self.show_inactive.get())
         except (DatabaseError, OSError) as error:
             messagebox.showerror("Employee Registry", str(error), parent=self)
             return
@@ -194,7 +196,7 @@ class EmployeeRegistryFrame(ttk.Frame):
         if not self._confirm_discard():
             return
         try:
-            employee = EmployeeStore.load(selected[0])
+            employee = self._store.load(selected[0])
             if employee is None:
                 raise ValueError("This employee no longer exists. Refresh the list.")
         except (DatabaseError, OSError, ValueError) as error:
@@ -203,9 +205,30 @@ class EmployeeRegistryFrame(ttk.Frame):
         self._use(employee)
 
     def _save(self) -> None:
-        employee = Employee(entity_id=self.employee.entity_id, **self._snapshot())
+        employee = Employee(
+            entity_id=self.employee.entity_id, updated_at=self.employee.updated_at, **self._snapshot(),
+        )
         try:
-            EmployeeStore.save(employee)
+            try:
+                self._store.save(employee)
+            except StaleRecordError as error:
+                choice = messagebox.askyesnocancel(
+                    "Save Employee",
+                    f"{error}\n\nYes - save yours and replace their changes.\n"
+                    "No - discard your edits and load their version.\n"
+                    "Cancel - keep editing.",
+                    icon="warning",
+                    parent=self,
+                )
+                if choice is None:
+                    return
+                if not choice:
+                    latest = self._store.load(employee.entity_id)
+                    if latest is None:
+                        raise ValueError("This employee no longer exists. Refresh the list.")
+                    self._use(latest)
+                    return
+                self._store.save(employee, overwrite=True)
         except (DatabaseError, OSError, ValueError) as error:
             messagebox.showerror("Save Employee", str(error), parent=self)
             return
@@ -224,7 +247,7 @@ class EmployeeRegistryFrame(ttk.Frame):
     def _documents(self, files=()):
         title = "Employee Documents"
         try:
-            saved = EmployeeStore.load(self.employee.entity_id)
+            saved = self._store.load(self.employee.entity_id)
             if saved is None:
                 messagebox.showinfo(title, "Save the employee before adding documents.", parent=self)
                 return
@@ -233,7 +256,7 @@ class EmployeeRegistryFrame(ttk.Frame):
             return
 
         def resolve(root):
-            employee = EmployeeStore.load(saved.entity_id)
+            employee = self._store.load(saved.entity_id)
             if employee is None:
                 raise ValueError("This employee is no longer in the database.")
             return ensure_employee_folder(root, employee)
@@ -250,10 +273,10 @@ class EmployeeRegistryFrame(ttk.Frame):
         self._save()
 
     def session_draft(self) -> dict:
-        return dict(entity_id=self.employee.entity_id, fields=self._snapshot())
+        return dict(entity_id=self.employee.entity_id, updated_at=self.employee.updated_at, fields=self._snapshot())
 
     def session_restore(self, draft: dict) -> None:
-        self._use(Employee(entity_id=draft["entity_id"]))
+        self._use(Employee(entity_id=draft["entity_id"], updated_at=str(draft.get("updated_at", ""))))
         fields = {**asdict(self.employee), **draft.get("fields", {})}
         write_variables(self._variables(), fields)
         self._write_text(fields)

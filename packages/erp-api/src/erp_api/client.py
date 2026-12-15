@@ -28,6 +28,7 @@ from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import DatabaseError
 from quote_builder.quote_model import Quote
 from quote_builder.followup import FollowUp
+from time_tracker.persistence import WorkSession
 from tooling_library.churn import ChurnProfile
 
 
@@ -295,13 +296,90 @@ class ApiClient:
     def employee_choices(self, *, include_inactive: bool = False) -> list[Employee]:
         try:
             return [
-                Employee(entity_id=item["entity_id"], name=item["name"], active=item["active"])
+                Employee(entity_id=item["entity_id"], name=item["name"], active=item["active"],
+                         employee_number=item.get("employee_number", ""))
                 for item in self._get("/v1/employees/choices", {
                     "include_inactive": _flag(include_inactive),
                 })["employees"]
             ]
         except (KeyError, TypeError, ValueError) as error:
             raise ApiError("The Open ERP API returned invalid employee choices.") from error
+
+    def employees(self, *, include_inactive: bool = False) -> list[Employee]:
+        try:
+            return [Employee(**item) for item in self._get(
+                "/v1/employees", {"include_inactive": _flag(include_inactive)},
+            )["employees"]]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid employee list.") from error
+
+    def employee(self, entity_id: str) -> Employee | None:
+        try:
+            payload = self._get(f"/v1/employees/{quote(entity_id, safe='')}")
+        except ApiError as error:
+            if error.status == 404:
+                return None
+            raise
+        try:
+            return Employee(**payload)
+        except TypeError as error:
+            raise ApiError("The Open ERP API returned an invalid employee.") from error
+
+    def save_employee(self, employee: Employee, *, overwrite: bool = False) -> Employee:
+        try:
+            payload = self._request(
+                "PUT", f"/v1/employees/{quote(employee.entity_id, safe='')}",
+                params={"overwrite": _flag(overwrite)}, payload=asdict(employee),
+            )
+        except ApiError as error:
+            kind = _error_kind(error)
+            if error.status == 409 and kind == "stale":
+                raise StaleRecordError(_error_message(error)) from error
+            if error.status == 400 and kind == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+        try:
+            return Employee(**payload)
+        except TypeError as error:
+            raise ApiError("The Open ERP API returned an invalid employee.") from error
+
+    def time_sessions(self, employee_id: str, first: date, last: date) -> list[WorkSession]:
+        try:
+            return [WorkSession(**item) for item in self._get("/v1/time-sessions", {
+                "employee_id": employee_id, "first": first.isoformat(), "last": last.isoformat(),
+            })["sessions"]]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid work sessions.") from error
+
+    def time_session(self, entity_id: str) -> WorkSession | None:
+        try:
+            payload = self._get(f"/v1/time-sessions/{quote(entity_id, safe='')}")
+        except ApiError as error:
+            if error.status == 404:
+                return None
+            raise
+        try:
+            return WorkSession(**payload)
+        except TypeError as error:
+            raise ApiError("The Open ERP API returned an invalid work session.") from error
+
+    def save_time_session(self, session: WorkSession) -> None:
+        try:
+            self._request(
+                "PUT", f"/v1/time-sessions/{quote(session.entity_id, safe='')}", payload=asdict(session),
+            )
+        except ApiError as error:
+            if (error.status, _error_kind(error)) in ((400, "invalid"), (409, "conflict")):
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def delete_time_session(self, entity_id: str) -> None:
+        try:
+            self._request("DELETE", f"/v1/time-sessions/{quote(entity_id, safe='')}")
+        except ApiError as error:
+            if error.status == 404 and _error_kind(error) == "not_found":
+                raise ValueError(_error_message(error)) from error
+            raise
 
     def part_build(self, entity_id: str) -> PartBuild | None:
         try:
@@ -833,13 +911,52 @@ class RemoteQuoteFollowUpStore:
 
 
 class RemoteEmployeeStore:
-    """Read-only employee choices for screens using the API database."""
+    """Read-only employee choices (name, number, active) for pickers using the API database."""
 
     def __init__(self, client: ApiClient) -> None:
         self._client = client
 
     def list_employees(self, *, include_inactive: bool = False) -> list[Employee]:
         return self._client.employee_choices(include_inactive=include_inactive)
+
+
+class RemoteEmployeeRegistryStore:
+    """``EmployeeStore``'s full profile operations for Employee Registry, backed by the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def list_employees(self, *, include_inactive: bool = False) -> list[Employee]:
+        return self._client.employees(include_inactive=include_inactive)
+
+    def load(self, entity_id: str) -> Employee | None:
+        return self._client.employee(entity_id)
+
+    def save(self, employee: Employee, *, overwrite: bool = False) -> str:
+        saved = self._client.save_employee(employee, overwrite=overwrite)
+        # EmployeeStore.save updates the caller's copy in place; the screen relies on that.
+        employee.updated_at = saved.updated_at
+        return saved.entity_id
+
+
+class RemoteSessionStore:
+    """Time Tracker's ``SessionStore`` operations, backed by the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def list_sessions(self, employee_id: str, first: date, last: date) -> list[WorkSession]:
+        return self._client.time_sessions(employee_id, first, last)
+
+    def load(self, entity_id: str) -> WorkSession | None:
+        return self._client.time_session(entity_id)
+
+    def save(self, session: WorkSession) -> str:
+        self._client.save_time_session(session)
+        return session.entity_id
+
+    def delete(self, entity_id: str) -> None:
+        self._client.delete_time_session(entity_id)
 
 
 class RemotePartBuildDeletion:

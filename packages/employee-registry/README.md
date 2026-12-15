@@ -38,8 +38,16 @@ are not included with customer quote/order documents.
 
 Edits are guarded when opening another employee or starting a new one, and participate in
 session timeout saving/draft recovery, including invalid/incomplete pay or date entries.
+If someone else saved the employee after you opened it, **Save** asks whether to replace
+their changes (**Yes**), discard yours and load theirs (**No**), or keep editing (**Cancel**).
 Schema upgrades preserve old profiles. Recovery snapshots include profiles and folder links,
 but do not embed the document files; back up the document root separately.
+
+With the opt-in application API (`OPEN_ERP_API=1`), the list, open and save go through the API
+(`erp_api.client.RemoteEmployeeRegistryStore`), including from Quote Builder's
+**Employee Registry...** button; documents stay on this PC. The API has no per-user permissions
+yet, so before multi-user use its employee endpoints must be restricted to people allowed to see
+pay and personal details.
 
 **Shared access, not restricted HR:** anyone with database/document-folder access can
 read pay, personal details and contracts. Recovery exports/drafts also contain profile data.

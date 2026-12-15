@@ -184,15 +184,17 @@ def test_quote_without_registered_customer_or_salesperson(selected_database, tmp
 def test_employee_ribbon_opens_registry(selected_database, monkeypatch):
     root = tk.Tk()
     root.withdraw()
-    menu = tk.Menu(root)
-    add_menu(menu, root)
-    submenu = root.nametowidget(menu.entrycget(menu.index("end"), "menu"))
-    assert submenu.entrycget(0, "label") == "Employee Registry..."
+    registry_store = object()
     opened = []
-    monkeypatch.setattr("quote_builder.app.show_registry", opened.append)
+    monkeypatch.setattr("quote_builder.app.show_registry", lambda parent, store=None: opened.append((parent, store)))
     try:
-        submenu.invoke(0)
-        assert opened == [root]
+        for store in (None, registry_store):
+            menu = tk.Menu(root)
+            add_menu(menu, root, employee_registry_store=store)
+            submenu = root.nametowidget(menu.entrycget(menu.index("end"), "menu"))
+            assert submenu.entrycget(0, "label") == "Employee Registry..."
+            submenu.invoke(0)
+        assert opened == [(root, None), (root, registry_store)]
     finally:
         root.destroy()
 

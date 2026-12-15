@@ -114,7 +114,9 @@ def test_optional_and_boundary_pay_amounts(selected_database, pay_rate):
 def test_detailed_ui_save_draft_and_legacy_reset(frame):
     employee = detailed_employee()
     frame._use(employee)
-    assert frame._snapshot() == {key: value for key, value in asdict(employee).items() if key != "entity_id"}
+    assert frame._snapshot() == {
+        key: value for key, value in asdict(employee).items() if key not in ("entity_id", "updated_at")
+    }
     frame._save()
     assert EmployeeStore.load(employee.entity_id) == employee
     frame.field_vars["pay_rate"].set("not valid")
@@ -286,3 +288,42 @@ def test_registry_modal_close_keeps_unsaved_edit_on_decline(selected_database, m
         assert EmployeeStore.list_employees() == []
     finally:
         root.destroy()
+
+
+def test_save_after_someone_else_changed_the_employee_asks_before_replacing(frame, monkeypatch):
+    from employee_registry import gui
+    from qms_common.database import StaleRecordError
+
+    employee = detailed_employee()
+    EmployeeStore.save(employee)
+    frame._use(EmployeeStore.load(employee.entity_id))
+
+    def edit_elsewhere(**changes):
+        other = EmployeeStore.load(employee.entity_id)
+        for name, value in changes.items():
+            setattr(other, name, value)
+        EmployeeStore.save(other)
+
+    edit_elsewhere(job_title="Lead machinist")
+    with pytest.raises(StaleRecordError, match="changed by someone else"):
+        EmployeeStore.save(employee)
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *args, **kwargs: pytest.fail(args[1]))
+    answers = iter([None, False, True])
+    monkeypatch.setattr(gui.messagebox, "askyesnocancel", lambda *args, **kwargs: next(answers))
+
+    frame.field_vars["department"].set("Quality")
+    frame._save()  # Cancel: keep editing, nothing saved.
+    assert frame.field_vars["department"].get() == "Quality"
+    assert EmployeeStore.load(employee.entity_id).department == "Production"
+
+    frame._save()  # No: discard edits and load their version.
+    assert (frame.field_vars["job_title"].get(), frame.field_vars["department"].get()) == (
+        "Lead machinist", "Production")
+    assert not frame.has_unsaved_changes()
+
+    frame.field_vars["department"].set("Quality")
+    edit_elsewhere(notes="Changed elsewhere")
+    frame._save()  # Yes: replace their changes with this screen's.
+    saved = EmployeeStore.load(employee.entity_id)
+    assert (saved.department, saved.notes) == ("Quality", "Line one\nLine two")
+    assert not frame.has_unsaved_changes()

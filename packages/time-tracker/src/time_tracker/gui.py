@@ -106,8 +106,11 @@ class TimeTrackerFrame(ttk.Frame):
     session_key = "time_tracker.session"
     session_module_id = "time_tracker"
 
-    def __init__(self, parent, employee_id: str = ""):
+    def __init__(self, parent, employee_id: str = "", *, employee_store=None, session_store=None):
         super().__init__(parent, padding=12)
+        # Injected stores route this screen through the API; the defaults stay local.
+        self._employee_store = employee_store if employee_store is not None else EmployeeStore
+        self._session_store = session_store if session_store is not None else SessionStore
         # A signed-in non-admin sees and edits only their own time.
         self.locked_employee_id = employee_id
         self.selected_day = date.today()
@@ -256,7 +259,7 @@ class TimeTrackerFrame(ttk.Frame):
 
     def refresh(self):
         try:
-            employees = EmployeeStore.list_employees(include_inactive=True)
+            employees = self._employee_store.list_employees(include_inactive=True)
         except (DatabaseError, OSError) as error:
             messagebox.showerror("Time Tracker", str(error), parent=self)
             return
@@ -277,7 +280,7 @@ class TimeTrackerFrame(ttk.Frame):
     def _reload(self):
         self.weeks = calendar.Calendar(firstweekday=6).monthdatescalendar(self.month.year, self.month.month)
         try:
-            sessions = SessionStore.list_sessions(self.employee_id, self.weeks[0][0], self.weeks[-1][-1])
+            sessions = self._session_store.list_sessions(self.employee_id, self.weeks[0][0], self.weeks[-1][-1])
         except (DatabaseError, OSError, ValueError) as error:
             messagebox.showerror("Time Tracker", str(error), parent=self)
             return
@@ -383,7 +386,7 @@ class TimeTrackerFrame(ttk.Frame):
         if not self._confirm():
             return
         try:
-            session = SessionStore.load(selection[0])
+            session = self._session_store.load(selection[0])
             if session is None:
                 raise ValueError("This session no longer exists. Refresh the calendar.")
         except (DatabaseError, OSError, ValueError) as error:
@@ -405,7 +408,7 @@ class TimeTrackerFrame(ttk.Frame):
                 end=f"{self.end_date.get().strip()}T{self.end_picker.time_text()}",
                 notes=self.notes.get("1.0", "end-1c"),
             )
-            SessionStore.save(session)
+            self._session_store.save(session)
         except (DatabaseError, OSError, ValueError) as error:
             messagebox.showerror("Save Session", str(error), parent=self)
             return
@@ -431,7 +434,7 @@ class TimeTrackerFrame(ttk.Frame):
                                   "Overnight sessions will be removed from both days.", parent=self):
             return
         try:
-            SessionStore.delete(selection[0])
+            self._session_store.delete(selection[0])
         except (DatabaseError, OSError, ValueError) as error:
             messagebox.showerror("Delete Session", str(error), parent=self)
             return

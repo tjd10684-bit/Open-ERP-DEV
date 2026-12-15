@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
 from qms_common.database import (
     DatabaseError,
+    StaleRecordError,
+    begin_write,
     initialize_database,
     open_connection,
     record_schema_version,
@@ -41,12 +43,14 @@ class Employee:
     pay_rate: str = ""
     pay_basis: str = "Hourly"
     notes: str = ""
+    # When this copy was saved; a save is refused if someone else saved the employee since.
+    updated_at: str = field(default="", compare=False, repr=False)
 
 
 EMPLOYMENT_TYPES = ("", "Full-time", "Part-time", "Contractor", "Temporary", "Intern", "Other")
 PAY_BASES = ("Hourly", "Annual salary")
 PROFILE_FIELDS = tuple(name for name in Employee.__dataclass_fields__ if name not in (
-    "entity_id", "name", "cell_phone", "email", "active",
+    "entity_id", "name", "cell_phone", "email", "active", "updated_at",
 ))
 
 
@@ -70,7 +74,7 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         )"""
     )
     columns = table_columns(connection, "employees")
-    for name in PROFILE_FIELDS:
+    for name in (*PROFILE_FIELDS, "updated_at"):
         if name not in columns:
             default = "Hourly" if name == "pay_basis" else ""
             connection.execute(f"ALTER TABLE employees ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
@@ -78,7 +82,7 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS employees_number_idx ON employees "
         "(LOWER(employee_number)) WHERE employee_number<>''"
     )
-    record_schema_version(connection, "employee_registry", 2)
+    record_schema_version(connection, "employee_registry", 3)
 
 
 class EmployeeStore:
@@ -87,7 +91,7 @@ class EmployeeStore:
         with open_connection() as connection:
             ensure_schema(connection)
             rows = connection.execute(
-                "SELECT * FROM employees WHERE active=1 OR ? ORDER BY LOWER(name), id",
+                "SELECT * FROM employees WHERE active=1 OR ?=1 ORDER BY LOWER(name), id",
                 (int(include_inactive),),
             ).fetchall()
         return [_employee(row) for row in rows]
@@ -100,7 +104,9 @@ class EmployeeStore:
         return _employee(row) if row else None
 
     @staticmethod
-    def save(employee: Employee) -> str:
+    def save(employee: Employee, *, overwrite: bool = False) -> str:
+        """Insert or update ``employee``. A copy whose ``updated_at`` no longer matches the saved
+        row raises ``StaleRecordError`` unless ``overwrite`` (the user chose to replace it)."""
         if not employee.name.strip():
             raise ValueError("Employee name is required.")
         if employee.employment_type not in EMPLOYMENT_TYPES:
@@ -133,9 +139,21 @@ class EmployeeStore:
         data = asdict(employee)
         data["id"] = data.pop("entity_id")
         data = {key: value.strip() if isinstance(value, str) else value for key, value in data.items()}
+        data["active"] = int(employee.active)
+        data["updated_at"] = datetime.now(timezone.utc).isoformat()
         try:
             with open_connection() as connection:
                 ensure_schema(connection)
+                connection.commit()
+                begin_write(connection)
+                previous = connection.execute(
+                    "SELECT updated_at FROM employees WHERE id=?", (employee.entity_id,)
+                ).fetchone()
+                if (previous is not None and not overwrite and employee.updated_at
+                        and previous["updated_at"] != employee.updated_at):
+                    raise StaleRecordError(
+                        f"{employee.name.strip()} was changed by someone else after you opened this employee."
+                    )
                 if employee.employee_number.strip():
                     duplicate = connection.execute(
                         "SELECT id FROM employees WHERE LOWER(employee_number)=LOWER(?) AND id<>?",
@@ -151,4 +169,5 @@ class EmployeeStore:
                 )
         except sqlite3.Error as error:
             raise DatabaseError(f"Could not save employee: {error}") from error
+        employee.updated_at = data["updated_at"]
         return employee.entity_id

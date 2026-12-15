@@ -289,7 +289,7 @@ class QuoteBuilderFrame(ttk.Frame):
     def __init__(
         self, parent: tk.Misc, *, quote_store=QuoteStore, part_store=PartBuildStore,
         rates=None, settings_store=QuoteSettingsStore, customer_store=CustomerStore,
-        employee_store=EmployeeStore, follow_up_store=FollowUpStore,
+        employee_store=EmployeeStore, follow_up_store=FollowUpStore, employee_registry_store=None,
     ) -> None:
         super().__init__(parent, padding=16)
         self.quote_store = quote_store
@@ -299,7 +299,9 @@ class QuoteBuilderFrame(ttk.Frame):
         self.customer_store = customer_store
         self.employee_store = employee_store
         self.follow_up_store = follow_up_store
-        self._employee_edit_enabled = employee_store is EmployeeStore
+        # API mode edits employees through its own registry store; read-only pickers cannot.
+        self._employee_registry_store = employee_registry_store
+        self._employee_edit_enabled = employee_store is EmployeeStore or employee_registry_store is not None
         self.quote = Quote(salesperson_id=self.settings_store.get_default_salesperson_id())
         self.current_quote_id: str | None = None
         # Set when a PDF is generated before the quote is saved; applied when it is first saved.
@@ -667,7 +669,7 @@ class QuoteBuilderFrame(ttk.Frame):
                 "Employee Registry", "Employee editing is not available in API mode.", parent=self
             )
             return
-        show_registry(self)
+        show_registry(self, store=self._employee_registry_store)
         self._refresh_salespeople()
 
     def _open_history(self) -> None:

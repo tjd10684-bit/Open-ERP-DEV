@@ -56,8 +56,10 @@ that module, so they give the same answer.
    part reads/writes, status changes, deletion, assembly lookups and operation rates; PO Builder purchase
    order workflows and Part Builder/Quote line-price lookups; and Quote Builder quote reads/writes,
    quantity-tier pricing, stale-save checks, historical price lookups, settings and follow-up
-   records. Quote employee choices are read-only through the API. Shop Board, blanket closeout, quote
-   PDF/document operations, employee editing and other document-folder operations are not yet
+   records. Employee Registry profiles (with stale-save checks) and Time Tracker sessions use the
+   API; employee endpoints carry pay and personal details and need per-user permissions before
+   multi-user use. Shop Board, blanket closeout, quote
+   PDF/document operations and other document-folder operations are not yet
    API-backed. API use is opt-in with `OPEN_ERP_API=1` (the older
    `OPEN_ERP_MASTER_SCHEDULE_API=1` still works); otherwise screens keep their existing direct
    database access. Shared writes take `qms_common.database.begin_write`, which uses a transaction

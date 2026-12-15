@@ -150,6 +150,7 @@ def _build_quote_builder(parent: Widget) -> MenuBuilder:
     if _api_client is not None:
         from erp_api.client import (
             RemoteCustomerStore,
+            RemoteEmployeeRegistryStore,
             RemoteEmployeeStore,
             RemoteOperationRates,
             RemotePartBuildStore,
@@ -166,11 +167,14 @@ def _build_quote_builder(parent: Widget) -> MenuBuilder:
             "customer_store": RemoteCustomerStore(_api_client),
             "employee_store": RemoteEmployeeStore(_api_client),
             "follow_up_store": RemoteQuoteFollowUpStore(_api_client),
+            "employee_registry_store": RemoteEmployeeRegistryStore(_api_client),
         }
     frame = build_content(parent, **options)
     frame.pack(fill="both", expand=True)
     _content["quote_builder"] = frame
-    return partial(add_menu, dialog_parent=parent, allow_employee_edit=_api_client is None)
+    return partial(
+        add_menu, dialog_parent=parent, employee_registry_store=options.get("employee_registry_store"),
+    )
 
 
 def _build_po_builder(parent: Widget) -> MenuBuilder:
@@ -304,13 +308,26 @@ def _build_customer_registry(parent: Widget) -> MenuBuilder:
 def _build_employee_registry(parent: Widget) -> None:
     from employee_registry.gui import EmployeeRegistryFrame
 
-    EmployeeRegistryFrame(parent).pack(fill="both", expand=True)
+    store = None
+    if _api_client is not None:
+        from erp_api.client import RemoteEmployeeRegistryStore
+
+        store = RemoteEmployeeRegistryStore(_api_client)
+    EmployeeRegistryFrame(parent, store=store).pack(fill="both", expand=True)
 
 
 def _build_time_tracker(parent: Widget) -> None:
     from time_tracker.gui import TimeTrackerFrame
 
-    TimeTrackerFrame(parent, employee_id=_access.own_time_only).pack(fill="both", expand=True)
+    options = {}
+    if _api_client is not None:
+        from erp_api.client import RemoteEmployeeStore, RemoteSessionStore
+
+        options = {
+            "employee_store": RemoteEmployeeStore(_api_client),
+            "session_store": RemoteSessionStore(_api_client),
+        }
+    TimeTrackerFrame(parent, employee_id=_access.own_time_only, **options).pack(fill="both", expand=True)
 
 
 def _build_sales(parent: Widget) -> None:

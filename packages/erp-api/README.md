@@ -53,7 +53,14 @@ Every request needs `Authorization: Bearer <token>`. Requests with any `Host` ot
 | POST | `/v1/customers` | Creates a contact; returns it with its new ID and `updated_at`. |
 | PUT | `/v1/customers/{id}` | Saves a contact. 409 `stale` when someone else changed it since `updated_at`; resend with `overwrite=true` to replace their changes. 400 `invalid` for validation errors. |
 | DELETE | `/v1/customers/{id}` | Deletes a contact; 409 `in_use` with per-table `usage` counts when records still link to it. |
-| GET | `/v1/employees/choices` | Read-only employee choices for Quote Builder; optionally include inactive employees. |
+| GET | `/v1/employees/choices` | Employee picker choices (ID, name, employee number, active) for Quote Builder and Time Tracker; optionally include inactive employees. |
+| GET | `/v1/employees` | Full employee profiles for Employee Registry; optional `include_inactive`. Contains pay and personal details. |
+| GET | `/v1/employees/{id}` | One employee profile; 404 when it does not exist. |
+| PUT | `/v1/employees/{id}` | Creates or saves an employee and returns its new `updated_at`. 409 `stale` if someone else saved it since `updated_at`; resend with `overwrite=true` to replace their changes. 400 `invalid` for validation errors. |
+| GET | `/v1/time-sessions` | Work sessions for `employee_id` overlapping `first` to `last` (`YYYY-MM-DD`). |
+| GET | `/v1/time-sessions/{id}` | One work session; 404 when it does not exist. |
+| PUT | `/v1/time-sessions/{id}` | Creates or saves a work session. 400 `invalid` for bad times or an overlap found before saving; 409 `conflict` if the database's overlap guard refuses a concurrent save. |
+| DELETE | `/v1/time-sessions/{id}` | Deletes a work session; 404 if it no longer exists. |
 | GET | `/v1/quotes` | Quote summaries for Quote Builder. |
 | GET | `/v1/quotes/{id}` | One quote with its tiers, service operations and priced lines. |
 | POST | `/v1/quotes` | Creates a quote and assigns server-side IDs. |
@@ -106,8 +113,15 @@ Screens moved to the API so far:
   Other document-file operations remain local to the desktop.
 - **Quote Builder:** quote list/open/create/edit, quote tiers and lines, stale-edit checks,
   historical pricing lookups, rounding and PDF-message settings, and follow-up records use the
-  API. Employee choices are read-only through the API; employee editing is disabled in this mode.
+  API. Salesperson choices come from the employee picker endpoint, and **Employee Registry...**
+  edits employees through the API.
   PDF generation, quote/follow-up notes and document-folder operations remain local to the desktop.
+- **Employee Registry:** list, open and save (including the "changed by someone else" prompt)
+  through `erp_api.client.RemoteEmployeeRegistryStore`. Employee documents stay on this PC.
+  These endpoints return pay and personal details, and the API has no per-user permissions yet:
+  restrict them before any multi-user use.
+- **Time Tracker:** employee choices and work-session list/open/save/delete use the API. The
+  own-time-only lock for signed-in non-administrators is still enforced by the screen only.
 - **Contact Registry:** list, open, save (including the "changed by someone else" prompt) and
   delete (including the in-use refusal), through `erp_api.client.RemoteCustomerStore`. Contact
   document folders are still resolved on this PC, and other modules' customer pickers still

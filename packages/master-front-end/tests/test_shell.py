@@ -757,9 +757,9 @@ def test_master_schedule_deliver_opens_the_line_in_invoice_builder(tmp_path, mon
 
 def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
     from erp_api.client import (
-        ApiClient, RemoteCustomerStore, RemoteInvoiceStore, RemotePurchaseOrderDeletion,
-        RemoteOperationRates, RemotePartBuildDeletion, RemotePartBuildStore, RemotePurchaseOrderStore,
-        RemoteQuoteSettingsStore, RemoteQuoteStore, RemoteScheduleStore,
+        ApiClient, RemoteCustomerStore, RemoteEmployeeRegistryStore, RemoteEmployeeStore, RemoteInvoiceStore,
+        RemotePurchaseOrderDeletion, RemoteOperationRates, RemotePartBuildDeletion, RemotePartBuildStore,
+        RemotePurchaseOrderStore, RemoteQuoteSettingsStore, RemoteQuoteStore, RemoteScheduleStore, RemoteSessionStore,
     )
     from master_schedule.persistence import ScheduleStore
 
@@ -776,6 +776,9 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
     monkeypatch.setattr(client, "newest_purchase_order_id", lambda **_kwargs: None)
     monkeypatch.setattr(client, "invoice_summaries", lambda: [])
     monkeypatch.setattr(client, "closed_purchase_order_line_ids", lambda: set())
+    monkeypatch.setattr(client, "employees", lambda **_kwargs: [])
+    monkeypatch.setattr(client, "employee_choices", lambda **_kwargs: [])
+    monkeypatch.setattr(client, "time_sessions", lambda *_args: [])
     from part_builder.operation_rates import OperationRates
     monkeypatch.setattr(client, "operation_rates", lambda: OperationRates().load())
     try:
@@ -820,6 +823,17 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
         assert isinstance(invoicing._part_build_store, RemotePartBuildStore)
         assert isinstance(invoicing._operation_rates, RemoteOperationRates)
         assert isinstance(invoicing._quote_settings_store, RemoteQuoteSettingsStore)
+
+        shell.open_module("employee_registry")
+        root.update()
+        registry = shell._containers["employee_registry"].winfo_children()[0]
+        assert isinstance(registry._store, RemoteEmployeeRegistryStore)
+
+        shell.open_module("time_tracker")
+        root.update()
+        tracker = shell._containers["time_tracker"].winfo_children()[0]
+        assert isinstance(tracker._employee_store, RemoteEmployeeStore)
+        assert isinstance(tracker._session_store, RemoteSessionStore)
     finally:
         root.destroy()
 

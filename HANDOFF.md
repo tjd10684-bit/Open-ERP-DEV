@@ -34,7 +34,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - **0.3.0 development milestone:** The opt-in loopback API (`OPEN_ERP_API=1`) now handles
   Part Builder part reads/writes, lifecycle status, safe deletion and operation rates; Master
   Schedule rows, comments, status edits, payments, closing and reopening lines; Contact
-  Registry; core PO Builder workflows; and core Invoicing reads,
+  Registry; Employee Registry (with a "changed by someone else" save prompt) and Time Tracker
+  sessions; core PO Builder workflows; and core Invoicing reads,
   writes, payments and historical Quote/Part pricing lookups. PO Builder Part Builder lookups
   and exact Quote line-price lookups also use the API. Quote Builder quote reads/writes,
   stale-edit checks, pricing lookups, rounding/PDF settings and follow-up records use the API.
@@ -45,7 +46,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   columns widen to `DOUBLE PRECISION` to match SQLite's floating-point precision.
   Invoice read/write and payment flows and a PO backup/restore drill were verified with
   disposable PostgreSQL training data. The full API test file (`packages/erp-api/tests/test_api.py`)
-  also ran against disposable PostgreSQL 17 databases: 31 of 32 pass. The remaining failure is
+  also ran against disposable PostgreSQL 17 databases: 33 of 34 pass. The remaining failure is
   Master Schedule's local stock-count lookup. Its shared part-stock table, plus the Material Certificates, Material
   Planner, Tooling Library, Users & Permissions, Metrology asset-tag and Crystal Ball schemas, use
   SQLite-only `COLLATE NOCASE` and cannot be created on PostgreSQL yet; Quote follow-up listing

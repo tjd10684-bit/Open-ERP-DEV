@@ -15,10 +15,15 @@ def build_content(parent: Widget, **options) -> QuoteBuilderFrame:
     return QuoteBuilderFrame(parent, **options)
 
 
-def add_menu(menu_bar: Menu, dialog_parent: Widget, *, allow_employee_edit: bool = True) -> None:
+def add_menu(
+    menu_bar: Menu, dialog_parent: Widget, *, allow_employee_edit: bool = True, employee_registry_store=None,
+) -> None:
     """Offer shared employee profiles from the Quote Builder ribbon."""
     menu = Menu(menu_bar, tearoff=False)
     if allow_employee_edit:
-        menu.add_command(label="Employee Registry...", command=lambda: show_registry(dialog_parent))
+        menu.add_command(
+            label="Employee Registry...",
+            command=lambda: show_registry(dialog_parent, store=employee_registry_store),
+        )
     add_update_command(menu, dialog_parent)
     menu_bar.add_cascade(label="Quote Builder", menu=menu)

@@ -733,7 +733,7 @@ Shown: example employee Alex Example.
 """
 [page.items]
 "button:New Employee" = { what = "Start a blank employee record." }
-"button:Save" = { what = "Save the employee. Only the name is required; employee numbers must be unique." }
+"button:Save" = { what = "Save the employee. Only the name is required; employee numbers must be unique. If someone else saved this employee after you opened it, choose whether to replace their changes, load theirs or keep editing." }
 "button:Documents..." = { what = "Open the employee's document folder." }
 "button:Refresh" = { what = "Reload the employee list." }
 "check:Show inactive" = { what = "Include employees who are no longer active." }

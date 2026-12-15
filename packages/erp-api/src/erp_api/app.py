@@ -2,6 +2,7 @@
 
 import logging
 import secrets
+import sqlite3
 from dataclasses import asdict
 from datetime import date
 from decimal import Decimal
@@ -14,7 +15,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerInUseError, CustomerStore, StaleCustomerError
-from employee_registry.persistence import EmployeeStore
+from employee_registry.persistence import Employee, EmployeeStore
 from master_schedule.persistence import ScheduleStore
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 from part_builder import deletion as part_deletion
@@ -35,6 +36,7 @@ from qms_common.postgresql_backup import PostgreSQLBackupError
 from quote_builder.persistence import QuoteSettingsStore, QuoteStore
 from quote_builder.quote_model import Quote
 from quote_builder.followup import FollowUp, FollowUpStore
+from time_tracker.persistence import SessionStore, WorkSession
 from tooling_library.churn import ChurnProfile
 
 API_VERSION = "1"
@@ -352,6 +354,14 @@ class QuoteFollowUpIn(BaseModel):
 
 class EmployeeChoices(BaseModel):
     employees: list[dict[str, object]]
+
+
+class EmployeeList(BaseModel):
+    employees: list[Employee]
+
+
+class WorkSessionList(BaseModel):
+    sessions: list[WorkSession]
 
 
 class PartBuildStatusIn(BaseModel):
@@ -940,9 +950,68 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
     @app.get("/v1/employees/choices")
     def employee_choices(include_inactive: bool = False) -> EmployeeChoices:
         return EmployeeChoices(employees=[
-            {"entity_id": employee.entity_id, "name": employee.name, "active": employee.active}
+            {"entity_id": employee.entity_id, "name": employee.name, "active": employee.active,
+             "employee_number": employee.employee_number}
             for employee in EmployeeStore.list_employees(include_inactive=include_inactive)
         ])
+
+    stored_id = Annotated[str, Path(min_length=1, max_length=128)]
+
+    @app.get("/v1/employees")
+    def list_employees(include_inactive: bool = False) -> EmployeeList:
+        return EmployeeList(employees=EmployeeStore.list_employees(include_inactive=include_inactive))
+
+    @app.get("/v1/employees/{entity_id}")
+    def get_employee(entity_id: stored_id) -> Employee:
+        employee = EmployeeStore.load(entity_id)
+        if employee is None:
+            raise HTTPException(404, {"error": "not_found", "message": "Employee not found."})
+        return employee
+
+    @app.put("/v1/employees/{entity_id}")
+    def save_employee(payload: Employee, entity_id: stored_id, overwrite: bool = False) -> Employee:
+        if payload.entity_id != entity_id:
+            raise HTTPException(400, {"error": "invalid", "message": "Employee ID does not match the URL."})
+        try:
+            EmployeeStore.save(payload, overwrite=overwrite)
+        except StaleRecordError as error:
+            raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        return payload
+
+    @app.get("/v1/time-sessions")
+    def list_time_sessions(
+        employee_id: Annotated[str, Query(max_length=128)], first: date, last: date,
+    ) -> WorkSessionList:
+        return WorkSessionList(sessions=SessionStore.list_sessions(employee_id, first, last))
+
+    @app.get("/v1/time-sessions/{entity_id}")
+    def get_time_session(entity_id: stored_id) -> WorkSession:
+        session = SessionStore.load(entity_id)
+        if session is None:
+            raise HTTPException(404, {"error": "not_found", "message": "Work session not found."})
+        return session
+
+    @app.put("/v1/time-sessions/{entity_id}")
+    def save_time_session(payload: WorkSession, entity_id: stored_id) -> WorkSession:
+        if payload.entity_id != entity_id:
+            raise HTTPException(400, {"error": "invalid", "message": "Work session ID does not match the URL."})
+        try:
+            SessionStore.save(payload)
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        except (DatabaseError, sqlite3.Error) as error:
+            # The database's overlap guard catches a session saved concurrently by another PC.
+            raise HTTPException(409, {"error": "conflict", "message": str(error)}) from error
+        return payload
+
+    @app.delete("/v1/time-sessions/{entity_id}", status_code=204)
+    def delete_time_session(entity_id: stored_id) -> None:
+        try:
+            SessionStore.delete(entity_id)
+        except ValueError as error:
+            raise HTTPException(404, {"error": "not_found", "message": str(error)}) from error
 
     @app.get("/v1/part-builds")
     def part_build_summaries(include_obsolete: bool = True) -> PartBuildList:

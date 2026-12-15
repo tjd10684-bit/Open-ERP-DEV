@@ -25,11 +25,14 @@ from quote_builder.quote_model import Quote, QuoteLineItem, QuantityTier
 
 from erp_api.app import create_app
 from erp_api.client import (
-    ApiClient, ApiError, RemoteCustomerStore, RemoteInvoiceStore, RemotePurchaseOrderDeletion,
-    RemoteOperationRates, RemotePartBuildDeletion, RemotePartBuildStore, RemotePurchaseOrderStore,
-    RemoteQuoteFollowUpStore, RemoteQuoteSettingsStore, RemoteQuoteStore, RemoteScheduleStore,
+    ApiClient, ApiError, RemoteCustomerStore, RemoteEmployeeRegistryStore, RemoteEmployeeStore,
+    RemoteInvoiceStore, RemotePurchaseOrderDeletion, RemoteOperationRates, RemotePartBuildDeletion,
+    RemotePartBuildStore, RemotePurchaseOrderStore, RemoteQuoteFollowUpStore, RemoteQuoteSettingsStore,
+    RemoteQuoteStore, RemoteScheduleStore, RemoteSessionStore,
 )
 from erp_api.local import LocalApiServer
+from employee_registry.persistence import Employee, EmployeeStore
+from time_tracker.persistence import SessionStore, WorkSession
 
 
 @pytest.fixture(scope="module")
@@ -902,6 +905,55 @@ def test_part_builder_screen_deletes_through_the_injected_api(server, sample_inv
         assert messages and messages[0][0] == "Part Deleted"
     finally:
         root.destroy()
+
+
+def test_remote_employee_registry_round_trips_and_rejects_stale_saves(server, sample_invoice):
+    client = ApiClient(server.base_url, server.token)
+    registry = RemoteEmployeeRegistryStore(client)
+    employee = Employee(name="Alex", employee_number="EMP-API", pay_rate="25.50", notes="Line one\nLine two")
+
+    assert registry.save(employee) == employee.entity_id and employee.updated_at
+    assert registry.load(employee.entity_id) == EmployeeStore.load(employee.entity_id) == employee
+    assert registry.load("missing") is None
+    assert registry.list_employees() == EmployeeStore.list_employees()
+    (choice,) = RemoteEmployeeStore(client).list_employees()
+    assert (choice.name, choice.employee_number, choice.pay_rate) == ("Alex", "EMP-API", "")
+
+    stale = registry.load(employee.entity_id)
+    employee.job_title = "Machinist"
+    registry.save(employee)
+    stale.job_title = "Inspector"
+    with pytest.raises(StaleRecordError, match="changed by someone else"):
+        registry.save(stale)
+    assert EmployeeStore.load(employee.entity_id).job_title == "Machinist"
+    registry.save(stale, overwrite=True)
+    assert EmployeeStore.load(employee.entity_id).job_title == "Inspector"
+    with pytest.raises(ValueError, match="name is required"):
+        registry.save(Employee())
+
+
+def test_remote_time_sessions_round_trip_and_report_overlaps(server, sample_invoice):
+    sessions = RemoteSessionStore(ApiClient(server.base_url, server.token))
+    employee = Employee(name="Sam")
+    EmployeeStore.save(employee)
+    day = date(2026, 10, 17)
+    first = WorkSession(employee_id=employee.entity_id, start="2026-10-17T09:00", end="2026-10-17T11:30",
+                        notes="Setup")
+
+    assert sessions.save(first) == first.entity_id
+    assert sessions.load(first.entity_id) == SessionStore.load(first.entity_id) == first
+    assert sessions.load("missing") is None
+    assert sessions.list_sessions(employee.entity_id, day, day) == [first]
+    assert sessions.list_sessions("", day, day) == []
+    with pytest.raises(ValueError, match="Overlaps an existing session"):
+        sessions.save(WorkSession(employee_id=employee.entity_id, start="2026-10-17T11:00", end="2026-10-17T12:00"))
+    with pytest.raises(ValueError, match="End must be after start"):
+        sessions.save(WorkSession(employee_id=employee.entity_id, start="2026-10-17T12:00", end="2026-10-17T11:00"))
+
+    sessions.delete(first.entity_id)
+    assert SessionStore.load(first.entity_id) is None
+    with pytest.raises(ValueError, match="no longer exists"):
+        sessions.delete(first.entity_id)
 
 
 def test_remote_operation_rates_preserve_values_and_use_server_work_centers(server, sample_invoice):

@@ -35,6 +35,11 @@ entries participate in the shell's session timeout draft recovery.
 
 Sessions are stored in `work_sessions`, linked to employee UUIDs, and included in
 readable `time_tracker.json` recovery exports. Old snapshots without this module
-restore with an empty tracker. SQLite also enforces overlap prevention, including
-concurrent writes and recovery. There are no restricted access permissions or
+restore with an empty tracker. The database also enforces overlap prevention (SQLite and
+PostgreSQL), including concurrent writes and recovery. There are no restricted access permissions or
 payroll approval/audit workflows.
+
+With the opt-in application API (`OPEN_ERP_API=1`), the employee list and session
+list/open/save/delete go through the API (`RemoteEmployeeStore`, `RemoteSessionStore`); the
+employee list carries only names, numbers and active status. The own-time-only lock is still
+applied by this screen; the API does not yet check who is asking.
