@@ -329,6 +329,10 @@ python -m inspection_front_end
 - `src/inspection_front_end/__main__.py` builds the notebook window and starts the app (`main()`).
 - `src/inspection_front_end/gui/` — one Tkinter frame per tab (Plan Setup, Job Info, In Process, Inspection, Results).
 - `src/inspection_front_end/modules/` — non-GUI logic: Excel-backed storage, PDF plan scanning, report generation, balloon/characteristic bookkeeping, tool lookups, audio chimes.
+- `src/inspection_front_end/stores.py` — where Quality Builder reads shared records (part builds,
+  POs, jobs/travelers, certificates, customers, employees, Metrology assets). Defaults use the
+  selected database; with `OPEN_ERP_API=1` the Open ERP shell swaps in API-backed stores. Inspection
+  workbooks, plans, drawings and reports always stay in the local document folder.
 - `modules/report_paths.py` owns the shared inspection-report filenames. Asset reports use
   these names without importing the full report generator; the full generator reuses the
   asset-list content. Existing report paths and PDF contents are unchanged.

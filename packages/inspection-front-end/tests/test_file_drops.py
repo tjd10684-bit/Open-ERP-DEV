@@ -301,7 +301,7 @@ def test_registry_certificates_link_multiple_jobs_and_replace_loaded_attachment(
     errors = []
     monkeypatch.setattr(job_info.messagebox, "showerror", lambda *a, **k: errors.append(a))
     monkeypatch.setattr(job_info.messagebox, "showinfo", lambda *a, **k: None)
-    monkeypatch.setattr(job_info, "choose_certificate", lambda _parent: cert)
+    monkeypatch.setattr(job_info, "choose_certificate", lambda _parent, **_kwargs: cert)
     plan.part_number_var.set("P-1")
     plan.revision_var.set("A")
     plan.current_folder = root / "100 CUSTOMERS" / "ACME" / "PARTS" / "P-1" / "REV A" / "INSPECTION PLAN"
@@ -327,7 +327,7 @@ def test_registry_certificates_link_multiple_jobs_and_replace_loaded_attachment(
     assert load_workbook_data(second_job).documents[0].document_id == cert.entity_id
     job.load_job(first_job)
     assert job.certificate_id == cert.entity_id
-    monkeypatch.setattr(job_info, "choose_certificate", lambda _parent: second)
+    monkeypatch.setattr(job_info, "choose_certificate", lambda _parent, **_kwargs: second)
     job.choose_registered_certificate()
     job.save_job()
     assert not errors

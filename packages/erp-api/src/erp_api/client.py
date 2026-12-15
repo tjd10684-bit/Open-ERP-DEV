@@ -6,10 +6,13 @@ base URL and token differ.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 from dataclasses import asdict, dataclass
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
@@ -18,6 +21,7 @@ from urllib.request import Request, urlopen
 from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerInUseError, StaleCustomerError
 from employee_registry.persistence import Employee
+from inspection_front_end.modules.asset_traceability import AssetEvidence
 from invoicing.invoice_model import CloseoutRow, Invoice, InvoiceLineItem
 from invoicing.persistence import MissingInvoiceError, PaidInvoiceError, PaymentConflictError, StalePaymentError
 from job_traveler.job_model import Job, JobTraveler, JobTree, PurchasedComponentRequirement, TravelerOperationStep
@@ -25,12 +29,16 @@ from job_traveler.po_review import LineReview, OrderReview
 from master_schedule.board_model import BoardCard, BoardStep
 from master_schedule.capacity import Machine
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
+from material_certificates.persistence import (
+    CERTS_FOLDER, MAX_UPLOAD_BYTES, Certificate, CertificateStore, StaleCertificateError,
+)
 from part_builder.operation_rates import OperationRate, OperationRates
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import StaleRecordError
 from po_builder.persistence import DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import DatabaseError
+from qms_common.document_store import DocumentStoreError, current_document_root, to_relative
 from quote_builder.quote_model import Quote
 from quote_builder.followup import FollowUp
 from time_tracker.persistence import WorkSession
@@ -568,6 +576,56 @@ class ApiClient:
             if error.status == 409 and _error_kind(error) == "in_use":
                 raise CustomerInUseError(dict(error.detail["usage"])) from error
             raise
+
+    def material_certificates(self, *, available_only: bool = False) -> list[Certificate]:
+        payload = self._get("/v1/material-certificates", {"available_only": _flag(available_only)})
+        return [Certificate(**item) for item in payload["certificates"]]
+
+    def material_certificate(self, entity_id: str) -> Certificate:
+        try:
+            return Certificate(**self._get(f"/v1/material-certificates/{quote(entity_id, safe='')}"))
+        except ApiError as error:
+            raise _certificate_error(error) from error
+
+    def register_material_certificate(
+        self, record: Certificate, source: Path, *, separate_material: bool = False,
+    ) -> tuple[Certificate, bool]:
+        """Send a new PDF's contents, or just the link when it is already in the shared certificate folder."""
+        if not record.cert_number.strip():
+            raise ValueError("Enter the supplier-issued certificate number before registering the PDF.")
+        source = Path(source)
+        if source.suffix.lower() != ".pdf" or not source.is_file():
+            raise ValueError("Select an existing PDF certificate.")
+        if source.stat().st_size > MAX_UPLOAD_BYTES:
+            raise ValueError("Certificate PDFs must be 50 MB or smaller.")
+        data = source.read_bytes()
+        body: dict[str, Any] = {
+            "certificate": asdict(record), "filename": source.name,
+            "sha256": hashlib.sha256(data).hexdigest(), "separate_material": separate_material,
+        }
+        relative = to_relative(current_document_root(), source)
+        if relative is not None and relative.split("/")[0] == CERTS_FOLDER:
+            body["existing_path"] = relative
+        else:
+            body["pdf_base64"] = base64.b64encode(data).decode("ascii")
+        try:
+            payload = self._request(
+                "POST", "/v1/material-certificates/register", payload=body, timeout=max(self.timeout, 120.0),
+            )
+        except ApiError as error:
+            raise _certificate_error(error) from error
+        return Certificate(**payload["certificate"]), bool(payload["reused"])
+
+    def save_material_certificate(self, record: Certificate) -> Certificate:
+        try:
+            payload = self._request(
+                "PUT", f"/v1/material-certificates/{quote(record.entity_id, safe='')}", payload=asdict(record),
+            )
+        except ApiError as error:
+            if error.status == 409 and _error_kind(error) == "stale":
+                raise StaleCertificateError(record.cert_number.strip()) from error
+            raise _certificate_error(error) from error
+        return Certificate(**payload)
 
     def purchase_order_summaries(
         self, *, exclude_fully_closed: bool = False, exclude_blankets: bool = False,
@@ -1124,6 +1182,30 @@ class RemoteQuoteFollowUpStore:
         return self._client.mark_quote_sent(quote_id, sent)
 
 
+class RemoteCertificateStore:
+    """``CertificateStore`` for screens, backed by the API; PDFs are opened from the shared folder."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def list_records(self, *, available_only: bool = False) -> list[Certificate]:
+        return self._client.material_certificates(available_only=available_only)
+
+    def load(self, entity_id: str) -> Certificate:
+        return self._client.material_certificate(entity_id)
+
+    def register(
+        self, record: Certificate, source: Path, *, separate_material: bool = False,
+    ) -> tuple[Certificate, bool]:
+        return self._client.register_material_certificate(record, source, separate_material=separate_material)
+
+    def save_metadata(self, record: Certificate) -> None:
+        record.updated_at = self._client.save_material_certificate(record).updated_at
+
+    require_available = staticmethod(CertificateStore.require_available)
+    pdf = staticmethod(CertificateStore.pdf)
+
+
 class RemoteEmployeeStore:
     """Read-only employee choices (name, number, active) for pickers using the API database."""
 
@@ -1410,6 +1492,144 @@ class RemoteJobReviewStore:
             raise ApiError("The Open ERP API returned an unexpected Job Builder relink response.")
 
 
+class RemoteProductionLookups:
+    """Quality Builder's PO, job and traveler reads through the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def _get(self, path: str, *, params: dict[str, str] | None = None, missing_ok: bool = False) -> Any:
+        try:
+            return self._client._request("GET", path, params=params)
+        except ApiError as error:
+            kind = _error_kind(error)
+            if missing_ok and error.status == 404 and kind == "not_found":
+                return None
+            if error.status in (400, 409) and kind == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    @staticmethod
+    def _line_path(po_id: str, line_id: str) -> str:
+        return f"/v1/quality/orders/{quote(po_id, safe='')}/lines/{quote(line_id, safe='')}"
+
+    def line_summaries(self, database=None) -> list[dict[str, Any]]:
+        # The API host reads its own selected database; ``database`` only matters locally.
+        result = self._get("/v1/quality/po-lines")
+        try:
+            return list(result["lines"])
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid PO line list.") from error
+
+    def production_order_summaries(self) -> list[dict[str, str]]:
+        return RemoteJobReviewStore(self._client).production_order_summaries()
+
+    def load_production_order(self, po_id: str) -> PurchaseOrder:
+        result = self._get(f"/v1/quality/orders/{quote(po_id, safe='')}")
+        try:
+            return _purchase_order_from_json(result)
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid purchase order.") from error
+
+    def load_line(self, po_id: str, line_id: str) -> tuple[PurchaseOrder, PurchaseOrderLineItem]:
+        result = self._get(self._line_path(po_id, line_id))
+        try:
+            order = _purchase_order_from_json(result)
+            line = next(item for item in order.line_items if item.entity_id == line_id)
+        except (KeyError, TypeError, ValueError, StopIteration) as error:
+            raise ApiError("The Open ERP API returned an invalid purchase order line.") from error
+        return order, line
+
+    def require_current(self, traveler_id: str) -> tuple[Job, JobTraveler]:
+        result = self._get(f"/v1/quality/travelers/{quote(traveler_id, safe='')}/current")
+        try:
+            return Job(**result["job"]), _traveler_from_json(result["traveler"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid traveler.") from error
+
+    def source_version(self, po_id: str, line_id: str) -> str:
+        result = self._get(self._line_path(po_id, line_id) + "/version")
+        try:
+            return str(result["version"])
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid PO line version.") from error
+
+    def _job(self, path: str) -> Job | None:
+        result = self._get(path, missing_ok=True)
+        try:
+            return None if result is None else Job(**result)
+        except TypeError as error:
+            raise ApiError("The Open ERP API returned an invalid job.") from error
+
+    def job(self, job_id: str) -> Job | None:
+        return self._job(f"/v1/jobs/{quote(job_id, safe='')}")
+
+    def top_level_job(self, job_id: str) -> Job | None:
+        return self._job(f"/v1/jobs/{quote(job_id, safe='')}/top-level")
+
+    def child_jobs(self, job_id: str) -> list[Job]:
+        result = self._get(f"/v1/jobs/{quote(job_id, safe='')}/children")
+        try:
+            return [Job(**item) for item in result["jobs"]]
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid job list.") from error
+
+    def travelers_for_job(self, job_id: str) -> list[JobTraveler]:
+        result = self._get(f"/v1/jobs/{quote(job_id, safe='')}/travelers")
+        try:
+            return [_traveler_from_json(item) for item in result["travelers"]]
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid traveler list.") from error
+
+
+class RemoteMetrologyLookups:
+    """Calibrated-equipment reads for Quality Builder through the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def asset_options(self) -> list[dict[str, Any]]:
+        result = self._client._request("GET", "/v1/metrology/asset-options")
+        try:
+            return list(result["assets"])
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid asset list.") from error
+
+    def inspection_methods(self) -> list[str]:
+        result = self._client._request("GET", "/v1/metrology/inspection-methods")
+        try:
+            return [str(item) for item in result["methods"]]
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid inspection method list.") from error
+
+    def asset_evidence(
+        self, tag: str, measured_on: str, expected_category: str | None = None, *, asset_id: str = "",
+    ) -> AssetEvidence:
+        payload = {"tag": tag, "measured_on": measured_on, "expected_category": expected_category,
+                   "asset_id": asset_id}
+        try:
+            result = self._client._request("POST", "/v1/metrology/asset-evidence", payload=payload)
+        except ApiError as error:
+            if error.status == 400 and _error_kind(error) == "invalid":
+                raise ValueError(_error_message(error)) from error
+            if error.status == 422:
+                raise ValueError("Select a valid Asset Tag and measurement date.") from error
+            raise
+        try:
+            return AssetEvidence(**result)
+        except TypeError as error:
+            raise ApiError("The Open ERP API returned invalid asset evidence.") from error
+
+    def same_asset(self, tag: str, asset_id: str) -> bool:
+        if not tag or not asset_id:
+            return False
+        result = self._client._request("GET", "/v1/metrology/same-asset", params={"tag": tag, "asset_id": asset_id})
+        try:
+            return bool(result["same"])
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid asset check.") from error
+
+
 def _job_review_payload(
     traveler_id: str | None, reviewed_version: str | None, due_date_overrides: dict[tuple[str, ...], str] | None,
     received_overrides: dict[tuple[str, ...], bool] | None,
@@ -1509,6 +1729,16 @@ def _error_kind(error: ApiError) -> str:
 
 def _error_message(error: ApiError) -> str:
     return error.detail.get("message", str(error)) if isinstance(error.detail, dict) else str(error)
+
+
+def _certificate_error(error: ApiError) -> Exception:
+    """Turn certificate API refusals back into the errors ``CertificateStore`` raises."""
+    kind = _error_kind(error)
+    if error.status in (400, 404) and kind in ("invalid", "not_found"):
+        return ValueError(_error_message(error))
+    if error.status == 409 and kind == "document":
+        return DocumentStoreError(_error_message(error))
+    return error
 
 
 def _decimal_text(value: float) -> str:

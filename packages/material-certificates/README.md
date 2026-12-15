@@ -1,6 +1,8 @@
 # Material Certificates
 
-Searchable material certificate registry in the shared Open ERP SQLite database. Each record
+Searchable material certificate registry in the shared Open ERP database (SQLite or PostgreSQL).
+Concurrent registrations of the same PDF reuse the existing record unless a separate material
+line is explicitly requested. PDFs still live in the shared document folder. Each record
 has an internal UUID, supplier-issued cert number, supplier, material/specification, heat/lot,
 notes and a portable PDF link. Cert numbers may repeat; the picker shows supplier, heat and
 internal ID to distinguish them. Supplier suggestions come from active supplier-marked Contact
@@ -102,6 +104,15 @@ multiple jobs; changing one line's metadata or finished status does not affect t
 
 Existing PDFs cannot be replaced or deleted here;
 register a corrected certificate separately to preserve historical job links.
+
+Saving edited metadata checks that nobody else saved the record since it was opened. If someone
+did, the save is refused with a "changed by someone else" message: refresh and re-enter the edit.
+
+With the application API enabled (`OPEN_ERP_API=1`), the registry screen lists, opens,
+registers and saves certificates through the API. A new PDF is uploaded (50 MB limit) and
+the API host copies it into `200 MATERIAL CERTS`; a PDF already in that folder is registered in
+place after a content-hash check. The API host and every desktop must use the same Document
+Folder. Opening PDFs and printing labels stay on the desktop.
 
 **Quality Builder > Job Info > Choose from Registry...** searches the registry and
 fills the cert number and PDF. Create/Save Job writes the internal ID and a relative PDF link

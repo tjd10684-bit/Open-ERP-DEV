@@ -14,7 +14,7 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from qms_common.administrator import restricted_to_self, signed_in_employee
-from qms_common.database import DatabaseError, get_database_path
+from qms_common.database import DatabaseError, get_database_target
 from qms_common.date_picker import DatePicker
 from qms_common.document_store import (
     DocumentRootNotConfigured, DocumentStoreError, current_document_root, to_relative,
@@ -26,12 +26,10 @@ from qms_common.record_picker import RecordPicker
 from qms_common.session import read_variables, write_variables
 from qms_common.search_field import RecordSearch, SearchResult, Suggestions
 from material_certificates.gui import choose_certificate
-from material_certificates.persistence import Certificate, CertificateStore
+from material_certificates.persistence import Certificate
 from material_certificates.labels import certificate_id_from_scan
-from po_builder.persistence import PurchaseOrderLineSummary, PurchaseOrderStore
-from part_builder.persistence import PartBuildStore
+from po_builder.persistence import PurchaseOrderLineSummary
 from job_traveler import po_review
-from job_traveler.persistence import JobStore
 from job_traveler.scanning import traveler_id_from_scan
 
 from ..document_folders import (
@@ -52,6 +50,7 @@ from ..modules.excel_storage import (
 )
 from ..modules.general_inspection import get_inspection_filename
 from ..modules.inspectors import inspector_choices
+from ..stores import active
 
 logger = logging.getLogger(__name__)
 
@@ -273,7 +272,7 @@ class JobInfoFrame(ttk.Frame):
             messagebox.showerror("Find Inspection Job", str(error), parent=self.winfo_toplevel())
 
     def _load_po_picker_lines(self) -> list[PurchaseOrderLineSummary] | None:
-        database_path = get_database_path()
+        database_path = get_database_target()
         window = tk.Toplevel(self)
         window.title("Choose PO / Inspection")
         window.transient(self.winfo_toplevel())
@@ -297,7 +296,7 @@ class JobInfoFrame(ttk.Frame):
 
         def worker():
             try:
-                results.put((PurchaseOrderStore.list_line_summaries(database_path), None))
+                results.put((active().production.line_summaries(database_path), None))
             except Exception as error:  # noqa: BLE001 - report all worker failures to the UI.
                 logger.exception("Could not load inspection PO picker")
                 results.put((None, error))
@@ -335,7 +334,7 @@ class JobInfoFrame(ttk.Frame):
         lines, error = completed[0]
         if error is not None:
             raise DatabaseError(f"Could not load purchase order lines: {error}") from error
-        if get_database_path() != database_path:
+        if get_database_target() != database_path:
             raise DatabaseError("The selected database changed while loading. Open the picker again.")
         return lines
 
@@ -345,7 +344,7 @@ class JobInfoFrame(ttk.Frame):
 
     def choose_po_inspection(self):
         try:
-            database_path = get_database_path()
+            database_path = get_database_target()
             lines = self._load_po_picker_lines()
             if lines is None:
                 return
@@ -370,10 +369,10 @@ class JobInfoFrame(ttk.Frame):
             )
             if picker.result is None:
                 return
-            if get_database_path() != database_path:
+            if get_database_target() != database_path:
                 raise DatabaseError("The selected database changed. Open the picker again.")
-            order, line = po_review.load_line(orders_by_line[picker.result], picker.result)
-            build = po_review.build_for_line(line)
+            order, line = active().production.load_line(orders_by_line[picker.result], picker.result)
+            build = po_review.build_for_line(line, store=active().part_builds)
             if build.customer.strip().casefold() != order.customer.strip().casefold():
                 raise ValueError("The linked build's customer differs from the PO. Correct the build link first.")
             from part_builder.folders import ensure_part_build_folder
@@ -394,7 +393,7 @@ class JobInfoFrame(ttk.Frame):
                 if self.confirm_and_clear_for_plan_change():
                     self.load_job(existing)
                 return
-            if line.entity_id in PurchaseOrderStore.closed_line_ids():
+            if line.entity_id in active().purchase_orders.closed_line_ids():
                 raise ValueError("No saved inspection was found for this closed PO line.")
             if not messagebox.askyesno(
                 "Prepare Inspection",
@@ -413,16 +412,16 @@ class JobInfoFrame(ttk.Frame):
             if self.current_job_path:
                 raise ValueError("A saved inspection job is loaded. Use New Job before scanning another traveler.")
             traveler_id = traveler_id_from_scan(self.traveler_scan_var.get())
-            job, _traveler = po_review.require_current(traveler_id)
+            job, _traveler = active().production.require_current(traveler_id)
             from part_builder.folders import ensure_part_build_folder
-            root_job = JobStore.top_level(job.entity_id)
+            root_job = active().production.top_level_job(job.entity_id)
             if root_job is None or not root_job.purchase_order_line_item_id:
                 raise ValueError("This traveler is not linked to an assembly PO line.")
-            version = po_review.source_version(root_job.purchase_order_id, root_job.purchase_order_line_item_id)
-            po, line = po_review.load_line(root_job.purchase_order_id, root_job.purchase_order_line_item_id)
-            if line.entity_id in PurchaseOrderStore.closed_line_ids():
+            version = active().production.source_version(root_job.purchase_order_id, root_job.purchase_order_line_item_id)
+            po, line = active().production.load_line(root_job.purchase_order_id, root_job.purchase_order_line_item_id)
+            if line.entity_id in active().purchase_orders.closed_line_ids():
                 raise ValueError("This PO line is closed. Reopen it before starting a new inspection job.")
-            build = PartBuildStore.load(job.part_build_id) if job.parent_job_id else po_review.build_for_line(line)
+            build = active().part_builds.load(job.part_build_id) if job.parent_job_id else po_review.build_for_line(line, store=active().part_builds)
             if build is None:
                 raise ValueError("The part build for this traveler is no longer available.")
             if build.customer.strip() and build.customer.strip().casefold() != po.customer.strip().casefold():
@@ -432,8 +431,8 @@ class JobInfoFrame(ttk.Frame):
                                            job.purchase_order_line_item_id or job.entity_id,
                                            allow_legacy=not job.parent_job_id)
             if existing:
-                po_review.require_current(traveler_id)
-                if po_review.source_version(po.entity_id, line.entity_id) != version:
+                active().production.require_current(traveler_id)
+                if active().production.source_version(po.entity_id, line.entity_id) != version:
                     raise ValueError("The PO or traveler changed. Scan again to review the latest data.")
                 if not self.confirm_and_clear_for_plan_change():
                     return "break"
@@ -445,8 +444,8 @@ class JobInfoFrame(ttk.Frame):
             if not self.plan_frame.select_part_build(build.entity_id):
                 self.traveler_scan_status_var.set("Traveler scan not completed; no PO information was applied.")
                 return "break"
-            po_review.require_current(traveler_id)
-            if po_review.source_version(po.entity_id, line.entity_id) != version:
+            active().production.require_current(traveler_id)
+            if active().production.source_version(po.entity_id, line.entity_id) != version:
                 raise ValueError("The PO or traveler changed while loading the plan. Scan again to review the latest data.")
             if job.parent_job_id:
                 self._select_component_job(job.entity_id, root_job, po, build)
@@ -474,11 +473,11 @@ class JobInfoFrame(ttk.Frame):
         if not customer or not part:
             return []
         records = []
-        closed = PurchaseOrderStore.closed_line_ids()
-        for summary in po_review.production_order_summaries():
+        closed = active().purchase_orders.closed_line_ids()
+        for summary in active().production.production_order_summaries():
             if summary["customer"].strip().casefold() != customer:
                 continue
-            order = po_review.load_production_order(summary["id"])
+            order = active().production.load_production_order(summary["id"])
             for position, line in enumerate(order.line_items, start=1):
                 if line.entity_id in closed or (
                     line.part_number.strip().casefold(), line.revision.strip().casefold()
@@ -497,9 +496,9 @@ class JobInfoFrame(ttk.Frame):
     def _select_po_line(self, order_id: str, line_id: str) -> None:
         if self.current_job_path:
             raise ValueError("A saved inspection job is loaded. Use New Job before selecting another PO line.")
-        order, line = po_review.load_line(order_id, line_id)
+        order, line = active().production.load_line(order_id, line_id)
         if (
-            line_id in PurchaseOrderStore.closed_line_ids()
+            line_id in active().purchase_orders.closed_line_ids()
             or (order.customer.strip().casefold(), line.part_number.strip().casefold(),
                 line.revision.strip().casefold()) != self._plan_identity()
         ):
@@ -522,7 +521,7 @@ class JobInfoFrame(ttk.Frame):
             self.plan_frame.revision_var.get().strip().casefold(),
         ):
             raise ValueError("The component plan or order changed. Scan the component traveler again.")
-        job = JobStore.load(job_id)
+        job = active().production.job(job_id)
         if job is None:
             raise ValueError("The component job no longer exists. Scan its traveler again.")
         self.po_number_var.set(order.display_number)
@@ -547,17 +546,17 @@ class JobInfoFrame(ttk.Frame):
         if not self._selected_po_line:
             return ""
         if self._component_job_id:
-            job = JobStore.load(self._component_job_id)
-            root = JobStore.top_level(self._component_job_id)
+            job = active().production.job(self._component_job_id)
+            root = active().production.top_level_job(self._component_job_id)
             if (job is None or root is None or job.parent_job_id == "" or
                     (root.purchase_order_id, root.purchase_order_line_item_id) != self._selected_po_line):
                 raise ValueError("The selected component job changed. Scan its traveler again before saving.")
-            order = PurchaseOrderStore.load(root.purchase_order_id)
+            order = active().purchase_orders.load(root.purchase_order_id)
             if order is None or order.display_number != self.po_number_var.get().strip():
                 raise ValueError("The selected component job's order changed. Scan its traveler again.")
-            order, line = po_review.load_line(*self._selected_po_line)
+            order, line = active().production.load_line(*self._selected_po_line)
             if (
-                line.entity_id in PurchaseOrderStore.closed_line_ids()
+                line.entity_id in active().purchase_orders.closed_line_ids()
                 or (order.display_number != self.po_number_var.get().strip())
                 or (job.part_number.strip().casefold(), job.revision.strip().casefold())
                 != self._plan_identity()[1:]
@@ -565,9 +564,9 @@ class JobInfoFrame(ttk.Frame):
                 raise ValueError("The selected component job no longer matches this open PO and plan.")
             return job.entity_id
         order_id, line_id = self._selected_po_line
-        order, line = po_review.load_line(order_id, line_id)
+        order, line = active().production.load_line(order_id, line_id)
         if (
-            line_id in PurchaseOrderStore.closed_line_ids()
+            line_id in active().purchase_orders.closed_line_ids()
             or order.display_number != self.po_number_var.get().strip()
             or (order.customer.strip().casefold(), line.part_number.strip().casefold(),
                 line.revision.strip().casefold()) != self._plan_identity()
@@ -765,10 +764,10 @@ class JobInfoFrame(ttk.Frame):
     def _certificate_records(self) -> list[dict]:
         return [dict(id=record.entity_id, cert_number=record.cert_number, supplier=record.supplier,
                      material=record.material, heat_number=record.heat_number)
-                for record in CertificateStore.list_records(available_only=True)]
+                for record in active().certificates.list_records(available_only=True)]
 
     def _pick_certificate(self, result: SearchResult) -> None:
-        record = CertificateStore.load(result.id)
+        record = active().certificates.load(result.id)
         if record is None:
             raise ValueError("This certificate no longer exists. Search again.")
         self._use_registered_certificate(record)
@@ -793,7 +792,7 @@ class JobInfoFrame(ttk.Frame):
         self.material_tag_status_var.set("PDF selected manually; no material tag attached.")
 
     def choose_registered_certificate(self):
-        record = choose_certificate(self)
+        record = choose_certificate(self, store=active().certificates)
         if record is None:
             return
         try:
@@ -803,9 +802,9 @@ class JobInfoFrame(ttk.Frame):
             return
 
     def _use_registered_certificate(self, record: Certificate) -> None:
-        record = CertificateStore.load(record.entity_id)
-        CertificateStore.require_available(record)
-        path = CertificateStore.pdf(record)
+        record = active().certificates.load(record.entity_id)
+        active().certificates.require_available(record)
+        path = active().certificates.pdf(record)
         self.certificate_id = record.entity_id
         self._selected_cert_number = record.cert_number
         self._saved_cert_number = None
@@ -832,7 +831,7 @@ class JobInfoFrame(ttk.Frame):
             return "break"
         try:
             entity_id = certificate_id_from_scan(self.material_tag_var.get())
-            record = CertificateStore.load(entity_id)
+            record = active().certificates.load(entity_id)
             self._use_registered_certificate(record)
             self.material_tag_status_var.set("Tag accepted: " + self.material_tag_status_var.get())
         except (DatabaseError, DocumentStoreError, OSError, ValueError) as error:
@@ -848,14 +847,14 @@ class JobInfoFrame(ttk.Frame):
         self, job_folder: Path, batch_id: str, *, existing_certificate_id: str | None = None,
     ) -> Document | None:
         number = self.material_cert_number_var.get().strip()
-        record = CertificateStore.load(self.certificate_id) if self.certificate_id else None
+        record = active().certificates.load(self.certificate_id) if self.certificate_id else None
         if record is None and self.cert_source_path is not None:
             try:
                 root = current_document_root()
             except DocumentRootNotConfigured:
                 root = None
             if root is not None and to_relative(root, job_folder) is not None:
-                record, _reused = CertificateStore.register(
+                record, _reused = active().certificates.register(
                     Certificate(cert_number=number), self.cert_source_path,
                 )
             else:
@@ -869,13 +868,13 @@ class JobInfoFrame(ttk.Frame):
         if record is None:
             return None
         if record.entity_id != existing_certificate_id:
-            CertificateStore.require_available(record)
+            active().certificates.require_available(record)
         if record.cert_number != number and number != self._saved_cert_number:
             raise ValueError(
                 f"This PDF is registered as certificate {record.cert_number!r} (ID {record.entity_id}). "
                 "Choose that record from the registry, or select a different PDF."
             )
-        path = CertificateStore.pdf(record)
+        path = active().certificates.pdf(record)
         return Document(
             document_id=record.entity_id, batch_id=batch_id, document_type="Material Certificate",
             file_name=path.name, relative_path=link_from_job(job_folder, path),
@@ -1109,7 +1108,7 @@ class JobInfoFrame(ttk.Frame):
             if not self.current_job_path:
                 existing = self._existing_job_path()
                 if existing and self._selected_po_line and not inspection_line_id(existing):
-                    order, line = po_review.load_line(*self._selected_po_line)
+                    order, line = active().production.load_line(*self._selected_po_line)
                     if sum(
                         (item.part_number.strip().casefold(), item.revision.strip().casefold())
                         == (line.part_number.strip().casefold(), line.revision.strip().casefold())

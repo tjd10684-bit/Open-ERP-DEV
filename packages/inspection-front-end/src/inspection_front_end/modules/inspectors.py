@@ -6,14 +6,14 @@ made with even if that employee is later renamed or made inactive.
 
 from __future__ import annotations
 
-from employee_registry.persistence import EmployeeStore
+from ..stores import active
 
 
 def active_employee_names() -> list[str]:
     """Active employees in registry order, one entry per distinct name."""
     names: list[str] = []
     seen: set[str] = set()
-    for employee in EmployeeStore.list_employees():
+    for employee in active().employees.list_employees():
         name = employee.name.strip()
         if name and name.casefold() not in seen:
             seen.add(name.casefold())

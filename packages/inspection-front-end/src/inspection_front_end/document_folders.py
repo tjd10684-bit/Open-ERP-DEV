@@ -11,7 +11,6 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from part_builder.folders import ensure_part_build_folder, ensure_revision_folder
-from part_builder.persistence import PartBuildStore
 from qms_common.database import DatabaseError
 from qms_common.document_store import (
     DRAWINGS_FOLDER,
@@ -28,6 +27,8 @@ from qms_common.document_store import (
 )
 from qms_common.record_folders import relative_folder
 
+from .stores import active
+
 
 def _revision_subfolder(customer: str, part_number: str, revision: str, name: str = "") -> Path | None:
     if not part_number.strip():
@@ -36,8 +37,9 @@ def _revision_subfolder(customer: str, part_number: str, revision: str, name: st
         root = current_document_root()
     except DocumentRootNotConfigured:
         return None
-    build_id = PartBuildStore.find_id(customer, part_number, revision)
-    build = PartBuildStore.load(build_id) if build_id else None
+    store = active().part_builds
+    build_id = store.find_id(customer, part_number, revision)
+    build = store.load(build_id) if build_id else None
     if build is not None and build.customer.strip().casefold() == customer.strip().casefold():
         folder = ensure_part_build_folder(root, build)
     else:

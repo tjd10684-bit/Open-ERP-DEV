@@ -13,7 +13,6 @@ from zipfile import BadZipFile
 from customer_registry.picker import customer_combobox
 from part_builder.gui import choose_part_build
 from part_builder.folders import ensure_part_build_folder
-from part_builder.persistence import PartBuildStore
 from qms_common.database import DatabaseError
 from qms_common.file_field import FileField, register_file_drop, single_file_from_drop
 from qms_common.gui_helpers import center_window
@@ -34,6 +33,7 @@ from ..document_folders import (
 )
 
 from ..modules.general_inspection import get_inspection_filename
+from ..stores import active
 
 from ..modules.excel_storage import (
     ATTRIBUTE_MEASUREMENT_TYPES,
@@ -183,7 +183,8 @@ class PlanSetupFrame(ttk.Frame):
 
         customer_combobox(
             part_frame,
-            self.customer_var
+            self.customer_var,
+            store=active().customers,
         ).grid(
             row=2,
             column=1,
@@ -612,7 +613,7 @@ class PlanSetupFrame(ttk.Frame):
 
     def select_part(self):
         try:
-            build_id = choose_part_build(self)
+            build_id = choose_part_build(self, store=active().part_builds)
         except (DatabaseError, DocumentStoreError, OSError, RuntimeError, ValueError) as error:
             messagebox.showerror("Select Part", str(error), parent=self.winfo_toplevel())
             return False
@@ -624,7 +625,7 @@ class PlanSetupFrame(ttk.Frame):
         """Load the exact saved build through the same plan/drawing workflow as Select Part."""
         parent = self.winfo_toplevel()
         try:
-            build = PartBuildStore.load(build_id)
+            build = active().part_builds.load(build_id)
             if build is None:
                 raise DocumentStoreError("The selected part build no longer exists in this database.")
             folder = ensure_part_build_folder(current_document_root(), build)

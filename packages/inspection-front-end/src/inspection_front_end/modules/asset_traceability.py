@@ -24,12 +24,12 @@ def _find_tool(connection, tag: str, asset_id: str = ""):
         rows = connection.execute("SELECT * FROM inspection_tools WHERE id = ?", (asset_id,)).fetchall()
     else:
         rows = connection.execute(
-            "SELECT * FROM inspection_tools WHERE asset_tag = ? COLLATE NOCASE", (tag,),
+            "SELECT * FROM inspection_tools WHERE LOWER(asset_tag) = LOWER(?)", (tag,),
         ).fetchall()
         if table_exists(connection, "metrology_tag_aliases"):
             aliases = connection.execute(
                 "SELECT t.* FROM metrology_tag_aliases a JOIN inspection_tools t ON t.id=a.tool_id "
-                "WHERE a.tag = ? COLLATE NOCASE", (tag,),
+                "WHERE LOWER(a.tag) = LOWER(?)", (tag,),
             ).fetchall()
             rows = list({row["id"]: row for row in [*rows, *aliases]}.values())
     if len(rows) != 1:
@@ -41,6 +41,14 @@ def asset_evidence(
     tag: str, measured_on: str, expected_category: str | None = None, *, asset_id: str = "",
 ) -> AssetEvidence:
     """Select the calibration effective on the measurement date, never a future event."""
+    from ..stores import active
+
+    return active().metrology.asset_evidence(tag, measured_on, expected_category, asset_id=asset_id)
+
+
+def local_asset_evidence(
+    tag: str, measured_on: str, expected_category: str | None = None, *, asset_id: str = "",
+) -> AssetEvidence:
     if not tag.strip() and not asset_id:
         raise ValueError("Select an Asset Tag before recording a Pass/Fail measurement.")
     if expected_category is not None and not expected_category.strip():
@@ -83,9 +91,17 @@ def asset_evidence(
 
 def same_asset(tag: str, asset_id: str) -> bool:
     """Resolve a historical tag without guessing when it is missing or ambiguous."""
+    from ..stores import active
+
+    return active().metrology.same_asset(tag, asset_id)
+
+
+def local_same_asset(tag: str, asset_id: str) -> bool:
     if not tag or not asset_id:
         return False
     with open_connection() as connection:
+        if not table_exists(connection, "inspection_tools"):
+            return False
         try:
             return _find_tool(connection, tag)["id"] == asset_id
         except ValueError:

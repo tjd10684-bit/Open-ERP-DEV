@@ -1,15 +1,18 @@
-"""Certificate metadata in SQLite; immutable PDFs in the shared document folder."""
+"""Certificate metadata in the ERP database; immutable PDFs in the shared document folder."""
 
 from __future__ import annotations
 
 import sqlite3
+import tempfile
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import Protocol
 from uuid import uuid4
 
 from qms_common.database import (
     DatabaseError,
+    begin_write,
     initialize_database,
     open_connection,
     record_schema_version,
@@ -18,12 +21,23 @@ from qms_common.database import (
     table_columns,
     table_exists,
 )
+from qms_common.database_adapter import PostgreSQLConnection
 from qms_common.document_store import (
     DocumentStoreError, copy_into_folder, current_document_root, ensure_folder,
     file_sha256, material_certs_folder, to_absolute, to_relative,
 )
 
 _FIELDS = ("cert_number", "supplier", "material", "material_tag", "heat_number", "notes")
+CERTS_FOLDER = "200 MATERIAL CERTS"
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+
+
+class StaleCertificateError(ValueError):
+    def __init__(self, cert_number: str) -> None:
+        super().__init__(
+            f"Certificate {cert_number!r} was changed by someone else after you opened it. "
+            "Refresh the registry, check the latest details, then enter your changes again."
+        )
 
 
 @dataclass
@@ -38,6 +52,8 @@ class Certificate:
     sha256: str = ""
     entity_id: str = field(default_factory=lambda: str(uuid4()))
     is_finished: bool = False
+    # Stored version for stale-save checks; blank on drafts, so it never affects equality.
+    updated_at: str = field(default="", compare=False)
 
     @property
     def status(self) -> str:
@@ -69,8 +85,6 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS material_certificates_number_idx
-            ON material_certificates(cert_number COLLATE NOCASE);
         """
     )
     columns = table_columns(connection, "material_certificates")
@@ -84,9 +98,12 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         connection.execute(
             "ALTER TABLE material_certificates ADD COLUMN material_tag TEXT NOT NULL DEFAULT ''"
         )
-    unique_indexes = [row for row in connection.execute("PRAGMA index_list(material_certificates)")
-                      if row["unique"] and row["origin"] != "pk"]
-    if unique_indexes:
+    postgres = isinstance(connection, PostgreSQLConnection)
+    if postgres:
+        _drop_postgresql_pdf_uniqueness(connection)
+    elif any(row["unique"] and row["origin"] != "pk" for row in connection.execute(
+        "PRAGMA index_list(material_certificates)"
+    )):
         # Release nullable planner links while rebuilding the parent, within the schema transaction.
         planner_exists = table_exists(connection, "material_plan_lines")
         links = list(connection.execute(
@@ -114,16 +131,56 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         if links:
             connection.executemany("UPDATE material_plan_lines SET certificate_id=? WHERE id=?",
                                    [(row["certificate_id"], row["id"]) for row in links])
+    number_sort, _ = _sort_keys(connection)
     connection.execute("CREATE INDEX IF NOT EXISTS material_certificates_number_idx "
-                       "ON material_certificates(cert_number COLLATE NOCASE)")
+                       f"ON material_certificates({number_sort})")
     connection.execute("CREATE INDEX IF NOT EXISTS material_certificates_hash_idx ON material_certificates(sha256)")
     record_schema_version(connection, "material_certificates", 4)
 
 
+def _drop_postgresql_pdf_uniqueness(connection: PostgreSQLConnection) -> None:
+    """v4: separate material lines share one PDF, so drop v3's UNIQUE file_path/sha256 rules."""
+    constraints = [row[0] for row in connection.execute(
+        "SELECT conname FROM pg_constraint "
+        "WHERE conrelid = 'material_certificates'::regclass AND contype = 'u'"
+    ).fetchall()]
+    for name in constraints:
+        quoted = name.replace('"', '""')
+        connection.execute(f'ALTER TABLE material_certificates DROP CONSTRAINT "{quoted}"')
+    indexes = [row[0] for row in connection.execute(
+        "SELECT index_class.relname FROM pg_index entry "
+        "JOIN pg_class index_class ON index_class.oid = entry.indexrelid "
+        "WHERE entry.indrelid = 'material_certificates'::regclass "
+        "AND entry.indisunique AND NOT entry.indisprimary"
+    ).fetchall()]
+    for name in indexes:
+        quoted = name.replace('"', '""')
+        connection.execute(f'DROP INDEX "{quoted}"')
+
+
+def _sort_keys(connection: sqlite3.Connection | PostgreSQLConnection) -> tuple[str, str]:
+    if isinstance(connection, PostgreSQLConnection):
+        return "LOWER(cert_number)", "LOWER(supplier)"
+    return "cert_number COLLATE NOCASE", "supplier COLLATE NOCASE"
+
+
 def _record(row: sqlite3.Row) -> Certificate:
-    return Certificate(entity_id=row["id"], is_finished=bool(row["is_finished"]), **{
+    return Certificate(entity_id=row["id"], is_finished=bool(row["is_finished"]), updated_at=row["updated_at"], **{
         name: row[name] for name in (*_FIELDS, "file_path", "sha256")
     })
+
+
+class CertificateStoreLike(Protocol):
+    """What certificate screens need; ``CertificateStore`` or the API-backed store."""
+
+    def list_records(self, *, available_only: bool = False) -> list[Certificate]: ...
+    def load(self, entity_id: str) -> Certificate: ...
+    def require_available(self, record: Certificate) -> None: ...
+    def pdf(self, record: Certificate) -> Path: ...
+    def register(
+        self, record: Certificate, source: Path, *, separate_material: bool = False,
+    ) -> tuple[Certificate, bool]: ...
+    def save_metadata(self, record: Certificate) -> None: ...
 
 
 class CertificateStore:
@@ -131,10 +188,11 @@ class CertificateStore:
     def list_records(*, available_only: bool = False) -> list[Certificate]:
         with open_connection() as connection:
             ensure_schema(connection)
+            number_sort, supplier_sort = _sort_keys(connection)
             return [_record(row) for row in connection.execute(
                 "SELECT * FROM material_certificates"
                 + (" WHERE is_finished=0" if available_only else "")
-                + " ORDER BY cert_number COLLATE NOCASE, supplier COLLATE NOCASE, id"
+                + f" ORDER BY {number_sort}, {supplier_sort}, id"
             )]
 
     @staticmethod
@@ -176,6 +234,8 @@ class CertificateStore:
         try:
             with open_connection() as connection:
                 ensure_schema(connection)
+                connection.commit()
+                begin_write(connection)
                 matches = [_record(row) for row in connection.execute(
                     "SELECT * FROM material_certificates WHERE sha256=? ORDER BY id", (digest,)
                 )]
@@ -201,7 +261,7 @@ class CertificateStore:
                     stored = CertificateStore.pdf(matches[0])
                 else:
                     relative = to_relative(root, source)
-                    if relative is not None and relative.split("/")[0] == "200 MATERIAL CERTS":
+                    if relative is not None and relative.split("/")[0] == CERTS_FOLDER:
                         stored = source
                     else:
                         folder = ensure_folder(root, material_certs_folder(date.today()))
@@ -228,20 +288,67 @@ class CertificateStore:
         return CertificateStore.load(record.entity_id), False
 
     @staticmethod
+    def register_upload(
+        record: Certificate, filename: str, *, data: bytes | None = None, existing_path: str = "",
+        sha256: str = "", separate_material: bool = False,
+    ) -> tuple[Certificate, bool]:
+        """Register a PDF sent by an API client: uploaded bytes, or a file already in the certificate folder.
+
+        ``existing_path`` is relative to the shared document folder; ``sha256`` must match it, which
+        catches a client and server whose document folders differ."""
+        if (data is None) == (not existing_path):
+            raise ValueError("Send either the PDF contents or its path in the certificate folder.")
+        if existing_path:
+            root = current_document_root()
+            source = to_absolute(root, existing_path)
+            relative = to_relative(root, source)
+            if relative is None or relative.split("/")[0] != CERTS_FOLDER or not source.is_file():
+                raise ValueError(f"The certificate PDF is not in the shared {CERTS_FOLDER} folder:\n{existing_path}")
+            if source.suffix.lower() != ".pdf":
+                raise ValueError("Select an existing PDF certificate.")
+            if file_sha256(source) != sha256:
+                raise DocumentStoreError(
+                    "The PDF in the shared certificate folder does not match the selected file. "
+                    "Check that this PC and the ERP server use the same document folder."
+                )
+            return CertificateStore.register(record, source, separate_material=separate_material)
+        name = Path(filename.replace("\\", "/")).name
+        if Path(name).suffix.lower() != ".pdf" or name in ("", ".pdf"):
+            raise ValueError("Select an existing PDF certificate.")
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise ValueError("Certificate PDFs must be 50 MB or smaller.")
+        with tempfile.TemporaryDirectory(prefix="open-erp-certificate-") as temporary:
+            source = Path(temporary) / name
+            source.write_bytes(data)
+            if sha256 and file_sha256(source) != sha256:
+                raise ValueError("The PDF was damaged in transfer. Register it again.")
+            return CertificateStore.register(record, source, separate_material=separate_material)
+
+    @staticmethod
     def save_metadata(record: Certificate) -> None:
+        """Save editable fields; when ``record.updated_at`` is set, refuse to overwrite a newer save."""
         if not record.cert_number.strip():
             raise ValueError("Enter the supplier-issued certificate number.")
         try:
             with open_connection() as connection:
                 ensure_schema(connection)
+                now = datetime.now(timezone.utc).isoformat()
                 cursor = connection.execute(
                     "UPDATE material_certificates SET "
                     + ", ".join(f"{name}=?" for name in _FIELDS)
-                    + ", is_finished=?, updated_at=? WHERE id=?",
+                    + ", is_finished=?, updated_at=? WHERE id=?"
+                    + (" AND updated_at=?" if record.updated_at else ""),
                     (*(getattr(record, name).strip() for name in _FIELDS),
-                     int(record.is_finished), datetime.now(timezone.utc).isoformat(), record.entity_id),
+                     int(record.is_finished), now, record.entity_id,
+                     *((record.updated_at,) if record.updated_at else ())),
                 )
                 if cursor.rowcount != 1:
-                    raise ValueError("The selected certificate is no longer in the registry.")
+                    exists = connection.execute(
+                        "SELECT 1 FROM material_certificates WHERE id=?", (record.entity_id,)
+                    ).fetchone()
+                    if exists is None:
+                        raise ValueError("The selected certificate is no longer in the registry.")
+                    raise StaleCertificateError(record.cert_number.strip())
         except sqlite3.Error as error:
             raise DatabaseError(f"Could not save certificate: {error}") from error
+        record.updated_at = now

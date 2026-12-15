@@ -80,6 +80,25 @@ def set_api_client(client: "ApiClient | None") -> None:
     """Route the screens migrated to the API through ``client`` (None = local database)."""
     global _api_client
     _api_client = client
+    from inspection_front_end import stores
+
+    if client is None:
+        stores.configure(None)
+        return
+    from erp_api.client import (
+        RemoteCertificateStore, RemoteCustomerStore, RemoteEmployeeStore, RemoteMetrologyLookups,
+        RemotePartBuildStore, RemoteProductionLookups, RemotePurchaseOrderStore,
+    )
+
+    stores.configure(stores.QualityStores(
+        part_builds=RemotePartBuildStore(client),
+        purchase_orders=RemotePurchaseOrderStore(client),
+        certificates=RemoteCertificateStore(client),
+        customers=RemoteCustomerStore(client),
+        employees=RemoteEmployeeStore(client),
+        production=RemoteProductionLookups(client),
+        metrology=RemoteMetrologyLookups(client),
+    ))
 
 
 def _jump(module_id: str) -> bool:
@@ -108,7 +127,15 @@ def _build_inspection_front_end(parent: Widget) -> MenuBuilder:
 def _build_material_certificates(parent: Widget) -> None:
     from material_certificates.gui import CertificateRegistryFrame
 
-    CertificateRegistryFrame(parent).pack(fill="both", expand=True)
+    stores = {}
+    if _api_client is not None:
+        from erp_api.client import RemoteCertificateStore, RemoteCustomerStore
+
+        stores = {
+            "store": RemoteCertificateStore(_api_client),
+            "supplier_store": RemoteCustomerStore(_api_client),
+        }
+    CertificateRegistryFrame(parent, **stores).pack(fill="both", expand=True)
 
 
 def _build_material_planner(parent: Widget) -> None:
@@ -224,9 +251,10 @@ def _build_job_traveler(parent: Widget) -> MenuBuilder:
 
 def _sync_traveler_inspection(job, traveler):
     from inspection_front_end.gui.job_info import JobInfoFrame
+    from inspection_front_end.stores import active
     from inspection_front_end.traveler_jobs import sync_traveler_inspection
-    from job_traveler.persistence import JobStore, JobTravelerStore
 
+    production = active().production
     def descendants(widget):
         for child in widget.winfo_children():
             yield child
@@ -254,8 +282,8 @@ def _sync_traveler_inspection(job, traveler):
             if not editor.load_job(path, notify=False):
                 raise RuntimeError("The inspection header was saved, but the open editor could not reload it. "
                                    "Close and reopen Quality Builder before continuing.")
-        for child in JobStore.children(current_job.entity_id):
-            travelers = JobTravelerStore.list_for_job(child.entity_id)
+        for child in production.child_jobs(current_job.entity_id):
+            travelers = production.travelers_for_job(child.entity_id)
             if len(travelers) != 1:
                 raise ValueError(f"{child.part_number} needs exactly one saved component traveler.")
             pending.append((child, travelers[0]))

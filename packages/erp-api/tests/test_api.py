@@ -27,13 +27,15 @@ from quote_builder.quote_model import Quote, QuoteLineItem, QuantityTier
 
 from erp_api.app import create_app
 from erp_api.client import (
-    ApiClient, ApiError, RemoteBoardStore, RemoteCustomerStore, RemoteEmployeeRegistryStore, RemoteEmployeeStore,
+    ApiClient, ApiError, RemoteBoardStore, RemoteCertificateStore, RemoteCustomerStore, RemoteEmployeeRegistryStore,
+    RemoteEmployeeStore,
     RemoteInvoiceStore, RemoteJobReviewStore, RemotePurchaseOrderDeletion, RemoteOperationRates, RemotePartBuildDeletion,
     RemotePartBuildStore, RemotePurchaseOrderStore, RemoteQuoteFollowUpStore, RemoteQuoteSettingsStore,
     RemoteQuoteStore, RemoteScheduleStore, RemoteSessionStore, RemoteMachineCapacityStore,
 )
 from erp_api.local import LocalApiServer
 from employee_registry.persistence import Employee, EmployeeStore
+from material_certificates.persistence import Certificate, CertificateStore, StaleCertificateError
 from time_tracker.persistence import SessionStore, WorkSession
 
 
@@ -1285,6 +1287,107 @@ def test_remote_employee_registry_round_trips_and_rejects_stale_saves(server, sa
         registry.save(Employee())
 
 
+def _certificate_pdf(path, contents=b"%PDF certificate"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(contents)
+    return path
+
+
+def test_remote_certificate_store_uploads_deduplicates_and_rejects_stale_saves(server, sample_invoice, tmp_path):
+    from qms_common import document_store
+
+    root = document_store.setup_document_root(tmp_path / "Documents")
+    store = RemoteCertificateStore(ApiClient(server.base_url, server.token))
+    source = _certificate_pdf(tmp_path / "incoming" / "mill cert.pdf")
+
+    record, reused = store.register(
+        Certificate(cert_number="C-1", supplier="Mill", material="304", heat_number="H1"), source,
+    )
+    assert not reused and record.file_path.startswith("200 MATERIAL CERTS/") and record.updated_at
+    assert record == CertificateStore.load(record.entity_id)
+    assert store.pdf(record).read_bytes() == source.read_bytes() and store.pdf(record).parent.is_relative_to(root)
+    again, reused = store.register(Certificate(cert_number="Other"), _certificate_pdf(tmp_path / "renamed.pdf"))
+    assert reused and again == record
+    line, reused = store.register(
+        Certificate(cert_number="C-1", supplier="Mill", material="316", heat_number="H2"), source,
+        separate_material=True,
+    )
+    assert not reused and line.file_path == record.file_path and line.entity_id != record.entity_id
+    with pytest.raises(ValueError, match="Material / Spec"):
+        store.register(Certificate(cert_number="C-1"), source, separate_material=True)
+    assert len(list((root / "200 MATERIAL CERTS").rglob("*.pdf"))) == 1
+    assert store.list_records() == CertificateStore.list_records()
+
+    first, second = store.load(record.entity_id), store.load(record.entity_id)
+    first.notes, first.is_finished = "Cut for job 100", True
+    store.save_metadata(first)
+    assert first.updated_at != second.updated_at
+    second.notes = "Older screen"
+    with pytest.raises(StaleCertificateError, match="changed by someone else"):
+        store.save_metadata(second)
+    assert CertificateStore.load(record.entity_id).notes == "Cut for job 100"
+    assert [item.entity_id for item in store.list_records(available_only=True)] == [line.entity_id]
+    with pytest.raises(ValueError, match="no longer in the registry"):
+        store.load("missing")
+
+
+def test_remote_certificate_registers_shared_folder_pdf_in_place(server, sample_invoice, tmp_path):
+    from qms_common import document_store
+
+    root = document_store.setup_document_root(tmp_path / "Documents")
+    client = ApiClient(server.base_url, server.token)
+    existing = _certificate_pdf(root / "200 MATERIAL CERTS" / "2024" / "old.pdf")
+
+    record, reused = RemoteCertificateStore(client).register(Certificate(cert_number="OLD"), existing)
+    assert not reused and record.file_path == "200 MATERIAL CERTS/2024/old.pdf"
+    assert list((root / "200 MATERIAL CERTS").rglob("*.pdf")) == [existing]
+
+    body = {"certificate": {"entity_id": "x", "cert_number": "X"}, "filename": "old.pdf",
+            "sha256": "0" * 64, "existing_path": "200 MATERIAL CERTS/2024/old.pdf"}
+    with pytest.raises(ApiError) as mismatch:
+        client._request("POST", "/v1/material-certificates/register", payload=body)
+    assert mismatch.value.status == 409 and "same document folder" in mismatch.value.detail["message"]
+    for path in ("../outside.pdf", "Inspection/old.pdf"):
+        with pytest.raises(ApiError) as refused:
+            client._request("POST", "/v1/material-certificates/register", payload={**body, "existing_path": path})
+        assert refused.value.status in (400, 409)
+    assert [item.entity_id for item in CertificateStore.list_records()] == [record.entity_id]
+
+
+def test_certificate_screen_registers_and_saves_through_the_api(server, sample_invoice, tmp_path, monkeypatch):
+    import tkinter as tk
+    from material_certificates import gui
+    from qms_common import document_store
+
+    document_store.setup_document_root(tmp_path / "Documents")
+    client = ApiClient(server.base_url, server.token)
+    errors = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda title, message, **_kwargs: errors.append(message))
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        screen = gui.CertificateRegistryFrame(
+            root, store=RemoteCertificateStore(client), supplier_store=RemoteCustomerStore(client),
+        )
+        screen.variables["cert_number"].set("SCREEN-1")
+        screen.variables["material"].set("4140")
+        screen.path.set(str(_certificate_pdf(tmp_path / "screen.pdf")))
+        screen.save()
+        assert errors == [] and screen.current is not None
+        saved = CertificateStore.load(screen.current.entity_id)
+        assert (saved.cert_number, saved.material) == ("SCREEN-1", "4140")
+
+        elsewhere = CertificateStore.load(saved.entity_id)
+        elsewhere.notes = "Saved on another PC"
+        CertificateStore.save_metadata(elsewhere)
+        screen.variables["notes"].set("This screen's edit")
+        screen.save()
+        assert errors and "changed by someone else" in errors[-1]
+        assert CertificateStore.load(saved.entity_id).notes == "Saved on another PC"
+    finally:
+        root.destroy()
+
+
 def test_remote_time_sessions_round_trip_and_report_overlaps(server, sample_invoice):
     sessions = RemoteSessionStore(ApiClient(server.base_url, server.token))
     employee = Employee(name="Sam")
@@ -1350,3 +1453,73 @@ def test_unexpected_host_header_is_rejected(server):
 def test_short_tokens_are_refused():
     with pytest.raises(ValueError):
         create_app("too-short")
+
+
+def test_quality_builder_production_lookups_match_the_local_database(server, sample_invoice):
+    from inspection_front_end.stores import LocalProductionLookups
+    from erp_api.client import RemoteProductionLookups
+
+    client = ApiClient(server.base_url, server.token)
+    review = RemoteJobReviewStore(client)
+    build = PartBuild(customer="Sampleton", part_number="QB-API", revision="A",
+                      operation_lines=[OperationLine(op_type="Mill", description="Mill", total_minutes=5)])
+    PartBuildStore.save(build)
+    po = PurchaseOrder(po_number="QB-API", customer=build.customer)
+    line = po.add_line_item(build.part_number, build.revision, 4, "2026-12-01", build.entity_id)
+    PurchaseOrderStore.save(po)
+    keys = po.entity_id, line.entity_id
+    job, traveler = review.save_reviewed(*keys, reviewed_version=review.review_line(*keys).version)
+    remote, local = RemoteProductionLookups(client), LocalProductionLookups()
+
+    assert remote.line_summaries() == local.line_summaries()
+    assert remote.production_order_summaries() == local.production_order_summaries()
+    assert remote.load_production_order(po.entity_id) == local.load_production_order(po.entity_id)
+    assert remote.load_line(*keys) == local.load_line(*keys)
+    assert remote.source_version(*keys) == local.source_version(*keys)
+    assert remote.require_current(traveler.entity_id) == (job, traveler)
+    assert remote.job(job.entity_id) == job
+    assert remote.top_level_job(job.entity_id) == job
+    assert remote.child_jobs(job.entity_id) == local.child_jobs(job.entity_id) == []
+    assert remote.travelers_for_job(job.entity_id) == [traveler]
+    assert remote.job("missing") is None and remote.top_level_job("missing") is None
+    with pytest.raises(ValueError):
+        remote.load_line(po.entity_id, "missing")
+    with pytest.raises(ValueError):
+        remote.require_current("missing")
+
+
+def test_quality_builder_metrology_lookups_through_api(server, sample_invoice):
+    from inspection_front_end.modules.asset_traceability import AssetEvidence
+    from inspection_front_end.stores import LocalMetrologyLookups
+    from erp_api.client import RemoteMetrologyLookups
+
+    remote = RemoteMetrologyLookups(ApiClient(server.base_url, server.token))
+    assert remote.inspection_methods() == LocalMetrologyLookups().inspection_methods()
+    if suite_database.database_backend() != "sqlite":
+        # The Metrology schema is not PostgreSQL-ready yet, so no assets can be listed.
+        assert remote.asset_options() == []
+        assert remote.same_asset("A", "tool") is False
+        with pytest.raises(ValueError, match="No Metrology asset inventory"):
+            remote.asset_evidence("A", "2026-06-01", "Caliper")
+        return
+    from inspection_tools import db as metrology_db
+
+    with suite_database.open_connection() as connection:
+        metrology_db.initialize_schema(connection)
+        metrology_db.has_inventory_schema(connection)
+        connection.execute(
+            "INSERT INTO inspection_tools (id,name,category,asset_tag,status,created_at,updated_at) "
+            "VALUES ('tool-a','Gauge A','Caliper','A','serviceable','2026-01-01','2026-01-01')"
+        )
+        connection.execute(
+            "INSERT INTO calibration_events (id,tool_id,performed_on,next_due_on,certificate_number,created_at) "
+            "VALUES ('event-a','tool-a','2026-01-01','2099-01-01','CERT-A','2026-01-01')"
+        )
+
+    assert [option["tag"] for option in remote.asset_options()] == ["A"]
+    assert remote.asset_evidence("a", "2026-06-01", "Caliper") == AssetEvidence(
+        name="Gauge A", event_id="event-a", certificate_number="CERT-A", asset_id="tool-a", current_tag="A",
+    )
+    assert remote.same_asset("A", "tool-a") and not remote.same_asset("A", "other")
+    with pytest.raises(ValueError, match="requires 'Micrometer'"):
+        remote.asset_evidence("A", "2026-06-01", "Micrometer")

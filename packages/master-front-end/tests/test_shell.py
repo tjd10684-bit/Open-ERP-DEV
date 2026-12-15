@@ -757,7 +757,8 @@ def test_master_schedule_deliver_opens_the_line_in_invoice_builder(tmp_path, mon
 
 def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
     from erp_api.client import (
-        ApiClient, RemoteBoardStore, RemoteCustomerStore, RemoteEmployeeRegistryStore, RemoteEmployeeStore,
+        ApiClient, RemoteBoardStore, RemoteCertificateStore, RemoteCustomerStore, RemoteEmployeeRegistryStore,
+        RemoteEmployeeStore,
         RemoteInvoiceStore, RemoteJobReviewStore, RemoteMachineCapacityStore,
         RemotePurchaseOrderDeletion, RemoteOperationRates, RemotePartBuildDeletion, RemotePartBuildStore,
         RemotePurchaseOrderStore, RemoteQuoteFollowUpStore, RemoteQuoteSettingsStore, RemoteQuoteStore,
@@ -847,8 +848,34 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
         tracker = shell._containers["time_tracker"].winfo_children()[0]
         assert isinstance(tracker._employee_store, RemoteEmployeeStore)
         assert isinstance(tracker._session_store, RemoteSessionStore)
+
+        monkeypatch.setattr(client, "material_certificates", lambda **_kwargs: [])
+        shell.open_module("material_certificates")
+        root.update()
+        certificates = shell._containers["material_certificates"].winfo_children()[0]
+        assert isinstance(certificates.store, RemoteCertificateStore)
+        assert certificates.list.store is certificates.store
+
+        from erp_api.client import RemoteMetrologyLookups, RemoteProductionLookups
+        from inspection_front_end import stores
+
+        quality = stores.active()
+        assert isinstance(quality.production, RemoteProductionLookups)
+        assert isinstance(quality.metrology, RemoteMetrologyLookups)
+        assert isinstance(quality.part_builds, RemotePartBuildStore)
+        assert isinstance(quality.purchase_orders, RemotePurchaseOrderStore)
+        assert isinstance(quality.certificates, RemoteCertificateStore)
+        assert isinstance(quality.customers, RemoteCustomerStore)
+        assert isinstance(quality.employees, RemoteEmployeeStore)
     finally:
         root.destroy()
+        from master_front_end.module_registry import set_api_client
+
+        set_api_client(None)
+    from inspection_front_end import stores
+    from part_builder.persistence import PartBuildStore
+
+    assert stores.active().part_builds is PartBuildStore
 
 
 def test_inspection_settings_and_single_shared_guide(monkeypatch):

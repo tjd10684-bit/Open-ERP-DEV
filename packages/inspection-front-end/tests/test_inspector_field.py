@@ -6,6 +6,7 @@ from tkinter import messagebox
 import pytest
 
 from employee_registry.persistence import Employee, EmployeeStore
+from inspection_front_end import stores
 from inspection_front_end.app import build_content
 from inspection_front_end.gui.job_info import JobInfoFrame
 from inspection_front_end.modules import inspectors
@@ -85,7 +86,7 @@ def test_a_signed_in_employee_defaults_to_themselves_and_can_only_choose_themsel
     root, people, shown = shop
     job = job_tab(root, signed_in=(people["Sam Shop"], "Sam Shop"), administrator=False)
     assert job.inspector_var.get() == "Sam Shop"
-    monkeypatch.setattr(inspectors.EmployeeStore, "list_employees",
+    monkeypatch.setattr(EmployeeStore, "list_employees",
                         lambda **_k: (_ for _ in ()).throw(AssertionError("registry must not be needed")))
     assert open_list(job) == ["Sam Shop"] and not shown
 
@@ -162,7 +163,7 @@ def test_registry_failures_are_reported_when_the_list_opens_not_when_the_screen_
     def unavailable(**_kwargs):
         raise DatabaseError("Registry unavailable")
 
-    monkeypatch.setattr(inspectors.EmployeeStore, "list_employees", unavailable)
+    monkeypatch.setattr(EmployeeStore, "list_employees", unavailable)
     job = job_tab(root)
     assert not shown
     job.inspector_var.set("Bob Builder")
@@ -174,7 +175,7 @@ def test_registry_failures_are_reported_when_the_list_opens_not_when_the_screen_
 
 def test_an_empty_registry_tells_the_user_where_to_add_employees(shop, monkeypatch):
     root, _people, shown = shop
-    monkeypatch.setattr(inspectors.EmployeeStore, "list_employees", lambda **_k: [])
+    monkeypatch.setattr(EmployeeStore, "list_employees", lambda **_k: [])
     job = job_tab(root)
     assert open_list(job) in ([], ())
     assert shown and shown[0][0] == "showinfo" and "Employee Registry" in shown[0][2]
@@ -216,11 +217,10 @@ def test_duplicate_names_are_offered_once_and_blank_names_never():
         def list_employees(cls, **_kwargs):
             return cls.calls
 
-    original = inspectors.EmployeeStore
-    inspectors.EmployeeStore = Stub
+    stores.configure(stores.QualityStores(employees=Stub))
     try:
         assert inspectors.inspector_choices("", restricted=False) == ["Pat Lee", "Al Roe"]
         assert inspectors.inspector_choices("Pat Lee", restricted=True) == ["Pat Lee"]
         assert inspectors.inspector_choices("", restricted=True) == []
     finally:
-        inspectors.EmployeeStore = original
+        stores.configure(None)

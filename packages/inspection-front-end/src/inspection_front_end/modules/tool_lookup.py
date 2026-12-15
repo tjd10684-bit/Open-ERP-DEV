@@ -7,7 +7,9 @@ from __future__ import annotations
 
 from datetime import date
 
-from qms_common.database import DatabaseError, get_database_path, open_connection, table_exists
+from qms_common.database import (
+    DatabaseError, get_database_path, get_database_target, open_connection, table_exists,
+)
 
 
 def asset_option_matches(option, asset_tag: str, asset_id: str = "") -> bool:
@@ -33,6 +35,8 @@ def _active_database_path():
         database_path = get_database_path()
     except RuntimeError:
         return None
+    except DatabaseError:
+        return get_database_target()  # PostgreSQL has no local file to check.
     return database_path if database_path.is_file() else None
 
 
@@ -42,8 +46,14 @@ def load_asset_tag_options():
     Unserviceable, retired, and overdue tools are excluded. An unconfigured database
     yields no options; query failures are reported to the caller.
     """
+    from ..stores import active
+
+    return active().metrology.asset_options()
+
+
+def local_asset_tag_options():
     database_path = _active_database_path()
-    if not database_path or not database_path.is_file():
+    if not database_path:
         return []
 
     try:

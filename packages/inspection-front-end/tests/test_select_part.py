@@ -43,7 +43,7 @@ def editor(tmp_path, monkeypatch):
     plan = next(frame for frame in frames if isinstance(frame, PlanSetupFrame))
     job = next(frame for frame in frames if isinstance(frame, JobInfoFrame))
     info, errors, warnings = [], [], []
-    monkeypatch.setattr(plan_setup, "choose_part_build", lambda parent: build.entity_id)
+    monkeypatch.setattr(plan_setup, "choose_part_build", lambda parent, **_kwargs: build.entity_id)
     monkeypatch.setattr(plan_setup.messagebox, "showinfo", lambda *args, **kwargs: info.append(args))
     monkeypatch.setattr(plan_setup.messagebox, "showerror", lambda *args, **kwargs: errors.append(args))
     monkeypatch.setattr(plan_setup.messagebox, "showwarning", lambda *args, **kwargs: warnings.append(args))
@@ -158,10 +158,10 @@ def test_cancelling_part_picker_or_plan_change_preserves_plan_and_job(editor, mo
     editor.plan.part_number_var.set("CURRENT")
     editor.job.po_number_var.set("CURRENT-PO")
     snapshot = editor.plan._session_snapshot()
-    monkeypatch.setattr(plan_setup, "choose_part_build", lambda parent: None)
+    monkeypatch.setattr(plan_setup, "choose_part_build", lambda parent, **_kwargs: None)
     editor.plan.select_part()
     assert editor.plan._session_snapshot() == snapshot
-    monkeypatch.setattr(plan_setup, "choose_part_build", lambda parent: editor.build.entity_id)
+    monkeypatch.setattr(plan_setup, "choose_part_build", lambda parent, **_kwargs: editor.build.entity_id)
     monkeypatch.setattr(plan_setup.messagebox, "askyesno", lambda *args, **kwargs: False)
     editor.plan.select_part()
     assert editor.plan._session_snapshot() == snapshot

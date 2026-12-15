@@ -1,5 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -49,6 +51,51 @@ def test_existing_cert_registers_in_place_and_same_numbers_are_distinct(store):
     assert CertificateStore.pdf(record) == source
     assert len(list((root / "200 MATERIAL CERTS").rglob("*.pdf"))) == 2
     assert [item.supplier for item in CertificateStore.list_records()] == ["A", "B"]
+
+
+def test_registry_sorts_certificate_number_and_supplier_case_insensitively(store, tmp_path):
+    pairs = [("a-1", "Zulu"), ("A-1", "alpha"), ("B-1", "alpha")]
+    for number, (cert_number, supplier) in enumerate(pairs):
+        source = pdf(tmp_path / f"cert-{number}.pdf", f"%PDF {number}".encode())
+        CertificateStore.register(Certificate(cert_number=cert_number, supplier=supplier), source)
+    assert [(record.cert_number, record.supplier) for record in CertificateStore.list_records()] == [
+        pairs[1], pairs[0], pairs[2],
+    ]
+
+
+def test_versioned_metadata_saves_refuse_to_overwrite_a_newer_save(store, tmp_path):
+    from material_certificates.persistence import StaleCertificateError
+
+    record, _ = CertificateStore.register(Certificate(cert_number="123"), pdf(tmp_path / "cert.pdf"))
+    mine, theirs = CertificateStore.load(record.entity_id), CertificateStore.load(record.entity_id)
+    theirs.notes = "Theirs"
+    CertificateStore.save_metadata(theirs)
+    mine.notes = "Mine"
+    with pytest.raises(StaleCertificateError, match="changed by someone else"):
+        CertificateStore.save_metadata(mine)
+    assert CertificateStore.load(record.entity_id).notes == "Theirs"
+    CertificateStore.save_metadata(theirs)
+    unversioned = Certificate(cert_number="123", notes="Legacy caller", entity_id=record.entity_id)
+    CertificateStore.save_metadata(unversioned)
+    assert CertificateStore.load(record.entity_id).notes == "Legacy caller"
+
+
+def test_concurrent_registration_reuses_one_certificate(store, tmp_path):
+    CertificateStore.list_records()
+    sources = [pdf(tmp_path / "first.pdf"), pdf(tmp_path / "second.pdf")]
+    ready = Barrier(2, timeout=10)
+
+    def register(source):
+        ready.wait()
+        return CertificateStore.register(Certificate(cert_number="123"), source)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(register, sources))
+
+    assert sorted(reused for _, reused in results) == [False, True]
+    saved, = CertificateStore.list_records()
+    assert all(record.entity_id == saved.entity_id for record, _ in results)
+    assert len(list((store[0] / "200 MATERIAL CERTS").rglob("*.pdf"))) == 1
 
 
 def test_pdf_links_survive_root_relocation_and_metadata_edits(store, tmp_path):

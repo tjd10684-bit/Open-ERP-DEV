@@ -1,5 +1,7 @@
 """FastAPI routes. Every route needs the bearer token; money is sent as decimal strings."""
 
+import base64
+import binascii
 import logging
 import secrets
 import sqlite3
@@ -16,8 +18,12 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerInUseError, CustomerStore, StaleCustomerError
 from employee_registry.persistence import Employee, EmployeeStore
+from inspection_front_end.stores import LocalMetrologyLookups, LocalProductionLookups
 from job_traveler import po_review
 from job_traveler.job_model import Job, JobTraveler, JobTree
+from material_certificates.persistence import (
+    MAX_UPLOAD_BYTES, Certificate, CertificateStore, StaleCertificateError,
+)
 from master_schedule.board_model import BoardCard, BoardStep
 from master_schedule.board_store import BoardStore
 from master_schedule.capacity import CapacityStore, Machine
@@ -473,6 +479,45 @@ class QuoteFollowUpIn(BaseModel):
     status: str
 
 
+class CertificateModel(BaseModel):
+    entity_id: str = Field(min_length=1, max_length=128)
+    cert_number: str = Field(max_length=200)
+    supplier: str = Field(default="", max_length=200)
+    material: str = Field(default="", max_length=2000)
+    material_tag: str = Field(default="", max_length=200)
+    heat_number: str = Field(default="", max_length=200)
+    notes: str = Field(default="", max_length=10000)
+    is_finished: bool = False
+    file_path: str = ""
+    sha256: str = ""
+    updated_at: str = Field(default="", max_length=64)
+
+    @classmethod
+    def from_certificate(cls, record: Certificate) -> "CertificateModel":
+        return cls(**asdict(record))
+
+    def to_certificate(self) -> Certificate:
+        return Certificate(**self.model_dump())
+
+
+class CertificateList(BaseModel):
+    certificates: list[CertificateModel]
+
+
+class CertificateRegisterIn(BaseModel):
+    certificate: CertificateModel
+    filename: str = Field(min_length=1, max_length=260)
+    sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    pdf_base64: str | None = Field(default=None, max_length=(MAX_UPLOAD_BYTES * 4) // 3 + 8)
+    existing_path: str = Field(default="", max_length=1000)
+    separate_material: bool = False
+
+
+class CertificateRegistered(BaseModel):
+    certificate: CertificateModel
+    reused: bool
+
+
 class EmployeeChoices(BaseModel):
     employees: list[dict[str, object]]
 
@@ -689,6 +734,50 @@ class JobLineReviewOut(BaseModel):
 class SavedJobOut(BaseModel):
     job: Job
     traveler: JobTraveler
+
+
+class QualityLineList(BaseModel):
+    lines: list[dict[str, object]]
+
+
+class SourceVersionOut(BaseModel):
+    version: str
+
+
+class JobList(BaseModel):
+    jobs: list[Job]
+
+
+class TravelerList(BaseModel):
+    travelers: list[JobTraveler]
+
+
+class AssetOptionList(BaseModel):
+    assets: list[dict[str, object]]
+
+
+class InspectionMethodList(BaseModel):
+    methods: list[str]
+
+
+class AssetEvidenceIn(BaseModel):
+    tag: str = Field(default="", max_length=200)
+    measured_on: str = Field(min_length=10, max_length=64)
+    expected_category: str | None = Field(default=None, max_length=200)
+    asset_id: str = Field(default="", max_length=128)
+
+
+class AssetEvidenceOut(BaseModel):
+    name: str = ""
+    event_id: str = ""
+    certificate_number: str = ""
+    certificate_path: str = ""
+    asset_id: str = ""
+    current_tag: str = ""
+
+
+class SameAssetOut(BaseModel):
+    same: bool
 
 
 class PurchaseOrderLineUsageIn(BaseModel):
@@ -1633,5 +1722,141 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
             po_review.relink_build(po_id, line_id, payload.build_id, reviewed_version=payload.reviewed_version)
         except ValueError as error:
             raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+
+    @app.get("/v1/material-certificates")
+    def material_certificates(available_only: bool = False) -> CertificateList:
+        return CertificateList(certificates=[
+            CertificateModel.from_certificate(record)
+            for record in CertificateStore.list_records(available_only=available_only)
+        ])
+
+    @app.get("/v1/material-certificates/{entity_id}")
+    def material_certificate(entity_id: customer_id) -> CertificateModel:
+        try:
+            return CertificateModel.from_certificate(CertificateStore.load(entity_id))
+        except ValueError as error:
+            raise HTTPException(404, {"error": "not_found", "message": str(error)}) from error
+
+    @app.post("/v1/material-certificates/register")
+    def register_material_certificate(payload: CertificateRegisterIn) -> CertificateRegistered:
+        try:
+            data = (base64.b64decode(payload.pdf_base64, validate=True)
+                    if payload.pdf_base64 is not None else None)
+        except binascii.Error as error:
+            raise HTTPException(400, {"error": "invalid", "message": "The PDF upload is damaged."}) from error
+        try:
+            record, reused = CertificateStore.register_upload(
+                payload.certificate.to_certificate(), payload.filename, data=data,
+                existing_path=payload.existing_path, sha256=payload.sha256,
+                separate_material=payload.separate_material,
+            )
+        except DocumentStoreError as error:
+            raise HTTPException(409, {"error": "document", "message": str(error)}) from error
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        return CertificateRegistered(certificate=CertificateModel.from_certificate(record), reused=reused)
+
+    @app.put("/v1/material-certificates/{entity_id}")
+    def save_material_certificate(payload: CertificateModel, entity_id: customer_id) -> CertificateModel:
+        if payload.entity_id != entity_id:
+            raise HTTPException(400, {"error": "invalid", "message": "Certificate ID does not match the URL."})
+        record = payload.to_certificate()
+        try:
+            CertificateStore.save_metadata(record)
+        except StaleCertificateError as error:
+            raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        return CertificateModel.from_certificate(CertificateStore.load(entity_id))
+
+    # Quality Builder: read-only lookups. Inspection workbooks stay on the user's PC.
+    production = LocalProductionLookups()
+    metrology = LocalMetrologyLookups()
+
+    @app.get("/v1/quality/po-lines")
+    def quality_po_lines() -> QualityLineList:
+        return QualityLineList(lines=production.line_summaries())
+
+    @app.get("/v1/quality/orders/{po_id}")
+    def quality_order(po_id: customer_id) -> PurchaseOrderModel:
+        try:
+            return PurchaseOrderModel.from_purchase_order(production.load_production_order(po_id))
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.get("/v1/quality/orders/{po_id}/lines/{line_id}")
+    def quality_order_line(po_id: customer_id, line_id: customer_id) -> PurchaseOrderModel:
+        try:
+            order, _line = production.load_line(po_id, line_id)
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        return PurchaseOrderModel.from_purchase_order(order)
+
+    @app.get("/v1/quality/orders/{po_id}/lines/{line_id}/version")
+    def quality_line_version(po_id: customer_id, line_id: customer_id) -> SourceVersionOut:
+        try:
+            return SourceVersionOut(version=production.source_version(po_id, line_id))
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.get("/v1/quality/travelers/{traveler_id}/current")
+    def quality_current_traveler(traveler_id: customer_id) -> SavedJobOut:
+        try:
+            job, traveler = production.require_current(traveler_id)
+        except ValueError as error:
+            raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+        return SavedJobOut(job=job, traveler=traveler)
+
+    @app.get("/v1/jobs/{job_id}")
+    def get_job(job_id: customer_id) -> Job:
+        job = production.job(job_id)
+        if job is None:
+            raise HTTPException(404, {"error": "not_found", "message": "Job not found."})
+        return job
+
+    @app.get("/v1/jobs/{job_id}/top-level")
+    def get_top_level_job(job_id: customer_id) -> Job:
+        job = production.top_level_job(job_id)
+        if job is None:
+            raise HTTPException(404, {"error": "not_found", "message": "Job not found."})
+        return job
+
+    @app.get("/v1/jobs/{job_id}/children")
+    def get_child_jobs(job_id: customer_id) -> JobList:
+        return JobList(jobs=production.child_jobs(job_id))
+
+    @app.get("/v1/jobs/{job_id}/travelers")
+    def get_job_travelers(job_id: customer_id) -> TravelerList:
+        return TravelerList(travelers=production.travelers_for_job(job_id))
+
+    @app.get("/v1/metrology/asset-options")
+    def metrology_asset_options() -> AssetOptionList:
+        try:
+            return AssetOptionList(assets=metrology.asset_options())
+        except RuntimeError as error:
+            raise HTTPException(503, {"error": "unavailable", "message": str(error)}) from error
+
+    @app.get("/v1/metrology/inspection-methods")
+    def metrology_inspection_methods() -> InspectionMethodList:
+        try:
+            return InspectionMethodList(methods=metrology.inspection_methods())
+        except RuntimeError as error:
+            raise HTTPException(503, {"error": "unavailable", "message": str(error)}) from error
+
+    @app.post("/v1/metrology/asset-evidence")
+    def metrology_asset_evidence(payload: AssetEvidenceIn) -> AssetEvidenceOut:
+        try:
+            evidence = metrology.asset_evidence(
+                payload.tag, payload.measured_on, payload.expected_category, asset_id=payload.asset_id,
+            )
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        return AssetEvidenceOut(**asdict(evidence))
+
+    @app.get("/v1/metrology/same-asset")
+    def metrology_same_asset(
+        tag: Annotated[str, Query(max_length=200)] = "", asset_id: Annotated[str, Query(max_length=128)] = "",
+    ) -> SameAssetOut:
+        return SameAssetOut(same=metrology.same_asset(tag, asset_id))
 
     return app

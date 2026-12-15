@@ -4,7 +4,8 @@ import json
 import sqlite3
 from pathlib import Path
 
-from qms_common.database import begin_write, get_database_path, open_connection, schema_setup
+from qms_common.database import begin_write, get_database_target, open_connection, schema_setup
+from qms_common.database_targets import PostgreSQLTarget
 
 from .app_paths import get_app_root
 
@@ -93,7 +94,9 @@ class ReferenceData:
     """Shared lists, seeded once from a legacy file and edited with stale-copy checks."""
 
     def __init__(self, database_path: Path | None = None, *, legacy_path: Path | None = None) -> None:
-        self.database_path = Path(database_path) if database_path is not None else get_database_path()
+        if database_path is None:
+            database_path = get_database_target()
+        self.database_path = database_path if isinstance(database_path, PostgreSQLTarget) else Path(database_path)
         self.legacy_path = Path(legacy_path) if legacy_path is not None else None
         self._loaded: dict[str, list[str]] = {}
 

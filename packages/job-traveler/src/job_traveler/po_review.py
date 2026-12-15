@@ -208,8 +208,8 @@ def save_closeout_jobs(connection: sqlite3.Connection, plans: list[CloseoutJobPl
         )
 
 
-def build_for_line(line: PurchaseOrderLineItem) -> PartBuild:
-    build = PartBuildStore.load(line.part_build_id) if line.part_build_id else None
+def build_for_line(line: PurchaseOrderLineItem, *, store=PartBuildStore) -> PartBuild:
+    build = store.load(line.part_build_id) if line.part_build_id else None
     if build is None:
         raise ValueError("This PO line has no available part build. Link a saved build in PO Builder first.")
     if (build.part_number, build.revision) != (line.part_number, line.revision):

@@ -49,10 +49,13 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   columns widen to `DOUBLE PRECISION` to match SQLite's floating-point precision.
   Invoice read/write and payment flows and a PO backup/restore drill were verified with
   disposable PostgreSQL training data. The sent-quote query now uses portable SQL, preserving
-  distinct parts in quote-line order. All 42 application API tests pass against disposable
+  distinct parts in quote-line order. All 47 application API tests pass against disposable
   PostgreSQL 17, including the Master Schedule payment and quote follow-up screens, Job Builder
-  review/save and Shop Board progress checks.
-  Some other module schemas (including Material Certificates, Material Planner, Tooling Library,
+  review/save, Shop Board progress checks, Material Certificates upload, in-place
+  registration and stale-save checks, and Quality Builder's PO/job/traveler and Metrology lookups.
+  Material Certificate registry registration, lookup and updates also pass on PostgreSQL, including
+  concurrent PDF deduplication and the v3→v4 upgrade that drops the old unique PDF constraints so
+  separate material lines can share one PDF. Some other module schemas (including Material Planner, Tooling Library,
   Users & Permissions and Metrology asset tags) still use SQLite-only `COLLATE NOCASE`.
   On PostgreSQL, driver errors escaping `open_connection` stay
   `sqlite3.Error` rather than becoming `DatabaseError`, so some screens' error handling misses them.

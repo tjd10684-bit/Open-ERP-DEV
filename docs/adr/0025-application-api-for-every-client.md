@@ -63,7 +63,14 @@ that module, so they give the same answer.
    state. Printing, stock controls, inspection sync and shop-floor document files stay local.
    Employee Registry profiles (with stale-save checks) and Time Tracker sessions use the
    API; employee endpoints carry pay and personal details and need per-user permissions before
-   multi-user use. Blanket closeout, quote PDF/document operations and other document-folder
+   multi-user use. Material Certificates list, open, register and versioned metadata saves use
+   the API. Registration is the first route that carries file contents: new PDFs are uploaded
+   (base64, 50 MB limit) and the server copies them into `200 MATERIAL CERTS`. A PDF already in
+   that folder is registered in place after a sha256 check, so the API host and desktops must share
+   one document folder. Opening PDFs and printing labels stay local. Quality Builder reads
+   part builds, PO lines, jobs/travelers, customers, employees, material certificates and
+   Metrology assets/calibration evidence through the API; its inspection workbooks, plans and
+   drawings stay on the user's PC. Blanket closeout, quote PDF/document operations and other document-folder
    operations are not yet API-backed. API use is opt-in with `OPEN_ERP_API=1` (the older
    `OPEN_ERP_MASTER_SCHEDULE_API=1` still works); otherwise screens keep their existing direct
    database access. Shared writes take `qms_common.database.begin_write`, which uses a transaction

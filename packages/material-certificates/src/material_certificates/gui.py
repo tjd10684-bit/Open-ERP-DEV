@@ -6,7 +6,8 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
 
-from customer_registry.picker import supplier_combobox
+from customer_registry.persistence import CustomerStore
+from customer_registry.picker import CustomerPickerStore, supplier_combobox
 from qms_common.database import DatabaseError
 from qms_common.document_store import DocumentStoreError
 from qms_common.documents import open_file, show_in_file_manager
@@ -18,16 +19,19 @@ from qms_common.record_picker import RecordList
 from qms_common.session import read_variables, write_variables
 from qms_common.unsaved_changes import confirm_unsaved_changes
 
-from .persistence import Certificate, CertificateStore
+from .persistence import Certificate, CertificateStore, CertificateStoreLike
 from .labels import copy_label_to_downloads, material_tag_fit, material_tag_lines, save_material_label
 
 _ERRORS = (DatabaseError, DocumentStoreError, OSError, ValueError)
 
 
 class CertificateList(ttk.Frame):
-    def __init__(self, parent: tk.Misc, *, available_only: bool = False) -> None:
+    def __init__(
+        self, parent: tk.Misc, *, available_only: bool = False, store: CertificateStoreLike = CertificateStore,
+    ) -> None:
         super().__init__(parent)
         self.available_only = available_only
+        self.store = store
         detail = ttk.Frame(self)
         detail.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
         ttk.Label(detail, text="Selected Material / Spec:").pack(anchor=tk.W)
@@ -55,7 +59,7 @@ class CertificateList(ttk.Frame):
 
     def refresh(self) -> None:
         try:
-            self.records = CertificateStore.list_records(available_only=self.available_only)
+            self.records = self.store.list_records(available_only=self.available_only)
         except _ERRORS as error:
             messagebox.showerror("Material Certificates", str(error), parent=self)
             return
@@ -86,7 +90,7 @@ class CertificateList(ttk.Frame):
             messagebox.showinfo("Material Certificates", "Select a certificate first.", parent=self)
             return None
         try:
-            return CertificateStore.load(selected[0])
+            return self.store.load(selected[0])
         except _ERRORS as error:
             messagebox.showerror("Material Certificates", str(error), parent=self)
             return None
@@ -95,14 +99,18 @@ class CertificateList(ttk.Frame):
         record = self.selected()
         if record is not None:
             try:
-                open_file(CertificateStore.pdf(record))
+                open_file(self.store.pdf(record))
             except _ERRORS as error:
                 messagebox.showerror("Material Certificates", str(error), parent=self)
 
 
 class CertificateRegistryFrame(ttk.Frame):
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(
+        self, parent: tk.Misc, *, store: CertificateStoreLike = CertificateStore,
+        supplier_store: CustomerPickerStore = CustomerStore,
+    ) -> None:
         super().__init__(parent, padding=12)
+        self.store = store
         self.current: Certificate | None = None
         self.separate_material = False
         toolbar = ttk.Frame(self)
@@ -115,7 +123,7 @@ class CertificateRegistryFrame(ttk.Frame):
         ):
             button = SaveButton if text == "Save" else ttk.Button
             button(toolbar, text=text, command=command).pack(side=tk.LEFT, padx=(0, 8))
-        self.list = CertificateList(self)
+        self.list = CertificateList(self, store=store)
         self.list.pack(fill=tk.BOTH, expand=True, pady=12)
         self.list.tree.bind("<<TreeviewSelect>>", self.select, add="+")
         form = ttk.Frame(self)
@@ -129,7 +137,7 @@ class CertificateRegistryFrame(ttk.Frame):
         for row, (name, label) in enumerate(zip(self.variables, labels)):
             ttk.Label(form, text=label).grid(row=row, column=0, sticky=tk.W, padx=(0, 8), pady=3)
             if name == "supplier":
-                self.supplier = supplier_combobox(form, self.variables[name])
+                self.supplier = supplier_combobox(form, self.variables[name], store=supplier_store)
                 self.supplier.grid(row=row, column=1, sticky=tk.EW)
             else:
                 ttk.Entry(form, textvariable=self.variables[name]).grid(row=row, column=1, sticky=tk.EW)
@@ -187,7 +195,7 @@ class CertificateRegistryFrame(ttk.Frame):
         }
 
     def session_restore(self, draft: dict) -> None:
-        record = CertificateStore.load(draft["entity_id"]) if draft.get("entity_id") else None
+        record = self.store.load(draft["entity_id"]) if draft.get("entity_id") else None
         self.display(record)
         self.separate_material = bool(draft.get("separate_material", False)) and record is None
         fields = dict(draft.get("fields", {}))
@@ -198,7 +206,7 @@ class CertificateRegistryFrame(ttk.Frame):
         self.status.set("Recovered draft - check it, then Save")
 
     def display(self, record: Certificate | None) -> None:
-        path = CertificateStore.pdf(record) if record else None
+        path = self.store.pdf(record) if record else None
         self.current = record
         self.separate_material = False
         self.is_finished.set(record.is_finished if record else False)
@@ -224,7 +232,7 @@ class CertificateRegistryFrame(ttk.Frame):
         if record is None:
             return
         try:
-            path = CertificateStore.pdf(record)
+            path = self.store.pdf(record)
         except _ERRORS as error:
             messagebox.showerror("Material Certificates", str(error), parent=self)
             return
@@ -249,7 +257,7 @@ class CertificateRegistryFrame(ttk.Frame):
                 self.list.tree.selection_remove(*selected)
             return
         try:
-            self.display(CertificateStore.load(selected[0]))
+            self.display(self.store.load(selected[0]))
         except _ERRORS as error:
             messagebox.showerror("Material Certificates", str(error), parent=self)
 
@@ -265,15 +273,16 @@ class CertificateRegistryFrame(ttk.Frame):
             if record.material_tag:
                 material_tag_lines(record.material_tag)
             if self.current:
-                if self.path.get() != str(CertificateStore.pdf(self.current)):
+                if self.path.get() != str(self.store.pdf(self.current)):
                     raise ValueError("Existing certificate PDFs cannot be replaced. Use New Certificate instead.")
                 record.entity_id = self.current.entity_id
-                CertificateStore.save_metadata(record)
-                record = CertificateStore.load(record.entity_id)
+                record.updated_at = self.current.updated_at
+                self.store.save_metadata(record)
+                record = self.store.load(record.entity_id)
             else:
                 if not self.path.get():
                     raise ValueError("Select a PDF certificate.")
-                record, reused = CertificateStore.register(
+                record, reused = self.store.register(
                     record, Path(self.path.get()), separate_material=self.separate_material,
                 )
                 if reused:
@@ -295,7 +304,7 @@ class CertificateRegistryFrame(ttk.Frame):
         record = self.list.selected()
         if record:
             try:
-                show_in_file_manager(CertificateStore.pdf(record))
+                show_in_file_manager(self.store.pdf(record))
             except _ERRORS as error:
                 messagebox.showerror("Material Certificates", str(error), parent=self)
 
@@ -341,12 +350,12 @@ class CertificateRegistryFrame(ttk.Frame):
         )
 
 
-def choose_certificate(parent: tk.Misc) -> Certificate | None:
+def choose_certificate(parent: tk.Misc, *, store: CertificateStoreLike = CertificateStore) -> Certificate | None:
     window = tk.Toplevel(parent)
     window.title("Choose Material Certificate")
     window.geometry("950x450")
     window.transient(parent.winfo_toplevel())
-    listing = CertificateList(window, available_only=True)
+    listing = CertificateList(window, available_only=True, store=store)
     listing.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
     selected: list[Certificate] = []
 
@@ -354,8 +363,8 @@ def choose_certificate(parent: tk.Misc) -> Certificate | None:
         record = listing.selected()
         if record:
             try:
-                CertificateStore.require_available(record)
-                CertificateStore.pdf(record)
+                store.require_available(record)
+                store.pdf(record)
             except _ERRORS as error:
                 messagebox.showerror("Material Certificates", str(error), parent=window)
                 return

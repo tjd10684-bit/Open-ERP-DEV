@@ -168,6 +168,23 @@ Screens moved to the API so far:
   report/label generation, document gathering, and Master Schedule's blanket-closeout workflow
   still use their existing local paths.
 
+- **Material Certificates:** list, open, register and metadata saves (with the "changed by
+  someone else" check) use the API through `erp_api.client.RemoteCertificateStore`. The supplier
+  picker uses the API-backed contact store. New PDFs are uploaded to the host, which deduplicates
+  them by content hash and copies them into `200 MATERIAL CERTS` (50 MB limit). A PDF already in
+  that folder is sent as a relative path plus sha256 and registered in place; a hash mismatch
+  means the desktop and API host are not using the same document folder. Opening certificate PDFs
+  and printing labels remain local. Material Planner's certificate picker still uses the local
+  store.
+
+- **Quality Builder:** `inspection_front_end.stores` holds the records Quality Builder reads. With
+  the API on, the master shell swaps in the remote part-build, PO, certificate, customer and
+  employee stores plus `RemoteProductionLookups` (`/v1/quality/...` PO lines, line versions and
+  current travelers; `/v1/jobs/...`) and `RemoteMetrologyLookups` (`/v1/metrology/...` asset
+  choices, inspection methods, calibration evidence on the measurement date and tag history).
+  Inspection workbooks, plans, drawings and reports are still read and written on the local PC.
+  Metrology's own schema is not PostgreSQL-ready yet, so on PostgreSQL no assets are listed.
+
 `ApiError` is a `qms_common.database.DatabaseError`, so screens report an unreachable or
 failing API with the same messages they use for database errors.
 

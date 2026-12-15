@@ -7,4 +7,6 @@ UNIT_OPTIONS = ("in", "mm")
 
 def load_inspection_method_options() -> list[str]:
     """Return the selected database's categories as inspection method choices."""
-    return ReferenceData().get_categories()
+    from ..stores import active
+
+    return active().metrology.inspection_methods()

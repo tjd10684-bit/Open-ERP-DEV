@@ -7,12 +7,11 @@ import tempfile
 from pathlib import Path
 
 from part_builder.folders import ensure_part_build_folder
-from part_builder.persistence import PartBuildStore
-from po_builder.persistence import PurchaseOrderStore
 from qms_common.document_store import current_document_root, INSPECTION_PLAN_FOLDER
 from job_traveler.job_model import Job, JobTraveler
 
 from .document_folders import find_inspection_job, inspection_filename, inspection_line_id
+from .stores import active
 from .modules.excel_storage import (
     Batch, InspectionWorkbook, create_workbook, load_plan_workbook, load_workbook_data,
     wait_for_background_save,
@@ -63,8 +62,8 @@ def update_job_header(path: Path, *, line_id: str = "", po_number: str,
 
 def sync_traveler_inspection(job: Job, traveler: JobTraveler) -> tuple[Path | None, str]:
     """Called after a traveler save. Missing plans do not prevent production paperwork."""
-    order = PurchaseOrderStore.load(job.purchase_order_id)
-    build = PartBuildStore.load(job.part_build_id)
+    order = active().purchase_orders.load(job.purchase_order_id)
+    build = active().part_builds.load(job.part_build_id)
     if order is None or build is None:
         raise ValueError("The saved traveler's PO or part build is unavailable.")
     record_id = job.entity_id if job.parent_job_id else job.purchase_order_line_item_id
