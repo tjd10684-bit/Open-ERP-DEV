@@ -130,11 +130,12 @@ def _build_part_builder(parent: Widget) -> MenuBuilder:
 
     options = {}
     if _api_client is not None:
-        from erp_api.client import RemoteOperationRates, RemotePartBuildStore
+        from erp_api.client import RemoteOperationRates, RemotePartBuildDeletion, RemotePartBuildStore
 
         options = {
             "store": RemotePartBuildStore(_api_client),
             "rates": RemoteOperationRates(_api_client),
+            "deletion": RemotePartBuildDeletion(_api_client),
         }
     frame = build_content(parent, **options)
     frame.pack(fill="both", expand=True)
@@ -261,12 +262,24 @@ def _build_invoicing(parent: Widget) -> MenuBuilder:
 
     options = {}
     if _api_client is not None:
-        from erp_api.client import RemoteCustomerStore, RemoteInvoiceStore, RemotePurchaseOrderStore
+        from erp_api.client import (
+            RemoteCustomerStore,
+            RemoteInvoiceStore,
+            RemoteOperationRates,
+            RemotePartBuildStore,
+            RemotePurchaseOrderStore,
+            RemoteQuoteSettingsStore,
+            RemoteQuoteStore,
+        )
 
         options = {
             "store": RemoteInvoiceStore(_api_client),
             "purchase_order_store": RemotePurchaseOrderStore(_api_client),
             "customer_store": RemoteCustomerStore(_api_client),
+            "quote_store": RemoteQuoteStore(_api_client),
+            "part_build_store": RemotePartBuildStore(_api_client),
+            "operation_rates": RemoteOperationRates(_api_client),
+            "quote_settings_store": RemoteQuoteSettingsStore(_api_client),
         }
     frame = build_content(parent, **options)
     frame.on_open_job = _open_in_job_builder if _access.module_allowed("job_traveler") else None
@@ -353,6 +366,18 @@ def _build_master_schedule(parent: Widget) -> MenuBuilder:
         # Leave out links to modules this employee can't open, so their menu entries disappear.
         return callback if _access.module_allowed(module_id) else None
 
+    rows_loader = _schedule_rows_loader
+    comment_saver = _schedule_comment_saver
+    options = {}
+    if _api_client is not None:
+        from erp_api.client import RemoteInvoiceStore, RemoteScheduleStore
+
+        rows_loader = rows_loader or _api_client.master_schedule_rows
+        comment_saver = comment_saver or _api_client.set_master_schedule_comment
+        options = {
+            "schedule_store": RemoteScheduleStore(_api_client),
+            "invoice_store": RemoteInvoiceStore(_api_client),
+        }
     frame = build_content(parent, on_deliver=allowed("invoicing", _deliver_in_invoice_builder),
                           on_open_part=allowed("part_builder", _open_in_part_builder),
                           on_open_po=allowed("po_builder", _open_in_po_builder),
@@ -360,8 +385,8 @@ def _build_master_schedule(parent: Widget) -> MenuBuilder:
                           on_open_job=allowed("job_traveler", _open_in_job_builder),
                           on_open_quote=allowed("quote_builder", _open_in_quote_builder),
                           on_show_crystal_ball=allowed("crystal_ball", _show_crystal_ball_parts),
-                          limited=_access.schedule_limited, schedule_rows_loader=_schedule_rows_loader,
-                          schedule_comment_saver=_schedule_comment_saver)
+                          limited=_access.schedule_limited, schedule_rows_loader=rows_loader,
+                          schedule_comment_saver=comment_saver, **options)
     frame.on_traveler_saved = _sync_traveler_inspection
     frame.pack(fill="both", expand=True)
     return partial(add_menu, dialog_parent=parent)

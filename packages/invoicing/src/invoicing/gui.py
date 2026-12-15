@@ -25,6 +25,8 @@ from customer_registry.folders import ensure_invoices_folder
 from customer_registry.persistence import CustomerStore
 from job_traveler import po_review
 from job_traveler.scanning import traveler_id_from_scan
+from part_builder.operation_rates import OperationRates
+from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from quote_builder.persistence import QuoteSettingsStore, QuoteStore
@@ -173,12 +175,17 @@ class InvoicingFrame(ttk.Frame):
 
     def __init__(
         self, parent: tk.Misc, store=None, purchase_order_store=None, customer_store=None,
+        quote_store=None, part_build_store=None, operation_rates=None, quote_settings_store=None,
     ) -> None:
         super().__init__(parent, padding=16)
         # Injected stores let the shell route this screen through the API; defaults stay local.
         self._store = store or InvoiceStore
         self._purchase_order_store = purchase_order_store or PurchaseOrderStore
         self._customer_store = customer_store or CustomerStore
+        self._quote_store = quote_store or QuoteStore
+        self._part_build_store = part_build_store or PartBuildStore
+        self._operation_rates = operation_rates or OperationRates()
+        self._quote_settings_store = quote_settings_store or QuoteSettingsStore
         self.on_open_job: Callable[[str, str], bool] | None = None
         self.invoice = Invoice()
         self.current_invoice_id: str | None = None
@@ -705,7 +712,7 @@ class InvoicingFrame(ttk.Frame):
         price_each = line.unit_price
         if price_each is None:
             try:
-                match = QuoteStore.find_line_item(
+                match = self._quote_store.find_line_item(
                     self._purchase_order.customer, line.part_number, line.revision, line.quantity
                 )
             except (RuntimeError, OSError) as error:
@@ -731,8 +738,15 @@ class InvoicingFrame(ttk.Frame):
         assert self._purchase_order is not None
         customer = self._purchase_order.customer
         try:
-            basis = find_pricing_basis(customer, line.part_number, line.revision)
-            rounding_increment = QuoteSettingsStore.get_rounding_increment()
+            basis = find_pricing_basis(
+                customer,
+                line.part_number,
+                line.revision,
+                quote_store=self._quote_store,
+                part_store=self._part_build_store,
+                rates=self._operation_rates,
+            )
+            rounding_increment = self._quote_settings_store.get_rounding_increment()
         except (DatabaseError, RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Add to Invoice", f"Could not look up a cost basis:\n{error}", parent=self)
             return None

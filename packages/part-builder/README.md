@@ -127,6 +127,9 @@ neither workflow imports the other's implementation. Checks and deletion safegua
     **No files or folders are deleted**, and File Explorer can show the retained folder.
     Unregistered inspection files stored outside known part folders cannot be discovered by
     this check; they are never modified. Use Obsolete rather than Delete when unsure.
+    In API mode, reference checks, the inspection-folder scan and recovery snapshot run on the
+    API host; configure its document root and PostgreSQL backup settings
+    ([see server setup](../../docs/postgresql-server.md#4-set-up-server-side-backups)).
     Retained revision folders are now recorded for **Database > Folder Cleanup...**.
     A monthly review notice offers cleanup; selected eligible folders require a separate
     `DELETE` confirmation before their files are permanently removed. Folders from older

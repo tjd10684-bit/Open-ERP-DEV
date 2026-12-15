@@ -9,7 +9,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from customer_registry.customer_model import Contact, Customer
@@ -17,6 +17,7 @@ from customer_registry.persistence import CustomerInUseError, CustomerStore, Sta
 from employee_registry.persistence import EmployeeStore
 from master_schedule.persistence import ScheduleStore
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
+from part_builder import deletion as part_deletion
 from part_builder.operation_rates import OperationRate, OperationRates, work_center_choices
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore, ensure_schema as ensure_part_schema
@@ -29,6 +30,7 @@ from po_builder import deletion as po_deletion
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import StaleRecordError, database_backend, open_connection
+from qms_common.document_store import DocumentStoreError
 from qms_common.postgresql_backup import PostgreSQLBackupError
 from quote_builder.persistence import QuoteSettingsStore, QuoteStore
 from quote_builder.quote_model import Quote
@@ -165,6 +167,15 @@ class ScheduleRowsOut(BaseModel):
 
 class ScheduleCommentIn(BaseModel):
     comment: str
+
+
+class ScheduleStatusIn(BaseModel):
+    manual_status: str
+    expected: str
+
+
+class ScheduleCloseIn(BaseModel):
+    line_ids: list[Annotated[str, Field(min_length=1, max_length=128)]]
 
 
 class PartOperationLineModel(BaseModel):
@@ -511,6 +522,16 @@ class PurchaseOrderDeleted(BaseModel):
     folder: str | None
 
 
+class PartBuildDeletionCheck(BaseModel):
+    blockers: list[str]
+    expected_version: str
+
+
+class PartBuildDeleted(BaseModel):
+    snapshot: str
+    folder: str | None
+
+
 class ClosedLineIdsOut(BaseModel):
     line_ids: list[str]
 
@@ -762,11 +783,10 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
         )
         return ScheduleRowsOut(rows=[ScheduleRowOut.from_row(row) for row in rows])
 
+    schedule_line_id = Annotated[str, Path(min_length=1, max_length=128)]
+
     @app.put("/v1/master-schedule/rows/{line_id}/comment", status_code=204)
-    def set_master_schedule_comment(
-        payload: ScheduleCommentIn,
-        line_id: Annotated[str, Path(min_length=1, max_length=128)],
-    ) -> None:
+    def set_master_schedule_comment(payload: ScheduleCommentIn, line_id: schedule_line_id) -> None:
         rows = ScheduleStore.load_rows(
             include_closed=True,
             include_components=True,
@@ -775,6 +795,31 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
         if not any(row.line_id == line_id for row in rows):
             raise HTTPException(404, "Schedule line not found.")
         ScheduleStore.set_comment(line_id, payload.comment)
+
+    @app.put("/v1/master-schedule/rows/{line_id}/manual-status", status_code=204)
+    def set_master_schedule_status(payload: ScheduleStatusIn, line_id: schedule_line_id) -> None:
+        try:
+            ScheduleStore.set_manual_status(line_id, payload.manual_status, expected=payload.expected)
+        except StaleRecordError as error:
+            raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.post("/v1/master-schedule/close", status_code=204)
+    def close_master_schedule_lines(payload: ScheduleCloseIn) -> None:
+        try:
+            ScheduleStore.close_confirmed_lines(payload.line_ids)
+        except StaleRecordError as error:
+            raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.post("/v1/master-schedule/rows/{line_id}/reopen", status_code=204)
+    def reopen_master_schedule_line(line_id: schedule_line_id) -> None:
+        try:
+            ScheduleStore.reopen_confirmed_line(line_id)
+        except StaleRecordError as error:
+            raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
 
     @app.get("/v1/quotes")
     def quote_summaries() -> QuoteList:
@@ -934,6 +979,45 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
             raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
         except ValueError as error:
             raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.get("/v1/part-builds/{entity_id}/deletion-check")
+    def part_build_deletion_check(
+        entity_id: Annotated[str, Path(min_length=1, max_length=128)],
+    ) -> PartBuildDeletionCheck:
+        try:
+            blockers, expected_version = part_deletion.deletion_check(entity_id)
+        except ValueError as error:
+            raise HTTPException(404, {"error": "not_found", "message": str(error)}) from error
+        except DocumentStoreError as error:
+            raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+        return PartBuildDeletionCheck(blockers=blockers, expected_version=expected_version)
+
+    @app.delete("/v1/part-builds/{entity_id}")
+    def delete_part_build(
+        entity_id: Annotated[str, Path(min_length=1, max_length=128)],
+        expected_version: Annotated[str, Query(max_length=128)],
+    ) -> PartBuildDeleted:
+        build = PartBuildStore.load(entity_id)
+        if build is None:
+            raise HTTPException(404, {"error": "not_found", "message": "This part build no longer exists."})
+        try:
+            folder = part_deletion.document_folder(build)
+            snapshot = part_deletion.delete_unused(entity_id, expected_version)
+        except PostgreSQLBackupError as error:
+            logger.exception("Could not take a recovery snapshot before Part Build deletion")
+            raise HTTPException(
+                503,
+                {
+                    "error": "backup_failed",
+                    "message": "Could not create the recovery snapshot. The Part Build was not deleted. "
+                    "Check the API host's backup settings and logs before trying again.",
+                },
+            ) from error
+        except ValueError as error:
+            raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+        except DocumentStoreError as error:
+            raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+        return PartBuildDeleted(snapshot=str(snapshot), folder=str(folder) if folder is not None else None)
 
     @app.get("/v1/part-builder/operation-rates")
     def operation_rates() -> OperationRatesModel:

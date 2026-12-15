@@ -320,10 +320,10 @@ def test_deletion_backs_up_json_and_database_cascades_children_and_keeps_files(s
 def test_failed_snapshot_prevents_deletion(shop, monkeypatch):
     build, _db = shop
 
-    def fail():
+    def fail(_target=None):
         raise database.DatabaseError("Backup disk unavailable")
 
-    monkeypatch.setattr(lifecycle, "create_recovery_snapshot", fail)
+    monkeypatch.setattr("part_builder.deletion.create_recovery_snapshot", fail)
     with pytest.raises(database.DatabaseError, match="Backup disk"):
         lifecycle.delete_unused(build.entity_id)
     assert PartBuildStore.load(build.entity_id)

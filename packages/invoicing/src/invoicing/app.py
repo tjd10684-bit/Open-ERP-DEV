@@ -14,6 +14,7 @@ from .gui import InvoicingFrame
 
 def build_content(
     parent: Widget, store=None, purchase_order_store=None, customer_store=None,
+    quote_store=None, part_build_store=None, operation_rates=None, quote_settings_store=None,
 ) -> InvoicingFrame:
     """Build this module's screen inside ``parent``.
 
@@ -21,7 +22,14 @@ def build_content(
     The optional stores replace the local database stores (the shell passes API-backed ones).
     """
     return InvoicingFrame(
-        parent, store=store, purchase_order_store=purchase_order_store, customer_store=customer_store,
+        parent,
+        store=store,
+        purchase_order_store=purchase_order_store,
+        customer_store=customer_store,
+        quote_store=quote_store,
+        part_build_store=part_build_store,
+        operation_rates=operation_rates,
+        quote_settings_store=quote_settings_store,
     )
 
 

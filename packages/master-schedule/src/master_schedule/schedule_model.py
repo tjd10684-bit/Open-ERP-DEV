@@ -63,6 +63,15 @@ SCHEDULE_TAG_PRIORITY = (
 BLANKET_EXPIRING_DAYS = 30
 
 
+def manual_status_choices(order_type: str, *, invoiced: bool) -> tuple[str, ...]:
+    """Allowed overrides on an open PO line; an empty status restores board control."""
+    if order_type == "Blanket":
+        return ()
+    if order_type == "Standard" and not invoiced:
+        return ("", *MANUAL_STATUSES)
+    return ("",)
+
+
 def highest_priority_tag(tags: set[str]) -> str:
     return next((tag for tag in SCHEDULE_TAG_PRIORITY if tag in tags), "")
 

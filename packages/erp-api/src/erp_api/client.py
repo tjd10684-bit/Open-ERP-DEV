@@ -146,6 +146,29 @@ class ApiClient:
             {"comment": comment},
         )
 
+    def _schedule_action(self, method: str, path: str, payload: dict[str, object] | None = None) -> None:
+        try:
+            if self._request(method, f"/v1/master-schedule/{path}", payload=payload) is not None:
+                raise ApiError("The Open ERP API returned an unexpected response.")
+        except ApiError as error:
+            if error.status == 409 and _error_kind(error) == "stale":
+                raise StaleRecordError(_error_message(error)) from error
+            if error.status == 400 and _error_kind(error) == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def set_master_schedule_status(self, line_id: str, manual_status: str, *, expected: str) -> None:
+        self._schedule_action(
+            "PUT", f"rows/{quote(line_id, safe='')}/manual-status",
+            {"manual_status": manual_status, "expected": expected},
+        )
+
+    def close_master_schedule_lines(self, line_ids: list[str]) -> None:
+        self._schedule_action("POST", "close", {"line_ids": line_ids})
+
+    def reopen_master_schedule_line(self, line_id: str) -> None:
+        self._schedule_action("POST", f"rows/{quote(line_id, safe='')}/reopen")
+
     def part_build_summaries(self, *, include_obsolete: bool = True) -> list[dict[str, str]]:
         try:
             return [dict(item) for item in self._get(
@@ -323,6 +346,45 @@ class ApiClient:
             if error.status == 400 and kind == "invalid":
                 raise ValueError(_error_message(error)) from error
             raise
+
+    def part_build_deletion_references(self, entity_id: str) -> tuple[list[str], str]:
+        try:
+            result = self._get(
+                f"/v1/part-builds/{quote(entity_id, safe='')}/deletion-check",
+            )
+            blockers = result["blockers"]
+            expected_version = result["expected_version"]
+            if not isinstance(blockers, list) or not all(isinstance(item, str) for item in blockers):
+                raise TypeError("blockers must be a list of strings")
+            if not isinstance(expected_version, str):
+                raise TypeError("expected_version must be text")
+            return blockers, expected_version
+        except ApiError:
+            raise
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid Part Build deletion check.") from error
+
+    def delete_part_build(self, entity_id: str, expected_version: str) -> tuple[str, str | None]:
+        try:
+            result = self._request(
+                "DELETE", f"/v1/part-builds/{quote(entity_id, safe='')}",
+                params={"expected_version": expected_version},
+                timeout=max(self.timeout, 150),
+            )
+            snapshot = result["snapshot"]
+            folder = result["folder"]
+            if not isinstance(snapshot, str) or (folder is not None and not isinstance(folder, str)):
+                raise TypeError("snapshot and folder must be text")
+            return snapshot, folder
+        except ApiError as error:
+            kind = _error_kind(error)
+            if error.status == 409 and kind == "invalid":
+                raise ValueError(_error_message(error)) from error
+            if error.status == 503 and kind == "backup_failed":
+                raise ApiError(_error_message(error), status=error.status, detail=error.detail) from error
+            raise
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid Part Build deletion response.") from error
 
     def operation_rates(self) -> tuple[float, list[OperationRate]]:
         try:
@@ -614,6 +676,25 @@ class ApiClient:
             raise
 
 
+class RemoteScheduleStore:
+    """Master Schedule actions, with the same eligibility check for single and bulk closes."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def set_manual_status(self, line_id: str, manual_status: str, *, expected: str) -> None:
+        self._client.set_master_schedule_status(line_id, manual_status, expected=expected)
+
+    def set_line_closed(self, line_id: str, closed: bool) -> None:
+        if closed:
+            self.close_confirmed_lines([line_id])
+        else:
+            self._client.reopen_master_schedule_line(line_id)
+
+    def close_confirmed_lines(self, line_ids: list[str]) -> None:
+        self._client.close_master_schedule_lines(line_ids)
+
+
 class RemotePartBuildStore:
     """PartBuildStore's screen-facing operations, backed by the API."""
 
@@ -684,8 +765,15 @@ class RemoteQuoteStore:
 
     def find_line_item(
         self, customer: str, part_number: str, revision: str, quantity: int,
-    ) -> dict[str, str] | None:
-        return self._client.quote_line_price(customer, part_number, revision, quantity)
+    ) -> dict[str, object] | None:
+        result = self._client.quote_line_price(customer, part_number, revision, quantity)
+        if result is None:
+            return None
+        return {
+            "quote_number": result["quote_number"],
+            "price_each": float(result["price_each"]),
+            "extended_price": float(result["extended_price"]),
+        }
 
     def find_latest_for_part(self, customer: str, part_number: str, revision: str = "") -> Quote | None:
         return self._client.latest_quote_for_part(customer, part_number, revision)
@@ -750,6 +838,19 @@ class RemoteEmployeeStore:
 
     def list_employees(self, *, include_inactive: bool = False) -> list[Employee]:
         return self._client.employee_choices(include_inactive=include_inactive)
+
+
+class RemotePartBuildDeletion:
+    """Part Build deletion checks and recovery snapshots, backed by the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def references(self, entity_id: str) -> tuple[list[str], str]:
+        return self._client.part_build_deletion_references(entity_id)
+
+    def delete_unused(self, entity_id: str, expected_version: str) -> tuple[str, str | None]:
+        return self._client.delete_part_build(entity_id, expected_version)
 
 
 class RemoteOperationRates(OperationRates):

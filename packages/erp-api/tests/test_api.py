@@ -16,6 +16,7 @@ from invoicing.persistence import (
 from master_schedule.persistence import ScheduleStore
 from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerInUseError, CustomerStore, StaleCustomerError
+from invoicing.pricing import find_pricing_basis
 from part_builder.operation_rates import OperationRate, OperationRates
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore, StaleRecordError
@@ -25,8 +26,8 @@ from quote_builder.quote_model import Quote, QuoteLineItem, QuantityTier
 from erp_api.app import create_app
 from erp_api.client import (
     ApiClient, ApiError, RemoteCustomerStore, RemoteInvoiceStore, RemotePurchaseOrderDeletion,
-    RemoteOperationRates, RemotePartBuildStore, RemotePurchaseOrderStore, RemoteQuoteFollowUpStore,
-    RemoteQuoteSettingsStore, RemoteQuoteStore,
+    RemoteOperationRates, RemotePartBuildDeletion, RemotePartBuildStore, RemotePurchaseOrderStore,
+    RemoteQuoteFollowUpStore, RemoteQuoteSettingsStore, RemoteQuoteStore, RemoteScheduleStore,
 )
 from erp_api.local import LocalApiServer
 
@@ -90,6 +91,102 @@ def test_schedule_comment_api_rejects_missing_line(server, sample_invoice):
     with pytest.raises(HTTPError) as error:
         urlopen(request, timeout=5)
     assert error.value.code == 404
+
+
+def test_remote_schedule_status_checks_current_line_and_preserves_comments(server, sample_invoice):
+    client = ApiClient(server.base_url, server.token)
+    schedule = RemoteScheduleStore(client)
+    (invoiced,) = client.master_schedule_rows()
+    order = PurchaseOrder(po_number="LEGACY", customer="Sampleton")
+    line = order.add_line_item("PART", "A", 20, "2027-01-01")
+    PurchaseOrderStore.save(order)
+    client.set_master_schedule_comment(line.entity_id, "Keep this note")
+
+    schedule.set_manual_status(line.entity_id, "BLANKET", expected="")
+    with pytest.raises(StaleRecordError, match="Refresh"):
+        schedule.set_manual_status(line.entity_id, "", expected="")
+    saved = next(row for row in client.master_schedule_rows() if row.line_id == line.entity_id)
+    assert (saved.status, saved.comment) == ("BLANKET", "Keep this note")
+    schedule.set_manual_status(line.entity_id, "", expected=saved.manual_status)
+    with pytest.raises(ValueError, match="can't be set by hand"):
+        schedule.set_manual_status(line.entity_id, "DELIVERED", expected="")
+    with pytest.raises(ValueError, match="uninvoiced"):
+        schedule.set_manual_status(invoiced.line_id, "BLANKET", expected="")
+    with pytest.raises(StaleRecordError):
+        schedule.set_manual_status("missing", "BLANKET", expected="")
+    assert all(not row.manual_status for row in client.master_schedule_rows())
+
+
+def test_remote_schedule_rechecks_single_and_bulk_closures_before_writing(server, sample_invoice):
+    client = ApiClient(server.base_url, server.token)
+    schedule = RemoteScheduleStore(client)
+    (row,) = client.master_schedule_rows()
+    order = PurchaseOrderStore.load(row.purchase_order_id)
+    extra = order.add_line_item("EXTRA", "", 1, "2027-01-01")
+    PurchaseOrderStore.save(order)
+    invoice = InvoiceStore.load(sample_invoice)
+    invoice.add_line_item(extra.entity_id, "EXTRA", "", 1, 5)
+    InvoiceStore.save(invoice)
+    InvoiceStore.set_paid_date(sample_invoice, "2026-10-10")
+    ids = [row.line_id, extra.entity_id]
+    with suite_database.open_connection() as connection:
+        connection.execute("INSERT INTO shop_board_cards VALUES (?, 'Delivered', 1, '', 'x')", (row.line_id,))
+    with pytest.raises(StaleRecordError, match="No lines were closed"):
+        schedule.close_confirmed_lines(ids)
+    assert not PurchaseOrderStore.closed_line_ids()
+    with suite_database.open_connection() as connection:
+        connection.execute("INSERT INTO shop_board_cards VALUES (?, 'Delivered', 1, '', 'x')", (extra.entity_id,))
+    assert all(item.can_close for item in client.master_schedule_rows())
+    InvoiceStore.set_paid_date(sample_invoice, "")
+    with pytest.raises(StaleRecordError, match="No lines were closed"):
+        schedule.set_line_closed(row.line_id, True)
+    assert not PurchaseOrderStore.closed_line_ids()
+
+    InvoiceStore.set_paid_date(sample_invoice, "2026-10-11")
+    schedule.close_confirmed_lines(ids)
+    assert PurchaseOrderStore.closed_line_ids() == set(ids)
+    schedule.set_line_closed(row.line_id, False)
+    assert PurchaseOrderStore.closed_line_ids() == {extra.entity_id}
+    with pytest.raises(StaleRecordError, match="no longer closed"):
+        schedule.set_line_closed(row.line_id, False)
+    with pytest.raises(ValueError, match="at least one"):
+        schedule.close_confirmed_lines([])
+    schedule.set_line_closed(row.line_id, True)
+    assert all(item.closed for item in client.master_schedule_rows())
+
+
+def test_schedule_screen_records_payment_through_api_without_changing_production(server, sample_invoice, monkeypatch):
+    import tkinter as tk
+    from master_schedule import gui
+
+    client = ApiClient(server.base_url, server.token)
+    invoices = RemoteInvoiceStore(client)
+    (row,) = client.master_schedule_rows()
+
+    def record_payment(parent, records, *, choose_invoices, store):
+        assert choose_invoices and store is invoices
+        (record,) = records
+        assert record.entity_id == sample_invoice and not record.paid_date
+        store.record_payment([record.entity_id], "2026-10-11", "Cash", expected_payments={
+            record.entity_id: (record.paid_date, record.payment_method, record.payment_document),
+        })
+
+    monkeypatch.setattr(gui, "PaymentDialog", record_payment)
+    monkeypatch.setattr(gui, "InvoiceStore", None)
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda title, message, **kw: pytest.fail(message))
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        screen = gui.MasterScheduleFrame(
+            root, schedule_rows_loader=client.master_schedule_rows, invoice_store=invoices,
+        )
+        screen.tree.selection_set(row.line_id)
+        screen._mark_paid()
+        assert screen._selected_row().billing_status == "PAID"
+        assert screen._selected_row().status == row.status == "NEW"
+        assert InvoiceStore.load(sample_invoice).payment_method == "Cash"
+    finally:
+        root.destroy()
 
 
 def test_remote_customer_store_matches_the_local_store(server, sample_invoice):
@@ -483,7 +580,8 @@ def test_remote_part_build_rejects_duplicate_identity_and_resolves_assembly_comp
 
 
 def test_remote_quote_store_round_trips_and_rejects_stale_or_duplicate_saves(server, sample_invoice):
-    remote = RemoteQuoteStore(ApiClient(server.base_url, server.token))
+    client = ApiClient(server.base_url, server.token)
+    remote = RemoteQuoteStore(client)
     quote = Quote(
         customer="Sampleton",
         quote_number="API-Q-1",
@@ -511,6 +609,11 @@ def test_remote_quote_store_round_trips_and_rejects_stale_or_duplicate_saves(ser
     assert quote.updated_at
     assert remote.load(entity_id) == QuoteStore.load(entity_id)
     assert remote.find_line_item("Sampleton", "API-PART", "A", 10) == {
+        "quote_number": "API-Q-1",
+        "price_each": 16.5,
+        "extended_price": 165.0,
+    }
+    assert client.quote_line_price("Sampleton", "API-PART", "A", 10) == {
         "quote_number": "API-Q-1",
         "price_each": "16.5",
         "extended_price": "165.0",
@@ -551,6 +654,49 @@ def test_remote_quote_settings_and_follow_up_round_trip(server, sample_invoice):
     assert follow_up.get(quote_id).sent_date == ""
 
 
+def test_invoicing_pricing_basis_uses_remote_quote_part_and_rate_stores(server, sample_invoice):
+    client = ApiClient(server.base_url, server.token)
+    parts = RemotePartBuildStore(client)
+    quotes = RemoteQuoteStore(client)
+    rates = RemoteOperationRates(client)
+    part = PartBuild(
+        customer="Sampleton",
+        part_number="API-INVOICE-PRICE",
+        revision="A",
+        operation_lines=[OperationLine(op_type="Mill", total_minutes=6)],
+    )
+    parts.save(part, as_new=True)
+
+    basis = find_pricing_basis(
+        "Sampleton", part.part_number, part.revision,
+        quote_store=quotes, part_store=parts, rates=rates,
+    )
+
+    assert basis.source == f"Part Build {part.part_number} Rev A (current costs)"
+    assert basis.quote.part_build_id == part.entity_id
+    assert basis.quote.pricing_value_add_cost > 0
+
+    quotes.save(
+        Quote(
+            customer="Sampleton",
+            quote_number="API-INVOICE-Q-1",
+            part_number=part.part_number,
+            revision=part.revision,
+            part_build_id=part.entity_id,
+            part_cost_snapshot=basis.quote.part_cost_snapshot,
+            value_add_cost_snapshot=basis.quote.value_add_cost_snapshot,
+            non_value_add_cost_snapshot=basis.quote.non_value_add_cost_snapshot,
+        ),
+        as_new=True,
+    )
+    quoted_basis = find_pricing_basis(
+        "Sampleton", part.part_number, part.revision,
+        quote_store=quotes, part_store=parts, rates=rates,
+    )
+
+    assert quoted_basis.source == "Quote API-INVOICE-Q-1 cost snapshot"
+
+
 def test_remote_part_build_status_requires_current_version(server, sample_invoice):
     remote = RemotePartBuildStore(ApiClient(server.base_url, server.token))
     build = PartBuild(customer="Sampleton", part_number="API-PART-2", revision="B")
@@ -564,6 +710,133 @@ def test_remote_part_build_status_requires_current_version(server, sample_invoic
     with pytest.raises(StaleRecordError, match="changed after you opened it"):
         remote.set_status(build.entity_id, "Obsolete", "Outdated", stale_version)
     assert PartBuildStore.load(build.entity_id).status == "Active"
+
+
+def test_remote_part_build_deletion_checks_and_deletes_with_recovery_snapshot(server, sample_invoice):
+    build = PartBuild(customer="Sampleton", part_number="API-DELETE-PART", revision="A")
+    PartBuildStore.save(build, as_new=True)
+    deletion = RemotePartBuildDeletion(ApiClient(server.base_url, server.token))
+
+    blockers, expected_version = deletion.references(build.entity_id)
+    assert blockers == []
+    assert expected_version == build.loaded_version
+
+    snapshot, folder = deletion.delete_unused(build.entity_id, expected_version)
+
+    assert snapshot
+    assert folder is None
+    assert PartBuildStore.load(build.entity_id) is None
+
+
+def test_remote_part_build_deletion_scans_registered_inspection_folder(server, sample_invoice, tmp_path):
+    from part_builder.folders import ensure_part_build_folder
+    from qms_common import document_store
+
+    root = document_store.setup_document_root(tmp_path / "Documents")
+    CustomerStore.save(Customer(name="Sampleton", customer_code="SMT"), as_new=True)
+    build = PartBuild(customer="Sampleton", part_number="API-DELETE-WORKBOOK", revision="A")
+    PartBuildStore.save(build, as_new=True)
+    folder = ensure_part_build_folder(root, build)
+    (folder / "inspection_plan.xlsx").write_bytes(b"saved inspection history")
+    deletion = RemotePartBuildDeletion(ApiClient(server.base_url, server.token))
+
+    blockers, expected_version = deletion.references(build.entity_id)
+    assert any("Inspection/workbook file" in blocker for blocker in blockers)
+    with pytest.raises(ValueError, match="cannot be deleted"):
+        deletion.delete_unused(build.entity_id, expected_version)
+    assert PartBuildStore.load(build.entity_id)
+
+
+def test_remote_part_build_deletion_refuses_references_and_backup_failure(
+    server, sample_invoice, monkeypatch,
+):
+    from part_builder import deletion as part_deletion
+    from quote_builder.quote_model import Quote
+    from qms_common.postgresql_backup import PostgreSQLBackupError
+
+    build = PartBuild(customer="Sampleton", part_number="API-DELETE-BLOCKED", revision="B")
+    PartBuildStore.save(build, as_new=True)
+    quotes = RemoteQuoteStore(ApiClient(server.base_url, server.token))
+    quotes.save(Quote(quote_number="API-DELETE-QUOTE", part_build_id=build.entity_id), as_new=True)
+    deletion = RemotePartBuildDeletion(ApiClient(server.base_url, server.token))
+    blockers, expected_version = deletion.references(build.entity_id)
+    assert any(blocker.startswith("quotes: ") for blocker in blockers)
+    with pytest.raises(ValueError, match="cannot be deleted"):
+        deletion.delete_unused(build.entity_id, expected_version)
+    assert PartBuildStore.load(build.entity_id)
+
+    unused = PartBuild(customer="Sampleton", part_number="API-DELETE-BACKUP", revision="C")
+    PartBuildStore.save(unused, as_new=True)
+    unused_version = deletion.references(unused.entity_id)[1]
+
+    def fail_snapshot(_target):
+        raise PostgreSQLBackupError("Private server diagnostic")
+
+    monkeypatch.setattr(part_deletion, "create_recovery_snapshot", fail_snapshot)
+    with pytest.raises(ApiError, match="recovery snapshot") as error:
+        deletion.delete_unused(unused.entity_id, unused_version)
+    assert error.value.status == 503
+    assert "Private server diagnostic" not in str(error.value.detail)
+    assert PartBuildStore.load(unused.entity_id)
+
+
+def test_remote_part_build_deletion_rejects_stale_confirmation_and_accepts_legacy_version(
+    server, sample_invoice,
+):
+    deletion = RemotePartBuildDeletion(ApiClient(server.base_url, server.token))
+    changed = PartBuild(customer="Sampleton", part_number="API-DELETE-STALE", revision="A")
+    PartBuildStore.save(changed, as_new=True)
+    old_version = deletion.references(changed.entity_id)[1]
+    changed.description = "Changed after the confirmation screen opened"
+    PartBuildStore.save(changed)
+
+    with pytest.raises(ValueError, match="changed on another computer"):
+        deletion.delete_unused(changed.entity_id, old_version)
+    assert PartBuildStore.load(changed.entity_id)
+
+    legacy = PartBuild(customer="Sampleton", part_number="API-DELETE-LEGACY", revision="A")
+    PartBuildStore.save(legacy, as_new=True)
+    with suite_database.open_connection() as connection:
+        connection.execute("UPDATE part_builds SET edit_version='' WHERE id=?", (legacy.entity_id,))
+    legacy_version = deletion.references(legacy.entity_id)[1]
+    assert legacy_version == ""
+
+    deletion.delete_unused(legacy.entity_id, legacy_version)
+    assert PartBuildStore.load(legacy.entity_id) is None
+
+
+def test_part_builder_screen_deletes_through_the_injected_api(server, sample_invoice, monkeypatch):
+    import tkinter as tk
+
+    from part_builder.gui import PartBuilderFrame
+
+    client = ApiClient(server.base_url, server.token)
+    store = RemotePartBuildStore(client)
+    build = PartBuild(customer="Sampleton", part_number="API-SCREEN-DELETE", revision="A")
+    store.save(build, as_new=True)
+    root = tk.Tk()
+    root.withdraw()
+    messages = []
+    monkeypatch.setattr("part_builder.gui.simpledialog.askstring", lambda *args, **kwargs: "DELETE")
+    monkeypatch.setattr(
+        "part_builder.gui.messagebox.showinfo",
+        lambda title, message, **_kwargs: messages.append((title, message)),
+    )
+    try:
+        screen = PartBuilderFrame(
+            root,
+            store=store,
+            deletion=RemotePartBuildDeletion(client),
+            rates=RemoteOperationRates(client),
+        )
+        root.update()
+        assert screen._load_part_build(build.entity_id)
+        screen._delete_part_build()
+
+        assert store.load(build.entity_id) is None
+        assert messages and messages[0][0] == "Part Deleted"
+    finally:
+        root.destroy()
 
 
 def test_remote_operation_rates_preserve_values_and_use_server_work_centers(server, sample_invoice):

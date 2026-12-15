@@ -232,10 +232,10 @@ def test_part_restored_and_deleted_again_refreshes_provenance(shop):
 def test_failed_backup_creates_no_deletion_provenance(shop, monkeypatch):
     _root, folder, build, _db = shop
 
-    def fail():
+    def fail(_target=None):
         raise OSError("backup unavailable")
 
-    monkeypatch.setattr(lifecycle, "create_recovery_snapshot", fail)
+    monkeypatch.setattr("part_builder.deletion.create_recovery_snapshot", fail)
     with pytest.raises(OSError):
         lifecycle.delete_unused(build.entity_id)
     with database.open_connection() as connection:

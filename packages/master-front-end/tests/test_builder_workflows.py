@@ -854,11 +854,12 @@ def test_schedule_payment_action_persists_billing_and_standalone_has_only_folder
     invoice.add_line_item(release.line_items[0].entity_id, "PART", "A", 30, 20)
     InvoiceStore.save(invoice)
     class RecordPayment:
-        def __init__(self, parent, invoices, *, choose_invoices=False):
+        def __init__(self, parent, invoices, *, choose_invoices=False, store=None):
             assert choose_invoices
+            assert store is InvoiceStore
             record = invoices[0]
             assert record.entity_id == invoice.entity_id
-            InvoiceStore.record_payment(
+            store.record_payment(
                 [record.entity_id], "2026-10-03", "Cash",
                 expected_payments={
                     record.entity_id: (record.paid_date, record.payment_method, record.payment_document),

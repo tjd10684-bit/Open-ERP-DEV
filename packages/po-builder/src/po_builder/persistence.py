@@ -277,12 +277,16 @@ class PurchaseOrderStore:
                 if closed:
                     PurchaseOrderStore.close_lines(connection, [purchase_order_line_item_id])
                 else:
-                    connection.execute(
-                        "DELETE FROM purchase_order_line_closures WHERE purchase_order_line_item_id = ?",
-                        (purchase_order_line_item_id,),
-                    )
+                    PurchaseOrderStore.reopen_line(connection, purchase_order_line_item_id)
         except sqlite3.Error as error:
             raise DatabaseError(f"Could not update line status: {error}") from error
+
+    @staticmethod
+    def reopen_line(connection: sqlite3.Connection, line_id: str) -> bool:
+        """Remove a closure inside the caller's transaction, reporting whether it existed."""
+        return connection.execute(
+            "DELETE FROM purchase_order_line_closures WHERE purchase_order_line_item_id = ?", (line_id,),
+        ).rowcount == 1
 
     @staticmethod
     def close_lines(connection: sqlite3.Connection, line_ids: list[str]) -> None:

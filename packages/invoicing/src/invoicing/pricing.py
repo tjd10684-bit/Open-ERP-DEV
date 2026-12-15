@@ -67,14 +67,24 @@ class PricingBasis:
         return quote.price_tier(QuantityTier(quantity=quantity, markup_percent=markup_percent), rounding_increment)
 
 
-def _find_part_build_id(customer: str, part_number: str, revision: str) -> str | None:
-    return PartBuildStore.find_id(customer, part_number, revision)
+def _find_part_build_id(
+    customer: str, part_number: str, revision: str, part_store=PartBuildStore,
+) -> str | None:
+    return part_store.find_id(customer, part_number, revision)
 
 
-def find_pricing_basis(customer: str, part_number: str, revision: str) -> PricingBasis | None:
+def find_pricing_basis(
+    customer: str,
+    part_number: str,
+    revision: str,
+    *,
+    quote_store=QuoteStore,
+    part_store=PartBuildStore,
+    rates: OperationRates | None = None,
+) -> PricingBasis | None:
     """Cost basis for pricing ``part_number``/``revision`` for ``customer``, or ``None`` if there
     is neither a saved Quote nor a Part Build to price it from."""
-    quote = QuoteStore.find_latest_for_part(customer, part_number, revision)
+    quote = quote_store.find_latest_for_part(customer, part_number, revision)
     if quote is not None and (quote.part_build_id or quote.part_build_path or quote.part_cost_snapshot):
         return PricingBasis(
             quote=quote,
@@ -82,14 +92,18 @@ def find_pricing_basis(customer: str, part_number: str, revision: str) -> Pricin
             has_quote_tiers=bool(quote.quantity_tiers),
         )
 
-    part_build_id = _find_part_build_id(customer, part_number, revision)
+    part_build_id = _find_part_build_id(customer, part_number, revision, part_store)
     if part_build_id is None:
         return None
-    part_build = PartBuildStore.load(part_build_id)
+    part_build = part_store.load(part_build_id)
     if part_build is None:
         return None
     staged = Quote(customer=customer)
-    staged.stage_part_build(part_build, OperationRates())
+    staged.stage_part_build(
+        part_build,
+        rates if rates is not None else OperationRates(),
+        load=part_store.load,
+    )
     return PricingBasis(
         quote=staged,
         source=f"Part Build {part_build.part_number} Rev {part_build.revision or '-'} (current costs)",

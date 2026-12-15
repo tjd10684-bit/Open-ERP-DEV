@@ -60,6 +60,31 @@ def test_po_price_is_invoice_default_without_quote_lookup(frame, po_line, monkey
     assert frame.invoice.line_items[0].extended_price == 51.75
 
 
+def test_quote_price_uses_the_injected_store(frame, po_line, monkeypatch):
+    purchase_order, line = po_line
+    frame._use_purchase_order(PurchaseOrderStore.load(purchase_order.entity_id))
+    frame.po_lines_tree.selection_set(line.entity_id)
+    frame.invoice_quantity_var.set("4")
+    lookups = []
+
+    class RemoteQuoteStore:
+        def find_line_item(self, customer, part_number, revision, quantity):
+            lookups.append((customer, part_number, revision, quantity))
+            return {"price_each": 18.5}
+
+    frame._quote_store = RemoteQuoteStore()
+    monkeypatch.setattr(
+        "invoicing.gui.QuoteStore.find_line_item",
+        lambda *_args: pytest.fail("Invoicing bypassed its injected Quote store"),
+    )
+
+    frame._add_to_invoice()
+
+    assert lookups == [("Acme Co", "P-1", "A", 10)]
+    assert frame.invoice.line_items[0].price_each == 18.5
+    assert frame.invoice.line_items[0].extended_price == 74.0
+
+
 def test_generate_invoice_button_and_empty_invoice_prompt(frame, monkeypatch):
     buttons = [
         child for section in frame.winfo_children() for child in section.winfo_children()

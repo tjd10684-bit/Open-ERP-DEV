@@ -62,7 +62,7 @@ from .operation_rates import (
 from .folders import customer_drawings, ensure_part_build_folder_by_id, part_build_target
 from .part_model import ASSEMBLY_PRICING_POLICIES, ExpenseLine, OperationLine, PartBuild, component_quantity
 from .persistence import PartBuildStore
-from .lifecycle import confirm_part_use, delete_unused, document_folder, references
+from .lifecycle import confirm_part_use, deletion_check, delete_unused, document_folder
 
 
 def _with_rate_snapshot(method):
@@ -1388,11 +1388,14 @@ class PartBuilderFrame(ttk.Frame):
     """The Part Builder tab: Part Info, Operations, and Additional Expenses - describing how a
     part is built and its part-specific costs, independent of customer/quantity pricing."""
 
-    def __init__(self, parent: tk.Misc, *, store=PartBuildStore, rates: OperationRates | None = None) -> None:
+    def __init__(
+        self, parent: tk.Misc, *, store=PartBuildStore, rates: OperationRates | None = None, deletion=None,
+    ) -> None:
         super().__init__(parent, padding=16)
         self.store = store
         self.rates = rates or OperationRates()
-        self.delete_enabled = store is PartBuildStore
+        self.deletion = deletion
+        self.delete_enabled = store is PartBuildStore or deletion is not None
         self.part_build = PartBuild()
         self.current_build_id: str | None = None
         self._build_ui()
@@ -1808,7 +1811,12 @@ class PartBuilderFrame(ttk.Frame):
         if not self._lifecycle_ready():
             return
         try:
-            used = references(self.current_build_id)
+            if self.deletion is None:
+                used, expected_version = deletion_check(self.current_build_id)
+            else:
+                used, expected_version = self.deletion.references(self.current_build_id)
+            if expected_version != self.part_build.loaded_version:
+                raise ValueError("This part changed on another computer. Reopen it and try again.")
             if used:
                 details = "\n".join(used)
                 if messagebox.askyesno(
@@ -1830,8 +1838,12 @@ class PartBuilderFrame(ttk.Frame):
             )
             if typed != "DELETE":
                 return
-            folder = document_folder(self.part_build)
-            snapshot = delete_unused(self.current_build_id)
+            if self.deletion is None:
+                folder = document_folder(self.part_build)
+                snapshot = delete_unused(self.current_build_id, expected_version)
+            else:
+                snapshot, folder = self.deletion.delete_unused(self.current_build_id, expected_version)
+                folder = Path(folder) if folder else None
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Delete Part", str(error), parent=self)
             return

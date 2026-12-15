@@ -18,6 +18,8 @@ from job_traveler.po_review import out_of_sync_lines
 from po_builder.persistence import PurchaseOrderStore
 from qms_common.database import (
     DatabaseError,
+    StaleRecordError,
+    database_backend,
     initialize_database,
     open_connection,
     record_schema_version,
@@ -28,7 +30,7 @@ from qms_common.database import (
 )
 from quote_builder.persistence import ensure_schema as ensure_quote_schema
 
-from .schedule_model import MANUAL_STATUSES, InvoiceRef, ScheduleRow
+from .schedule_model import MANUAL_STATUSES, InvoiceRef, ScheduleRow, manual_status_choices
 from .board_schema import ensure_board_schema, migrate_board_stages
 
 
@@ -369,15 +371,35 @@ class ScheduleStore:
         return rows
 
     @staticmethod
-    def set_manual_status(line_id: str, manual_status: str) -> None:
+    def set_manual_status(line_id: str, manual_status: str, *, expected: str | None = None) -> None:
         """Set a manual status (one of ``MANUAL_STATUSES``) or ``""`` to go back to automatic."""
         if manual_status and manual_status not in MANUAL_STATUSES:
             raise ValueError(f"{manual_status!r} can't be set by hand.")
-        _upsert_note(line_id, "manual_status", manual_status)
+        with open_connection() as connection:
+            begin_write(connection)
+            if database_backend() != "postgresql":
+                ensure_schema(connection)
+            row = connection.execute(
+                """SELECT po.order_type, COALESCE(n.manual_status, '') AS manual_status,
+                          EXISTS (SELECT 1 FROM invoice_line_items il JOIN invoices i ON i.id=il.invoice_id
+                                  WHERE il.purchase_order_line_item_id=li.id AND i.purchase_order_id=po.id) AS invoiced
+                   FROM purchase_order_line_items li JOIN purchase_orders po ON po.id=li.purchase_order_id
+                   LEFT JOIN master_schedule_line_notes n ON n.purchase_order_line_item_id=li.id
+                   LEFT JOIN purchase_order_line_closures c ON c.purchase_order_line_item_id=li.id
+                   WHERE li.id=? AND c.purchase_order_line_item_id IS NULL""",
+                (line_id,),
+            ).fetchone()
+            if row is None or (expected is not None and row["manual_status"] != expected):
+                raise StaleRecordError("This line changed or is no longer open. Refresh the schedule.")
+            if manual_status not in manual_status_choices(row["order_type"], invoiced=bool(row["invoiced"])):
+                raise ValueError("Only open, uninvoiced Standard lines can be a manual blanket balance.")
+            _upsert_note(connection, line_id, "manual_status", manual_status)
 
     @staticmethod
     def set_comment(line_id: str, comment: str) -> None:
-        _upsert_note(line_id, "comment", comment.strip())
+        with open_connection() as connection:
+            ensure_schema(connection)
+            _upsert_note(connection, line_id, "comment", comment.strip())
 
     @staticmethod
     def set_line_closed(line_id: str, closed: bool) -> None:
@@ -386,35 +408,42 @@ class ScheduleStore:
     @staticmethod
     def close_confirmed_lines(line_ids: list[str]) -> None:
         """Close only the confirmed set; a stale selection must be reviewed again."""
+        if not line_ids:
+            raise ValueError("Select at least one line to close.")
         with open_connection() as connection:
             begin_write(connection)
-            eligible = {row.line_id for row in ScheduleStore.load_rows(connection=connection) if row.can_close}
+            rows = ScheduleStore.load_rows(
+                connection=connection, prepare=database_backend() != "postgresql", include_traveler_sync=False,
+            )
+            eligible = {row.line_id for row in rows if row.can_close}
             if not eligible.issuperset(line_ids):
-                raise ValueError("A confirmed line is no longer open, delivered and paid. "
-                                 "No lines were closed. Refresh the schedule and review the selection.")
+                raise StaleRecordError("A confirmed line is no longer open, delivered and paid. "
+                                       "No lines were closed. Refresh the schedule and review the selection.")
             PurchaseOrderStore.close_lines(connection, line_ids)
 
-
-def _upsert_note(line_id: str, column: str, value: str) -> None:
-    try:
+    @staticmethod
+    def reopen_confirmed_line(line_id: str) -> None:
         with open_connection() as connection:
-            ensure_schema(connection)
-            if column == "manual_status" and value == "BLANKET":
-                order = connection.execute(
-                    """SELECT po.order_type FROM purchase_orders po
-                    JOIN purchase_order_line_items li ON li.purchase_order_id=po.id
-                    WHERE li.id=?""", (line_id,)
-                ).fetchone()
-                if order is not None and order["order_type"] == "Release":
-                    raise ValueError("A linked Release cannot be a manual blanket balance.")
-            connection.execute(
-                f"""
-                INSERT INTO master_schedule_line_notes (purchase_order_line_item_id, {column}, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(purchase_order_line_item_id) DO UPDATE SET
-                    {column} = excluded.{column}, updated_at = excluded.updated_at
-                """,
-                (line_id, value, datetime.now(timezone.utc).isoformat()),
-            )
+            begin_write(connection)
+            if database_backend() != "postgresql":
+                ensure_schema(connection)
+            exists = connection.execute(
+                "SELECT 1 FROM purchase_order_line_items WHERE id = ?", (line_id,),
+            ).fetchone()
+            if not exists or not PurchaseOrderStore.reopen_line(connection, line_id):
+                raise StaleRecordError("This line is no longer closed or was removed. Refresh the schedule.")
+
+
+def _upsert_note(connection: sqlite3.Connection, line_id: str, column: str, value: str) -> None:
+    try:
+        connection.execute(
+            f"""
+            INSERT INTO master_schedule_line_notes (purchase_order_line_item_id, {column}, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(purchase_order_line_item_id) DO UPDATE SET
+                {column} = excluded.{column}, updated_at = excluded.updated_at
+            """,
+            (line_id, value, datetime.now(timezone.utc).isoformat()),
+        )
     except sqlite3.Error as error:
         raise DatabaseError(f"Could not save schedule note: {error}") from error

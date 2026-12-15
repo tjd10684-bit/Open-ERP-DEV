@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import tkinter as tk
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import date
 from pathlib import Path
 from tkinter import messagebox, simpledialog, ttk
+from typing import Protocol
 
 from crystal_ball.persistence import CrystalBallStore
 from invoicing.document_packet import DocumentPart, gather_documents
+from invoicing.invoice_model import Invoice
 from invoicing.payment_gui import PaymentDialog
 from invoicing.persistence import InvoiceStore
 from job_traveler.folders import ensure_job_folder_by_id
@@ -44,7 +46,6 @@ from .schedule_model import (
     ALL_STATUSES,
     BLANKET,
     BLANKET_EXPIRING_DAYS,
-    MANUAL_STATUSES,
     INTERNAL,
     SCHEDULE_COLOR_ROLES,
     TAG_DONE,
@@ -59,6 +60,7 @@ from .schedule_model import (
     blanket_lines,
     filter_rows,
     highest_priority_tag,
+    manual_status_choices,
     sort_key,
     summarize,
     summarize_blankets,
@@ -178,6 +180,20 @@ def _sort_value(row: ScheduleRow, column: str, today: date):
     return values[column]
 
 
+class ScheduleActions(Protocol):
+    def set_manual_status(self, line_id: str, manual_status: str, *, expected: str) -> None: ...
+    def set_line_closed(self, line_id: str, closed: bool) -> None: ...
+    def close_confirmed_lines(self, line_ids: list[str]) -> None: ...
+
+
+class ScheduleInvoices(Protocol):
+    def load(self, entity_id: str) -> Invoice | None: ...
+    def record_payment(
+        self, invoice_ids: list[str], paid_date: str, payment_method: str = "", payment_document: str = "",
+        *, expected_payments: Mapping[str, tuple[str, str, str]] | None = None,
+    ) -> None: ...
+
+
 class MasterScheduleFrame(ttk.Frame):
     # Shared by every schedule screen until Open ERP exits; never saved to settings.
     _skip_close_confirmation = False
@@ -196,6 +212,8 @@ class MasterScheduleFrame(ttk.Frame):
         schedule_rows_loader: Callable[[], list[ScheduleRow]] | None = None,
         *,
         schedule_comment_saver: Callable[[str, str], None] | None = None,
+        schedule_store: ScheduleActions | None = None,
+        invoice_store: ScheduleInvoices | None = None,
         api_preview: bool = False,
     ) -> None:
         if api_preview and (schedule_rows_loader is None or limited):
@@ -218,6 +236,8 @@ class MasterScheduleFrame(ttk.Frame):
         self._on_show_crystal_ball = on_show_crystal_ball
         self._schedule_rows_loader = schedule_rows_loader
         self._schedule_comment_saver = schedule_comment_saver
+        self._schedule_store = schedule_store if schedule_store is not None else ScheduleStore
+        self._invoice_store = invoice_store if invoice_store is not None else InvoiceStore
         self._api_preview = api_preview
         self._all_rows: list[ScheduleRow] = []
         self._quote_records: list[dict[str, str]] = []
@@ -1445,7 +1465,7 @@ class MasterScheduleFrame(ttk.Frame):
             )
             invoices = []
             for invoice_id in dict.fromkeys(reference.invoice_id for reference in row.invoices):
-                invoice = InvoiceStore.load(invoice_id)
+                invoice = self._invoice_store.load(invoice_id)
                 if invoice is None:
                     raise ValueError("A linked invoice no longer exists.")
                 invoices.append(invoice)
@@ -1507,23 +1527,23 @@ class MasterScheduleFrame(ttk.Frame):
             f"Billing: {row.billing_status}\n\n"
             "Production status follows reviewed operations and location on the shop board.\n"
             "Invoice creation and payments affect billing, not production.\n"
-            "(Automatic) follows the board; BLANKET is only for legacy blanket balance management.",
+            f"(Automatic) follows the board; {BLANKET} is only for legacy blanket balance management.",
             choices,
             row.manual_status if row.manual_status in choices else choices[0],
         ).result
         if choice is None or choice not in choices:
             return
         manual_status = "" if choice == _AUTOMATIC else choice
-        self._run("Set Status", lambda: ScheduleStore.set_manual_status(row.line_id, manual_status))
+        self._run("Set Status", lambda: self._schedule_store.set_manual_status(
+            row.line_id, manual_status, expected=row.manual_status,
+        ))
 
     @staticmethod
     def _status_choices(row: ScheduleRow) -> tuple[str, ...]:
-        if row.closed or row.is_component_job or row.order_type == "Blanket":
+        if row.closed or row.is_component_job:
             return ()
-        return (
-            _AUTOMATIC, *(status for status in MANUAL_STATUSES
-                          if status == BLANKET and row.order_type != "Release" and not row.invoices)
-        )
+        choices = manual_status_choices(row.order_type, invoiced=bool(row.invoices))
+        return tuple(status or _AUTOMATIC for status in choices)
 
     def _edit_comment(self) -> None:
         row = self._selected_row()
@@ -1547,14 +1567,14 @@ class MasterScheduleFrame(ttk.Frame):
         def apply() -> None:
             invoices = []
             for reference in row.unpaid_invoices:
-                invoice = InvoiceStore.load(reference.invoice_id)
+                invoice = self._invoice_store.load(reference.invoice_id)
                 if invoice is None:
                     raise DatabaseError("An invoice no longer exists. Refresh the schedule and try again.")
                 if not invoice.paid_date:
                     invoices.append(invoice)
             if not invoices:
                 raise ValueError("These invoices are already paid. Refresh the schedule.")
-            PaymentDialog(self, invoices, choose_invoices=True)
+            PaymentDialog(self, invoices, choose_invoices=True, store=self._invoice_store)
 
         self._run("Mark Paid", apply)
 
@@ -1577,7 +1597,7 @@ class MasterScheduleFrame(ttk.Frame):
                 return
             if dialog.skip_for_session:
                 MasterScheduleFrame._skip_close_confirmation = True
-        self._run("Close Line", lambda: ScheduleStore.set_line_closed(row.line_id, True))
+        self._run("Close Line", lambda: self._schedule_store.set_line_closed(row.line_id, True))
 
     def _close_batch(self, rows: list[ScheduleRow], scope: str) -> None:
         rows = [row for row in rows if not row.is_component_job]
@@ -1594,13 +1614,15 @@ class MasterScheduleFrame(ttk.Frame):
             hidden_eligible = sum(not self.tree.exists(row.line_id) for row in eligible)
             prompt += f"\nHidden by filters: {hidden} ({hidden_eligible} will close)"
         if messagebox.askyesno("Close Lines", prompt + "\n\nClose the eligible lines?", parent=self, default="no"):
-            self._run("Close Lines", lambda: ScheduleStore.close_confirmed_lines([row.line_id for row in eligible]))
+            self._run("Close Lines", lambda: self._schedule_store.close_confirmed_lines(
+                [row.line_id for row in eligible],
+            ))
 
     def _reopen_line(self) -> None:
         row = self._selected_row()
         if row is None or not row.closed or row.is_component_job:
             return
-        self._run("Reopen Line", lambda: ScheduleStore.set_line_closed(row.line_id, False))
+        self._run("Reopen Line", lambda: self._schedule_store.set_line_closed(row.line_id, False))
 
 
 class _CloseLineDialog:
