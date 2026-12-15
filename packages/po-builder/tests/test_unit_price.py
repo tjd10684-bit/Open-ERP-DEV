@@ -6,7 +6,7 @@ import pytest
 from part_builder.part_model import PartBuild
 from part_builder.persistence import PartBuildStore
 from po_builder.gui import POBuilderFrame
-from po_builder.persistence import PurchaseOrderStore, ensure_schema
+from po_builder.persistence import SCHEMA_VERSION, PurchaseOrderStore, ensure_schema
 from po_builder.po_model import PurchaseOrder, optional_unit_price
 from qms_common import database
 from quote_builder.persistence import QuoteStore
@@ -74,7 +74,7 @@ def test_legacy_schema_migrates_prices_to_null_without_rewriting_lines(selected_
         assert after == before
         assert connection.execute(
             "SELECT version FROM schema_migrations WHERE module='po_builder'"
-        ).fetchone()[0] == 7
+        ).fetchone()[0] == SCHEMA_VERSION
 
 
 def stage_part(frame, quantity="10"):

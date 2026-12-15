@@ -798,8 +798,11 @@ class MasterScheduleFrame(ttk.Frame):
         self._populate_schedule(rows, today)
         if self._api_preview:
             closed = sum(row.closed for row in rows)
+            held_or_cancelled = sum(bool(row.cancellation_state) for row in rows)
+            action_summary = f"   |   {held_or_cancelled:,} on hold or cancelled" if held_or_cancelled else ""
             self.summary_label.configure(
-                text=f"{len(rows):,} matching lines   |   {len(rows) - closed:,} open   |   {closed:,} closed"
+                text=f"{len(rows):,} matching lines   |   {len(rows) - closed - held_or_cancelled:,} open   |   "
+                     f"{closed:,} closed{action_summary}"
             )
             self._update_buttons()
             return
@@ -1028,7 +1031,7 @@ class MasterScheduleFrame(ttk.Frame):
             row.blanket_po_number,
             row.quantity,
             row.quantity_invoiced or "",
-            row.status + (" / OUT OF SYNC" if row.traveler_out_of_sync else ""),
+            row.status + (" / OUT OF SYNC" if row.traveler_out_of_sync and not row.cancellation_state else ""),
             row.readiness,
             row.billing_status,
             "" if days is None or row.is_finished else days,
@@ -1131,7 +1134,7 @@ class MasterScheduleFrame(ttk.Frame):
                 )
             return
         row = self._selected_row()
-        open_row = row is not None and not row.closed
+        open_row = row is not None and not row.closed and not row.cancellation_state
 
         def enable(button: ttk.Button | ttk.Menubutton, enabled: bool) -> None:
             button.state(["!disabled"] if enabled else ["disabled"])
@@ -1140,7 +1143,7 @@ class MasterScheduleFrame(ttk.Frame):
         enable(self.open_button, len(self.tree.selection()) == 1)
         enable(self.set_status_button, open_row and bool(self._status_choices(row)))
         enable(self.comment_button, row is not None)
-        enable(self.payment_button, open_row and bool(row.unpaid_invoices))
+        enable(self.payment_button, row is not None and not row.closed and bool(row.unpaid_invoices))
         bulk_close = multiple and self.schedule_view.get() == _BY_JOB
         self.close_button.configure(text="Close Selected Lines..." if bulk_close else "Close Line")
         enable(self.close_button, any(line.can_close for line in self._selected_rows()) if bulk_close
@@ -1167,7 +1170,7 @@ class MasterScheduleFrame(ttk.Frame):
             entries.append(("Open in Job Builder...", self._open_in_job_builder,
                             row is not None and (row.order_type != "Blanket" or row.is_closed_out_balance)))
         if self._on_deliver is not None:
-            enabled = (row is not None and not row.closed and row.order_type != "Blanket"
+            enabled = (row is not None and not row.closed and not row.cancellation_state and row.order_type != "Blanket"
                        and not row.is_component_job and row.quantity_invoiced < row.quantity)
             entries.append(("Open in Invoice Builder...", self._deliver, enabled))
         if self._on_open_invoice is not None:
@@ -1479,7 +1482,8 @@ class MasterScheduleFrame(ttk.Frame):
 
     def _deliver(self) -> None:
         row = self._selected_row()
-        if row is None or row.closed or row.is_component_job or row.order_type == "Blanket" or self._on_deliver is None:
+        if (row is None or row.closed or row.cancellation_state or row.is_component_job
+                or row.order_type == "Blanket" or self._on_deliver is None):
             return
         if row.quantity_invoiced >= row.quantity:
             messagebox.showinfo("Open in Invoice Builder", "This line has already been invoiced in full.", parent=self)
@@ -1540,7 +1544,7 @@ class MasterScheduleFrame(ttk.Frame):
 
     @staticmethod
     def _status_choices(row: ScheduleRow) -> tuple[str, ...]:
-        if row.closed or row.is_component_job:
+        if row.closed or row.cancellation_state or row.is_component_job:
             return ()
         choices = manual_status_choices(row.order_type, invoiced=bool(row.invoices))
         return tuple(status or _AUTOMATIC for status in choices)

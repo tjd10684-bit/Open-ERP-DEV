@@ -15,6 +15,8 @@ from part_builder.operation_rates import default_routing_minutes, validate_routi
 from part_builder.part_model import SUB_COMPONENT_OP_TYPE
 
 from .board_model import BoardCard, BoardStep, STAGES, estimated_minutes, suggested_station
+from po_builder.persistence import require_active_line
+
 from .schedule_model import ScheduleRow
 from .capacity import Machine, machine_from_record
 from .board_schema import board_stages as _stages
@@ -397,6 +399,7 @@ def _card(connection: sqlite3.Connection, row: ScheduleRow, snapshot: _BoardSnap
 
 
 def _check(connection: sqlite3.Connection, card: BoardCard) -> BoardCard:
+    require_active_line(connection, card.row.root_line_id if card.row.is_component_job else card.row.line_id)
     if card.row.is_component_job:
         job = connection.execute(
             """SELECT * FROM jobs WHERE id=? AND parent_job_id=? AND purchase_order_line_item_id=''""",
@@ -523,11 +526,12 @@ class BoardStore:
         with _connection() as connection:
             active_rows = [
                 row for row in rows
-                if not row.closed and not row.is_blanket_balance and not row.is_component_job
+                if not row.closed and not row.cancellation_state and not row.is_blanket_balance and not row.is_component_job
             ]
             component_rows = component_schedule_rows(connection, active_rows)
             all_rows = list({row.line_id: row for row in [
-                *active_rows, *(row for row in rows if row.is_component_job and not row.closed), *component_rows,
+                *active_rows, *(row for row in rows if row.is_component_job and not row.closed
+                                and not row.cancellation_state), *component_rows,
             ]}.values())
             snapshot = _BoardSnapshot.load(
                 connection, list({row.line_id for row in all_rows}), all_rows,

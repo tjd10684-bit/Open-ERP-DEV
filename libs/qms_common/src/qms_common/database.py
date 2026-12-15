@@ -682,7 +682,7 @@ def _export_module_tables(connection: sqlite3.Connection, destination: Path) -> 
                           "quote_line_items", "quote_builder_settings", "historical_quote_lines",
                           "quote_follow_ups"),
         "po_builder": ("purchase_orders", "purchase_order_line_items", "purchase_order_line_closures",
-                       "historical_order_line_prices"),
+                       "historical_order_line_prices", "purchase_order_date_changes", "purchase_order_actions"),
         "job_traveler": ("jobs", "job_travelers", "job_traveler_operation_steps",
                          "job_purchased_component_requirements"),
         "customer_registry": ("customers", "customer_contacts"),

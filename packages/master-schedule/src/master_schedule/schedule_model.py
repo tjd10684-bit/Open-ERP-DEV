@@ -25,6 +25,8 @@ PARTIAL = "PARTIAL"
 DELIVERED = "DELIVERED"
 PAID = "PAID"
 CLOSED = "CLOSED"
+CANCELLATION_HOLD = "CANCELLATION HOLD"
+CANCELLED = "CANCELLED"
 INTERNAL = "INTERNAL"
 
 # Production status follows the board. Only the legacy blanket-balance marker is manual.
@@ -32,7 +34,7 @@ INTERNAL = "INTERNAL"
 # has committed to but not yet released, so its due date is the blanket's end, not a ship date.
 MANUAL_STATUSES: tuple[str, ...] = (BLANKET,)
 ALL_STATUSES: tuple[str, ...] = (
-    NEW, BLANKET, IN_PROCESS, COMPLETE, DELIVERED, CLOSED,
+    NEW, BLANKET, IN_PROCESS, COMPLETE, DELIVERED, CLOSED, CANCELLATION_HOLD, CANCELLED,
 )
 _FINISHED = (DELIVERED, CLOSED)
 
@@ -148,6 +150,7 @@ class ScheduleRow:
     manual_status: str = ""
     comment: str = ""
     closed: bool = False
+    cancellation_state: str = ""
     quoted_price: float | None = None
     invoices: list[InvoiceRef] = field(default_factory=list)
     order_type: str = "Standard"
@@ -213,6 +216,8 @@ class ScheduleRow:
 
     @property
     def status(self) -> str:
+        if self.cancellation_state:
+            return CANCELLED if self.cancellation_state == "cancelled" else CANCELLATION_HOLD
         if self.closed:
             return CLOSED
         if self.is_component_job and self.job_status.casefold() == "complete":
@@ -268,7 +273,7 @@ class ScheduleRow:
     @property
     def open_value(self) -> float:
         """Value of the not-yet-invoiced quantity (0 if no price is known)."""
-        if self.is_closed_out_balance:
+        if self.is_closed_out_balance or self.cancellation_state:
             return 0.0
         unit_price = self.unit_price or 0.0
         released = self.released_quantity if self.order_type == "Blanket" else 0
@@ -282,7 +287,7 @@ class ScheduleRow:
 
     @property
     def is_finished(self) -> bool:
-        return self.status in _FINISHED or self.is_component_job and self.status == COMPLETE
+        return bool(self.cancellation_state) or self.status in _FINISHED or self.is_component_job and self.status == COMPLETE
 
     def days_until_due(self, today: date) -> int | None:
         due = _parse_date(self.due_date)
@@ -297,6 +302,8 @@ class ScheduleRow:
 
     def tag(self, today: date, *, include_invoice_soon: bool = True) -> str:
         """Urgency color, with red warnings ahead of green invoice and amber work reminders."""
+        if self.cancellation_state:
+            return TAG_CLOSED if self.cancellation_state == "cancelled" else TAG_LATE
         if self.traveler_out_of_sync:
             return "traveler_out_of_sync"
         if self.closed:
@@ -502,7 +509,8 @@ class BlanketLine:
     @property
     def open_releases(self) -> int:
         """Released but not yet delivered (open release lines)."""
-        return sum(max(row.quantity - row.quantity_invoiced, 0) for row in self.release_lines if not row.closed)
+        return sum(max(row.quantity - row.quantity_invoiced, 0) for row in self.release_lines
+                   if not row.closed and not row.cancellation_state)
 
     @property
     def needed(self) -> int:

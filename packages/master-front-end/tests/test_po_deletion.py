@@ -6,12 +6,14 @@ from invoicing.invoice_model import Invoice
 from invoicing.persistence import InvoiceStore
 from master_schedule.persistence import ensure_schema as ensure_schedule_schema
 from po_builder import deletion
-from po_builder.persistence import PurchaseOrderStore
+from po_builder.persistence import OrderAction, PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common import database
 from qms_common.database import create_database_file, open_connection
 from qms_common.document_store import DocumentRootRegistry, setup_document_root
 from qms_common.record_folders import JOB, PURCHASE_ORDER, ensure_record_folder, set_record_folder
+
+ACTION = OrderAction("E1", "Employee One", "Duplicate entry", "DELETE")
 
 
 @pytest.fixture
@@ -67,7 +69,7 @@ def test_delete_removes_the_po_and_everything_made_only_from_it(selected_databas
 
     blockers, version = deletion.references(order.entity_id)
     assert blockers == []
-    snapshot, folder = deletion.delete_order(order.entity_id, version)
+    snapshot, folder = deletion.delete_order(order.entity_id, version, ACTION)
 
     assert snapshot == tmp_path / "snapshot.sqlite3" and folder == "ORDERS/PO 79549"
     assert PurchaseOrderStore.load(order.entity_id) is None
@@ -94,7 +96,7 @@ def test_invoiced_po_and_blanket_with_releases_are_refused(selected_database):
     blockers, version = deletion.references(order.entity_id)
     assert blockers == ["Invoice SMT261101-2"]
     with pytest.raises(ValueError, match="SMT261101-2"):
-        deletion.delete_order(order.entity_id, version)
+        deletion.delete_order(order.entity_id, version, ACTION)
 
     blanket = PurchaseOrder(po_number="BL-1", customer="Acme", order_type="Blanket")
     blanket.add_line_item("PART", "A", 100, "2027-01-01")
@@ -107,13 +109,41 @@ def test_invoiced_po_and_blanket_with_releases_are_refused(selected_database):
     assert count("SELECT COUNT(*) FROM purchase_orders") == 3
 
 
+def test_cancellation_hold_stops_traveler_and_stale_board_actions_without_removing_records(selected_database):
+    from job_traveler import po_review
+    from job_traveler.persistence import JobStore, JobTravelerStore
+    from master_schedule.board_store import BoardStore
+    from master_schedule.persistence import ScheduleStore
+
+    order = saved_order()
+    job, traveler = make_job(order)
+    line_id = order.line_items[0].entity_id
+    _, (stale_card,) = BoardStore.load(ScheduleStore.load_rows())
+    _, version = deletion.references(order.entity_id)
+    action = OrderAction("E1", "Employee One", "Customer withdrew the order", "CANCEL")
+    pending = PurchaseOrderStore.cancel_line(order.entity_id, line_id, version, action)
+    assert pending.action == "cancellation_pending"
+    assert "Linked job or traveler" in pending.review_reasons
+    assert BoardStore.load(ScheduleStore.load_rows())[1] == []
+    with pytest.raises(ValueError, match="cancellation hold"):
+        BoardStore.relocate(stale_card, "Delivered")
+    with pytest.raises(ValueError, match="cancellation hold"):
+        po_review.require_current(traveler.entity_id)
+    with pytest.raises(ValueError, match="cancellation hold"):
+        JobStore.save(job)
+    assert JobStore.load(job.entity_id) is not None
+    assert JobTravelerStore.load(traveler.entity_id) is not None
+    with pytest.raises(ValueError, match="Recorded customer cancellation"):
+        deletion.delete_order(order.entity_id, deletion.references(order.entity_id)[1], ACTION)
+
+
 def test_po_saved_elsewhere_after_confirming_is_not_deleted(selected_database):
     order = saved_order()
     _, version = deletion.references(order.entity_id)
     with open_connection() as connection:
         connection.execute("UPDATE purchase_orders SET updated_at='later' WHERE id=?", (order.entity_id,))
     with pytest.raises(ValueError, match="changed on another computer"):
-        deletion.delete_order(order.entity_id, version)
+        deletion.delete_order(order.entity_id, version, ACTION)
     assert PurchaseOrderStore.load(order.entity_id) is not None
 
 
@@ -161,7 +191,7 @@ def test_assembly_removal_cleans_component_board_notes_and_links_not_files(
                            (child.entity_id,))
     if delete_whole_order:
         _, version = deletion.references(order.entity_id)
-        deletion.delete_order(order.entity_id, version)
+        deletion.delete_order(order.entity_id, version, ACTION)
         assert PurchaseOrderStore.load(order.entity_id) is None
     else:
         assembly.operation_lines.clear()
@@ -205,11 +235,15 @@ def test_menu_item_follows_open_po_and_gui_flow_deletes(selected_database, monke
 
         shown = []
         monkeypatch.setattr(gui.messagebox, "showinfo", lambda *args, **kwargs: shown.append(args))
-        monkeypatch.setattr(gui.simpledialog, "askstring", lambda *args, **kwargs: "delete")
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(gui, "signed_in_employee", lambda _: SimpleNamespace(employee_id="E1", name="Employee One"))
+        monkeypatch.setattr(gui.messagebox, "showerror", lambda *args, **kwargs: shown.append(args))
+        typed = iter(["Duplicate", "delete", "Duplicate", "DELETE"])
+        monkeypatch.setattr(gui.simpledialog, "askstring", lambda *args, **kwargs: next(typed))
         frame.delete_po()
         assert PurchaseOrderStore.load(order.entity_id) is not None
 
-        monkeypatch.setattr(gui.simpledialog, "askstring", lambda *args, **kwargs: "DELETE")
         frame.delete_po()
         assert PurchaseOrderStore.load(order.entity_id) is None
         assert frame.current_po_id is None and not frame.has_unsaved_changes()

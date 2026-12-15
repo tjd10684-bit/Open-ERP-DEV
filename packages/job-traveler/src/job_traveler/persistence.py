@@ -10,12 +10,14 @@ from uuid import uuid4
 from part_builder.persistence import SCHEMA_VERSION as PART_SCHEMA_VERSION, ensure_schema as ensure_part_schema
 from po_builder.persistence import (
     SCHEMA_VERSION as PO_SCHEMA_VERSION, closeout_line_quantities, ensure_schema as ensure_po_schema,
+    require_active_line,
 )
 from po_builder.po_model import order_display_number
 from qms_common.customer_links import ensure_customer_link
 from qms_common.record_folders import JOB
 from qms_common.database import (
     DatabaseError,
+    begin_write,
     initialize_database,
     open_connection,
     record_schema_version,
@@ -156,21 +158,23 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
 def _save_job_with_connection(
     connection: sqlite3.Connection, job: Job, entity_id: str, now: str
 ) -> None:
+    line_id = job.purchase_order_line_item_id
+    if job.parent_job_id:
+        root = connection.execute(
+            """WITH RECURSIVE chain(id,parent_job_id,purchase_order_line_item_id) AS (
+                   SELECT id,parent_job_id,purchase_order_line_item_id FROM jobs WHERE id=?
+                   UNION SELECT j.id,j.parent_job_id,j.purchase_order_line_item_id FROM jobs j
+                   JOIN chain child ON j.id=child.parent_job_id
+               ) SELECT purchase_order_line_item_id FROM chain WHERE parent_job_id=''""",
+            (job.parent_job_id,),
+        ).fetchone()
+        line_id = root["purchase_order_line_item_id"] if root else ""
+    if line_id:
+        require_active_line(connection, line_id)
     parent = connection.execute("SELECT order_type FROM purchase_orders WHERE id=?",
                                 (job.purchase_order_id,)).fetchone()
     closeout_quantities = closeout_line_quantities(connection, job.purchase_order_id)
     if parent is not None and parent["order_type"] == "Blanket":
-        line_id = job.purchase_order_line_item_id
-        if job.parent_job_id:
-            root = connection.execute(
-                """WITH RECURSIVE chain(id,parent_job_id,purchase_order_line_item_id) AS (
-                       SELECT id,parent_job_id,purchase_order_line_item_id FROM jobs WHERE id=?
-                       UNION SELECT j.id,j.parent_job_id,j.purchase_order_line_item_id FROM jobs j
-                       JOIN chain child ON j.id=child.parent_job_id
-                   ) SELECT purchase_order_line_item_id FROM chain WHERE parent_job_id=''""",
-                (job.parent_job_id,),
-            ).fetchone()
-            line_id = root["purchase_order_line_item_id"] if root else ""
         if line_id not in closeout_quantities:
             raise ValueError("Create a job for a linked Release, not the Blanket commitment.")
     if not job.parent_job_id and job.purchase_order_line_item_id in closeout_quantities:
@@ -326,6 +330,8 @@ def save_job_and_traveler(job: Job, traveler: JobTraveler, as_new: bool = False)
     try:
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             _save_job_with_connection(connection, job, job_id, now)
             _save_traveler_with_connection(connection, traveler, traveler_id, step_ids, now)
     except DatabaseError as error:
@@ -469,6 +475,8 @@ def save_job_tree(
     try:
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             _save_job_tree_with_connection(
                 connection, saved, as_new=as_new, allow_component_removal=allow_component_removal,
             )
@@ -559,7 +567,7 @@ class JobStore:
         with open_connection() as connection:
             ensure_schema(connection)
             rows = connection.execute(
-                "SELECT * FROM jobs WHERE parent_job_id=? ORDER BY part_number COLLATE NOCASE,id",
+                "SELECT * FROM jobs WHERE parent_job_id=? ORDER BY LOWER(part_number), id",
                 (parent_job_id,),
             ).fetchall()
         return [
@@ -592,7 +600,7 @@ class JobStore:
             ensure_schema(connection)
             rows = connection.execute(
                 """SELECT * FROM job_purchased_component_requirements
-                   WHERE parent_job_id=? ORDER BY name COLLATE NOCASE,id""",
+                   WHERE parent_job_id=? ORDER BY LOWER(name), id""",
                 (parent_job_id,),
             ).fetchall()
         return [
@@ -612,6 +620,8 @@ class JobStore:
         try:
             with open_connection() as connection:
                 ensure_schema(connection)
+                connection.commit()
+                begin_write(connection)
                 _save_job_with_connection(connection, job, entity_id, now)
         except DatabaseError as error:
             raise DatabaseError(f"Could not save job: {error}") from error

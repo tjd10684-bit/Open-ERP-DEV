@@ -15,7 +15,7 @@ from customer_registry.persistence import ensure_schema as ensure_customer_schem
 from invoicing.persistence import ensure_schema as ensure_invoice_schema
 from job_traveler.persistence import ensure_schema as ensure_job_schema
 from job_traveler.po_review import out_of_sync_lines
-from po_builder.persistence import PurchaseOrderStore
+from po_builder.persistence import PurchaseOrderStore, cancellation_states
 from qms_common.database import (
     DatabaseError,
     StaleRecordError,
@@ -144,7 +144,7 @@ def component_schedule_rows(
                 root_line_id=root.line_id, assembly_part_number=root.part_number,
                 parent_part_number=item["parent_part_number"] or "",
                 part_build_id=item["part_build_id"] or "", job_status=item["status"],
-                traveler_out_of_sync=root.traveler_out_of_sync,
+                traveler_out_of_sync=root.traveler_out_of_sync, cancellation_state=root.cancellation_state,
                 comment=item["comment"] or "", board_location=item["location"] or "",
                 board_has_steps=bool(item["steps"]), board_unfinished=bool(item["unfinished"]),
             ))
@@ -233,6 +233,7 @@ class ScheduleStore:
                     "SELECT purchase_order_line_item_id FROM purchase_order_line_closures"
                 )
             }
+            cancellations = cancellation_states(connection)
             jobs_by_line: dict[str, list[str]] = {}
             for job in connection.execute(
                 "SELECT id,purchase_order_line_item_id FROM jobs WHERE purchase_order_line_item_id != ''"
@@ -347,6 +348,7 @@ class ScheduleStore:
                         manual_status=note["manual_status"] if note else "",
                         comment=note["comment"] if include_comments and note else "",
                         closed=closed,
+                        cancellation_state=cancellations.get(line["id"], ""),
                         po_unit_price=line["unit_price"] if include_financials else None,
                         quoted_price=None if not include_financials or invoices or line["unit_price"] is not None else (
                             None if line["quoted_price"] is None else float(line["quoted_price"])
@@ -391,6 +393,8 @@ class ScheduleStore:
             ).fetchone()
             if row is None or (expected is not None and row["manual_status"] != expected):
                 raise StaleRecordError("This line changed or is no longer open. Refresh the schedule.")
+            if line_id in cancellation_states(connection, line_id):
+                raise StaleRecordError("This line is on cancellation hold or has been cancelled. Refresh the schedule.")
             if manual_status not in manual_status_choices(row["order_type"], invoiced=bool(row["invoiced"])):
                 raise ValueError("Only open, uninvoiced Standard lines can be a manual blanket balance.")
             _upsert_note(connection, line_id, "manual_status", manual_status)

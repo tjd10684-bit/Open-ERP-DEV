@@ -121,6 +121,13 @@ module's schema follows.
   then an exact quote match. PO estimates are not actual revenue or receivables.
   Invoice Builder and Schedule Deliver default to the PO price before looking for a quote.
   Existing invoice amounts never change when a PO price is edited.
+- **Change Due Date...** records the old and new dates, the signed-in employee, and any
+  supporting files on a saved line. Master Schedule shows the new date; existing jobs and
+  travelers keep their reviewed dates until updated in Job Builder.
+- **Cancel / Review Line...** records the reason and cancels only the remaining unshipped,
+  unbilled quantity. Linked work, material plans, or billing put the line on hold until staff
+  review it and confirm. Existing jobs, travelers, invoices, and original PO quantities are
+  retained. Cancel a Release line, not the parent Blanket commitment.
 - **New PO / Open... / Save** - mirrors Quote Builder's file toolbar. PO # and
   Customer are required before saving. **Open...** lists every saved PO (search by PO # or
   Customer) and loads its header and lines back in. Save As is removed. Interactive saves

@@ -69,7 +69,7 @@ def invoice_due_items(rows: list[ScheduleRow]) -> list[InvoiceDueItem]:
         for invoice in row.invoices:
             items.append(InvoiceDueItem(row, _due_date(invoice.due_date or ""), invoice.quantity, invoice))
         remaining = max(0, row.quantity - row.quantity_invoiced)
-        if remaining and not row.closed and not row.is_blanket_balance:
+        if remaining and not row.closed and not row.cancellation_state and not row.is_blanket_balance:
             try:
                 projected = invoice_due_date(row.due_date, row.terms)
             except (ValueError, OverflowError):

@@ -9,7 +9,7 @@ import sqlite3
 from part_builder.part_model import PartBuild, component_quantity
 from part_builder.persistence import PartBuildStore
 from part_builder.operation_rates import OperationRates
-from po_builder.persistence import PurchaseOrderStore, closeout_line_quantities
+from po_builder.persistence import PurchaseOrderStore, closeout_line_quantities, require_active_line
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import open_connection, begin_write, table_names
 
@@ -73,6 +73,8 @@ def load_line(po_id: str, line_id: str) -> tuple[PurchaseOrder, PurchaseOrderLin
     line = next((line for line in po.line_items if line.entity_id == line_id), None)
     if line is None:
         raise ValueError("This PO line was removed. Refresh the PO before continuing.")
+    with open_connection() as connection:
+        require_active_line(connection, line_id)
     return po, line
 
 

@@ -7,7 +7,7 @@ import pytest
 
 from qms_common import database as suite_database
 from qms_common.database import create_database_file
-from po_builder.persistence import PurchaseOrderStore
+from po_builder.persistence import DueDateChange, OrderAction, PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from invoicing.invoice_model import Invoice
 from invoicing.persistence import (
@@ -229,6 +229,29 @@ def test_remote_customer_store_matches_the_local_store(server, sample_invoice):
     assert CustomerStore.load(unused) is None
 
 
+def test_remote_date_change_preserves_history_and_rejects_stale_writes(server, sample_invoice):
+    store = RemotePurchaseOrderStore(ApiClient(server.base_url, server.token))
+    order = store.load(InvoiceStore.load(sample_invoice).purchase_order_id)
+    line = order.line_items[0]
+    keys = order.entity_id, line.entity_id
+    change = DueDateChange(line.due_date, "2026-11-01", "E1", "Employee One", ["notice.pdf"])
+    store.change_due_date(*keys, change)
+    with pytest.raises(ValueError, match="Reopen"):
+        store.change_due_date(*keys, change)
+    with pytest.raises(ValueError, match="rescheduled"):
+        store.save(order)
+    latest = store.load(order.entity_id)
+    assert latest.line_items[0].due_date == change.new_date
+    store.save(latest)
+    store.change_due_date(*keys, DueDateChange(change.new_date, "2026-11-03", "E2", "Employee Two", []))
+    history = store.date_history(*keys)
+    assert history == PurchaseOrderStore.date_history(*keys)
+    assert [(item.old_date, item.new_date, item.employee_id, item.documents) for item in history] == [
+        ("2026-11-01", "2026-11-03", "E2", []),
+        ("2026-10-15", "2026-11-01", "E1", ["notice.pdf"]),
+    ]
+
+
 def test_remote_purchase_order_store_matches_the_local_store(server, sample_invoice):
     client = ApiClient(server.base_url, server.token)
     store = RemotePurchaseOrderStore(client)
@@ -260,6 +283,14 @@ def test_remote_purchase_order_store_matches_the_local_store(server, sample_invo
         exclude_blankets=True,
     )
 
+    _, release_version = deletion.references(release_id)
+    cancelled = store.cancel_line(
+        release_id, release.line_items[0].entity_id, release_version,
+        OrderAction("E1", "Employee One", "Customer withdrew release", "CANCEL"),
+    )
+    assert (cancelled.po_number, cancelled.cancelled_quantity) == (release.display_number, 4)
+    assert store.load(release_id) == release
+
     invoice = InvoiceStore.load(sample_invoice)
     invoiced_line_id = invoice.line_items[0].purchase_order_line_item_id
     assert store.line_usage([invoiced_line_id]) == {invoiced_line_id: "an Invoice"}
@@ -268,9 +299,21 @@ def test_remote_purchase_order_store_matches_the_local_store(server, sample_invo
     unused_id = store.save(unused, as_new=True)
     blockers, version = deletion.references(unused_id)
     assert blockers == []
-    snapshot, folder = deletion.delete_order(unused_id, version)
+    with pytest.raises(ApiError) as missing:
+        client._request("DELETE", f"/v1/purchase-orders/{unused_id}", params={"expected_updated_at": version})
+    assert missing.value.status == 422
+    with pytest.raises(ValueError, match="Type DELETE"):
+        deletion.delete_order(unused_id, version, OrderAction("E1", "Employee One", "Duplicate", "delete"))
+    assert store.load(unused_id) is not None
+    snapshot, folder = deletion.delete_order(
+        unused_id, version, OrderAction("E1", "Employee One", "Duplicate", "DELETE"),
+    )
     assert snapshot and folder is None
     assert store.load(unused_id) is None
+    (event,) = store.action_history(unused_id)
+    assert (event.action, event.po_number, event.employee_id, event.reason) == (
+        "deleted", "API-DELETE", "E1", "Duplicate",
+    )
 
 
 def test_po_deletion_surfaces_backup_failure_without_deleting(server, sample_invoice, monkeypatch):
@@ -290,11 +333,71 @@ def test_po_deletion_surfaces_backup_failure_without_deleting(server, sample_inv
     monkeypatch.setattr(po_deletion, "create_recovery_snapshot", fail_snapshot)
     monkeypatch.setattr(po_deletion, "create_postgresql_snapshot", fail_snapshot)
     with pytest.raises(ApiError, match="PO was not deleted") as exc:
-        deletion.delete_order(order.entity_id, version)
+        deletion.delete_order(order.entity_id, version, OrderAction("E1", "Employee One", "Duplicate", "DELETE"))
 
     assert exc.value.status == 503
     assert "Private server diagnostic" not in str(exc.value.detail)
     assert PurchaseOrderStore.load(order.entity_id) == order
+    assert PurchaseOrderStore.action_history(order.entity_id) == []
+
+
+def test_remote_cancellation_holds_billed_line_and_preserves_original_records(server, sample_invoice):
+    client = ApiClient(server.base_url, server.token)
+    store = RemotePurchaseOrderStore(client)
+    deletion = RemotePurchaseOrderDeletion(client)
+    old_invoice = InvoiceStore.load(sample_invoice)
+    order = store.load(old_invoice.purchase_order_id)
+    line = order.line_items[0]
+    line.quantity = 12
+    store.save(order)
+    _, version = deletion.references(order.entity_id)
+    request = OrderAction("E1", "Employee One", "Customer email", "CANCEL")
+    pending = store.cancel_line(order.entity_id, line.entity_id, version, request, documents=["email.pdf"])
+    assert pending.action == "cancellation_pending"
+    assert pending.review_reasons == ["Existing billing or shipments"]
+    assert client.master_schedule_rows()[0].status == "CANCELLATION HOLD"
+    with pytest.raises(StaleRecordError, match="cancellation hold"):
+        RemoteScheduleStore(client).set_manual_status(line.entity_id, "", expected="")
+    new_invoice = Invoice(invoice_number="EXTRA", purchase_order_id=order.entity_id, customer=order.customer)
+    new_invoice.add_line_item(line.entity_id, line.part_number, line.revision, quantity_invoiced=1, price_each=1)
+    with pytest.raises(ValueError, match="cancellation hold"):
+        InvoiceStore.save(new_invoice, as_new=True)
+    review = OrderAction("E2", "Employee Two", "Confirmed remaining balance", "CANCEL")
+    with pytest.raises(ValueError, match="PO changed"):
+        store.cancel_line(order.entity_id, line.entity_id, version, review, finalize=True)
+    blockers, version = deletion.references(order.entity_id)
+    assert "Recorded customer cancellation" in blockers
+    final = store.cancel_line(order.entity_id, line.entity_id, version, review, finalize=True)
+    assert (final.action, final.cancelled_quantity, final.employee_id) == ("cancelled", 4, "E2")
+    assert store.action_history(order.entity_id) == [final, pending]
+    assert client.master_schedule_rows()[0].status == "CANCELLED"
+    assert store.load(order.entity_id) == order
+    assert InvoiceStore.load(sample_invoice) == old_invoice
+
+
+def test_remote_cancellation_of_unused_line_does_not_hold_other_lines(server, sample_invoice):
+    client = ApiClient(server.base_url, server.token)
+    store = RemotePurchaseOrderStore(client)
+    deletion = RemotePurchaseOrderDeletion(client)
+    order = PurchaseOrder(po_number="API-CANCEL-UNUSED", customer="Sampleton")
+    order.add_line_item("PART-A", "B", 3, "2027-01-15")
+    order.add_line_item("PART-B", "A", 4, "2027-01-18")
+    store.save(order, as_new=True)
+    first, second = order.line_items
+    _, version = deletion.references(order.entity_id)
+    with pytest.raises(ValueError, match="Enter a reason"):
+        store.cancel_line(order.entity_id, first.entity_id, version, OrderAction("E1", "", " ", "CANCEL"))
+    assert store.action_history(order.entity_id) == []
+    entry = store.cancel_line(order.entity_id, first.entity_id, version, OrderAction("E1", "", "Withdrawn", "CANCEL"))
+    assert (entry.action, entry.cancelled_quantity) == ("cancelled", 3)
+    rows = {row.line_id: row for row in client.master_schedule_rows()}
+    assert rows[first.entity_id].status == "CANCELLED" and not rows[first.entity_id].closed
+    assert not rows[second.entity_id].cancellation_state
+    with pytest.raises(StaleRecordError, match="has been cancelled"):
+        RemoteScheduleStore(client).set_manual_status(first.entity_id, "BLANKET", expected="")
+    first.quantity = 1
+    with pytest.raises(ValueError, match="cannot be edited"):
+        store.save(order)
 
 
 def test_po_builder_screen_saves_through_the_api(server, sample_invoice, monkeypatch):
@@ -407,6 +510,37 @@ def test_remote_invoice_store_matches_the_local_store(server, sample_invoice):
     )
     with pytest.raises(ValueError, match="customer-linked"):
         customers.for_record("not_a_table", invoice_id)
+
+
+def test_remote_invoice_deletion_matches_local_safeguards(server, sample_invoice, monkeypatch):
+    from invoicing import deletion
+
+    store = RemoteInvoiceStore(ApiClient(server.base_url, server.token))
+
+    blockers, version, closeout = store.deletion_references(sample_invoice)
+    assert blockers == []
+    assert not closeout
+
+    def fail_snapshot(_target):
+        raise OSError("Private server diagnostic")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(deletion, "create_recovery_snapshot", fail_snapshot)
+        patch.setattr(deletion, "create_postgresql_snapshot", fail_snapshot)
+        with pytest.raises(ApiError, match="invoice was not deleted") as exc:
+            store.delete_invoice(sample_invoice, version, confirmed_unissued_and_unshipped=True)
+        assert exc.value.status == 503
+        assert "Private server diagnostic" not in str(exc.value.detail)
+        assert InvoiceStore.load(sample_invoice) is not None
+
+    snapshot = store.delete_invoice(
+        sample_invoice,
+        version,
+        confirmed_unissued_and_unshipped=True,
+    )
+
+    assert snapshot
+    assert InvoiceStore.load(sample_invoice) is None
 
 
 def test_invoicing_screen_saves_and_marks_paid_through_the_api(server, sample_invoice, monkeypatch):

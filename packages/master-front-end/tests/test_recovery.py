@@ -982,7 +982,7 @@ def test_imported_quote_history_survives_recovery(tmp_path, monkeypatch, legacy)
 
 
 def test_historical_order_prices_survive_export_recovery(tmp_path, monkeypatch):
-    from po_builder.persistence import PurchaseOrderStore
+    from po_builder.persistence import DueDateChange, PurchaseOrderStore
     from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 
     source = create_database_file(tmp_path / "source.sqlite3")
@@ -1003,6 +1003,10 @@ def test_historical_order_prices_survive_export_recovery(tmp_path, monkeypatch):
             (line_id, order.entity_id, "12.50", "150.00", "example-batch", "Example sheet row 2", 2025),
         )
         expected = dict(connection.execute("SELECT * FROM historical_order_line_prices").fetchone())
+    PurchaseOrderStore.change_due_date(
+        order.entity_id, line_id, DueDateChange("2025-01-15", "2025-01-18", "E1", "Employee", ["notice.pdf"]),
+    )
+    history = PurchaseOrderStore.date_history(order.entity_id, line_id)
     snapshot = create_recovery_snapshot(source)
     exported = json.loads((snapshot / "po_builder.json").read_text(encoding="utf-8"))
     assert exported["tables"]["historical_order_line_prices"] == [expected]
@@ -1010,6 +1014,28 @@ def test_historical_order_prices_survive_export_recovery(tmp_path, monkeypatch):
     with suite_database.open_connection(target) as connection:
         assert dict(connection.execute("SELECT * FROM historical_order_line_prices").fetchone()) == expected
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    monkeypatch.setattr(suite_database, "_database_path", target)
+    assert PurchaseOrderStore.date_history(order.entity_id, line_id) == history
+
+
+def test_po_action_audit_survives_readable_recovery_even_after_deletion(tmp_path, monkeypatch):
+    from po_builder import deletion
+    from po_builder.persistence import OrderAction, PurchaseOrderStore
+    from po_builder.po_model import PurchaseOrder
+
+    source = create_database_file(tmp_path / "source.sqlite3")
+    monkeypatch.setattr(suite_database, "_database_path", source)
+    order = PurchaseOrder(po_number="DUPLICATE", customer="Example")
+    PurchaseOrderStore.save(order)
+    _, version = deletion.references(order.entity_id)
+    deletion.delete_order(order.entity_id, version, OrderAction("E1", "Employee", "Duplicate", "DELETE"))
+    expected = PurchaseOrderStore.action_history(order.entity_id)
+    assert len(expected) == 1
+    snapshot = create_recovery_snapshot(source)
+    target = restore_database_from_exports(tmp_path / "restored.sqlite3", snapshot)
+    monkeypatch.setattr(suite_database, "_database_path", target)
+    assert PurchaseOrderStore.load(order.entity_id) is None
+    assert PurchaseOrderStore.action_history(order.entity_id) == expected
 
 
 @pytest.mark.parametrize("legacy", [False, True])

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import tkinter as tk
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -18,6 +19,7 @@ from customer_registry.picker import CustomerPickerStore, customer_combobox, is_
 from customer_registry.persistence import CustomerStore
 from part_builder.persistence import PartBuildStore
 from part_builder.lifecycle import confirm_part_id, confirm_part_identity, confirm_part_use
+from qms_common.administrator import signed_in_employee
 from qms_common.database import DatabaseError
 from qms_common.date_picker import DatePicker as _DatePicker
 from qms_common.document_store import DocumentStoreError, current_document_root
@@ -38,7 +40,7 @@ from quote_builder.persistence import QuoteStore
 
 from . import deletion as po_deletion
 from .folders import customer_documents, ensure_purchase_order_folder_by_id, purchase_order_target
-from .persistence import PurchaseOrderStore
+from .persistence import DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry, PurchaseOrderStore
 from .po_model import (
     PurchaseOrder,
     PurchaseOrderLineItem,
@@ -62,13 +64,26 @@ class _PurchaseOrderStore(Protocol):
 
     def line_usage(self, line_ids) -> dict[str, str]: ...
 
+    def date_history(self, order_id: str, line_id: str) -> list[DueDateHistoryEntry]: ...
+
+    def change_due_date(self, order_id: str, line_id: str, change: DueDateChange) -> None: ...
+
+    def action_history(self, order_id: str) -> list[OrderActionEntry]: ...
+
+    def cancel_line(
+        self, order_id: str, line_id: str, expected_updated_at: str, action: OrderAction,
+        *, finalize: bool = False, documents: list[str] | None = None,
+    ) -> OrderActionEntry: ...
+
     def save(self, purchase_order: PurchaseOrder, as_new: bool = False) -> str: ...
 
 
 class _PurchaseOrderDeletion(Protocol):
     def references(self, entity_id: str) -> tuple[list[str], str]: ...
 
-    def delete_order(self, entity_id: str, expected_updated_at: str) -> tuple[Path | str, str | None]: ...
+    def delete_order(
+        self, entity_id: str, expected_updated_at: str, action: OrderAction,
+    ) -> tuple[Path | str, str | None]: ...
 
 
 def _to_int(text: str, label: str) -> int:
@@ -103,6 +118,112 @@ def _blanket_unit_price(
         if price is not None:
             return price
     return None
+
+
+class _DueDateDialog(simpledialog.Dialog):
+    def __init__(self, frame: POBuilderFrame, line: PurchaseOrderLineItem, history: list[DueDateHistoryEntry]):
+        self.frame = frame
+        self.line = line
+        self.history = history
+        self.employee = signed_in_employee(frame)
+        self.files: list[Path] = []
+        super().__init__(frame, "Change Due Date")
+
+    def body(self, master):
+        order = self.frame.purchase_order
+        ttk.Label(master, text=f"PO {order.display_number}  |  {self.line.part_number} Rev {self.line.revision}"
+                  f"  |  Current due date: {self.line.due_date}").pack(anchor=tk.W)
+        actor = self.employee.name or self.employee.employee_id
+        ttk.Label(master, text=f"Employee: {actor}" if self.employee.employee_id
+                  else "Sign in as an employee to change the due date.").pack(anchor=tk.W)
+        row = ttk.Frame(master)
+        row.pack(fill=tk.X, pady=8)
+        ttk.Label(row, text="New due date (YYYY-MM-DD)").pack(side=tk.LEFT)
+        self.new_date = tk.StringVar(self)
+        entry = ttk.Entry(row, textvariable=self.new_date, width=16)
+        entry.pack(side=tk.LEFT, padx=6)
+        ttk.Button(row, text="Choose...", command=self._choose).pack(side=tk.LEFT)
+        box = ttk.LabelFrame(master, text="Supporting files (optional) - drop files here")
+        box.pack(fill=tk.X)
+        self.file_list = tk.Listbox(box, height=3, selectmode=tk.EXTENDED, exportselection=False)
+        self.file_list.pack(fill=tk.X)
+        ttk.Button(box, text="Browse...", command=self._browse).pack(side=tk.LEFT)
+        ttk.Button(box, text="Remove Selected", command=self._remove).pack(side=tk.LEFT)
+        register_file_drop(box, self._add, include_children=True)
+        ttk.Label(master, text="Change history (newest first)").pack(anchor=tk.W, pady=(8, 0))
+        log = ttk.Frame(master)
+        log.pack(fill=tk.BOTH, expand=True)
+        history = tk.Text(log, height=6, width=75, wrap=tk.WORD)
+        scroll = ttk.Scrollbar(log, command=history.yview)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        history.configure(yscrollcommand=scroll.set)
+        history.pack(fill=tk.BOTH, expand=True)
+        for item in self.history:
+            when = datetime.fromisoformat(item.changed_at).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+            history.insert(tk.END, f"{when}  |  {item.employee_name or item.employee_id}  |  "
+                           f"{item.old_date} -> {item.new_date}\n")
+            if item.documents:
+                history.insert(tk.END, f"    Files: {', '.join(item.documents)}\n")
+        if not self.history:
+            history.insert(tk.END, "No date changes recorded.")
+        history.configure(state=tk.DISABLED)
+        ttk.Label(master, text="Saving changes the PO only. Review affected travelers in Job Builder.").pack(anchor=tk.W)
+        return entry
+
+    def buttonbox(self):
+        bar = ttk.Frame(self)
+        bar.pack(pady=6)
+        ttk.Button(bar, text="Save Date Change", command=self.ok,
+                   state=tk.NORMAL if self.employee.employee_id else tk.DISABLED).pack(side=tk.LEFT, padx=4)
+        ttk.Button(bar, text="Cancel", command=self.cancel).pack(side=tk.LEFT)
+        self.bind("<Escape>", self.cancel)
+
+    def _choose(self):
+        _DatePicker(self, self.new_date.get() or self.line.due_date, self.new_date.set, title="Choose Due Date")
+        self.grab_set()
+
+    def _browse(self):
+        self._add(filedialog.askopenfilenames(parent=self, title="Add Supporting Files"))
+
+    def _add(self, paths):
+        for source in paths:
+            path = Path(source)
+            if not path.is_file():
+                messagebox.showerror("Supporting Files", f"Select an existing file:\n{path}", parent=self)
+            elif path not in self.files:
+                self.files.append(path)
+                self.file_list.insert(tk.END, path.name)
+
+    def _remove(self):
+        for index in reversed(self.file_list.curselection()):
+            self.files.pop(index)
+            self.file_list.delete(index)
+
+    def validate(self):
+        order_id = self.frame.current_po_id
+        change = DueDateChange(self.line.due_date, self.new_date.get().strip(),
+                               self.employee.employee_id, self.employee.name, [])
+        try:
+            change.validate()
+            if (not order_id or order_id != self.frame.purchase_order.entity_id
+                    or self.line not in self.frame.purchase_order.line_items
+                    or signed_in_employee(self.frame) != self.employee):
+                raise ValueError("The PO or signed-in employee changed. Reopen this dialog.")
+            if self.files:
+                folder = self.frame._customer_documents_folder()
+                if folder is None:
+                    return False
+                results = add_documents(folder, self.files, folder)
+                if any(item.result is None for item in results):
+                    raise ValueError("Date not changed. Check the supporting files:\n" + describe_added(results, folder))
+                change = replace(change, documents=[item.result.path.name for item in results if item.result])
+            self.frame._store.change_due_date(order_id, self.line.entity_id, change)
+        except (DatabaseError, sqlite3.Error, OSError, ValueError) as error:
+            note = "\nSupporting files already filed remain in PO Documents." if change.documents else ""
+            messagebox.showerror("Change Due Date", f"{error}{note}", parent=self)
+            return False
+        self.result = change.new_date
+        return True
 
 
 class POBuilderFrame(ttk.Frame):
@@ -339,6 +460,12 @@ class POBuilderFrame(ttk.Frame):
         ttk.Button(line_items_buttons, text="Edit Unit Price...", command=self._edit_unit_price).pack(
             side=tk.LEFT, padx=(6, 0)
         )
+        ttk.Button(line_items_buttons, text="Change Due Date...", command=self._change_due_date).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
+        ttk.Button(line_items_buttons, text="Cancel / Review Line...", command=self._cancel_line).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
 
     # ==================================================
     # Header <-> model sync
@@ -469,6 +596,118 @@ class POBuilderFrame(ttk.Frame):
             return
         self._refresh_line_items()
         self.line_items_tree.selection_set(selection[0])
+
+    def _change_due_date(self) -> None:
+        title = "Change Due Date"
+        selection = self.line_items_tree.selection()
+        if not selection:
+            messagebox.showinfo(title, "Select a PO line first.", parent=self)
+            return
+        if not self.current_po_id or self.has_unsaved_changes():
+            messagebox.showinfo(title, "Save the PO and any pending edits first.", parent=self)
+            return
+        line = self.purchase_order.line_items[int(selection[0])]
+        try:
+            history = self._store.date_history(self.current_po_id, line.entity_id)
+        except (DatabaseError, sqlite3.Error, OSError, ValueError) as error:
+            messagebox.showerror(title, f"Could not load due date history:\n{error}", parent=self)
+            return
+        dialog = _DueDateDialog(self, line, history)
+        if dialog.result:
+            line.due_date = dialog.result
+            self._refresh_line_items()
+            self.line_items_tree.selection_set(selection[0])
+            self._saved_snapshot = self._current_snapshot()
+            if self.purchase_order.order_type == "Release":
+                offer_folder_move(self, title, PURCHASE_ORDER, self.current_po_id,
+                                  lambda root: purchase_order_target(root, self.purchase_order))
+        self._refresh_customer_documents()
+
+    def _confirm_order_action(self, title: str, warning: str, word: str) -> OrderAction | None:
+        employee = signed_in_employee(self)
+        if not employee.employee_id:
+            messagebox.showerror(title, "Sign in as an employee before continuing.", parent=self)
+            return None
+        reason = simpledialog.askstring(
+            title, f"{warning}\n\nEmployee: {employee.name or employee.employee_id}\nEnter the reason:", parent=self,
+        )
+        if reason is None:
+            return None
+        typed = simpledialog.askstring(title, f"{warning}\n\nType {word} to confirm:", parent=self)
+        if typed is None:
+            return None
+        if signed_in_employee(self) != employee:
+            messagebox.showerror(title, "The signed-in employee changed. Try again.", parent=self)
+            return None
+        action = OrderAction(employee.employee_id, employee.name, reason, typed)
+        try:
+            action.validate(word)
+        except ValueError as error:
+            messagebox.showerror(title, str(error), parent=self)
+            return None
+        return action
+
+    def _cancel_line(self) -> None:
+        title = "Cancel / Review PO Line"
+        selection = self.line_items_tree.selection()
+        order_id = self.current_po_id
+        if not selection or not order_id or self.has_unsaved_changes():
+            messagebox.showinfo(title, "Save the PO and select a line first.", parent=self)
+            return
+        line = self.purchase_order.line_items[int(selection[0])]
+        documents = []
+        try:
+            _, version = self._deletion.references(order_id)
+            stored = self._store.load(order_id)
+            if stored is None or line not in stored.line_items or stored.display_number != self.purchase_order.display_number:
+                raise ValueError("The PO changed. Reopen it before cancelling.")
+            history = [event for event in self._store.action_history(order_id) if event.line_id == line.entity_id]
+            latest = history[0] if history else None
+            if latest and latest.action == "cancelled":
+                messagebox.showinfo(title, f"{latest.cancelled_quantity} cancelled by "
+                                    f"{latest.employee_name or latest.employee_id} on {latest.changed_at}.\n\n"
+                                    f"Reason: {latest.reason}", parent=self)
+                return
+            warning = f"PO {stored.display_number} | {line.part_number} Rev {line.revision}\n"
+            if latest:
+                warning += ("Finalize cancellation only after reviewing work, material and billing.\n"
+                            f"Review: {', '.join(latest.review_reasons)}\n"
+                            f"Requested by {latest.employee_name or latest.employee_id}: {latest.reason}")
+            else:
+                warning += ("Stop work and cancel the remaining unshipped, unbilled quantity. "
+                            "Existing work, material plans or billing will require a second review.")
+            warning += "\nThe original order, travelers and invoices will be kept."
+            if messagebox.askyesno(title, f"{warning}\n\nAttach supporting files?", parent=self):
+                files = filedialog.askopenfilenames(parent=self, title="Add Supporting Files")
+                if files:
+                    folder = self._customer_documents_folder()
+                    if folder is None:
+                        return
+                else:
+                    folder = None
+            else:
+                files, folder = (), None
+            action = self._confirm_order_action(title, warning, "CANCEL")
+            if action is None:
+                return
+            if folder is not None:
+                results = add_documents(folder, [Path(file) for file in files], folder)
+                if any(item.result is None for item in results):
+                    raise ValueError("Cancellation not recorded. Check the supporting files:\n"
+                                     + describe_added(results, folder))
+                documents = [item.result.path.name for item in results if item.result]
+            result = self._store.cancel_line(order_id, line.entity_id, version, action,
+                                             finalize=latest is not None, documents=documents)
+        except (RuntimeError, sqlite3.Error, OSError, ValueError) as error:
+            note = "\nSupporting files already filed remain in PO Documents." if documents else ""
+            messagebox.showerror(title, f"{error}{note}", parent=self)
+            return
+        self._refresh_customer_documents()
+        messagebox.showinfo(
+            title, f"Cancellation hold: {', '.join(result.review_reasons)}."
+            if result.action == "cancellation_pending" else f"Cancelled remaining quantity: {result.cancelled_quantity}.",
+            parent=self,
+        )
 
     def _load_part_build(self) -> None:
         try:
@@ -638,21 +877,21 @@ class POBuilderFrame(ttk.Frame):
         if stored is None:
             messagebox.showerror("Delete PO", "This PO no longer exists.", parent=self)
             return
+        label = stored.display_number or "(unnumbered PO)"
         lines = len(stored.line_items)
-        typed = simpledialog.askstring(
+        action = self._confirm_order_action(
             "Permanently Delete PO",
             f"Delete {label} for {stored.customer} ({lines} line{'s' if lines != 1 else ''})?\n\n"
             "Also removed: the jobs/travelers made from its lines, their shop-board cards and history, "
             "schedule comments and closed-line marks.\n"
             "A recovery snapshot is created first. Document files and folders are NOT deleted.\n"
-            + ("Unsaved changes on this screen will be discarded.\n" if self.has_unsaved_changes() else "")
-            + "\nType DELETE to confirm:",
-            parent=self,
+            + ("Unsaved changes on this screen will be discarded.\n" if self.has_unsaved_changes() else ""),
+            "DELETE",
         )
-        if typed != "DELETE":
+        if action is None:
             return
         try:
-            snapshot, folder = self._deletion.delete_order(self.current_po_id, version)
+            snapshot, folder = self._deletion.delete_order(self.current_po_id, version, action)
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Delete PO", str(error), parent=self)
             return
@@ -897,8 +1136,11 @@ class POBuilderFrame(ttk.Frame):
             previous = self._store.load(self.current_po_id) if self.current_po_id and not as_new else None
             old_lines = {line.entity_id: line for line in previous.line_items} if previous else {}
             for line in self.purchase_order.line_items:
+                old_line = old_lines.get(line.entity_id)
+                if old_line and old_line.due_date != line.due_date:
+                    raise ValueError("A saved due date differs from this copy. Reopen the PO and use Change Due Date.")
                 if (previous and previous.customer == self.purchase_order.customer
-                        and old_lines.get(line.entity_id) == line):
+                        and old_line == line):
                     continue
                 if line.part_build_id:
                     if not confirm_part_id(self, line.part_build_id, self._part_store):

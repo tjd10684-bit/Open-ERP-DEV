@@ -222,6 +222,14 @@ module's schema follows.
   link even when its file or shared drive is unavailable. New attachments still must be available.
   Database exports/recovery include the links; document files remain in the shared folder
   and need to be backed up with that folder.
+- **Delete Invoice...** permanently deletes a saved invoice only after typing `DELETE` and
+  confirming it was not sent to the customer and no goods have shipped. It creates a recovery
+  snapshot first and preserves invoice PDFs and other document files. Paid invoices, payment or
+  bank-reconciliation records, General Ledger references, invoices dated in a closed period,
+  and invoices with closeout jobs that have started or are otherwise in use are protected.
+  Deleting a blanket closeout also removes its eligible generated jobs and reopens the blanket
+  balance; the blanket PO and releases stay. Use this only to correct an invoice that has not
+  become an external or accounting record.
 - **Select PO...** hides purchase orders whose lines have all been closed in Master Schedule.
 - **Blanket closeout invoices** - made from Master Schedule's Blankets tab (*Close Blanket...*),
   never from Select PO. `InvoiceStore.save_blanket_closeout` saves the invoice on the blanket PO
@@ -246,8 +254,9 @@ module's schema follows.
 ## API mode
 
 When the main shell is launched with `OPEN_ERP_API=1`, Invoicing routes invoice reads, saves,
-quantity checks, invoice numbering, payment changes and payment recording through the local
-ERP API. Purchase-order and customer lookups used by the screen also use API-backed stores.
+quantity checks, invoice numbering, payment changes, payment recording and invoice deletion
+through the local ERP API. Purchase-order and customer lookups used by the screen also use
+API-backed stores.
 The switch remains off by default, so standalone and normal single-user operation continue to
 use the local database stores.
 
@@ -259,7 +268,8 @@ existing database paths.
 
 - Linking an Invoice to the Job/Job Traveler it closes out (today it only links to the
   Purchase Order and its lines).
-- A way to void/cancel an Invoice, distinct from just not generating its report.
+- An audit-preserving void/cancel workflow for invoices that have already been sent, shipped
+  against, paid, reconciled, or posted. Those invoices must not be hard-deleted.
 
 ## Layout
 

@@ -18,7 +18,7 @@ from qms_common.database_targets import PostgreSQLTarget
 from qms_common.postgresql_backup import PostgreSQLBackupError, create_postgresql_snapshot
 from qms_common.record_folders import JOB, PURCHASE_ORDER
 
-from .persistence import ensure_schema
+from .persistence import OrderAction, ensure_schema, record_order_action
 from .po_model import order_display_number
 
 
@@ -29,6 +29,7 @@ _LINE_DEPENDENTS = (
     ("purchase_order_line_closures", "purchase_order_line_item_id"),
 )
 _SNAPSHOT_TABLES = {
+    "purchase_order_date_changes",
     "purchase_orders", "purchase_order_line_items", "historical_order_line_prices", "record_folders",
     "invoices", "invoice_line_items", "jobs", "job_purchased_component_requirements",
     "job_travelers", "job_traveler_operation_steps",
@@ -54,6 +55,10 @@ def _line_ids(connection: Connection, entity_id: str) -> list[str]:
 def _blockers(connection: Connection, entity_id: str, tables: set[str]) -> list[str]:
     lines = _line_ids(connection, entity_id)
     found = []
+    if connection.execute(
+        "SELECT 1 FROM purchase_order_actions WHERE purchase_order_id=? AND line_id<>'' LIMIT 1", (entity_id,),
+    ).fetchone():
+        found.append("Recorded customer cancellation")
     if "invoices" in tables:
         query = "SELECT DISTINCT i.invoice_number FROM invoices i WHERE i.purchase_order_id=?"
         values = [entity_id]
@@ -80,12 +85,13 @@ def references(entity_id: str) -> tuple[list[str], str]:
         return _blockers(connection, entity_id, table_names(connection)), row["updated_at"]
 
 
-def delete_order(entity_id: str, expected_updated_at: str) -> tuple[Path, str | None]:
+def delete_order(entity_id: str, expected_updated_at: str, action: OrderAction) -> tuple[Path, str | None]:
     """Delete the PO and its dependent job records; return the snapshot and the kept folder link.
 
     ``expected_updated_at`` is the save time of the copy the user confirmed; if the PO was saved
     again elsewhere since, nothing is deleted.
     """
+    action.validate("DELETE")
     target = get_database_target()
     with open_connection(target) as connection:
         ensure_schema(connection)
@@ -141,7 +147,9 @@ def delete_order(entity_id: str, expected_updated_at: str) -> tuple[Path, str | 
             (PURCHASE_ORDER, entity_id),
         ).fetchone() if "record_folders" in tables else None
         delete("record_folders", "record_type=? AND record_id=?", [PURCHASE_ORDER, entity_id])
+        delete("purchase_order_date_changes", "purchase_order_id=?", [entity_id])
         delete("historical_order_line_prices", "purchase_order_id=?", [entity_id])
         delete("purchase_order_line_items", "purchase_order_id=?", [entity_id])
         delete("purchase_orders", "id=?", [entity_id])
+        record_order_action(connection, row, action, "deleted")
     return snapshot, folder[0] if folder else None

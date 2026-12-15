@@ -16,7 +16,7 @@ from master_schedule.persistence import ScheduleStore
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
 from po_builder.po_model import PurchaseOrder
-from po_builder.persistence import PurchaseOrderStore
+from po_builder.persistence import DueDateChange, PurchaseOrderStore
 from qms_common import database
 
 
@@ -367,6 +367,21 @@ def test_three_actions_switch_save_mode_and_keep_pdf_generation_separate(screen,
     frame._review_line(po.line_items[1].entity_id)
     assert frame.save_button.cget("text") == "Create Traveler"
     assert str(frame.report_button.cget("state")) == "disabled"
+
+
+def test_date_change_flags_only_the_selected_line_without_rewriting_traveler(shop):
+    po, _ = shop
+    job, traveler = create(po)
+    create(po, index=1)
+    line = po.line_items[0]
+    change = DueDateChange(line.due_date, "2026-12-12", "E1", "Employee", [])
+    PurchaseOrderStore.change_due_date(po.entity_id, line.entity_id, change)
+    rows = {row.line_id: row for row in ScheduleStore.load_rows()}
+    assert rows[line.entity_id].due_date == change.new_date
+    assert rows[line.entity_id].traveler_out_of_sync
+    assert not rows[po.line_items[1].entity_id].traveler_out_of_sync
+    assert JobStore.load(job.entity_id).due_date == line.due_date
+    assert JobTravelerStore.load(traveler.entity_id).due_date == line.due_date
 
 
 def test_header_update_preserves_steps_flags_schedule_and_clears_after_update(screen, shop):

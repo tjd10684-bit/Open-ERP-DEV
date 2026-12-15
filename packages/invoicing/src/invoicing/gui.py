@@ -209,6 +209,10 @@ class InvoicingFrame(ttk.Frame):
         ttk.Button(toolbar, text="New Invoice", command=self._new_invoice).pack(side=tk.LEFT)
         ttk.Button(toolbar, text="Open...", command=self._open_invoice).pack(side=tk.LEFT, padx=(8, 0))
         SaveButton(toolbar, text="Save", command=self._save_invoice).pack(side=tk.LEFT, padx=(8, 0))
+        self.delete_invoice_button = ttk.Button(
+            toolbar, text="Delete Invoice...", command=self._delete_invoice, state=tk.DISABLED,
+        )
+        self.delete_invoice_button.pack(side=tk.LEFT, padx=(8, 0))
         self.file_label = ttk.Label(toolbar, text="(unsaved invoice)", style="Hint.TLabel")
         self.file_label.pack(side=tk.RIGHT, padx=(0, 12))
         reports = ttk.Frame(self)
@@ -767,6 +771,9 @@ class InvoicingFrame(ttk.Frame):
     # ==================================================
 
     def _refresh_invoice_lines(self) -> None:
+        self.delete_invoice_button.configure(
+            state=tk.NORMAL if self.current_invoice_id is not None else tk.DISABLED,
+        )
         if self._closeout_rows and self.invoice.line_items and self.on_open_job is not None:
             self.closeout_job_button.pack(side=tk.LEFT, padx=(8, 0))
         else:
@@ -1085,6 +1092,57 @@ class InvoicingFrame(ttk.Frame):
 
     def _save_invoice(self) -> None:
         self._write_to(as_new=self.current_invoice_id is None)
+
+    def _delete_invoice(self) -> None:
+        invoice_id = self.current_invoice_id
+        if invoice_id is None or not self._lookup_selection_valid():
+            return
+        try:
+            blockers, version, is_closeout = self._store.deletion_references(invoice_id)
+        except (DatabaseError, OSError, RuntimeError, ValueError) as error:
+            messagebox.showerror("Delete Invoice", str(error), parent=self)
+            return
+        if blockers:
+            messagebox.showerror(
+                "Invoice Cannot Be Deleted",
+                f"Invoice {self.invoice.invoice_number} is protected:\n\n" + "\n".join(blockers),
+                parent=self,
+            )
+            return
+        description = (
+            "The blanket closeout jobs will also be removed and the remaining blanket balance reopened. "
+            "The blanket PO and its releases will stay."
+            if is_closeout else "The invoiced quantities will be released back to their PO lines."
+        )
+        typed = simpledialog.askstring(
+            "Permanently Delete Invoice",
+            f"Delete invoice {self.invoice.invoice_number} for {self.invoice.customer}?\n\n"
+            f"{description}\n"
+            "A recovery snapshot is created first. Invoice PDFs and other document files are NOT deleted.\n"
+            "Only continue if this invoice has not been sent to the customer and no goods have shipped.\n"
+            + ("Unsaved screen edits will be discarded.\n" if self.has_unsaved_changes() else "")
+            + "\nType DELETE to confirm:",
+            parent=self,
+        )
+        if typed != "DELETE":
+            return
+        try:
+            snapshot = self._store.delete_invoice(
+                invoice_id,
+                version,
+                confirmed_unissued_and_unshipped=True,
+            )
+        except (DatabaseError, OSError, RuntimeError, ValueError) as error:
+            messagebox.showerror("Delete Invoice", str(error), parent=self)
+            return
+        invoice_number = self.invoice.invoice_number
+        self._reset_invoice()
+        messagebox.showinfo(
+            "Invoice Deleted",
+            f"Invoice {invoice_number} was deleted.\n\nRecovery snapshot:\n{snapshot}\n\n"
+            "Document files were kept.",
+            parent=self,
+        )
 
     def _write_to(self, as_new: bool = False) -> None:
         if not self._lookup_selection_valid():

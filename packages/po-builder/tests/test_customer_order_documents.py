@@ -13,6 +13,7 @@ from po_builder.gui import POBuilderFrame
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common import database, document_store
+from qms_common.administrator import set_signed_in_employee
 from qms_common.documents import AddedDocument, add_documents
 from qms_common.record_folders import PURCHASE_ORDER, locate_record_folder
 from qms_common.session import autosave
@@ -52,6 +53,93 @@ def save(frame):
     frame.po_number_var.set("4410")
     frame.customer_var.set("Acme Co")
     frame._save_po()
+
+
+def test_date_dialog_files_evidence_and_records_signed_in_employee(frame, order_pdf, monkeypatch):
+    from job_traveler.document_gathering import collect_documents
+    from qms_common.document_gathering import DocumentPart
+
+    order = PurchaseOrder(po_number="4410", customer="Acme Co")
+    line = order.add_line_item("A1", "A", 2, "2026-10-01")
+    PurchaseOrderStore.save(order)
+    assert frame.open_po_id(order.entity_id)
+    frame.line_items_tree.selection_set("0")
+    set_signed_in_employee(frame, "E123", "Test Employee")
+    frame._add_customer_documents([order_pdf])
+    order_pdf.write_bytes(b"%PDF revised date")
+
+    def submit(dialog, *args):
+        dialog._add([order_pdf])
+        dialog.new_date.set("2026-10-15")
+        dialog.ok()
+
+    monkeypatch.setattr(gui._DueDateDialog, "wait_window", submit)
+    frame._change_due_date()
+    assert not frame.has_unsaved_changes()
+    assert frame.line_items_tree.set("0", "due_date") == "2026-10-15"
+    entry, = PurchaseOrderStore.date_history(order.entity_id, line.entity_id)
+    assert (entry.old_date, entry.new_date) == ("2026-10-01", "2026-10-15")
+    assert (entry.employee_id, entry.employee_name) == ("E123", "Test Employee")
+    assert entry.changed_at and entry.documents == ["customer-po-02.pdf"]
+    root = document_store.current_document_root()
+    packet = collect_documents(root, order.customer, [DocumentPart("A1", "A", line.entity_id)], order.entity_id)
+    stored = next(doc.path for doc in packet.unique_documents() if doc.path.name == entry.documents[0])
+    assert packet.categories[stored.resolve()] == "PO Attachments"
+    assert stored.read_bytes() == order_pdf.read_bytes()
+
+
+def test_date_dialog_rejects_missing_login_invalid_date_and_failed_copy(frame, order_pdf, monkeypatch):
+    order = PurchaseOrder(po_number="4410", customer="Acme Co")
+    line = order.add_line_item("A1", "A", 2, "2026-10-01")
+    PurchaseOrderStore.save(order)
+    assert frame.open_po_id(order.entity_id)
+    frame.line_items_tree.selection_set("0")
+    errors = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda title, text, **kwargs: errors.append(text))
+
+    def attempt(dialog, *args):
+        dialog.new_date.set("2026-11-01")
+        if dialog.employee.employee_id:
+            for invalid in ("", "2026-02-30", line.due_date):
+                dialog.new_date.set(invalid)
+                assert not dialog.validate()
+            dialog.new_date.set("2026-11-01")
+            dialog._add([order_pdf])
+            order_pdf.unlink()
+        assert not dialog.validate()
+        dialog.cancel()
+
+    monkeypatch.setattr(gui._DueDateDialog, "wait_window", attempt)
+    frame._change_due_date()
+    assert "Sign in" in errors[-1]
+    set_signed_in_employee(frame, "E123", "Test Employee")
+    frame._change_due_date()
+    assert "Not added" in errors[-1]
+    assert PurchaseOrderStore.date_history(order.entity_id, line.entity_id) == []
+    assert PurchaseOrderStore.load(order.entity_id).line_items[0].due_date == line.due_date
+
+
+def test_cancel_line_files_customer_notice_and_uses_signed_in_employee(frame, order_pdf, monkeypatch):
+    order = PurchaseOrder(po_number="4410", customer="Acme Co")
+    line = order.add_line_item("A1", "A", 2, "2026-10-01")
+    PurchaseOrderStore.save(order)
+    assert frame.open_po_id(order.entity_id)
+    frame.line_items_tree.selection_set("0")
+    set_signed_in_employee(frame, "E123", "Test Employee")
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *args, **kwargs: True)
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *args, **kwargs: None)
+    monkeypatch.setattr(gui.filedialog, "askopenfilenames", lambda **kwargs: (str(order_pdf),))
+    answers = iter(("Customer email", "CANCEL"))
+    monkeypatch.setattr(gui.simpledialog, "askstring", lambda *args, **kwargs: next(answers))
+
+    frame._cancel_line()
+
+    (entry,) = PurchaseOrderStore.action_history(order.entity_id)
+    assert (entry.line_id, entry.employee_id, entry.reason, entry.cancelled_quantity) == (
+        line.entity_id, "E123", "Customer email", 2,
+    )
+    assert entry.documents == [order_pdf.name]
+    assert [name for name, _ in rows(frame)] == [order_pdf.name]
 
 
 def test_unsaved_drop_opens_source_then_files_on_save(frame, order_pdf, monkeypatch):

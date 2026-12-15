@@ -6,11 +6,12 @@ import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from pathlib import Path
 from uuid import uuid4
 
 from job_traveler.persistence import ensure_schema as ensure_job_schema
 from job_traveler.po_review import CloseoutJobPlan, save_closeout_jobs, validate_closeout_jobs
-from po_builder.persistence import ensure_schema as ensure_po_schema
+from po_builder.persistence import cancellation_states, ensure_schema as ensure_po_schema
 from po_builder.po_model import order_display_number
 from qms_common.customer_links import current_customer_names, ensure_customer_link
 from qms_common.database import (
@@ -150,11 +151,22 @@ class OverInvoicedError(ValueError):
 
 def _check_po_line_quantities(connection: sqlite3.Connection, invoice: Invoice, invoice_id: str) -> None:
     wanted: dict[str, int] = {}
+    shipped: dict[str, int] = {}
     for line in invoice.line_items:
         if line.purchase_order_line_item_id:
             wanted[line.purchase_order_line_item_id] = (
                 wanted.get(line.purchase_order_line_item_id, 0) + line.quantity_invoiced
             )
+            shipped[line.purchase_order_line_item_id] = (
+                shipped.get(line.purchase_order_line_item_id, 0) + line.quantity_shipped
+            )
+    previous = {row[0]: (row[1], row[2]) for row in connection.execute(
+        """SELECT purchase_order_line_item_id, SUM(quantity_invoiced), SUM(quantity_shipped)
+           FROM invoice_line_items WHERE invoice_id=? GROUP BY purchase_order_line_item_id""", (invoice_id,),
+    )}
+    for line_id in (wanted.keys() | previous.keys()) & cancellation_states(connection).keys():
+        if (wanted.get(line_id, 0), shipped.get(line_id, 0)) != previous.get(line_id, (0, 0)):
+            raise ValueError("Cannot change shipped or billed quantities on a line on cancellation hold or cancelled.")
     for line_id, quantity in wanted.items():
         ordered = connection.execute(
             "SELECT part_number, revision, quantity FROM purchase_order_line_items WHERE id = ?", (line_id,)
@@ -341,6 +353,27 @@ class PaidInvoiceError(ValueError):
 
 
 class InvoiceStore:
+    @staticmethod
+    def deletion_references(invoice_id: str) -> tuple[list[str], str, bool]:
+        from .deletion import references
+
+        return references(invoice_id)
+
+    @staticmethod
+    def delete_invoice(
+        invoice_id: str,
+        expected_updated_at: str,
+        *,
+        confirmed_unissued_and_unshipped: bool,
+    ) -> Path:
+        from .deletion import delete_invoice
+
+        return delete_invoice(
+            invoice_id,
+            expected_updated_at,
+            confirmed_unissued_and_unshipped=confirmed_unissued_and_unshipped,
+        )
+
     @staticmethod
     def list_summaries() -> list[dict[str, str]]:
         with open_connection() as connection:

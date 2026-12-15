@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TypedDict
@@ -26,7 +28,65 @@ from qms_common.database import (
 
 from .po_model import PurchaseOrder, PurchaseOrderLineItem, optional_unit_price, order_display_number
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 9
+
+
+@dataclass(frozen=True)
+class OrderAction:
+    employee_id: str
+    employee_name: str
+    reason: str
+    confirmation: str
+
+    def validate(self, word: str) -> None:
+        if not self.employee_id.strip():
+            raise ValueError("Sign in as an employee before continuing.")
+        if not self.reason.strip() or len(self.reason) > 1000:
+            raise ValueError("Enter a reason of 1 to 1000 characters.")
+        if self.confirmation != word:
+            raise ValueError(f"Type {word} to confirm.")
+
+
+@dataclass(frozen=True)
+class OrderActionEntry:
+    action: str
+    purchase_order_id: str
+    line_id: str
+    po_number: str
+    customer: str
+    employee_id: str
+    employee_name: str
+    reason: str
+    changed_at: str
+    cancelled_quantity: int
+    documents: list[str]
+    review_reasons: list[str]
+
+
+@dataclass(frozen=True)
+class DueDateChange:
+    old_date: str
+    new_date: str
+    employee_id: str
+    employee_name: str
+    documents: list[str]
+
+    def validate(self) -> None:
+        if not self.employee_id.strip():
+            raise ValueError("Sign in as an employee before changing a due date.")
+        try:
+            parsed = date.fromisoformat(self.new_date)
+        except ValueError as error:
+            raise ValueError("Enter a valid new due date (YYYY-MM-DD).") from error
+        if parsed.isoformat() != self.new_date:
+            raise ValueError("Enter a valid new due date (YYYY-MM-DD).")
+        if self.new_date == self.old_date:
+            raise ValueError("The new due date must differ from the current date.")
+
+
+@dataclass(frozen=True)
+class DueDateHistoryEntry(DueDateChange):
+    changed_at: str
 
 
 class PurchaseOrderLineSummary(TypedDict):
@@ -81,6 +141,38 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             purchase_order_line_item_id TEXT PRIMARY KEY,
             closed_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS purchase_order_date_changes (
+            id TEXT PRIMARY KEY,
+            purchase_order_id TEXT NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+            purchase_order_line_item_id TEXT NOT NULL,
+            old_date TEXT NOT NULL,
+            new_date TEXT NOT NULL,
+            employee_id TEXT NOT NULL,
+            employee_name TEXT NOT NULL,
+            documents TEXT NOT NULL,
+            changed_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS purchase_order_date_changes_idx
+            ON purchase_order_date_changes (purchase_order_id, purchase_order_line_item_id, changed_at);
+        -- No FK: deletion audit entries must outlive their PO.
+        CREATE TABLE IF NOT EXISTS purchase_order_actions (
+            id TEXT PRIMARY KEY,
+            purchase_order_id TEXT NOT NULL,
+            line_id TEXT NOT NULL,
+            action TEXT NOT NULL CHECK (action IN ('deleted', 'cancellation_pending', 'cancelled')),
+            po_number TEXT NOT NULL,
+            customer TEXT NOT NULL,
+            employee_id TEXT NOT NULL,
+            employee_name TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            changed_at TEXT NOT NULL,
+            cancelled_quantity INTEGER NOT NULL,
+            documents TEXT NOT NULL,
+            review_reasons TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS purchase_order_actions_order_idx
+            ON purchase_order_actions (purchase_order_id, changed_at);
+        CREATE INDEX IF NOT EXISTS purchase_order_actions_line_idx ON purchase_order_actions (line_id);
         -- Separate from rewritten line rows so ordinary PO saves retain import provenance.
         CREATE TABLE IF NOT EXISTS historical_order_line_prices (
             line_id TEXT PRIMARY KEY,
@@ -169,6 +261,54 @@ _HAS_OPEN_LINE = """
 
 
 class PurchaseOrderStore:
+    @staticmethod
+    def action_history(order_id: str) -> list[OrderActionEntry]:
+        with open_connection() as connection:
+            ensure_schema(connection)
+            return [_action_entry(row) for row in connection.execute(
+                """SELECT * FROM purchase_order_actions WHERE purchase_order_id=?
+                   ORDER BY changed_at DESC, id DESC""", (order_id,),
+            )]
+
+    @staticmethod
+    def cancel_line(
+        order_id: str, line_id: str, expected_updated_at: str, action: OrderAction,
+        *, finalize: bool = False, documents: list[str] | None = None,
+    ) -> OrderActionEntry:
+        action.validate("CANCEL")
+        with open_connection() as connection:
+            ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
+            order = connection.execute("SELECT * FROM purchase_orders WHERE id=?", (order_id,)).fetchone()
+            line = connection.execute(
+                "SELECT quantity FROM purchase_order_line_items WHERE purchase_order_id=? AND id=?",
+                (order_id, line_id),
+            ).fetchone()
+            if order is None or line is None or order["updated_at"] != expected_updated_at:
+                raise ValueError("The PO changed or was removed. Reopen it before cancelling.")
+            if order["order_type"] == "Blanket":
+                raise ValueError("Cancel individual release lines, not the blanket commitment.")
+            if connection.execute(
+                "SELECT 1 FROM purchase_order_line_closures WHERE purchase_order_line_item_id=?", (line_id,),
+            ).fetchone():
+                raise ValueError("A closed PO line cannot be cancelled.")
+            status = cancellation_states(connection, line_id).get(line_id)
+            if (finalize and status != "cancellation_pending") or (not finalize and status):
+                raise ValueError("This line is no longer in the expected cancellation state. Reopen the PO.")
+            reasons, committed = _cancellation_review(connection, line_id)
+            remaining = line["quantity"] - committed
+            if remaining <= 0:
+                raise ValueError("There is no unshipped, unbilled quantity left to cancel.")
+            kind = "cancellation_pending" if reasons and not finalize else "cancelled"
+            entry = record_order_action(
+                connection, order, action, kind, line_id=line_id,
+                cancelled_quantity=remaining if kind == "cancelled" else 0,
+                documents=documents, review_reasons=reasons,
+            )
+            connection.execute("UPDATE purchase_orders SET updated_at=? WHERE id=?", (entry.changed_at, order_id))
+            return entry
+
     @staticmethod
     def list_line_summaries(database_path: Path | None = None) -> list[PurchaseOrderLineSummary]:
         """Return production lines, including billed closeout quantities, and closure status."""
@@ -274,6 +414,8 @@ class PurchaseOrderStore:
         try:
             with open_connection() as connection:
                 ensure_schema(connection)
+                connection.commit()
+                begin_write(connection)
                 if closed:
                     PurchaseOrderStore.close_lines(connection, [purchase_order_line_item_id])
                 else:
@@ -291,6 +433,8 @@ class PurchaseOrderStore:
     @staticmethod
     def close_lines(connection: sqlite3.Connection, line_ids: list[str]) -> None:
         """Record closures inside the caller's transaction."""
+        for line_id in line_ids:
+            require_active_line(connection, line_id)
         now = datetime.now(timezone.utc).isoformat()
         connection.executemany(
             """INSERT INTO purchase_order_line_closures (purchase_order_line_item_id, closed_at)
@@ -346,6 +490,47 @@ class PurchaseOrderStore:
             return line_usage(connection, line_ids)
 
     @staticmethod
+    def date_history(order_id: str, line_id: str) -> list[DueDateHistoryEntry]:
+        with open_connection() as connection:
+            ensure_schema(connection)
+            rows = connection.execute(
+                """SELECT * FROM purchase_order_date_changes
+                WHERE purchase_order_id=? AND purchase_order_line_item_id=? ORDER BY changed_at DESC, id DESC""",
+                (order_id, line_id),
+            )
+            return [
+                DueDateHistoryEntry(row["old_date"], row["new_date"], row["employee_id"],
+                                    row["employee_name"], json.loads(row["documents"]), row["changed_at"])
+                for row in rows
+            ]
+
+    @staticmethod
+    def change_due_date(order_id: str, line_id: str, change: DueDateChange) -> None:
+        change.validate()
+        with open_connection() as connection:
+            ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
+            require_active_line(connection, line_id)
+            now = datetime.now(timezone.utc).isoformat()
+            updated = connection.execute(
+                """UPDATE purchase_order_line_items SET due_date=?
+                WHERE purchase_order_id=? AND id=? AND due_date=?""",
+                (change.new_date, order_id, line_id, change.old_date),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("The PO line changed or was removed. Reopen the PO before changing its date.")
+            connection.execute(
+                """INSERT INTO purchase_order_date_changes
+                (id, purchase_order_id, purchase_order_line_item_id, old_date, new_date,
+                 employee_id, employee_name, documents, changed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (str(uuid4()), order_id, line_id, change.old_date, change.new_date,
+                 change.employee_id, change.employee_name, json.dumps(change.documents), now),
+            )
+            connection.execute("UPDATE purchase_orders SET updated_at=? WHERE id=?", (now, order_id))
+
+    @staticmethod
     def save(purchase_order: PurchaseOrder, as_new: bool = False) -> str:
         prices = [optional_unit_price(line.unit_price) for line in purchase_order.line_items]
         entity_id = str(uuid4()) if as_new else purchase_order.entity_id
@@ -363,6 +548,34 @@ class PurchaseOrderStore:
                 previous = connection.execute(
                     "SELECT * FROM purchase_orders WHERE id = ?", (entity_id,)
                 ).fetchone()
+                if previous:
+                    protected = connection.execute(
+                        """SELECT l.* FROM purchase_order_line_items l WHERE l.purchase_order_id=?
+                           AND EXISTS (SELECT 1 FROM purchase_order_actions a WHERE a.line_id=l.id)""",
+                        (entity_id,),
+                    ).fetchall()
+                    incoming = {line.entity_id: (line, price) for line, price in zip(purchase_order.line_items, prices)}
+                    for row in protected:
+                        if row["id"] not in incoming:
+                            raise ValueError("A line with cancellation history cannot be removed.")
+                        line, price = incoming[row["id"]]
+                        if (line.part_number, line.revision, line.quantity, line.due_date,
+                                line.part_build_id or None, price) != (
+                                row["part_number"], row["revision"], row["quantity"], row["due_date"],
+                                row["part_build_id"], optional_unit_price(row["unit_price"])):
+                            raise ValueError("A line on cancellation hold or already cancelled cannot be edited.")
+                    # A stale editor must not undo a recorded reschedule when saving other fields.
+                    recorded = connection.execute(
+                        """SELECT l.id, l.due_date FROM purchase_order_line_items l
+                        WHERE l.purchase_order_id=? AND EXISTS (
+                            SELECT 1 FROM purchase_order_date_changes c
+                            WHERE c.purchase_order_id=l.purchase_order_id AND c.purchase_order_line_item_id=l.id
+                        )""", (entity_id,),
+                    )
+                    dates = {line.entity_id: line.due_date for line in purchase_order.line_items}
+                    if any(row["id"] in dates and dates[row["id"]] != row["due_date"] for row in recorded):
+                        raise ValueError("A rescheduled line cannot be overwritten. "
+                                         "Reopen the PO and use Change Due Date.")
                 if previous and previous["release_number"]:
                     if (purchase_order.order_type != "Release"
                             or purchase_order.blanket_order_id != previous["blanket_order_id"]):
@@ -458,11 +671,83 @@ class PurchaseOrderStore:
         return entity_id
 
 
-_LINE_USERS = (("jobs", "a Job"), ("invoice_line_items", "an Invoice"))
+_LINE_USERS = (("jobs", "a Job"), ("invoice_line_items", "an Invoice"),
+               ("purchase_order_date_changes", "due date history"))
+
+
+def cancellation_states(connection: sqlite3.Connection, line_id: str | None = None) -> dict[str, str]:
+    if not table_exists(connection, "purchase_order_actions"):
+        return {}
+    where, params = (" AND line_id=?", (line_id,)) if line_id is not None else ("", ())
+    return {row["line_id"]: row["action"] for row in connection.execute(
+        "SELECT line_id, CASE WHEN SUM(CASE WHEN action='cancelled' THEN 1 ELSE 0 END)>0 "
+        "THEN 'cancelled' ELSE 'cancellation_pending' END AS action FROM purchase_order_actions "
+        "WHERE action IN ('cancellation_pending', 'cancelled')" + where + " GROUP BY line_id",
+        params,
+    )}
+
+
+def require_active_line(connection: sqlite3.Connection, line_id: str) -> None:
+    if line_id in cancellation_states(connection, line_id):
+        raise ValueError("This PO line is on cancellation hold or has been cancelled.")
+
+
+def _action_entry(row) -> OrderActionEntry:
+    return OrderActionEntry(
+        row["action"], row["purchase_order_id"], row["line_id"], row["po_number"], row["customer"],
+        row["employee_id"], row["employee_name"], row["reason"], row["changed_at"], row["cancelled_quantity"],
+        json.loads(row["documents"]), json.loads(row["review_reasons"]),
+    )
+
+
+def record_order_action(
+    connection: sqlite3.Connection, order, action: OrderAction, kind: str, *, line_id: str = "",
+    cancelled_quantity: int = 0, documents: list[str] | None = None, review_reasons: list[str] | None = None,
+) -> OrderActionEntry:
+    entry = OrderActionEntry(
+        kind, order["id"], line_id, order_display_number(order["po_number"], order["order_type"],
+                                                        order["release_number"]),
+        order["customer"], action.employee_id.strip(), action.employee_name.strip(), action.reason.strip(),
+        datetime.now(timezone.utc).isoformat(), cancelled_quantity, documents or [], review_reasons or [],
+    )
+    connection.execute(
+        """INSERT INTO purchase_order_actions
+           (id, purchase_order_id, line_id, action, po_number, customer, employee_id, employee_name, reason,
+            changed_at, cancelled_quantity, documents, review_reasons)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (str(uuid4()), entry.purchase_order_id, line_id, kind, entry.po_number, entry.customer, entry.employee_id,
+         entry.employee_name, entry.reason, entry.changed_at, cancelled_quantity, json.dumps(entry.documents),
+         json.dumps(entry.review_reasons)),
+    )
+    return entry
+
+
+def _cancellation_review(connection: sqlite3.Connection, line_id: str) -> tuple[list[str], int]:
+    reasons = []
+    tables = table_names(connection)
+    for table, field, reason in (
+        ("jobs", "purchase_order_line_item_id", "Linked job or traveler"),
+        ("shop_board_cards", "line_id", "Shop board activity"),
+        ("material_plan_lines", "source_line_id", "Linked material plan"),
+    ):
+        if table in tables and connection.execute(
+            f"SELECT 1 FROM {table} WHERE {field}=? LIMIT 1", (line_id,),
+        ).fetchone():
+            reasons.append(reason)
+    committed = 0
+    if "invoice_line_items" in tables:
+        totals = connection.execute(
+            """SELECT COALESCE(SUM(quantity_invoiced), 0), COALESCE(SUM(quantity_shipped), 0)
+               FROM invoice_line_items WHERE purchase_order_line_item_id=?""", (line_id,),
+        ).fetchone()
+        committed = max(totals[0], totals[1])
+        if committed:
+            reasons.append("Existing billing or shipments")
+    return reasons, committed
 
 
 def line_usage(connection: sqlite3.Connection, line_ids) -> dict[str, str]:
-    """PO line id -> what still points at it ("a Job" / "an Invoice")."""
+    """PO line id -> what still points at it."""
     line_ids = [line_id for line_id in line_ids if line_id]
     if not line_ids:
         return {}
@@ -518,9 +803,9 @@ def historical_unit_prices(connection: sqlite3.Connection) -> dict[str, Decimal]
 
 def _line_quantities(lines) -> dict[tuple[str, str], int]:
     quantities: dict[tuple[str, str], int] = {}
-    for part, revision, quantity in lines:
-        key = (part.strip().casefold(), revision.strip().casefold())
-        quantities[key] = quantities.get(key, 0) + quantity
+    for line in lines:
+        key = (line[0].strip().casefold(), line[1].strip().casefold())
+        quantities[key] = quantities.get(key, 0) + line[2]
     return quantities
 
 

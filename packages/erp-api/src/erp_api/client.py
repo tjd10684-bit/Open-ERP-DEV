@@ -24,6 +24,7 @@ from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 from part_builder.operation_rates import OperationRate, OperationRates
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import StaleRecordError
+from po_builder.persistence import DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import DatabaseError
 from quote_builder.quote_model import Quote
@@ -607,6 +608,22 @@ class ApiClient:
             raise
         return _purchase_order_from_json(payload)
 
+    def purchase_order_date_history(self, order_id: str, line_id: str) -> list[DueDateHistoryEntry]:
+        path = f"/v1/purchase-orders/{quote(order_id, safe='')}/lines/{quote(line_id, safe='')}/date-changes"
+        try:
+            return [DueDateHistoryEntry(**item) for item in self._request("GET", path)]
+        except TypeError as error:
+            raise ApiError("The Open ERP API returned invalid PO date history.") from error
+
+    def change_purchase_order_date(self, order_id: str, line_id: str, change: DueDateChange) -> None:
+        path = f"/v1/purchase-orders/{quote(order_id, safe='')}/lines/{quote(line_id, safe='')}/date-changes"
+        try:
+            self._request("POST", path, payload=asdict(change))
+        except ApiError as error:
+            if error.status == 400 and _error_kind(error) == "invalid":
+                raise ValueError(error.detail["message"]) from error
+            raise
+
     def purchase_order_deletion_references(self, entity_id: str) -> tuple[list[str], str]:
         try:
             result = self._get(
@@ -618,11 +635,12 @@ class ApiClient:
         except (KeyError, TypeError, ValueError) as error:
             raise ApiError("The Open ERP API returned an invalid purchase order deletion check.") from error
 
-    def delete_purchase_order(self, entity_id: str, expected_updated_at: str) -> tuple[str, str | None]:
+    def delete_purchase_order(self, entity_id: str, expected_updated_at: str, action: OrderAction) -> tuple[str, str | None]:
         try:
             result = self._request(
                 "DELETE", f"/v1/purchase-orders/{quote(entity_id, safe='')}",
                 params={"expected_updated_at": expected_updated_at},
+                payload=asdict(action),
                 timeout=max(self.timeout, 150),  # Allow the server's 120s pg_dump budget plus lock time.
             )
             return str(result["snapshot"]), result["folder"]
@@ -697,6 +715,42 @@ class ApiClient:
             ]
         except (KeyError, TypeError, ValueError) as error:
             raise ApiError("The Open ERP API returned invalid blanket closeout rows.") from error
+
+    def invoice_deletion_references(self, invoice_id: str) -> tuple[list[str], str, bool]:
+        try:
+            result = self._get(f"/v1/invoices/{quote(invoice_id, safe='')}/deletion-check")
+            return list(result["blockers"]), str(result["updated_at"]), bool(result["blanket_closeout"])
+        except ApiError:
+            raise
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid invoice deletion check.") from error
+
+    def delete_invoice(
+        self,
+        invoice_id: str,
+        expected_updated_at: str,
+        *,
+        confirmed_unissued_and_unshipped: bool,
+    ) -> str:
+        try:
+            result = self._request(
+                "DELETE",
+                f"/v1/invoices/{quote(invoice_id, safe='')}",
+                params={
+                    "expected_updated_at": expected_updated_at,
+                    "confirmed_unissued_and_unshipped": _flag(confirmed_unissued_and_unshipped),
+                },
+                timeout=max(self.timeout, 150),
+            )
+            return str(result["snapshot"])
+        except ApiError as error:
+            if error.status == 409 and _error_kind(error) == "invalid":
+                raise ValueError(error.detail["message"]) from error
+            if error.status == 503 and _error_kind(error) == "backup_failed":
+                raise ApiError(error.detail["message"], status=error.status, detail=error.detail) from error
+            raise
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid invoice deletion response.") from error
 
     def invoiced_quantity(self, purchase_order_line_item_id: str, exclude_invoice_id: str = "") -> int:
         try:
@@ -1057,6 +1111,37 @@ class RemotePurchaseOrderStore:
     def closed_line_ids(self) -> set[str]:
         return self._client.closed_purchase_order_line_ids()
 
+    def date_history(self, order_id: str, line_id: str) -> list[DueDateHistoryEntry]:
+        return self._client.purchase_order_date_history(order_id, line_id)
+
+    def change_due_date(self, order_id: str, line_id: str, change: DueDateChange) -> None:
+        self._client.change_purchase_order_date(order_id, line_id, change)
+
+    def action_history(self, order_id: str) -> list[OrderActionEntry]:
+        try:
+            return [OrderActionEntry(**entry) for entry in self._client._get(
+                f"/v1/purchase-orders/{quote(order_id, safe='')}/actions",
+            )]
+        except TypeError as error:
+            raise ApiError("The Open ERP API returned invalid PO action history.") from error
+
+    def cancel_line(
+        self, order_id: str, line_id: str, expected_updated_at: str, action: OrderAction,
+        *, finalize: bool = False, documents: list[str] | None = None,
+    ) -> OrderActionEntry:
+        path = f"/v1/purchase-orders/{quote(order_id, safe='')}/lines/{quote(line_id, safe='')}/cancellation"
+        try:
+            return OrderActionEntry(**self._client._request(
+                "POST", path, params={"expected_updated_at": expected_updated_at, "finalize": _flag(finalize)},
+                payload={"action": asdict(action), "documents": documents},
+            ))
+        except ApiError as error:
+            if error.status == 409 and _error_kind(error) == "invalid":
+                raise ValueError(error.detail["message"]) from error
+            raise
+        except TypeError as error:
+            raise ApiError("The Open ERP API returned an invalid cancellation response.") from error
+
     def save(self, order: PurchaseOrder, as_new: bool = False) -> str:
         saved = self._client.save_purchase_order(order, as_new=as_new)
         order.entity_id = saved.entity_id
@@ -1076,8 +1161,8 @@ class RemotePurchaseOrderDeletion:
     def references(self, entity_id: str) -> tuple[list[str], str]:
         return self._client.purchase_order_deletion_references(entity_id)
 
-    def delete_order(self, entity_id: str, expected_updated_at: str) -> tuple[str, str | None]:
-        return self._client.delete_purchase_order(entity_id, expected_updated_at)
+    def delete_order(self, entity_id: str, expected_updated_at: str, action: OrderAction) -> tuple[str, str | None]:
+        return self._client.delete_purchase_order(entity_id, expected_updated_at, action)
 
 
 class RemoteInvoiceStore:
@@ -1106,6 +1191,22 @@ class RemoteInvoiceStore:
 
     def closeout_rows(self, invoice_id: str) -> list[CloseoutRow]:
         return self._client.invoice_closeout_rows(invoice_id)
+
+    def deletion_references(self, invoice_id: str) -> tuple[list[str], str, bool]:
+        return self._client.invoice_deletion_references(invoice_id)
+
+    def delete_invoice(
+        self,
+        invoice_id: str,
+        expected_updated_at: str,
+        *,
+        confirmed_unissued_and_unshipped: bool,
+    ) -> str:
+        return self._client.delete_invoice(
+            invoice_id,
+            expected_updated_at,
+            confirmed_unissued_and_unshipped=confirmed_unissued_and_unshipped,
+        )
 
     def quantity_invoiced_for_line(self, purchase_order_line_item_id: str, exclude_invoice_id: str = "") -> int:
         return self._client.invoiced_quantity(purchase_order_line_item_id, exclude_invoice_id)

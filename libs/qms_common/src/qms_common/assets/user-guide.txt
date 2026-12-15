@@ -1465,8 +1465,19 @@ to open one. Open... also finds invoices by number, customer or customer PO #,
 asking first about unsaved changes. Save rechecks the PO: a line that no longer
 exists, or quantities that would bill more than was ordered (even from another
 computer), are refused and nothing is saved. Changing a paid invoice asks first
-and keeps its payment. Invoices cannot be deleted or voided. Session timeout
-saves valid changes, but changes to a paid invoice are kept as a draft.
+and keeps its payment. Session timeout saves valid changes, but changes to a
+paid invoice are kept as a draft.
+
+Deleting an invoice
+Open the saved invoice and choose Delete Invoice... Type DELETE only if the
+invoice has not been sent to the customer and no goods have shipped. A recovery
+snapshot is created first. Paid invoices, payment or bank-reconciliation
+records, General Ledger references, invoices dated in a closed period, and
+blanket closeout jobs that have started or are otherwise in use are protected.
+Deleting a blanket closeout also removes its eligible generated jobs and
+reopens the blanket balance; the blanket PO and its Releases remain. Invoice
+PDFs and other document files are kept. Do not delete an invoice already issued
+or shipped against; those need an accounting correction rather than deletion.
 
 Due date and payment
 Due shows the invoice Date plus the days in Terms: NET30 or Net 30 adds 30 days;

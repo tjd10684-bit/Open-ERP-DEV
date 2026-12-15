@@ -28,12 +28,14 @@ Every request needs `Authorization: Bearer <token>`. Requests with any `Host` ot
 | POST | `/v1/invoices/payments` | Records a payment for the selected invoices. 409 `conflict` if a payment changed since it was displayed. |
 | GET | `/v1/invoices/{id}` | One invoice and its frozen lines; 404 when it does not exist. |
 | GET | `/v1/invoices/{id}/closeout-rows` | Printed blanket closeout history for an invoice. |
+| GET | `/v1/invoices/{id}/deletion-check` | Lists deletion blockers, the current save time, and whether the invoice is a blanket closeout. |
+| DELETE | `/v1/invoices/{id}` | Requires `expected_updated_at` and `confirmed_unissued_and_unshipped=true`. Rechecks blockers and takes a recovery snapshot before deletion. Returns 503 `backup_failed` without deleting if the snapshot fails. |
 | POST | `/v1/invoices` | Creates an invoice and assigns server-side IDs. |
 | PUT | `/v1/invoices/{id}` | Saves an invoice. 409 `paid` if the invoice is paid and `allow_paid` is not set; 400 `invalid` for validation errors. |
 | PUT | `/v1/invoices/{id}/paid-date` | Sets or clears the payment date. 409 `stale` if another user changed the payment; 404 if the invoice does not exist. |
 | GET | `/v1/master-schedule/rows` | Complete Master Schedule row snapshot, including closed lines and component jobs. |
 | PUT | `/v1/master-schedule/rows/{line_id}/comment` | Saves a schedule-line comment. |
-| PUT | `/v1/master-schedule/rows/{line_id}/manual-status` | Sets `manual_status` to `BLANKET` on an eligible Standard line or `""` for automatic. Requires the displayed `expected` manual status; 409 `stale` if it changed or the line is no longer open. |
+| PUT | `/v1/master-schedule/rows/{line_id}/manual-status` | Sets `manual_status` to `BLANKET` on an eligible Standard line or `""` for automatic. Requires the displayed `expected` manual status; 409 `stale` if it changed or the line was closed, put on cancellation hold, or cancelled. |
 | POST | `/v1/master-schedule/close` | Closes one or more confirmed `line_ids`. Rechecks eligibility inside the write transaction; 409 `stale` closes none if any line is no longer eligible. |
 | POST | `/v1/master-schedule/rows/{line_id}/reopen` | Reopens one closed PO line; 409 `stale` if it was removed or is already open. |
 | GET | `/v1/part-builds` | Part Builder summaries. Optional `include_obsolete` filter. |
@@ -80,7 +82,19 @@ Every request needs `Authorization: Bearer <token>`. Requests with any `Host` ot
 | POST | `/v1/purchase-orders/line-usage` | Checks whether PO lines are already used by Jobs or Invoices. |
 | GET | `/v1/purchase-orders/closed-line-ids` | Lists PO lines closed in Master Schedule. |
 | GET | `/v1/purchase-orders/{id}/deletion-check` | Lists records blocking deletion and returns the PO's current save time. |
-| DELETE | `/v1/purchase-orders/{id}` | Deletes an unused PO and its dependent shop records after verifying `expected_updated_at` and creating a recovery snapshot. Returns the snapshot path and kept folder. PostgreSQL returns 503 `backup_failed` without deleting anything if the snapshot cannot be made. |
+| DELETE | `/v1/purchase-orders/{id}` | Deletes an unused PO and its dependent shop records after verifying `expected_updated_at` and creating a recovery snapshot. Requires an action body with `confirmation: "DELETE"`. Returns the snapshot path and kept folder. PostgreSQL returns 503 `backup_failed` without deleting anything if the snapshot cannot be made. |
+| GET | `/v1/purchase-orders/{id}/lines/{line_id}/date-changes` | Returns the PO line's due-date history. |
+| POST | `/v1/purchase-orders/{id}/lines/{line_id}/date-changes` | Records a new due date with the expected `old_date`, employee attribution, and supporting filenames. The job and traveler keep their existing dates for review. |
+| POST | `/v1/purchase-orders/{id}/lines/{line_id}/cancellation` | Requires `expected_updated_at` and a JSON body containing `action` with `confirmation: "CANCEL"`, plus an optional `documents` list of filenames already filed with the PO. A linked job, shop activity, material plan, or invoice puts the line on hold. Send `finalize=true` with the current version and a new action after reviewing those records. |
+| GET | `/v1/purchase-orders/{id}/actions` | Audit history, newest first. Available even after a PO is deleted. |
+
+Both PO actions require `employee_id`, `employee_name`, `reason`, and `confirmation`.
+The desktop supplies the employee from sign-in; direct API callers supply the attribution
+in the request. The shared API token authenticates the client, not the individual employee.
+Cancellation stops new work but retains the original quantities, jobs, shipments and
+invoices. It records only the unshipped, unbilled balance as cancelled. Cancel a Release
+line rather than its parent Blanket commitment; the original issued release quantities
+remain in the blanket history.
 
 Each invoice status lists the total, due date, paid date, `outstanding`, `days_overdue` and
 `aging` (`Paid`, `Not Due`, `1-30 Days`, `31-60 Days`, `61-90 Days`, `90+ Days` or
@@ -126,13 +140,15 @@ Screens moved to the API so far:
   delete (including the in-use refusal), through `erp_api.client.RemoteCustomerStore`. Contact
   document folders are still resolved on this PC, and other modules' customer pickers still
   read the local database until those modules move.
-- **PO Builder:** list, open, create, edit, check line usage, delete (including blocker and
-  recovery-snapshot checks), Part Builder lookups and exact historical Quote line-price lookups
-  use the API. Document folders remain local. PostgreSQL deletion requires
+- **PO Builder:** list, open, create, edit, check line usage, record due-date changes and
+  cancellations, and delete (including blocker and recovery-snapshot checks) use the API.
+  Part Builder lookups and exact historical Quote line-price lookups also use the API.
+  Document folders remain local. PostgreSQL deletion requires
   [backup configuration on the API host](../../docs/postgresql-server.md#4-set-up-server-side-backups).
 - **Invoicing:** list, open, create, edit, quantity checks, invoice numbering, closeout history,
-  payment-date changes and payment recording use the API. The screen also uses API-backed PO
-  and customer stores. Exact Quote line prices, latest-Quote cost snapshots, Part Build fallback
+  payment-date changes, payment recording and recovery-protected deletion use the API. The
+  screen also uses API-backed PO and customer stores. Exact Quote line prices, latest-Quote
+  cost snapshots, Part Build fallback
   pricing, operation rates and rounding settings also use the API. Traveler scans,
   report/label generation, document gathering, and Master Schedule's blanket-closeout workflow
   still use their existing local paths.

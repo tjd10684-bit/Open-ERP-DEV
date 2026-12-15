@@ -9,9 +9,10 @@ from typing import NamedTuple
 from material_certificates.persistence import ensure_schema as ensure_certificate_schema
 from part_builder.part_model import ExpenseLine, PartBuild
 from part_builder.persistence import PartBuildStore
-from po_builder.persistence import PurchaseOrderStore, ensure_schema as ensure_po_schema
+from po_builder.persistence import PurchaseOrderStore, cancellation_states, ensure_schema as ensure_po_schema
 from qms_common.customer_links import ensure_customer_link
 from qms_common.database import (
+    begin_write,
     initialize_database,
     open_connection,
     record_schema_version,
@@ -155,6 +156,15 @@ class MaterialPlanStore:
         now = datetime.now(timezone.utc).isoformat()
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
+            held = cancellation_states(connection)
+            existing = {row["id"]: row["source_line_id"] for row in connection.execute(
+                "SELECT id, source_line_id FROM material_plan_lines WHERE plan_id=?", (plan.entity_id,),
+            )}
+            if any(line.source_line_id in held and existing.get(line.entity_id) != line.source_line_id
+                   for line in plan.lines):
+                raise ValueError("A line on cancellation hold or already cancelled cannot be added to a material plan.")
             for certificate_id in {line.certificate_id for line in plan.lines if line.certificate_id}:
                 if connection.execute(
                     "SELECT 1 FROM material_certificates WHERE id=?", (certificate_id,)
@@ -320,11 +330,12 @@ def lines_from_purchase_order(purchase_order_id: str) -> list[PlanLine]:
     if order is None:
         raise ValueError("The selected purchase order is no longer saved.")
     closed = PurchaseOrderStore.closed_line_ids()
+    held = {entry.line_id for entry in PurchaseOrderStore.action_history(purchase_order_id)}
     number = order.display_number if order.order_type == "Release" else order.po_number
     source = f"{order.order_type} PO {number}".strip()
     lines = []
     for item in order.line_items:
-        if item.entity_id in closed:
+        if item.entity_id in closed or item.entity_id in held:
             continue
         stock = part_builder_stock(order.customer, item.part_number, item.revision, item.part_build_id)
         lines.append(PlanLine(

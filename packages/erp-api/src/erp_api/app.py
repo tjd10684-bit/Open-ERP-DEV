@@ -26,9 +26,10 @@ from invoicing.invoice_model import Invoice, InvoiceLineItem
 from invoicing.persistence import (
     InvoiceStore, MissingInvoiceError, PaidInvoiceError, PaymentConflictError, StalePaymentError,
 )
+from invoicing.deletion import InvoiceDeletionSnapshotError
 from invoicing.status import InvoiceStatus, invoice_statuses
 from po_builder import deletion as po_deletion
-from po_builder.persistence import PurchaseOrderStore
+from po_builder.persistence import DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry, PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import DatabaseError, StaleRecordError, database_backend, open_connection
 from qms_common.document_store import DocumentStoreError
@@ -125,6 +126,7 @@ class ScheduleRowOut(BaseModel):
     manual_status: str
     comment: str
     closed: bool
+    cancellation_state: str
     quoted_price: str | None
     invoices: list[ScheduleInvoiceOut]
     order_type: str
@@ -600,6 +602,16 @@ class InvoiceList(BaseModel):
     invoices: list[dict[str, str | None]]
 
 
+class InvoiceDeletionCheck(BaseModel):
+    blockers: list[str]
+    updated_at: str
+    blanket_closeout: bool
+
+
+class InvoiceDeleted(BaseModel):
+    snapshot: str
+
+
 class CloseoutRowModel(BaseModel):
     kind: str
     part_number: str
@@ -766,6 +778,42 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
             })
             for row in InvoiceStore.closeout_rows(entity_id)
         ])
+
+    @app.get("/v1/invoices/{entity_id}/deletion-check")
+    def invoice_deletion_check(entity_id: invoice_id) -> InvoiceDeletionCheck:
+        try:
+            blockers, updated_at, blanket_closeout = InvoiceStore.deletion_references(entity_id)
+        except ValueError as error:
+            raise HTTPException(404, str(error)) from error
+        return InvoiceDeletionCheck(
+            blockers=blockers, updated_at=updated_at, blanket_closeout=blanket_closeout,
+        )
+
+    @app.delete("/v1/invoices/{entity_id}")
+    def delete_invoice(
+        entity_id: invoice_id,
+        expected_updated_at: Annotated[str, Query(min_length=1, max_length=64)],
+        confirmed_unissued_and_unshipped: Annotated[bool, Query()],
+    ) -> InvoiceDeleted:
+        try:
+            snapshot = InvoiceStore.delete_invoice(
+                entity_id,
+                expected_updated_at,
+                confirmed_unissued_and_unshipped=confirmed_unissued_and_unshipped,
+            )
+        except (PostgreSQLBackupError, InvoiceDeletionSnapshotError) as error:
+            logger.exception("Could not complete the recovery-safe invoice deletion")
+            raise HTTPException(
+                503,
+                {
+                    "error": "backup_failed",
+                    "message": "Could not create the recovery snapshot. The invoice was not deleted. "
+                    "Check the API host's backup settings and logs before trying again.",
+                },
+            ) from error
+        except ValueError as error:
+            raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+        return InvoiceDeleted(snapshot=str(snapshot))
 
     @app.post("/v1/invoices", status_code=201)
     def create_invoice(payload: InvoiceModel) -> InvoiceModel:
@@ -1204,6 +1252,17 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
     def closed_purchase_order_lines() -> ClosedLineIdsOut:
         return ClosedLineIdsOut(line_ids=sorted(PurchaseOrderStore.closed_line_ids()))
 
+    @app.get("/v1/purchase-orders/{entity_id}/lines/{line_id}/date-changes")
+    def purchase_order_date_history(entity_id: customer_id, line_id: customer_id) -> list[DueDateHistoryEntry]:
+        return PurchaseOrderStore.date_history(entity_id, line_id)
+
+    @app.post("/v1/purchase-orders/{entity_id}/lines/{line_id}/date-changes")
+    def change_purchase_order_date(entity_id: customer_id, line_id: customer_id, payload: DueDateChange) -> None:
+        try:
+            PurchaseOrderStore.change_due_date(entity_id, line_id, payload)
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
     @app.get("/v1/purchase-orders/{entity_id}/deletion-check")
     def purchase_order_deletion_check(entity_id: customer_id) -> PurchaseOrderDeletionCheck:
         try:
@@ -1211,6 +1270,23 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
         except ValueError as error:
             raise HTTPException(404, str(error)) from error
         return PurchaseOrderDeletionCheck(blockers=blockers, updated_at=updated_at)
+
+    @app.get("/v1/purchase-orders/{entity_id}/actions")
+    def order_action_history(entity_id: customer_id) -> list[OrderActionEntry]:
+        return PurchaseOrderStore.action_history(entity_id)
+
+    @app.post("/v1/purchase-orders/{entity_id}/lines/{line_id}/cancellation")
+    def cancel_purchase_order_line(
+        entity_id: customer_id, line_id: customer_id, action: OrderAction,
+        expected_updated_at: Annotated[str, Query(min_length=1, max_length=64)],
+        finalize: bool = False, documents: list[str] | None = None,
+    ) -> OrderActionEntry:
+        try:
+            return PurchaseOrderStore.cancel_line(
+                entity_id, line_id, expected_updated_at, action, finalize=finalize, documents=documents,
+            )
+        except ValueError as error:
+            raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
 
     @app.get("/v1/purchase-orders/{entity_id}")
     def get_purchase_order(entity_id: customer_id) -> PurchaseOrderModel:
@@ -1232,9 +1308,10 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
     @app.delete("/v1/purchase-orders/{entity_id}")
     def delete_purchase_order(
         entity_id: customer_id, expected_updated_at: Annotated[str, Query(min_length=1, max_length=64)],
+        action: OrderAction,
     ) -> PurchaseOrderDeleted:
         try:
-            snapshot, folder = po_deletion.delete_order(entity_id, expected_updated_at)
+            snapshot, folder = po_deletion.delete_order(entity_id, expected_updated_at, action)
         except PostgreSQLBackupError as error:
             logger.exception("Could not take a PostgreSQL recovery snapshot before PO deletion")
             raise HTTPException(
