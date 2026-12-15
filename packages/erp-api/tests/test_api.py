@@ -285,6 +285,7 @@ def test_po_deletion_surfaces_backup_failure_without_deleting(server, sample_inv
         raise PostgreSQLBackupError("Private server diagnostic")
 
     monkeypatch.setattr(po_deletion, "create_recovery_snapshot", fail_snapshot)
+    monkeypatch.setattr(po_deletion, "create_postgresql_snapshot", fail_snapshot)
     with pytest.raises(ApiError, match="PO was not deleted") as exc:
         deletion.delete_order(order.entity_id, version)
 
@@ -790,6 +791,7 @@ def test_remote_part_build_deletion_refuses_references_and_backup_failure(
         raise PostgreSQLBackupError("Private server diagnostic")
 
     monkeypatch.setattr(part_deletion, "create_recovery_snapshot", fail_snapshot)
+    monkeypatch.setattr(part_deletion, "create_postgresql_snapshot", fail_snapshot)
     with pytest.raises(ApiError, match="recovery snapshot") as error:
         deletion.delete_unused(unused.entity_id, unused_version)
     assert error.value.status == 503
@@ -861,6 +863,7 @@ def test_remote_part_build_deletion_reports_server_reasons(server, sample_invoic
         monkeypatch.setattr(part_deletion, name, original)
 
     monkeypatch.setattr(part_deletion, "create_recovery_snapshot", failed_snapshot)
+    monkeypatch.setattr(part_deletion, "create_postgresql_snapshot", failed_snapshot)
     with pytest.raises(ApiError, match="not deleted. Could not create recovery snapshot: disk full") as error:
         deletion.delete_unused(build.entity_id, build.loaded_version)
     assert error.value.status == 503

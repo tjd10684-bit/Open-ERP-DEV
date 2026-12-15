@@ -14,6 +14,7 @@ from decimal import Decimal
 from po_builder.po_model import order_display_number
 from qms_common.customer_links import current_customer_names
 from qms_common.database import open_connection
+from qms_common.database_adapter import PostgreSQLConnection
 
 from .invoice_model import aging_bucket, invoice_due_date
 from .persistence import ensure_schema
@@ -68,11 +69,15 @@ def invoice_statuses(
         with open_connection() as owned:
             return invoice_statuses(as_of, number=number, open_only=open_only, connection=owned)
     ensure_schema(connection)
-    query = """
+    extensions = (
+        "string_agg(CAST(l.extended_price AS TEXT), '|')" if isinstance(connection, PostgreSQLConnection)
+        else "GROUP_CONCAT(l.extended_price, '|')"
+    )
+    query = f"""
         SELECT i.id, i.invoice_number, i.customer, i.customer_id, i.customer_po_number, i.date,
                i.terms, i.paid_date, p.order_type, p.release_number,
                parent.po_number AS blanket_po_number,
-               (SELECT GROUP_CONCAT(l.extended_price, '|') FROM invoice_line_items l
+               (SELECT {extensions} FROM invoice_line_items l
                 WHERE l.invoice_id = i.id) AS extensions
         FROM invoices i
         LEFT JOIN purchase_orders p ON p.id = i.purchase_order_id

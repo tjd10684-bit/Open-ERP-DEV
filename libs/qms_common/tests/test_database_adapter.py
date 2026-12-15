@@ -93,6 +93,10 @@ def test_hybrid_row_supports_sqlite_access_and_mapping_conversion():
     assert row[0] == 4
     assert row["name"] == "Example"
     assert dict(row) == {"id": 4, "name": "Example"}
+    identifier, name = row
+    assert (identifier, name) == tuple(row) == (4, "Example")
+    assert row.keys() == ["id", "name"]
+    assert {**row} == {"id": 4, "name": "Example"}
 
 
 @pytest.mark.parametrize(

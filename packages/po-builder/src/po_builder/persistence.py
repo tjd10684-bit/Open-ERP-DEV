@@ -255,7 +255,7 @@ class PurchaseOrderStore:
                 ORDER BY created_at DESC, id DESC
                 LIMIT 1
                 """,
-                (exclude_prefix, exclude_prefix, exclude_blankets),
+                (exclude_prefix, exclude_prefix, int(exclude_blankets)),
             ).fetchone()
         return row["id"] if row else None
 

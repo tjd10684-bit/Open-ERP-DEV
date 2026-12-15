@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 
-class HybridRow(Mapping[str, Any]):
-    """A row supporting SQLite-style integer and named access, plus ``dict(row)``."""
+class HybridRow:
+    """A row that behaves like ``sqlite3.Row``: integer and named access, iteration over values,
+    ``keys()`` and ``dict(row)``, so shared code reads PostgreSQL and SQLite rows the same way."""
+
+    __slots__ = ("_names", "_values", "_by_name")
 
     def __init__(self, names: Sequence[str], values: Sequence[Any]) -> None:
         self._names = tuple(names)
@@ -21,11 +24,25 @@ class HybridRow(Mapping[str, Any]):
             return self._values[key]
         return self._by_name[key]
 
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._names)
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._values)
 
     def __len__(self) -> int:
-        return len(self._names)
+        return len(self._values)
+
+    def keys(self) -> list[str]:
+        return list(self._names)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, HybridRow):
+            return NotImplemented
+        return self._names == other._names and self._values == other._values
+
+    def __hash__(self) -> int:
+        return hash((self._names, self._values))
+
+    def __repr__(self) -> str:
+        return f"HybridRow({self._by_name!r})"
 
 
 def _raise_mapped_driver_error(error: Exception) -> None:

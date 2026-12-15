@@ -24,10 +24,11 @@ from .database import (
     DOCUMENT_ROOT_ID_KEY,
     DOCUMENT_ROOT_NAME_KEY,
     get_config_dir,
-    get_database_path,
+    get_database_target,
     open_connection,
     begin_write,
 )
+from .database_targets import PostgreSQLTarget
 
 ROOT_MARKER_NAME = ".open-erp-root"
 FOLDER_TAG_NAME = ".open-erp-id"
@@ -438,7 +439,7 @@ def write_root_setting(connection: sqlite3.Connection, setting: DocumentRootSett
     )
 
 
-def load_root_setting(database_path: str | Path | None = None) -> DocumentRootSetting | None:
+def load_root_setting(database_path: str | Path | PostgreSQLTarget | None = None) -> DocumentRootSetting | None:
     with open_connection(database_path) as connection:
         return read_root_setting(connection)
 
@@ -520,15 +521,17 @@ def current_document_root(
     Raises DocumentRootNotConfigured when none is set up, or DocumentRootUnavailable when it
     cannot be found; callers should disable document actions and keep other work available.
     """
-    database = Path(database_path).expanduser().resolve() if database_path else get_database_path()
+    database = Path(database_path).expanduser().resolve() if database_path else get_database_target()
     setting = load_root_setting(database)
     if setting is None:
         raise DocumentRootNotConfigured(
             "No document folder has been set up for this database. "
             "Choose Database > Document Folder... to set one up."
         )
+    # A server database has no local file to search beside, so use the remembered location and drives.
     return locate_document_root(
-        setting.root_id, setting.name, database_path=database, registry=registry, drives=drives
+        setting.root_id, setting.name, database_path=database if isinstance(database, Path) else None,
+        registry=registry, drives=drives,
     )
 
 

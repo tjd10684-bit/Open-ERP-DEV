@@ -44,7 +44,14 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   PostgreSQL PO deletion requires a successful recovery snapshot, and PostgreSQL `real`
   columns widen to `DOUBLE PRECISION` to match SQLite's floating-point precision.
   Invoice read/write and payment flows and a PO backup/restore drill were verified with
-  disposable PostgreSQL training data. Other workflows still use direct access; separate-server
+  disposable PostgreSQL training data. The full API test file (`packages/erp-api/tests/test_api.py`)
+  also ran against disposable PostgreSQL 17 databases: 31 of 32 pass. The remaining failure is
+  Master Schedule's local stock-count lookup. Its shared part-stock table, plus the Material Certificates, Material
+  Planner, Tooling Library, Users & Permissions, Metrology asset-tag and Crystal Ball schemas, use
+  SQLite-only `COLLATE NOCASE` and cannot be created on PostgreSQL yet; Quote follow-up listing
+  also uses SQLite-only SQL. On PostgreSQL, driver errors escaping `open_connection` stay
+  `sqlite3.Error` rather than becoming `DatabaseError`, so some screens' error handling misses them.
+  Other workflows still use direct access; separate-server
   multi-user operation is not ready for production. See the [API pilot](./packages/erp-api/README.md)
   and [PostgreSQL backup guide](./docs/postgresql-server.md#4-set-up-server-side-backups).
   Full suite before the version bump: **3,398 passed, 6 failed**, matching the known Windows Tk
