@@ -8,7 +8,7 @@ Shared editor controls and unsaved-change handling live in `editor_helpers.py`, 
 the catalog, assembly and churn screens. Churn table initialization lives in `churn_schema.py`,
 below both persistence stores. These helpers do not import their calling screens/stores.
 
-When launched from the master front end with `OPEN_ERP_API=1`, catalog, assembly, type/series,
+When launched from the master front end in API mode (the default), catalog, assembly, type/series,
 churn-profile, supplier-choice and Fusion-import database operations use the application API.
 The desktop still reads the selected Fusion file and generates build-sheet PDFs locally.
 Standalone mode continues to use the configured local database.

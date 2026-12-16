@@ -39,7 +39,7 @@ restore with an empty tracker. The database also enforces overlap prevention (SQ
 PostgreSQL), including concurrent writes and recovery. There are no restricted access permissions or
 payroll approval/audit workflows.
 
-With the opt-in application API (`OPEN_ERP_API=1`), the employee list and session
+In API mode (the default; `OPEN_ERP_API=0` turns it off), the employee list and session
 list/open/save/delete go through the API (`RemoteEmployeeStore`, `RemoteSessionStore`); the
 employee list carries only names, numbers and active status. The own-time-only lock is still
 applied by this screen; the API does not yet check who is asking.

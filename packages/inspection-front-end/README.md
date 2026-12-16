@@ -331,7 +331,7 @@ python -m inspection_front_end
 - `src/inspection_front_end/modules/` — non-GUI logic: Excel-backed storage, PDF plan scanning, report generation, balloon/characteristic bookkeeping, tool lookups, audio chimes.
 - `src/inspection_front_end/stores.py` — where Quality Builder reads shared records (part builds,
   POs, jobs/travelers, certificates, customers, employees, Metrology assets). Defaults use the
-  selected database; with `OPEN_ERP_API=1` the Open ERP shell swaps in API-backed stores. Inspection
+  selected database; in API mode (the default) the Open ERP shell swaps in API-backed stores. Inspection
   workbooks, plans, drawings and reports always stay in the local document folder.
 - `modules/report_paths.py` owns the shared inspection-report filenames. Asset reports use
   these names without importing the full report generator; the full generator reuses the

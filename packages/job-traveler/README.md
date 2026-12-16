@@ -151,7 +151,7 @@ applied. Unlinked drafts are retained with a repair message.
 
 ## API mode
 
-With `OPEN_ERP_API=1` in the Open ERP shell, Job Builder searches and opens production POs,
+In the Open ERP shell's API mode (the default), Job Builder searches and opens production POs,
 loads saved jobs and travelers, previews component edits, repairs build links, and creates or
 updates the reviewed job tree through the application API. The server rechecks the reviewed PO,
 part build and traveler before saving. Changing a PO due date does not update the traveler

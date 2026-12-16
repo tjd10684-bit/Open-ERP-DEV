@@ -2,7 +2,7 @@
 
 The application API every Open ERP client uses to reach shop data (see
 [ADR 0025](../../docs/adr/0025-application-api-for-every-client.md)). Screens, phones and Edgar
-use the API for connected business workflows. In opt-in local mode, module schema
+use the API for connected business workflows. In local API mode (the default), module schema
 preparation runs on the API host. The chooser's SQLite file validation/selection and
 legacy sign-in still access that local database directly; Users & Permissions are not
 yet API-enforced. The loopback application token identifies the local app, not an employee.
@@ -249,15 +249,14 @@ same answer.
 
 The API turns off the interactive `/docs` page and the OpenAPI schema.
 
-Screens can be run against the local API for the development pilot by setting
-`OPEN_ERP_API=1` before launching Open ERP (`OPEN_ERP_MASTER_SCHEDULE_API=1`, the pilot's
-earlier name, still works). It is off by default; without the variable, every screen continues
-to use the local database directly.
+Open ERP starts the local API and runs its screens through it by default, both from a source
+checkout (including F5 in VS Code) and in installed builds from 0.3.0. Set `OPEN_ERP_API=0`
+before launching to fall back to direct local database access; `OPEN_ERP_API=1` forces the API.
 
-For a source checkout in PowerShell:
+For a source checkout in PowerShell, to compare against direct access:
 
 ```powershell
-$env:OPEN_ERP_API = "1"
+$env:OPEN_ERP_API = "0"
 .\.venv\Scripts\python.exe -m master_front_end
 ```
 

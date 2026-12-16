@@ -6,7 +6,7 @@ Per-part order history by year, with projections. It replaces the
 
 ## API mode
 
-With `OPEN_ERP_API=1`, part history, stock and part-info edits, yearly history, pricing analysis,
+In API mode (the default; `OPEN_ERP_API=0` turns it off), part history, stock and part-info edits, yearly history, pricing analysis,
 and revision usage are read from the API host. Combine / Set Revision is performed there as one
 transaction after a recovery snapshot is created on that host. Pricing PDFs and JSON reports,
 stock labels, and other generated files remain on the desktop. The API host supplies label

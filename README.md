@@ -91,7 +91,7 @@ Invoicing, Master Schedule, Crystal Ball, Expense Tracker and Finance are also r
 (see their own READMEs). Finance shows management P&L, source breakdowns, receivables and
 editable forecasts, and supports bank reconciliation, accounts payable and General Ledger.
 Every module in the sidebar is now a working module.
-With `OPEN_ERP_API=1`, the primary desktop workflows use the opt-in [ERP API](./packages/erp-api/README.md).
+By default, the primary desktop workflows use the [ERP API](./packages/erp-api/README.md).
 All six Finance tabs switch together; reports and original bank files use the same API host,
 while exports are generated on the desktop. Without API mode, standalone behavior is unchanged.
 **Server Workspaces...** is a separate [private HTTPS setup pilot](./packages/erp-api/README.md#start-a-private-https-setup-pilot)

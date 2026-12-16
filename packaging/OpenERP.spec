@@ -14,7 +14,7 @@ SOURCE_DIRS = sorted(
 # Every Open ERP import package. Modules load lazily from the sidebar, so collect them all
 # instead of trusting import analysis to find every screen.
 SUITE_PACKAGES = [
-    "crystal_ball", "customer_registry", "employee_registry", "expense_tracker", "finance", "inspection_front_end",
+    "crystal_ball", "customer_registry", "erp_api", "employee_registry", "expense_tracker", "finance", "inspection_front_end",
     "inspection_tools", "invoicing", "job_traveler", "ledger", "master_front_end", "master_schedule",
     "material_certificates", "material_planner", "part_builder", "po_builder", "qms_common",
     "quote_builder", "tooling_library", "time_tracker",
@@ -25,6 +25,8 @@ hiddenimports += collect_submodules("psycopg")
 hiddenimports += collect_submodules("keyring.backends")
 # reportlab loads barcode symbologies by name at runtime, so PyInstaller cannot see them.
 hiddenimports += collect_submodules("reportlab.graphics.barcode")
+# uvicorn picks its event loop, HTTP protocol, and lifespan modules by name at startup.
+hiddenimports += collect_submodules("uvicorn")
 datas = []
 for package in SUITE_PACKAGES:
     hiddenimports += collect_submodules(package, filter=lambda name: ".tests" not in name)

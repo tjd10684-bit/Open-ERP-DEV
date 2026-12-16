@@ -174,7 +174,7 @@ Crystal Ball access in the main app; it does not reserve stock or change any ord
 
 ## Shop Board
 
-With `OPEN_ERP_API=1`, the board snapshot, route review, production progress, history,
+In API mode (the default; `OPEN_ERP_API=0` turns it off), the board snapshot, route review, production progress, history,
 work-center setup and machine-capacity changes run through the authenticated application API;
 the server rechecks board versions and source routes before writes. Shop-floor document discovery
 still uses the configured local document folder.
@@ -594,7 +594,7 @@ left out, and search filters Calendar/Board instead of switching tabs.
 quote that has been sent, from Quote Builder's `FollowUpStore.list_sent()`. Generate Quote starts
 a reminder 14 days out; see Quote Builder's README ("Follow-up reminders").
 
-With `OPEN_ERP_API=1`, the Quotes tab and quote calendar load sent quotes and edit follow-up
+In API mode (the default; `OPEN_ERP_API=0` turns it off), the Quotes tab and quote calendar load sent quotes and edit follow-up
 dates and status through the application API. Salesperson filtering remains in the desktop
 screen, and the follow-up notepad still uses the local document folder.
 

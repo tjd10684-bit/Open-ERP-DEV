@@ -19,7 +19,7 @@ of shipped features. Mark items complete after their acceptance checks pass.
   starting the shell. Report failure without falling back to direct access.
 - [x] Add server workspace profiles and verify API version, workspace identity and account
   before allowing the desktop setup pilot to open.
-- [x] In opt-in local API mode, start the loopback API and move module schema preparation
+- [x] In local API mode (the default from 0.3.0), start the loopback API and move module schema preparation
   to its host-side callback. Verify workspace identity, readiness and API compatibility
   before opening the shell; failures return to the chooser without direct-database fallback.
 - [ ] Move first-time SQLite file recognition and legacy sign-in schema access behind

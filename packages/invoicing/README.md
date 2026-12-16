@@ -253,7 +253,7 @@ module's schema follows.
 
 ## API mode
 
-When the main shell is launched with `OPEN_ERP_API=1`, Invoicing routes invoice reads, saves,
+When the main shell runs in API mode (the default), Invoicing routes invoice reads, saves,
 quantity checks, invoice numbering, payment changes, payment recording and invoice deletion
 through the local ERP API. Purchase-order and customer lookups used by the screen also use
 API-backed stores.

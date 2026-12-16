@@ -22,7 +22,7 @@ Install Finance before reinstalling Master Front End:
 
 ### API migration status
 
-With `OPEN_ERP_API=1`, all six Finance tabs read and write through the same ERP API host. This
+In API mode (the default; `OPEN_ERP_API=0` turns it off), all six Finance tabs read and write through the same ERP API host. This
 includes planning scenarios, tax mappings, reconciliation, ledger reports, manual journals and
 reversals, reviewed cash postings, opening balances, and period close/reopen. Without API mode,
 Finance keeps its standalone database workflow.

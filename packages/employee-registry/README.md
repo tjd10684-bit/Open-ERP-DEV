@@ -43,7 +43,7 @@ their changes (**Yes**), discard yours and load theirs (**No**), or keep editing
 Schema upgrades preserve old profiles. Recovery snapshots include profiles and folder links,
 but do not embed the document files; back up the document root separately.
 
-With the opt-in application API (`OPEN_ERP_API=1`), the list, open and save go through the API
+In API mode (the default; `OPEN_ERP_API=0` turns it off), the list, open and save go through the API
 (`erp_api.client.RemoteEmployeeRegistryStore`), including from Quote Builder's
 **Employee Registry...** button; documents stay on this PC. The API has no per-user permissions
 yet, so before multi-user use its employee endpoints must be restricted to people allowed to see

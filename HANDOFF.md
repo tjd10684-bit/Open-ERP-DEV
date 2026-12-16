@@ -26,12 +26,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- Development version on `main`: **0.3.0** (unreleased). Latest tester release: **0.2.23**
-  (2026-12-14). The version lives in `packages/master-front-end/src/master_front_end/__init__.py`.
+- Latest tester release: **0.3.0** (2026-12-16). The version lives in `packages/master-front-end/src/master_front_end/__init__.py`.
   This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
-- **0.3.0 development milestone:** The opt-in loopback API (`OPEN_ERP_API=1`) now handles
+- **0.3.0 milestone:** The loopback API is now the default in source runs and installed builds
+  (`OPEN_ERP_API=0` falls back to direct database access). It handles
   Part Builder part reads/writes, lifecycle status, safe deletion and operation rates; Master
   Schedule rows, comments, status edits, payments, closing and reopening lines, and the Quotes
   tab/calendar follow-up workflow; Contact
@@ -101,7 +101,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   machine capacity. Shop-floor document files remain local to the desktop.
   Full SQLite suite after the Quotes follow-up migration: **3,443 passed, 6 failed** (five known
   Windows Tk menu failures and one intermittent Finance calendar test that passed on rerun).
-  No 0.3.0 tag, installer or tester release yet.
+  Version 0.3.0 was released to testers on 2026-12-16 with the API on by default.
 - Tags `v0.2.0` to `v0.2.16` belong to the earlier history; their source zips are on the Downloads
   releases. Version 0.2.17 is the first release tagged here.
 - Version 0.2.23 adds the Finance cash-basis General Ledger (postings preview, manual journals,

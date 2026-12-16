@@ -98,7 +98,9 @@ def test_about_text_carries_the_legal_notices(isolated_log, monkeypatch, tmp_pat
     assert "The full licence" not in diagnostics.about_text(None)
 
 
-def test_self_test_opens_every_module_and_restores_dialogs(isolated_log):
+@pytest.mark.parametrize("api_setting", ["0", "1"])
+def test_self_test_opens_every_module_and_restores_dialogs(isolated_log, monkeypatch, api_setting):
+    monkeypatch.setenv("OPEN_ERP_API", api_setting)
     originals = (messagebox.showinfo, messagebox.askyesno)
     assert entry.run_self_test() == 0
     assert (messagebox.showinfo, messagebox.askyesno) == originals
@@ -106,4 +108,5 @@ def test_self_test_opens_every_module_and_restores_dialogs(isolated_log):
         handler.flush()
     log_text = isolated_log.read_text(encoding="utf-8")
     assert "Self-test passed" in log_text
+    assert ("Self-test is using the local API" in log_text) == (api_setting == "1")
     assert "Self-test checked PDF and barcodes" in log_text

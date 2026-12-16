@@ -64,6 +64,30 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.3.0
+
+- **Screens now run through the Open ERP API.** Open ERP starts a private API on this PC
+  (reachable only from this PC, with a new random key each start) and every module's main
+  workflows read and save through it. This is the groundwork for a shared shop server; for a
+  single PC, things should look and work the same. If something misbehaves, set
+  `OPEN_ERP_API=0` before starting Open ERP to use the old direct database access, and tell us
+  what happened.
+- **Workspace identity.** Each database now has a stable workspace ID. The startup picker labels
+  local and example workspaces. **Copy as New Workspace...** makes an independent copy with a
+  fresh ID; if two saved files share an ID, Open ERP asks whether the file is a separate copy
+  or a move/restore.
+- **Server Workspaces... (setup pilot).** Connect to a private HTTPS Open ERP server and sign in
+  with a server account. Only the server address and workspace ID are saved. Administrators get
+  a first-run panel for the company profile, shared-document and backup checks and account
+  setup. Business screens stay locked on servers until per-user permissions are added.
+- Take a Recovery snapshot before updating and update every PC that shares a database. Try the
+  update on an example or training database first.
+
+> **Optional support files:** P-touch label layouts and 3D-printable trade size 3 tag
+> models are available from
+> [Open-ERP-Label-and-Tag-Support-Files.zip](https://github.com/tjd10684-bit/Open-ERP-Downloads/blob/main/support-files/Open-ERP-Label-and-Tag-Support-Files.zip).
+> They are not required to install or use Open ERP.
+
 ### Version 0.2.23
 
 - **Finance > General Ledger.** Review the trial balance, cash-basis profit and loss,

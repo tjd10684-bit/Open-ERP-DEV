@@ -108,7 +108,7 @@ register a corrected certificate separately to preserve historical job links.
 Saving edited metadata checks that nobody else saved the record since it was opened. If someone
 did, the save is refused with a "changed by someone else" message: refresh and re-enter the edit.
 
-With the application API enabled (`OPEN_ERP_API=1`), the registry screen lists, opens,
+In API mode (the default; `OPEN_ERP_API=0` turns it off), the registry screen lists, opens,
 registers and saves certificates through the API. A new PDF is uploaded (50 MB limit) and
 the API host copies it into `200 MATERIAL CERTS`; a PDF already in that folder is registered in
 place after a content-hash check. The API host and every desktop must use the same Document

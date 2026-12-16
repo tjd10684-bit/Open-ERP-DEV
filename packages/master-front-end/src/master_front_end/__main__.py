@@ -49,6 +49,40 @@ def _is_shared_database_file(database_path) -> bool:
     return not (example.exists() and database_path.resolve() == example.resolve())
 
 
+def _api_enabled() -> bool:
+    """Source runs and installed builds use the local API by default.
+
+    ``OPEN_ERP_API=0`` forces direct database access and ``OPEN_ERP_API=1`` forces the API.
+    """
+    setting = os.environ.get("OPEN_ERP_API", "").strip()
+    if setting in ("0", "1"):
+        return setting == "1"
+    return True
+
+
+def _start_local_api(database_path: Path):
+    """Start the loopback API, prepare the workspace through it, and return (server, client)."""
+    from erp_api.client import ApiClient
+    from erp_api.local import LocalApiServer
+
+    server = LocalApiServer(workspace_preparer=lambda: _prepare_database(database_path))
+    try:
+        client = ApiClient(server.base_url, server.token)
+        health = client.health()
+        if not isinstance(health, dict) or health.get("status") != "ok" \
+                or health.get("api_version") != "1":
+            raise RuntimeError("The local Open ERP API is not ready or is incompatible with this desktop.")
+        client.prepare_workspace()
+        identity = client.workspace()
+        if identity["backend"] != "sqlite":
+            raise RuntimeError("The selected local workspace is not using SQLite.")
+    except BaseException:
+        server.stop()
+        raise
+    logger.info("Prepared workspace %s", identity["workspace_id"])
+    return server, client
+
+
 def _prepare_database(database_path: Path) -> None:
     """Create or upgrade every module's tables before the window opens."""
     from erp_api.accounts import ensure_auth_schema
@@ -181,6 +215,7 @@ def _run_self_test_session(modules) -> list[str]:
 
     previous_database = database._database_path
     failures: list[str] = []
+    local_api_server = None
     with tempfile.TemporaryDirectory(prefix="open-erp-self-test-") as folder:
         database_path = create_database_file(Path(folder) / "self-test.sqlite3")
         configure_database(database_path)
@@ -194,8 +229,13 @@ def _run_self_test_session(modules) -> list[str]:
                 failures.append(f"callback: {exc}")
 
             root.report_callback_exception = record
-            _prepare_database(database_path)
-            shell = MasterShell(root)
+            api_client = None
+            if _api_enabled():
+                local_api_server, api_client = _start_local_api(database_path)
+                logger.info("Self-test is using the local API")
+            else:
+                _prepare_database(database_path)
+            shell = MasterShell(root, api_client=api_client)
             root.update()
             for module in modules:
                 try:
@@ -211,6 +251,8 @@ def _run_self_test_session(modules) -> list[str]:
             failures.append(f"startup: {error}")
         finally:
             root.destroy()
+            if local_api_server is not None:
+                local_api_server.stop()
             configure_database(previous_database)
     return failures
 
@@ -234,10 +276,7 @@ def main() -> None:
         root.destroy()
         return
     signed_in: list[Access] = [FULL_ACCESS]
-    api_enabled = any(
-        os.environ.get(name, "").strip() == "1"
-        for name in ("OPEN_ERP_API", "OPEN_ERP_MASTER_SCHEDULE_API")
-    )
+    api_enabled = _api_enabled()
 
     def authorize(path: Path, employee_number: str) -> None:
         # The made-up example database is for trying things out, so it never asks.
@@ -278,22 +317,7 @@ def main() -> None:
         api_client = None
         try:
             if api_enabled:
-                from erp_api.client import ApiClient
-                from erp_api.local import LocalApiServer
-
-                local_api_server = LocalApiServer(
-                    workspace_preparer=lambda: _prepare_database(database_path),
-                )
-                api_client = ApiClient(local_api_server.base_url, local_api_server.token)
-                health = api_client.health()
-                if not isinstance(health, dict) or health.get("status") != "ok" \
-                        or health.get("api_version") != "1":
-                    raise RuntimeError("The local Open ERP API is not ready or is incompatible with this desktop.")
-                api_client.prepare_workspace()
-                identity = api_client.workspace()
-                if identity["backend"] != "sqlite":
-                    raise RuntimeError("The selected local workspace is not using SQLite.")
-                logger.info("Prepared workspace %s", identity["workspace_id"])
+                local_api_server, api_client = _start_local_api(database_path)
             else:
                 _prepare_database(database_path)
         except (ImportError, RuntimeError, OSError, sqlite3.Error) as error:

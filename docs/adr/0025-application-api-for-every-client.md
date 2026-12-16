@@ -83,9 +83,8 @@ that module, so they give the same answer.
    separates workspace selection, identity and permissions. Its private HTTPS setup pilot
    verifies workspace identity and uses account sessions; business routes stay disabled there
    until Phase 3 enforces per-user permissions.
-   API use is opt-in with `OPEN_ERP_API=1` (the older
-   `OPEN_ERP_MASTER_SCHEDULE_API=1` still works); otherwise screens keep their existing direct
-   database access. Shared writes take `qms_common.database.begin_write`, which uses a transaction
+   From 0.3.0 the desktop uses the local API by default; `OPEN_ERP_API=0` falls back to the
+   existing direct database access. Shared writes take `qms_common.database.begin_write`, which uses a transaction
    advisory lock on PostgreSQL.
 2. Merge to `main` with the desktop's use of the API behind a setting that is off by default.
 3. Move workflows one at a time. Reads go first, then writes that carry stale-save checks

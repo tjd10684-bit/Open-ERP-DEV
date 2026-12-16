@@ -42,8 +42,7 @@ def test_prepare_failure_returns_to_picker_with_recovery_available(monkeypatch, 
     for name in ("setup_logging", "install_error_handler", "_set_window_icon", "apply_saved_theme"):
         monkeypatch.setattr(startup, name, lambda *args: None)
     monkeypatch.setattr(startup, "register_example_on_first_run", lambda registry: None)
-    monkeypatch.delenv("OPEN_ERP_API", raising=False)
-    monkeypatch.delenv("OPEN_ERP_MASTER_SCHEDULE_API", raising=False)
+    monkeypatch.setenv("OPEN_ERP_API", "0")
     monkeypatch.setattr(startup, "DatabaseRegistry", Mock)
     calls, errors = [], []
     def choose(*args, **kwargs):
@@ -60,6 +59,21 @@ def test_prepare_failure_returns_to_picker_with_recovery_available(monkeypatch, 
     assert all(call["workspace_view"] for call in calls)
     assert "Returning to the workspace chooser" in errors[0][1]
     root.destroy.assert_called_once()
+
+
+@pytest.mark.parametrize(("frozen", "environment", "expected"), [
+    (False, {}, True),
+    (True, {}, True),
+    (False, {"OPEN_ERP_API": "0"}, False),
+    (True, {"OPEN_ERP_API": "0"}, False),
+    (True, {"OPEN_ERP_API": "1"}, True),
+])
+def test_the_api_is_the_default_and_the_setting_overrides(monkeypatch, frozen, environment, expected):
+    monkeypatch.delenv("OPEN_ERP_API", raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(startup.sys, "frozen", frozen, raising=False)
+    assert startup._api_enabled() is expected
 
 
 @pytest.mark.parametrize("api_version", [None, "1", "99"])
@@ -91,7 +105,6 @@ def test_workspace_requires_compatible_api_before_opening_shell(monkeypatch, tmp
     monkeypatch.setattr(startup.messagebox, "showerror", show_error)
     monkeypatch.setattr("erp_api.local.LocalApiServer", start_server)
     monkeypatch.setattr("erp_api.client.ApiClient", Mock(return_value=client))
-    monkeypatch.delenv("OPEN_ERP_MASTER_SCHEDULE_API", raising=False)
     monkeypatch.setenv("OPEN_ERP_API", "0" if api_version is None else "1")
 
     startup.main()
@@ -140,7 +153,6 @@ def test_api_prepare_failure_returns_to_picker_without_direct_database_fallback(
     monkeypatch.setattr(startup.messagebox, "showerror", show_error)
     monkeypatch.setattr("erp_api.local.LocalApiServer", start_server)
     monkeypatch.setattr("erp_api.client.ApiClient", Mock(return_value=client))
-    monkeypatch.delenv("OPEN_ERP_MASTER_SCHEDULE_API", raising=False)
     monkeypatch.setenv("OPEN_ERP_API", "1")
 
     startup.main()
