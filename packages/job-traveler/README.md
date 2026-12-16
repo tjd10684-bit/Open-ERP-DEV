@@ -157,8 +157,8 @@ updates the reviewed job tree through the application API. The server rechecks t
 part build and traveler before saving. Changing a PO due date does not update the traveler
 automatically; it stays out of sync until reviewed and updated.
 
-The desktop still handles stock controls, printing, document folders and inspection sync
-locally. Standalone and default single-user operation continue to use local stores.
+Stock updates, print checks and packet record lookups use the API. Printing and file operations
+remain on the desktop. Standalone and default single-user operation continue to use local stores.
 
 ## Not yet built
 

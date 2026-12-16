@@ -9,22 +9,26 @@ from __future__ import annotations
 
 import json
 import random
-import sqlite3
 import tkinter as tk
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from master_schedule.persistence import ScheduleStore
 from master_schedule.quotes_view import visible_to
 from master_schedule.schedule_model import ScheduleRow
 from qms_common.administrator import restricted_to_self, signed_in_employee
 from qms_common.company_profile import markup
-from qms_common.database import get_config_dir, open_connection
+from qms_common.database import get_config_dir
+from qms_common.todo_settings import (
+    DEFAULT_DAYS, INVOICE, MAX_DAYS, MIN_DAYS, PO, QUOTE, SECTION_TITLES, TodoSettings, load_settings, save_settings,
+)
 from quote_builder.followup import OPEN, FollowUpStore
 
-PO, INVOICE, QUOTE = "po", "invoice", "quote"
-SECTION_TITLES = {PO: "Purchase Orders", INVOICE: "Invoices", QUOTE: "Quotes"}
+if TYPE_CHECKING:
+    from erp_api.client import ApiClient
+
 SECTION_HINTS = {
     PO: "lines due within {days} days", INVOICE: "payments due within {days} days",
     QUOTE: "reminders due within {days} days",
@@ -40,80 +44,7 @@ COLUMNS = {
             ("Reminder", 110, "center", "due"), ("", 125, "center", "when")),
 }
 
-DEFAULT_DAYS = {PO: 14, INVOICE: 5, QUOTE: 5}
-MIN_DAYS, MAX_DAYS = 0, 90
-_DAY_KEYS = {PO: "todo_po_days", INVOICE: "todo_invoice_days", QUOTE: "todo_quote_days"}
-_MESSAGES_KEY = "todo_messages"
-DEFAULT_MESSAGES = (
-    "Nothing needs attention. Nice work!",
-    "All clear. Everything is on track.",
-    "Nothing due soon. Go make something great.",
-    "Inbox zero, shop edition. Well done!",
-    "No reminders today. Enjoy the quiet.",
-    "Everything is caught up. Good job, team!",
-    "Clean slate. Nothing is waiting on you.",
-    "No fires today. Keep up the good work.",
-)
 SOON_DAYS = 3
-
-
-@dataclass(frozen=True)
-class TodoSettings:
-    po_days: int = DEFAULT_DAYS[PO]
-    invoice_days: int = DEFAULT_DAYS[INVOICE]
-    quote_days: int = DEFAULT_DAYS[QUOTE]
-    messages: tuple[str, ...] = DEFAULT_MESSAGES
-
-    def days(self, section: str) -> int:
-        return {PO: self.po_days, INVOICE: self.invoice_days, QUOTE: self.quote_days}[section]
-
-    def validate(self) -> None:
-        for section in (PO, INVOICE, QUOTE):
-            if not MIN_DAYS <= self.days(section) <= MAX_DAYS:
-                raise ValueError(
-                    f"{SECTION_TITLES[section]} days must be between {MIN_DAYS} and {MAX_DAYS}."
-                )
-
-
-def _clean_messages(text: str) -> tuple[str, ...]:
-    return tuple(line.strip() for line in text.splitlines() if line.strip())
-
-
-def load_settings(database_path: Path | str | None = None) -> TodoSettings:
-    """The shop-wide settings from ``suite_metadata``; anything missing or invalid uses the default."""
-    try:
-        with open_connection(database_path) as connection:
-            stored = dict(connection.execute(
-                "SELECT key, value FROM suite_metadata WHERE key IN (?, ?, ?, ?)",
-                (*_DAY_KEYS.values(), _MESSAGES_KEY),
-            ).fetchall())
-    except (RuntimeError, OSError, sqlite3.Error):
-        return TodoSettings()
-
-    def days(section: str) -> int:
-        try:
-            value = int(stored[_DAY_KEYS[section]])
-        except (KeyError, TypeError, ValueError):
-            return DEFAULT_DAYS[section]
-        return value if MIN_DAYS <= value <= MAX_DAYS else DEFAULT_DAYS[section]
-
-    # An empty saved list means the shop turned the messages off, not "use the built-in ones".
-    messages = _clean_messages(stored[_MESSAGES_KEY]) if _MESSAGES_KEY in stored else DEFAULT_MESSAGES
-    return TodoSettings(days(PO), days(INVOICE), days(QUOTE), messages)
-
-
-def save_settings(settings: TodoSettings, database_path: Path | str | None = None) -> None:
-    settings.validate()
-    values = {
-        _DAY_KEYS[PO]: str(settings.po_days), _DAY_KEYS[INVOICE]: str(settings.invoice_days),
-        _DAY_KEYS[QUOTE]: str(settings.quote_days), _MESSAGES_KEY: "\n".join(settings.messages),
-    }
-    with open_connection(database_path) as connection:
-        for key, value in values.items():
-            connection.execute(
-                "INSERT INTO suite_metadata (key, value) VALUES (?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value),
-            )
 
 
 def pick_message(settings: TodoSettings, chooser=random.choice) -> str:
@@ -280,11 +211,16 @@ def build_summary(
 
 def load_summary(
     widget: tk.Misc, *, include_billing: bool, today: date | None = None, settings: TodoSettings | None = None,
+    api_client: ApiClient | None = None,
 ) -> TodoSummary:
     """Read the database and build the summary. ``include_billing`` is False for the Shop Floor view."""
-    settings = settings or load_settings()
-    rows = ScheduleStore.load_rows()
-    quotes = FollowUpStore.list_sent() if include_billing else []
+    settings = settings or (api_client.todo_settings() if api_client is not None else load_settings())
+    if api_client is None:
+        rows = ScheduleStore.load_rows()
+        quotes = FollowUpStore.list_sent() if include_billing else []
+    else:
+        rows = [row for row in api_client.master_schedule_rows() if not row.is_component_job]
+        quotes = api_client.sent_quote_follow_ups() if include_billing else []
     only = signed_in_employee(widget).employee_id if restricted_to_self(widget) else None
     return build_summary(rows, quotes, settings, today or date.today(), include_billing=include_billing,
                          only_salesperson=only)

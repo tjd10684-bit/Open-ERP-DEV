@@ -60,7 +60,7 @@ that module, so they give the same answer.
    records. Job Builder production PO review, job/traveler previews, part-build relinking and
    transactional traveler saves use the API. Shop Board reads, route review, production progress,
    history and machine capacity also use the API; mutations are revalidated against current server
-   state. Printing, stock controls, inspection sync and shop-floor document files stay local.
+   state. Printing, inspection sync and shop-floor document files stay local.
    Employee Registry profiles (with stale-save checks), Time Tracker sessions and the Sales
    customer list use the
    API; employee endpoints carry pay and personal details and need per-user permissions before
@@ -72,11 +72,18 @@ that module, so they give the same answer.
    part builds, PO lines, jobs/travelers, customers, employees, material certificates and
    Metrology assets/calibration evidence through the API; its inspection workbooks, plans and
    drawings stay on the user's PC. Metrology inventory and calibration, Material Planner plans,
-   Tooling Library catalogs and assemblies, Crystal Ball planning and pricing, and Expense Tracker
+   Tooling Library catalogs and assemblies, Crystal Ball planning, pricing and shelf-stock counts
+   (including Job Builder updates and Master Schedule blanket lookups), and Expense Tracker
    entry and overview also use the API. Finance switches all six tabs together, including reviewed
    bank reconciliation and General Ledger writes. Bank originals upload to the API host; report
-   generation stays on the desktop. Blanket closeout, quote PDF/document operations and other document-folder
-   operations are not yet API-backed. API use is opt-in with `OPEN_ERP_API=1` (the older
+   generation stays on the desktop. Blanket closeout, shared settings, reminders, backup management,
+   assistant queries and document record lookups use the API. Local file operations stay on the
+   desktop. Local file selection, employee-number sign-in and Users & Permissions still use
+   direct SQLite access. The [workspace and access roadmap](../workspace-and-access-roadmap.md)
+   separates workspace selection, identity and permissions. Its private HTTPS setup pilot
+   verifies workspace identity and uses account sessions; business routes stay disabled there
+   until Phase 3 enforces per-user permissions.
+   API use is opt-in with `OPEN_ERP_API=1` (the older
    `OPEN_ERP_MASTER_SCHEDULE_API=1` still works); otherwise screens keep their existing direct
    database access. Shared writes take `qms_common.database.begin_write`, which uses a transaction
    advisory lock on PostgreSQL.

@@ -8,6 +8,10 @@ from __future__ import annotations
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from erp_api.client import ApiClient
 
 from qms_common.backup_policy import (
     BackupPolicy,
@@ -23,17 +27,26 @@ from qms_common.save_shortcut import SaveButton
 
 
 class BackupSettingsDialog:
-    def __init__(self, parent: tk.Misc) -> None:
-        target = get_database_target()
-        if not isinstance(target, PostgreSQLTarget):
+    def __init__(
+        self, parent: tk.Misc, api_client: ApiClient | None = None, *, server_setup: bool = False,
+    ) -> None:
+        self.remote = None
+        self.server_setup = server_setup
+        if api_client is not None:
+            from erp_api.maintenance_client import RemoteBackups
+
+            self.remote = RemoteBackups(api_client)
+            self.policy = self.remote.policy()
+        else:
+            target = get_database_target()
+            self.policy = None if isinstance(target, PostgreSQLTarget) else get_backup_policy(target)
             self.database_path = target
-            self.policy = get_backup_policy(target)
 
         self.window = tk.Toplevel(parent)
         self.window.title("Backup Settings")
         self.window.transient(parent)
         self.window.protocol("WM_DELETE_WINDOW", self.window.destroy)
-        if isinstance(target, PostgreSQLTarget):
+        if self.policy is None:
             self._build_server_managed()
         else:
             self._build()
@@ -63,7 +76,8 @@ class BackupSettingsDialog:
 
         self.enabled_var = tk.BooleanVar(master=self.window, value=True)
         ttk.Checkbutton(
-            frame, text="Automatically back up this database (hourly, on close, and before big changes)",
+            frame, text=("Allow automatic backups when triggered by the host" if self.server_setup else
+                         "Automatically back up this database (hourly, on close, and before big changes)"),
             variable=self.enabled_var,
         ).pack(anchor=tk.W)
 
@@ -85,6 +99,21 @@ class BackupSettingsDialog:
                  "Manually named backups are always kept.",
         ).grid(row=4, column=0, columnspan=3, sticky=tk.W, pady=(6, 0))
 
+        if self.remote is None:
+            self._build_mirrors(frame)
+        else:
+            text = "Configure extra backup locations on the API host."
+            if self.server_setup:
+                text += " The setup pilot does not schedule backups."
+            ttk.Label(frame, text=text, style="Hint.TLabel", wraplength=560).pack(anchor=tk.W, pady=(12, 0))
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(12, 0))
+        ttk.Button(buttons, text="Cancel", command=self.window.destroy).pack(side=tk.RIGHT)
+        SaveButton(buttons, text="Save", command=self.save).pack(side=tk.RIGHT, padx=8)
+        ttk.Button(buttons, text="Clean Up Now", command=self.clean_up_now).pack(side=tk.LEFT)
+
+    def _build_mirrors(self, frame) -> None:
         copies = ttk.LabelFrame(frame, text="Extra copies (3-2-1 backup)", padding=10)
         copies.pack(fill=tk.X, pady=(12, 0))
         ttk.Label(
@@ -102,12 +131,6 @@ class BackupSettingsDialog:
         ttk.Checkbutton(offsite_row, text="Offsite:", variable=self.offsite_enabled_var, width=11).pack(side=tk.LEFT)
         ttk.Entry(offsite_row, textvariable=self.offsite_var, width=52).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(offsite_row, text="Browse...", command=self._browse_offsite).pack(side=tk.LEFT)
-
-        buttons = ttk.Frame(frame)
-        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(12, 0))
-        ttk.Button(buttons, text="Cancel", command=self.window.destroy).pack(side=tk.RIGHT)
-        SaveButton(buttons, text="Save", command=self.save).pack(side=tk.RIGHT, padx=8)
-        ttk.Button(buttons, text="Clean Up Now", command=self.clean_up_now).pack(side=tk.LEFT)
 
     def _retention_row(self, parent, row, label, variable, unit) -> None:
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky=tk.W)
@@ -129,9 +152,10 @@ class BackupSettingsDialog:
         self.days_var.set(str(self.policy.keep_daily_days))
         self.weeks_var.set(str(self.policy.keep_weekly_weeks))
         self.monthly_var.set(self.policy.keep_monthly)
-        self.second_var.set(self.policy.second_location)
-        self.offsite_var.set(self.policy.offsite_location)
-        self.offsite_enabled_var.set(self.policy.offsite_enabled)
+        if self.remote is None:
+            self.second_var.set(self.policy.second_location)
+            self.offsite_var.set(self.policy.offsite_location)
+            self.offsite_enabled_var.set(self.policy.offsite_enabled)
 
     def _browse_second(self) -> None:
         folder = filedialog.askdirectory(parent=self.window, title="Second-drive backup folder")
@@ -150,43 +174,98 @@ class BackupSettingsDialog:
             weeks = int(self.weeks_var.get())
         except ValueError:
             raise DatabaseError("The retention numbers must be whole numbers.")
-        return BackupPolicy(
+        policy = BackupPolicy(
             enabled=self.enabled_var.get(),
             keep_all_hours=hours,
             keep_daily_days=days,
             keep_weekly_weeks=weeks,
             keep_monthly=self.monthly_var.get(),
-            second_location=self.second_var.get(),
-            offsite_location=self.offsite_var.get(),
-            offsite_enabled=self.offsite_enabled_var.get(),
         )
+        if self.remote is None:
+            policy.second_location = self.second_var.get()
+            policy.offsite_location = self.offsite_var.get()
+            policy.offsite_enabled = self.offsite_enabled_var.get()
+        return policy
 
     # ----- actions -----
 
-    def save(self) -> None:
+    def save(self, *, cleanup: bool = False) -> None:
         try:
-            self.policy = save_backup_policy(self._read_policy(), self.database_path)
-        except (DatabaseError, ValueError) as error:
+            if self.remote is not None:
+                self.policy, removed = self.remote.save(self._read_policy(), cleanup=cleanup)
+            else:
+                self.policy = save_backup_policy(self._read_policy(), self.database_path)
+                if cleanup:
+                    folder = self.database_path.parent / f"{self.database_path.stem}_backups"
+                    removed = prune_snapshots(folder, self.policy)
+                    prune_mirrors(self.policy)
+        except (DatabaseError, ValueError, OSError) as error:
             messagebox.showerror("Backup Settings", str(error), parent=self.window)
             return
-        self.window.destroy()
-
-    def clean_up_now(self) -> None:
-        try:
-            policy = save_backup_policy(self._read_policy(), self.database_path)
-        except (DatabaseError, ValueError) as error:
-            messagebox.showerror("Backup Settings", str(error), parent=self.window)
+        if not cleanup:
+            self.window.destroy()
             return
-        backup_folder = self.database_path.parent / f"{self.database_path.stem}_backups"
-        removed = prune_snapshots(backup_folder, policy)
-        prune_mirrors(policy)
+        self._load()
         messagebox.showinfo(
             "Backup Settings",
-            f"Removed {removed} old backup{'s' if removed != 1 else ''} from the local folder"
+            f"Removed {removed} old backup{'s' if removed != 1 else ''} from the primary folder"
             " (mirrors pruned with the same rules).",
             parent=self.window,
         )
 
+    def clean_up_now(self) -> None:
+        self.save(cleanup=True)
 
-def show_backup_settings(parent: tk.Misc) -> None:
-    BackupSettingsDialog(parent)
+
+def show_backup_settings(parent: tk.Misc, api_client: ApiClient | None = None) -> None:
+    try:
+        BackupSettingsDialog(parent, api_client)
+    except DatabaseError as error:
+        messagebox.showerror("Backup Settings", str(error), parent=parent)
+
+
+def show_host_snapshots(parent: tk.Misc, api_client: ApiClient) -> None:
+    """Browse host snapshots and rebuild exports without passing paths between machines."""
+    from erp_api.maintenance_client import RemoteBackups
+
+    remote = RemoteBackups(api_client)
+    try:
+        names = remote.snapshots()
+    except DatabaseError as error:
+        messagebox.showerror("Recovery Snapshots", str(error), parent=parent)
+        return
+    if not names:
+        messagebox.showinfo("Recovery Snapshots", "No snapshots are available on the API host.", parent=parent)
+        return
+
+    window = tk.Toplevel(parent)
+    window.title("Recovery Snapshots")
+    window.transient(parent)
+    frame = ttk.Frame(window, padding=14)
+    frame.pack(fill=tk.BOTH, expand=True)
+    ttk.Label(frame, text="Snapshot on the API host (newest first):").pack(anchor=tk.W)
+    selection = ttk.Combobox(frame, state="readonly", values=names, width=32)
+    selection.current(0)
+    selection.pack(fill=tk.X, pady=8)
+    ttk.Label(frame, text="Restore JSON exports to a new database beside the original.\n"
+              "The active database and snapshot will not change.").pack(anchor=tk.W)
+
+    def restore() -> None:
+        try:
+            filename, missing = remote.restore(selection.get())
+        except DatabaseError as error:
+            messagebox.showerror("Database Restore Failed", str(error), parent=window)
+            return
+        window.destroy()
+        warning = "\n\nOlder snapshot: these exports were absent:\n" + "\n".join(missing) if missing else ""
+        messagebox.showinfo(
+            "Database Restored",
+            f"New database on the API host:\n{filename}\n\n"
+            f"Select this file on the host at the next launch.{warning}",
+            parent=parent,
+        )
+
+    ttk.Button(frame, text="Close", command=window.destroy).pack(side=tk.RIGHT, pady=(12, 0))
+    ttk.Button(frame, text="Restore to New Database", command=restore).pack(side=tk.LEFT, pady=(12, 0))
+    center_window(window)
+    window.grab_set()

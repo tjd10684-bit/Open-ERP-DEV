@@ -6,6 +6,7 @@ import logging
 import secrets
 import sqlite3
 import tempfile
+from collections.abc import Callable
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -15,7 +16,7 @@ from pathlib import Path as FilePath, PurePosixPath
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Query
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StrictInt
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -70,8 +71,8 @@ from po_builder import deletion as po_deletion
 from po_builder.persistence import DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry, PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import (
-    DatabaseError, StaleRecordError, begin_write, create_recovery_snapshot, database_backend, get_database_target,
-    open_connection,
+    DatabaseError, StaleRecordError, begin_write, create_recovery_snapshot, database_backend, ensure_workspace_id,
+    get_database_target, open_connection,
 )
 from qms_common.company_profile import load_company_profile
 from qms_common.document_store import DocumentStoreError, current_document_root
@@ -1393,26 +1394,80 @@ def _finance_filename(name: str) -> str:
     return safe
 
 
-def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> FastAPI:
-    if len(token) < 32:
+def create_app(
+    token: str | None,
+    allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS,
+    *,
+    workspace_preparer: Callable[[], None] | None = None,
+) -> FastAPI:
+    if token is not None and len(token) < 32:
         raise ValueError("The API token must be at least 32 characters.")
     bearer = HTTPBearer(auto_error=False)
 
     def require_token(
+        request: Request,
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     ) -> None:
-        if credentials is None or not secrets.compare_digest(credentials.credentials, token):
-            raise HTTPException(401, "Missing or wrong API token.", {"WWW-Authenticate": "Bearer"})
+        if token is not None:
+            if credentials is not None and secrets.compare_digest(credentials.credentials, token):
+                return
+            raise HTTPException(401, "Missing or invalid API token.", {"WWW-Authenticate": "Bearer"})
+        if request.method == "POST" and request.url.path == "/v1/auth/login":
+            return
+        if credentials is not None:
+            from .accounts import resolve_session
+
+            with auth.account_errors():
+                session = resolve_session(credentials.credentials)
+            if session is not None:
+                request.state.user_session = session
+                return
+        raise HTTPException(401, "Missing or invalid API credential.", {"WWW-Authenticate": "Bearer"})
 
     app = FastAPI(
         title="Open ERP API", version=API_VERSION, docs_url=None, redoc_url=None, openapi_url=None,
         dependencies=[Depends(require_token)],
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+    from . import auth
 
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok", "api_version": API_VERSION}
+
+    @app.get("/v1/workspace")
+    def workspace() -> dict[str, str]:
+        with open_connection() as connection:
+            return {
+                "workspace_id": ensure_workspace_id(connection),
+                "backend": database_backend(),
+                "api_version": API_VERSION,
+            }
+
+    if token is None:
+        from . import server_pilot
+
+        auth.register(app)
+        server_pilot.register_setup(app)
+        return app
+
+    from . import agent_reads, blankets, documents, maintenance, settings
+
+    agent_reads.register(app)
+    blankets.register(app)
+    documents.register(app)
+    maintenance.register(app)
+    settings.register(app)
+
+    @app.post("/v1/workspace/prepare", status_code=204)
+    def prepare_workspace() -> None:
+        if workspace_preparer is None:
+            raise HTTPException(503, "Workspace preparation is unavailable on this API host.")
+        try:
+            workspace_preparer()
+        except (DatabaseError, OSError, sqlite3.Error) as error:
+            logger.exception("Workspace schema preparation failed")
+            raise HTTPException(503, "The Open ERP workspace could not be prepared.") from error
 
     @app.get("/v1/invoices/status")
     def invoice_status(
@@ -2739,6 +2794,23 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
                 "error": "unavailable", "message": "Crystal Ball part information could not be saved.",
             }) from error
 
+    @app.get("/v1/crystal-ball/stock")
+    def crystal_ball_stock_counts() -> dict[str, list[dict[str, object]]]:
+        try:
+            counts = CrystalBallStore.stock_counts()
+        except (DatabaseError, sqlite3.Error) as error:
+            logger.exception("Crystal Ball API could not load stock counts")
+            raise HTTPException(503, {
+                "error": "unavailable", "message": "Crystal Ball stock counts could not be loaded.",
+            }) from error
+        return {"counts": [
+            {
+                "customer": customer, "part_number": part_number, "revision": revision,
+                "stock": stock, "checked": checked,
+            }
+            for (customer, part_number, revision), (stock, checked) in sorted(counts.items())
+        ]}
+
     @app.put("/v1/crystal-ball/stock", status_code=204)
     def set_crystal_ball_stock(payload: CrystalBallStockIn) -> None:
         try:
@@ -2991,6 +3063,12 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
     @app.get("/v1/jobs/{job_id}/travelers")
     def get_job_travelers(job_id: customer_id) -> TravelerList:
         return TravelerList(travelers=production.travelers_for_job(job_id))
+
+    @app.get("/v1/jobs/{job_id}/purchased-requirements")
+    def purchased_requirements(job_id: customer_id) -> dict:
+        from job_traveler.persistence import JobStore
+
+        return {"requirements": [asdict(item) for item in JobStore.purchased_requirements(job_id)]}
 
     @app.get("/v1/metrology/asset-options")
     def metrology_asset_options() -> AssetOptionList:

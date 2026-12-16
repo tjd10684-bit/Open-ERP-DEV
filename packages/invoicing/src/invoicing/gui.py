@@ -19,11 +19,13 @@ from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
 from tkinter import messagebox, simpledialog, ttk
+from typing import Protocol
 
 from customer_registry.customer_model import Customer
 from customer_registry.folders import ensure_invoices_folder
 from customer_registry.persistence import CustomerStore
 from job_traveler import po_review
+from job_traveler.job_model import Job, JobTraveler
 from job_traveler.scanning import traveler_id_from_scan
 from part_builder.operation_rates import OperationRates
 from part_builder.persistence import PartBuildStore
@@ -170,12 +172,20 @@ class _NonQuotedPriceDialog:
         self._dialog.destroy()
 
 
+class TravelerLookups(Protocol):
+    def require_current(self, traveler_id: str) -> tuple[Job, JobTraveler]: ...
+    def load_line(self, po_id: str, line_id: str) -> tuple[PurchaseOrder, PurchaseOrderLineItem]: ...
+    def source_version(self, po_id: str, line_id: str) -> str: ...
+    def top_level_job(self, job_id: str) -> Job | None: ...
+
+
 class InvoicingFrame(ttk.Frame):
     """The Invoicing tab: one Purchase Order's lines, invoiced in full or in part."""
 
     def __init__(
         self, parent: tk.Misc, store=None, purchase_order_store=None, customer_store=None,
         quote_store=None, part_build_store=None, operation_rates=None, quote_settings_store=None,
+        *, traveler_lookups: TravelerLookups | None = None,
     ) -> None:
         super().__init__(parent, padding=16)
         # Injected stores let the shell route this screen through the API; defaults stay local.
@@ -186,6 +196,7 @@ class InvoicingFrame(ttk.Frame):
         self._part_build_store = part_build_store or PartBuildStore
         self._operation_rates = operation_rates or OperationRates()
         self._quote_settings_store = quote_settings_store or QuoteSettingsStore
+        self._traveler_lookups = traveler_lookups
         self.on_open_job: Callable[[str, str], bool] | None = None
         self.invoice = Invoice()
         self.current_invoice_id: str | None = None
@@ -515,19 +526,22 @@ class InvoicingFrame(ttk.Frame):
     # ==================================================
 
     def _scan_traveler(self, _event=None):
+        lookups = po_review if self._traveler_lookups is None else self._traveler_lookups
+        top_level_job = None if self._traveler_lookups is None else self._traveler_lookups.top_level_job
         try:
             identity = traveler_id_from_scan(self.traveler_scan_var.get())
-            job, _traveler = po_review.require_current(identity)
-            po_review.require_invoiceable(job)
-            version = po_review.source_version(job.purchase_order_id, job.purchase_order_line_item_id)
+            job, _traveler = lookups.require_current(identity)
+            po_review.require_invoiceable(job, top_level_job=top_level_job)
+            version = lookups.source_version(job.purchase_order_id, job.purchase_order_line_item_id)
             if job.purchase_order_line_item_id in self._purchase_order_store.closed_line_ids():
                 raise ValueError("This PO line is closed. Reopen it before starting another invoice.")
             if not self._confirm_discard_changes("Scan Traveler"):
                 self.traveler_scan_status.set("Scan canceled; current invoice retained.")
                 return "break"
-            job, _traveler = po_review.require_current(identity)
-            order, line = po_review.load_line(job.purchase_order_id, job.purchase_order_line_item_id)
-            if (po_review.source_version(order.entity_id, line.entity_id) != version
+            job, _traveler = lookups.require_current(identity)
+            po_review.require_invoiceable(job, top_level_job=top_level_job)
+            order, line = lookups.load_line(job.purchase_order_id, job.purchase_order_line_item_id)
+            if (lookups.source_version(order.entity_id, line.entity_id) != version
                     or line.entity_id in self._purchase_order_store.closed_line_ids()):
                 raise ValueError("The PO or traveler changed during the scan. Scan again.")
             self._reset_invoice()

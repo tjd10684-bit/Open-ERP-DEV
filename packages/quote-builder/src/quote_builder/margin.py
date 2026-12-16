@@ -12,7 +12,8 @@ import logging
 from pathlib import Path
 import sqlite3
 
-from qms_common.database import open_connection
+from qms_common import desktop_api
+from qms_common.database import begin_write, open_connection
 
 RED_LIMIT = Decimal("0.25")
 GREEN_LIMIT = Decimal("0.50")
@@ -73,6 +74,9 @@ def margin_text(value: Decimal | None) -> str:
 
 def load_margin_limits(database_path: Path | str | None = None) -> MarginLimits:
     """The shop's limits; when they are missing, unreadable or invalid, both defaults (25% and 50%)."""
+    client = desktop_api.current()
+    if client is not None and database_path is None:
+        return client.crystal_ball_margin_limits()
     try:
         with open_connection(database_path) as connection:
             stored = dict(connection.execute(
@@ -94,7 +98,12 @@ def load_margin_limits(database_path: Path | str | None = None) -> MarginLimits:
 
 def save_margin_limits(limits: MarginLimits, database_path: Path | str | None = None) -> None:
     limits.validate()
+    client = desktop_api.current()
+    if client is not None and database_path is None:
+        client.save_margin_limits(limits)
+        return
     with open_connection(database_path) as connection:
+        begin_write(connection)
         for key, value in zip(_LIMIT_KEYS, (limits.red_below, limits.green_above)):
             connection.execute(
                 "INSERT INTO suite_metadata (key, value) VALUES (?, ?) "

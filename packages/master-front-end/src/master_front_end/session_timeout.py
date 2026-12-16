@@ -73,6 +73,7 @@ class SessionTimeout:
         minutes: int | None = None,
         clock: Callable[[], float] = time.monotonic,
         before_close: Callable[[], None] | None = None,
+        automatic_backup: Callable[[], None] | None = None,
         on_timeout_closed: Callable[[], None] | None = None,
         check_ms: int = CHECK_MS,
     ) -> None:
@@ -80,6 +81,7 @@ class SessionTimeout:
         self.modules = modules
         self.clock = clock
         self.before_close = before_close
+        self.automatic_backup = automatic_backup
         self.on_timeout_closed = on_timeout_closed or root.destroy
         self.check_ms = check_ms
         self.minutes = clamp_timeout(minutes if minutes is not None else get_timeout_minutes())
@@ -237,10 +239,13 @@ class SessionTimeout:
         self._released_grab = None
         logger.info("Session timed out after %s idle minutes", self.minutes)
         report = save_open_work(self.modules())
-        sync_guard.stamp_if_changed()
         try:
-            if backups_enabled():
-                create_recovery_snapshot()
+            if self.automatic_backup is not None:
+                self.automatic_backup()
+            else:
+                sync_guard.stamp_if_changed()
+                if backups_enabled():
+                    create_recovery_snapshot()
         except (RuntimeError, OSError) as error:
             logger.warning("Session timeout recovery snapshot failed: %s", error)
             report.snapshot_error = str(error)

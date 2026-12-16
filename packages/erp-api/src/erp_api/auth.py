@@ -1,0 +1,149 @@
+"""Authentication endpoints for server-hosted API deployments."""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from uuid import UUID
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, SecretStr, StrictBool
+
+from qms_common.database import DatabaseError
+
+from . import accounts
+
+logger = logging.getLogger(__name__)
+
+
+class PasswordRequest(BaseModel):
+    password: SecretStr = Field(min_length=1, max_length=1024)
+
+
+class LoginRequest(PasswordRequest):
+    username: str = Field(min_length=1, max_length=128)
+
+
+class CreateAccountRequest(LoginRequest):
+    employee_id: str | None = Field(default=None, min_length=1, max_length=128)
+    is_admin: StrictBool = False
+
+
+class AccountStatusRequest(BaseModel):
+    active: StrictBool
+
+
+@contextmanager
+def account_errors() -> Iterator[None]:
+    try:
+        yield
+    except accounts.LoginThrottled as error:
+        raise HTTPException(429, str(error), {"Retry-After": str(error.retry_after)}) from error
+    except accounts.AdminRequired as error:
+        raise HTTPException(403, str(error)) from error
+    except accounts.AccountNotFound as error:
+        raise HTTPException(404, str(error)) from error
+    except accounts.AccountConflict as error:
+        raise HTTPException(409, str(error)) from error
+    except (DatabaseError, sqlite3.Error) as error:
+        logger.exception("Workspace account storage failed")
+        raise HTTPException(503, "Workspace account storage is unavailable.") from error
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+def _session(request: Request, *, admin: bool = False) -> accounts.UserSession:
+    session = getattr(request.state, "user_session", None)
+    if not isinstance(session, accounts.UserSession):
+        raise HTTPException(401, "A user session is required.", {"WWW-Authenticate": "Bearer"})
+    if admin and not session.account.is_admin:
+        raise HTTPException(403, "An active administrator session is required.")
+    return session
+
+
+def require_admin(request: Request) -> None:
+    _session(request, admin=True)
+
+
+def _identity(account: accounts.UserAccount) -> dict[str, object]:
+    return {
+        "id": account.account_id,
+        "username": account.username,
+        "employee_id": account.employee_id,
+        "is_admin": account.is_admin,
+    }
+
+
+def register(app: FastAPI) -> None:
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, error: RequestValidationError) -> Response:
+        if request.scope["path"].startswith("/v1/auth/"):
+            # FastAPI's default validation response includes submitted input.
+            return JSONResponse(status_code=422, content={"detail": "Invalid account request."})
+        return await request_validation_exception_handler(request, error)
+
+    @app.post("/v1/auth/login")
+    def login(payload: LoginRequest, request: Request, response: Response) -> dict[str, object]:
+        with account_errors():
+            signed_in = accounts.sign_in(
+                payload.username, payload.password.get_secret_value(),
+                peer=request.client.host if request.client else "unknown",
+            )
+        if signed_in is None:
+            raise HTTPException(401, "Invalid username or password.", {"WWW-Authenticate": "Bearer"})
+        session, token = signed_in
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "session_id": session.session_id,
+            "account": _identity(session.account),
+        }
+
+    @app.get("/v1/auth/me")
+    def current_user(request: Request) -> dict[str, object]:
+        session = _session(request)
+        return {**_identity(session.account), "session_id": session.session_id}
+
+    @app.post("/v1/auth/logout", status_code=204)
+    def logout(request: Request) -> Response:
+        session = _session(request)
+        with account_errors():
+            accounts.revoke_session(session.session_id)
+        return Response(status_code=204)
+
+    @app.get("/v1/auth/accounts")
+    def list_accounts(request: Request) -> list[dict[str, object]]:
+        session = _session(request, admin=True)
+        with account_errors():
+            users = accounts.list_accounts(session.session_id)
+        return [{**_identity(account), "active": account.active} for account in users]
+
+    @app.post("/v1/auth/accounts", status_code=201)
+    def create_account(payload: CreateAccountRequest, request: Request) -> dict[str, object]:
+        session = _session(request, admin=True)
+        with account_errors():
+            account = accounts.create_account(
+                session.session_id, payload.username, payload.password.get_secret_value(),
+                employee_id=payload.employee_id, is_admin=payload.is_admin,
+            )
+        return {**_identity(account), "active": account.active}
+
+    @app.put("/v1/auth/accounts/{account_id}/active", status_code=204)
+    def set_active(account_id: UUID, payload: AccountStatusRequest, request: Request) -> Response:
+        session = _session(request, admin=True)
+        with account_errors():
+            accounts.set_account_active(session.session_id, str(account_id), payload.active)
+        return Response(status_code=204)
+
+    @app.post("/v1/auth/accounts/{account_id}/reset-password", status_code=204)
+    def reset_password(account_id: UUID, payload: PasswordRequest, request: Request) -> Response:
+        session = _session(request, admin=True)
+        with account_errors():
+            accounts.reset_password(session.session_id, str(account_id), payload.password.get_secret_value())
+        return Response(status_code=204)

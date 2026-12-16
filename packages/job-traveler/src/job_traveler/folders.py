@@ -11,8 +11,7 @@ from part_builder.folders import (
     ensure_revision_folder,
     part_build_target,
 )
-from part_builder.persistence import PartBuildStore
-from po_builder.persistence import PurchaseOrderStore
+from qms_common.document_records import builds, load_job, orders
 from qms_common.document_store import DocumentStoreError, sanitize_component, part_folder, revision_folder
 from qms_common.record_folders import (
     JOB,
@@ -23,7 +22,6 @@ from qms_common.record_folders import (
 )
 
 from .job_model import Job
-from .persistence import JobStore
 
 
 def _check(job: Job) -> None:
@@ -34,7 +32,7 @@ def _check(job: Job) -> None:
 
 
 def _job_path(revision: PurePosixPath, job: Job) -> PurePosixPath:
-    order = PurchaseOrderStore.load(job.purchase_order_id) if job.purchase_order_id else None
+    order = orders().load(job.purchase_order_id) if job.purchase_order_id else None
     number = order.display_number if order else job.po_number or "NONE"
     return revision / "JOBS" / sanitize_component(f"{job.part_number} PO {number}")
 
@@ -42,7 +40,7 @@ def _job_path(revision: PurePosixPath, job: Job) -> PurePosixPath:
 def job_target(root: Path, job: Job) -> PurePosixPath:
     """Where this job's folder belongs; creates nothing."""
     _check(job)
-    part_build = PartBuildStore.load(job.part_build_id) if job.part_build_id else None
+    part_build = builds().load(job.part_build_id) if job.part_build_id else None
     if part_build is not None:
         existing = locate_record_folder(root, PART_BUILD, part_build.entity_id)
         revision = (
@@ -68,7 +66,7 @@ def ensure_job_folder(root: Path, job: Job) -> Path:
     if locate_record_folder(root, JOB, job.entity_id) is not None:
         return ensure_record_folder(root, JOB, job.entity_id, PurePosixPath())
     _check(job)
-    part_build = PartBuildStore.load(job.part_build_id) if job.part_build_id else None
+    part_build = builds().load(job.part_build_id) if job.part_build_id else None
     if part_build is not None:
         revision = ensure_part_build_folder(root, part_build)
     else:
@@ -76,7 +74,7 @@ def ensure_job_folder(root: Path, job: Job) -> Path:
     return ensure_record_folder(root, JOB, job.entity_id, _job_path(relative_folder(root, revision), job))
 
 def ensure_job_folder_by_id(root: Path, job_id: str) -> Path:
-    job = JobStore.load(job_id) if job_id else None
+    job = load_job(job_id) if job_id else None
     if job is None:
         raise DocumentStoreError("This job is not saved in the database.")
     return ensure_job_folder(root, job)

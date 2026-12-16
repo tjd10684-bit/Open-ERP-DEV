@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 from . import __version__
 from .access import ADMIN_PERMISSION, FULL_ACCESS, Access
 from .application_icon import apply_company_icon
-from .backup_dialog import show_backup_settings
+from .backup_dialog import show_backup_settings, show_host_snapshots
 from .company_profile_dialog import CompanyProfileDialog
 from .diagnostics import about_text, log_dir, logger
 from .document_folder import DocumentFolderDialog, open_in_file_manager
@@ -76,11 +76,16 @@ class MasterShell:
     ) -> None:
         self.root = root
         self.access = access
+        self._api_client = api_client
         self._agent_api_server = None
         self._agent_api_actions: queue.Queue | None = None
         self._agent_api_poll_id: str | None = None
         # Set on the Tk thread while a person reviews an assistant step edit; read by API threads.
         self._agent_api_review_open = False
+        from qms_common import desktop_api
+
+        desktop_api.configure(api_client)
+        root.bind("<Destroy>", lambda event: desktop_api.configure(None) if event.widget is root else None, add="+")
         apply_company_icon(root)
         # Only the modules this employee may use get a sidebar row.
         self._modules = [entry for entry in MODULES if access.module_allowed(entry.module_id)]
@@ -130,7 +135,7 @@ class MasterShell:
         self._cleanup_after_id = self.root.after(1500, self._check_folder_cleanup)
         self.root.bind("<Destroy>", self._on_root_destroy, add="+")
         self.session_timeout: SessionTimeout | None = SessionTimeout(
-            root, self._built_modules, before_close=self._cancel_backup
+            root, self._built_modules, before_close=self._cancel_backup, automatic_backup=self._automatic_backup,
         )
 
     def _built_modules(self) -> list[tuple[str, ttk.Frame]]:
@@ -325,8 +330,11 @@ class MasterShell:
         database_menu = tk.Menu(menu_bar, tearoff=False)
         database_menu.add_command(label="Current Database...", command=self._show_database_location)
         database_menu.add_command(label="Create Recovery Snapshot Now", command=self._manual_backup)
-        database_menu.add_command(label="Restore Database from JSON Exports...", command=self._restore_exports)
-        database_menu.add_command(label="Open Backup Folder", command=self._open_backup_folder)
+        if self._api_client is not None:
+            database_menu.add_command(label="Browse and Restore Host Snapshots...", command=self._restore_exports)
+        else:
+            database_menu.add_command(label="Restore Database from JSON Exports...", command=self._restore_exports)
+            database_menu.add_command(label="Open Backup Folder", command=self._open_backup_folder)
         database_menu.add_separator()
         database_menu.add_command(label="Document Folder...", command=self._show_document_folder)
         database_menu.add_command(label="Open Document Folder", command=self._open_document_folder)
@@ -434,13 +442,23 @@ class MasterShell:
 
     def _manual_backup(self) -> None:
         try:
-            snapshot = create_recovery_snapshot()
+            if self._api_client is not None:
+                from erp_api.maintenance_client import RemoteBackups
+
+                snapshot = RemoteBackups(self._api_client).snapshot(automatic=False)
+                message = f"Recovery snapshot saved on the API host:\n{snapshot}"
+            else:
+                snapshot = create_recovery_snapshot()
+                message = f"Database backup and module exports saved to:\n{snapshot}"
         except (RuntimeError, OSError) as error:
             messagebox.showerror("Recovery Snapshot Failed", str(error), parent=self.root)
             return
-        messagebox.showinfo("Recovery Snapshot Created", f"Database backup and module exports saved to:\n{snapshot}", parent=self.root)
+        messagebox.showinfo("Recovery Snapshot Created", message, parent=self.root)
 
     def _open_backup_folder(self) -> None:
+        if self._api_client is not None:
+            show_host_snapshots(self.root, self._api_client)
+            return
         try:
             backup_folder = self._backup_folder()
             backup_folder.mkdir(parents=True, exist_ok=True)
@@ -537,6 +555,9 @@ class MasterShell:
         self._cleanup_after_id = self.root.after(60 * 60 * 1000, self._check_folder_cleanup)
 
     def _restore_exports(self) -> None:
+        if self._api_client is not None:
+            show_host_snapshots(self.root, self._api_client)
+            return
         export_folder = filedialog.askdirectory(
             parent=self.root,
             title="Select a Recovery Snapshot Folder",
@@ -573,17 +594,25 @@ class MasterShell:
             parent=self.root,
         )
 
-    def _periodic_backup(self) -> None:
+    def _automatic_backup(self) -> None:
+        if self._api_client is not None:
+            from erp_api.maintenance_client import RemoteBackups
+
+            RemoteBackups(self._api_client).snapshot(automatic=True)
+            return
         sync_guard.stamp_if_changed()
+        if backups_enabled():
+            create_recovery_snapshot()
+
+    def _periodic_backup(self) -> None:
         try:
-            if backups_enabled():
-                create_recovery_snapshot()
+            self._automatic_backup()
         except (RuntimeError, OSError) as error:
             messagebox.showerror("Automatic Recovery Snapshot Failed", str(error), parent=self.root)
         self._backup_after_id = self.root.after(60 * 60 * 1000, self._periodic_backup)
 
     def _show_backup_settings(self) -> None:
-        show_backup_settings(self.root)
+        show_backup_settings(self.root, self._api_client)
 
     def _show_company_profile(self) -> None:
         try:
@@ -668,7 +697,7 @@ class MasterShell:
 
     def _ensure_agent_api(self) -> bool:
         """Start the Agent API after the user approves it; True when it is running."""
-        from master_schedule.agent_api import AgentApiServer
+        from master_schedule.agent_api import AgentApiServer, RemoteAgentReads
         from qms_common.database import get_database_target
 
         if self._agent_api_server is None:
@@ -688,9 +717,14 @@ class MasterShell:
                 )
                 return False
             try:
-                database_path = get_database_target()
-                if not isinstance(database_path, Path):
-                    raise ValueError("The Agent API currently supports local SQLite databases only.")
+                if self._api_client is not None:
+                    database_path = RemoteAgentReads(self._api_client)
+                    database_label = f"{database_path.name} via {self._api_client.base_url}"
+                else:
+                    database_path = get_database_target()
+                    if not isinstance(database_path, Path):
+                        raise ValueError("Connect through the ERP API to use the assistant with PostgreSQL.")
+                    database_label = str(database_path)
             except (RuntimeError, ValueError) as error:
                 messagebox.showerror("Agent API Unavailable", str(error), parent=self.root)
                 return False
@@ -711,7 +745,7 @@ class MasterShell:
                 "It may also read record identifiers and timestamps from modules you can access, "
                 "including Time Tracker employee names and session times within your permissions. "
                 "Billing fields are not exposed.\n\n"
-                f"Current database:\n{database_path}\n\n"
+                f"Current database:\n{database_label}\n\n"
                 "Open ERP cannot verify that this is a training snapshot. Continue only if this is "
                 "the database you intend the assistant to read.",
                 parent=self.root,
@@ -820,8 +854,15 @@ class MasterShell:
                     show_assistant_parts_in_crystal_ball, show_saved_document_pdf,
                 )
 
-                if request.get("action") in ("add_plan_lines", "show_document", "open_record", "show_crystal_ball"):
-                    server = self._agent_api_server
+                from master_schedule.agent_api import RemoteAgentReads
+
+                server = self._agent_api_server
+                source = getattr(server, "database_path", None)
+                if isinstance(source, RemoteAgentReads):
+                    if source.client is not self._api_client:
+                        raise ValueError("Open ERP's connection changed; restart the Agent API.")
+                    source.check_target()
+                elif request.get("action") in ("add_plan_lines", "show_document", "open_record", "show_crystal_ball"):
                     target = get_database_target()
                     if server is None or not isinstance(target, Path) or target.resolve() != server.database_path:
                         raise ValueError("Open ERP's database changed after the Agent API started; restart the API.")
@@ -901,7 +942,7 @@ class MasterShell:
         try:
             show_todo(
                 self.root, include_billing=not self.access.schedule_limited,
-                open_record=open_todo_record, automatic=automatic,
+                open_record=open_todo_record, automatic=automatic, api_client=self._api_client,
             )
         except Exception as error:  # noqa: BLE001 - the summary must never stop Open ERP from working.
             logger.exception("Could not show the To Do summary")
@@ -909,7 +950,7 @@ class MasterShell:
                 messagebox.showerror("To Do", f"Could not open the To Do list:\n{error}", parent=self.root)
 
     def _show_todo_settings(self) -> None:
-        TodoSettingsDialog(self.root)
+        TodoSettingsDialog(self.root, api_client=self._api_client)
 
     def _show_margin_colors(self) -> None:
         MarginLimitsDialog(self.root)
@@ -1002,10 +1043,8 @@ class MasterShell:
             # Disappear now: on a cloud-synced drive the snapshot and teardown take several seconds.
             self.root.withdraw()
             self.root.update_idletasks()
-        sync_guard.stamp_if_changed()
         try:
-            if backups_enabled():
-                create_recovery_snapshot()
+            self._automatic_backup()
         except (RuntimeError, OSError) as error:
             if hide:
                 self.root.deiconify()

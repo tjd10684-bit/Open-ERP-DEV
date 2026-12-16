@@ -14,10 +14,12 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
+from ssl import SSLCertVerificationError
 from typing import Any, Mapping
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, OpenerDirector, Request, build_opener, urlopen
+from uuid import UUID
 
 from crystal_ball.pricing import CostRow, PricingAnalysis, PricingOrder, PricingYear
 from crystal_ball.projection_model import HistoryEntry, OrderRecord, PartRecord
@@ -55,8 +57,10 @@ from po_builder.persistence import DueDateChange, DueDateHistoryEntry, OrderActi
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import DatabaseError
 from qms_common.company_profile import CompanyProfile
+from qms_common.todo_settings import TodoSettings
+from qms_common.part_stock import StockCounts, part_key
 from qms_common.document_store import (
-    DocumentRootNotConfigured, DocumentStoreError, current_document_root, ensure_folder,
+    DocumentRootNotConfigured, DocumentRootSetting, DocumentStoreError, current_document_root, ensure_folder,
     locate_document_root, to_relative,
 )
 from quote_builder.margin import MarginLimits
@@ -83,6 +87,48 @@ class ApiError(DatabaseError):
         self.detail = detail
 
 
+def server_origin(value: str) -> str:
+    """Validate a server profile's HTTPS origin before sending any credentials."""
+    origin = value.strip()
+    try:
+        parts = urlsplit(origin)
+        host, port = parts.hostname, parts.port
+        if (
+            parts.scheme != "https" or not host or parts.username is not None
+            or parts.path not in ("", "/") or port == 0
+            or not origin.isascii() or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in origin)
+            or any(char in origin for char in "\\?#%")
+        ):
+            raise ValueError
+    except ValueError as error:
+        raise ValueError("Enter an HTTPS server URL with only a hostname and optional port.") from error
+    authority = f"[{host}]" if ":" in host else host
+    return f"https://{authority}" + (f":{port}" if port and port != 443 else "")
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+@dataclass(frozen=True)
+class AccountSummary:
+    account_id: str
+    username: str
+    is_admin: bool
+    active: bool
+
+    @classmethod
+    def from_response(cls, data: object) -> AccountSummary:
+        if (
+            not isinstance(data, dict) or not isinstance(data.get("id"), str)
+            or not isinstance(data.get("username"), str) or not isinstance(data.get("is_admin"), bool)
+            or not isinstance(data.get("active"), bool)
+        ):
+            raise ApiError("The Open ERP API returned an invalid account.")
+        return cls(data["id"], data["username"], data["is_admin"], data["active"])
+
+
 @dataclass(frozen=True)
 class RemoteInvoiceStatus:
     id: str
@@ -101,10 +147,18 @@ class RemoteInvoiceStatus:
 
 
 class ApiClient:
-    def __init__(self, base_url: str, token: str, *, timeout: float = 10.0) -> None:
+    def __init__(self, base_url: str, token: str = "", *, timeout: float = 10.0) -> None:
         self.base_url = base_url.rstrip("/")
         self._token = token
         self.timeout = timeout
+        self._opener: OpenerDirector | None = None
+
+    @classmethod
+    def for_server(cls, url: str, *, timeout: float = 10.0) -> ApiClient:
+        client = cls(server_origin(url), timeout=timeout)
+        # A redirect must never forward a username, password, or bearer token elsewhere.
+        client._opener = build_opener(_NoRedirect())
+        return client
 
     def _request(
         self, method: str, path: str, *, params: dict[str, str] | None = None, payload: Any = None,
@@ -114,19 +168,25 @@ class ApiClient:
         url = self.base_url + path
         if params:
             url += "?" + urlencode(params)
-        headers = {"Authorization": f"Bearer {self._token}", "Accept": "application/json"}
+        headers = {"Accept": "application/json"}
+        if self._token:
+            headers["Authorization"] = f"Bearer {self._token}"
         data = None
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
         request = Request(url, data=data, headers=headers, method=method)
         try:
-            with urlopen(request, timeout=self.timeout if timeout is None else timeout) as response:
+            open_request = self._opener.open if self._opener is not None else urlopen
+            with open_request(request, timeout=self.timeout if timeout is None else timeout) as response:
                 body = response.read()
                 return json.loads(body.decode("utf-8")) if body else None
         except HTTPError as error:
             if error.code == 401:
-                raise ApiError("The Open ERP API rejected this app's token.", status=401) from error
+                raise ApiError("The Open ERP API rejected this credential or token.", status=401) from error
+            if self._opener is not None and 300 <= error.code < 400:
+                raise ApiError("The server redirected the request. Use the server's direct HTTPS URL.",
+                               status=error.code) from error
             try:
                 detail = json.loads(error.read().decode("utf-8")).get("detail")
             except (OSError, ValueError, AttributeError):
@@ -135,6 +195,9 @@ class ApiClient:
                 f"The Open ERP API returned an error ({error.code}).", status=error.code, detail=detail,
             ) from error
         except (URLError, TimeoutError, OSError) as error:
+            if isinstance(error, URLError) and isinstance(error.reason, SSLCertVerificationError):
+                raise ApiError("The server's HTTPS certificate could not be verified. "
+                               "Check the server URL and trusted certificates.") from error
             raise ApiError(f"Could not reach the Open ERP API at {self.base_url}.") from error
 
     def _get(self, path: str, params: dict[str, str] | None = None) -> dict:
@@ -146,6 +209,166 @@ class ApiClient:
 
     def health(self) -> dict:
         return self._get("/health")
+
+    def login(self, username: str, password: str) -> dict[str, Any]:
+        data = self._request("POST", "/v1/auth/login", payload={"username": username, "password": password})
+        if not isinstance(data, dict) or not isinstance(data.get("access_token"), str):
+            raise ApiError("The Open ERP API returned an invalid sign-in response.")
+        account = data.get("account")
+        if not isinstance(account, dict) or not isinstance(account.get("id"), str):
+            raise ApiError("The Open ERP API returned an invalid sign-in response.")
+        self._token = data["access_token"]
+        return account
+
+    def current_user(self) -> dict[str, Any]:
+        data = self._get("/v1/auth/me")
+        if not isinstance(data, dict) or not isinstance(data.get("id"), str):
+            raise ApiError("The Open ERP API returned an invalid user identity.")
+        return data
+
+    def logout(self) -> None:
+        try:
+            if self._request("POST", "/v1/auth/logout") is not None:
+                raise ApiError("The Open ERP API returned an unexpected response.")
+        finally:
+            self._token = ""
+
+    def user_accounts(self) -> list[AccountSummary]:
+        data = self._request("GET", "/v1/auth/accounts")
+        if not isinstance(data, list):
+            raise ApiError("The Open ERP API returned an invalid accounts list.")
+        return [AccountSummary.from_response(account) for account in data]
+
+    def create_user_account(self, username: str, password: str, *, is_admin: bool) -> AccountSummary:
+        return AccountSummary.from_response(self._request(
+            "POST", "/v1/auth/accounts", payload={"username": username, "password": password, "is_admin": is_admin},
+        ))
+
+    def set_user_active(self, account_id: str, active: bool) -> None:
+        if self._request("PUT", f"/v1/auth/accounts/{quote(account_id, safe='')}/active",
+                         payload={"active": active}) is not None:
+            raise ApiError("The Open ERP API returned an unexpected response.")
+
+    def reset_user_password(self, account_id: str, password: str) -> None:
+        if self._request("POST", f"/v1/auth/accounts/{quote(account_id, safe='')}/reset-password",
+                         payload={"password": password}) is not None:
+            raise ApiError("The Open ERP API returned an unexpected response.")
+
+    def server_documents(self) -> dict[str, str]:
+        data = self._get("/v1/setup/documents")
+        if (
+            not isinstance(data, dict) or data.get("status") not in ("ready", "not_configured", "unavailable")
+            or (data["status"] == "ready" and not isinstance(data.get("name"), str))
+        ):
+            raise ApiError("The Open ERP API returned an invalid document folder status.")
+        return data
+
+    def workspace(self) -> dict[str, str]:
+        data = self._get("/v1/workspace")
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("workspace_id"), str)
+            or not isinstance(data.get("backend"), str)
+            or not isinstance(data.get("api_version"), str)
+        ):
+            raise ApiError("The Open ERP API returned an invalid workspace identity.")
+        try:
+            UUID(data["workspace_id"])
+        except ValueError as error:
+            raise ApiError("The Open ERP API returned an invalid workspace identity.") from error
+        return data
+
+    def prepare_workspace(self) -> None:
+        if self._request("POST", "/v1/workspace/prepare") is not None:
+            raise ApiError("The Open ERP API returned an unexpected response.")
+
+    def _settings(self, method: str, key: str, payload: Any = None) -> Any:
+        try:
+            return self._request(method, f"/v1/settings/{key}", payload=payload)
+        except ApiError as error:
+            if error.status == 400:
+                raise ValueError(_error_message(error)) from error
+            if error.status == 409:
+                raise StaleRecordError(_error_message(error)) from error
+            raise
+
+    def company_profile(self) -> CompanyProfile:
+        data = self._settings("GET", "company")
+        try:
+            for key in ("logo", "application_icon"):
+                data[key] = base64.b64decode(data[key], validate=True)
+            profile = CompanyProfile(**data)
+            profile.validate_print_settings()
+            return profile
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid company profile.") from error
+
+    def save_company_profile(self, profile: CompanyProfile) -> None:
+        data = asdict(profile)
+        for key in ("logo", "application_icon"):
+            data[key] = base64.b64encode(data[key]).decode("ascii")
+        self._settings("PUT", "company", data)
+
+    def todo_settings(self) -> TodoSettings:
+        data = self._settings("GET", "todo")
+        try:
+            data["messages"] = tuple(data["messages"])
+            settings = TodoSettings(**data)
+            settings.validate()
+            return settings
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid To Do settings.") from error
+
+    def save_todo_settings(self, settings: TodoSettings) -> None:
+        settings.validate()
+        self._settings("PUT", "todo", asdict(settings))
+
+    def timeout_minutes(self) -> int:
+        data = self._settings("GET", "timeout")
+        if not isinstance(data, dict) or type(data.get("minutes")) is not int:
+            raise ApiError("The Open ERP API returned an invalid idle timeout.")
+        return data["minutes"]
+
+    def save_timeout_minutes(self, minutes: int) -> None:
+        self._settings("PUT", "timeout", {"minutes": minutes})
+
+    def save_margin_limits(self, limits: MarginLimits) -> None:
+        self._settings("PUT", "margin-limits", {
+            "red_below": str(limits.red_below), "green_above": str(limits.green_above),
+        })
+
+    def document_root_setting(self) -> DocumentRootSetting | None:
+        data = self._settings("GET", "document-root")
+        try:
+            return None if data is None else DocumentRootSetting(**data)
+        except TypeError as error:
+            raise ApiError("The Open ERP API returned an invalid document root.") from error
+
+    def change_document_root(self, setting: DocumentRootSetting, expected: DocumentRootSetting | None) -> None:
+        try:
+            self._settings("PUT", "document-root", {
+                "setting": asdict(setting), "expected": asdict(expected) if expected else None,
+            })
+        except ValueError as error:
+            raise DocumentStoreError(str(error)) from error
+
+    def cpi_values(self) -> dict:
+        return self._settings("GET", "cpi")
+
+    def claim_cpi_check(self, manual: bool, updated_by: str) -> bool:
+        result = self._settings("POST", "cpi/check", {"manual": manual, "updated_by": updated_by})
+        if not isinstance(result, bool):
+            raise ApiError("The Open ERP API returned an invalid CPI check result.")
+        return result
+
+    def save_cpi(self, values: dict[int, float], updated_by: str) -> dict:
+        return self._settings("PUT", "cpi", {"values": values, "updated_by": updated_by})
+
+    def quote_history(self, part_number: str) -> list[dict[str, object]]:
+        rows = self._request("GET", "/v1/quote-history", params={"part_number": part_number})
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ApiError("The Open ERP API returned invalid quote history.")
+        return rows
 
     def invoice_statuses(
         self, as_of: date | None = None, *, number: str = "", open_only: bool = False,
@@ -684,6 +907,29 @@ class ApiClient:
             "customer": customer, "part_number": part_number, "revision": revision,
             "stock": stock, "checked": checked.isoformat() if checked else None,
         })
+
+    def crystal_ball_stock_counts(self) -> StockCounts:
+        try:
+            rows = self._get("/v1/crystal-ball/stock")["counts"]
+            if not isinstance(rows, list):
+                raise TypeError("counts must be a list")
+            counts = {}
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise TypeError("count must be an object")
+                customer, part_number, revision, stock, checked = (
+                    row["customer"], row["part_number"], row["revision"], row["stock"], row["checked"],
+                )
+                if (
+                    not all(isinstance(value, str) for value in (customer, part_number, revision, checked))
+                    or not isinstance(stock, int)
+                    or isinstance(stock, bool)
+                ):
+                    raise TypeError("count fields have invalid types")
+                counts[part_key(customer, part_number, revision)] = (stock, checked)
+            return counts
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid Crystal Ball stock counts.") from error
 
     def set_crystal_ball_history(
         self, customer: str, part_number: str, revision: str, year: int, quantity: int, revenue: float | None,
@@ -1936,8 +2182,13 @@ class RemoteCrystalBallStore:
     ) -> None:
         self._client.save_crystal_ball_part_info(customer, part_number, revision, treatment, notes)
 
-    def set_stock(self, customer: str, part_number: str, revision: str, stock: int | None) -> None:
-        self._client.set_crystal_ball_stock(customer, part_number, revision, stock)
+    def set_stock(
+        self, customer: str, part_number: str, revision: str, stock: int | None, checked: date | None = None,
+    ) -> None:
+        self._client.set_crystal_ball_stock(customer, part_number, revision, stock, checked)
+
+    def stock_counts(self) -> StockCounts:
+        return self._client.crystal_ball_stock_counts()
 
     def set_history(
         self, customer: str, part_number: str, revision: str, year: int, quantity: int, revenue: float | None,
@@ -2404,6 +2655,13 @@ class RemoteProductionLookups:
 
     def job(self, job_id: str) -> Job | None:
         return self._job(f"/v1/jobs/{quote(job_id, safe='')}")
+
+    def purchased_requirements(self, job_id: str) -> list[PurchasedComponentRequirement]:
+        result = self._get(f"/v1/jobs/{quote(job_id, safe='')}/purchased-requirements")
+        try:
+            return [PurchasedComponentRequirement(**item) for item in result["requirements"]]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid purchased requirements.") from error
 
     def top_level_job(self, job_id: str) -> Job | None:
         return self._job(f"/v1/jobs/{quote(job_id, safe='')}/top-level")

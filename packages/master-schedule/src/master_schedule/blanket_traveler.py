@@ -20,6 +20,7 @@ from po_builder.persistence import PurchaseOrderStore
 from qms_common.company_profile import CompanyProfile, load_company_profile, logo_flowable
 from qms_common.database import DatabaseError
 from qms_common.document_store import copy_into_folder, sanitize_component
+from qms_common.part_stock import StockStore
 from qms_common.documents import downloads_folder
 
 from .persistence import ScheduleStore
@@ -91,7 +92,9 @@ class BlanketTravelerPlan:
     steps: list[TravelerOperationStep] = field(default_factory=list)
 
 
-def load_fresh_blanket(key: str) -> tuple[BlanketLine, bool]:
+def load_fresh_blanket(
+    key: str, *, stock_store: StockStore | None = None,
+) -> tuple[BlanketLine, bool]:
     """Reload the schedule and stock so the traveler never prints stale numbers.
 
     Returns the blanket and whether the Crystal Ball counts could not be read.
@@ -99,7 +102,8 @@ def load_fresh_blanket(key: str) -> tuple[BlanketLine, bool]:
     blankets = blanket_lines(ScheduleStore.load_rows(include_closed=True))
     stock_unavailable = False
     try:
-        apply_stock(blankets, CrystalBallStore.stock_counts())
+        counts = stock_store.stock_counts() if stock_store is not None else CrystalBallStore.stock_counts()
+        apply_stock(blankets, counts)
     except (RuntimeError, OSError, DatabaseError):
         stock_unavailable = True
     blanket = next((item for item in blankets if item.key == key), None)

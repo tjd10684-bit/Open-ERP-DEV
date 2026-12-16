@@ -6,26 +6,24 @@ from pathlib import Path
 
 from customer_registry.folders import customer_by_name, customer_folder_relative
 from part_builder.folders import part_build_target
-from part_builder.persistence import PartBuildStore
 from po_builder.folders import purchase_order_target
-from po_builder.persistence import PurchaseOrderStore
+from qms_common import document_records
 from qms_common.document_gathering import (
     AddDocument, DocumentCollector, DocumentPart, GatheredDocuments, is_working_file, walk_error,
 )
 from qms_common.document_store import DocumentStoreError, part_folder, revision_folder
 from qms_common.record_folders import JOB, PART_BUILD, PURCHASE_ORDER, locate_record_folder
-from quote_builder.persistence import QuoteStore
 from quote_builder.report_generator import default_report_filename as quote_report_filename
 
 from .folders import job_target
 from .inspection_documents import collect_workbook_documents
-from .persistence import JobStore
 
 
 def collect_documents(
     root: Path, customer: str, parts: Iterable[DocumentPart], purchase_order_id: str = "",
 ) -> GatheredDocuments:
-    selected_order = PurchaseOrderStore.load(purchase_order_id) if purchase_order_id else None
+    order_store = document_records.orders()
+    selected_order = order_store.load(purchase_order_id) if purchase_order_id else None
     if purchase_order_id and selected_order is None:
         raise DocumentStoreError("This purchase order is no longer saved in the database.")
     requested = list(parts)
@@ -35,10 +33,10 @@ def collect_documents(
     line_ids = {part.line_id for part in requested if part.line_id}
     selected_jobs = []
     if purchase_order_id:
-        for summary in JobStore.list_for_purchase_order(purchase_order_id):
+        for summary in document_records.job_summaries(purchase_order_id):
             if summary["purchase_order_line_item_id"] not in line_ids:
                 continue
-            job = JobStore.load(summary["id"])
+            job = document_records.load_job(summary["id"])
             if job is None:
                 raise DocumentStoreError("A linked job is no longer saved in the database.")
             folder = locate_record_folder(root, JOB, job.entity_id)
@@ -46,7 +44,7 @@ def collect_documents(
                 folder = root.joinpath(*job_target(root, job).parts)
             selected_jobs.append((job, folder))
         for job_id in line_ids:
-            job = JobStore.load(job_id)
+            job = document_records.load_job(job_id)
             if job is None or job.purchase_order_id != purchase_order_id or not job.parent_job_id:
                 continue
             folder = locate_record_folder(root, JOB, job.entity_id)
@@ -68,11 +66,15 @@ def collect_documents(
         selected_order_folders=selected_job_folders,
     )
     gathered = collector.gathered
+    build_store = document_records.builds()
+    summaries = None
     for part in requested:
         build_id = part.part_build_id
         if not build_id:
+            if summaries is None:
+                summaries = build_store.list_summaries()
             matches = [
-                summary for summary in PartBuildStore.list_summaries()
+                summary for summary in summaries
                 if (summary["customer"].strip().casefold(), summary["part_number"].strip().casefold(),
                     summary["revision"].strip().casefold()) == (
                     customer.strip().casefold(), part.part_number.strip().casefold(), part.revision.strip().casefold()
@@ -81,7 +83,7 @@ def collect_documents(
             if matches:
                 build_id = max(matches, key=lambda summary: summary["updated_at"])["id"]
         if build_id:
-            build = PartBuildStore.load(build_id)
+            build = build_store.load(build_id)
             if build is None:
                 raise DocumentStoreError(f"The saved part build for {part.part_number} no longer exists.")
             if ((build.customer or customer).strip().casefold(), build.part_number.strip().casefold(),
@@ -102,10 +104,11 @@ def collect_documents(
         collector.scan(folder)
 
     quote_names: set[str] = set()
-    for summary in QuoteStore.list_summaries():
+    quote_store = document_records.quotes()
+    for summary in quote_store.list_summaries():
         if summary["customer"].strip().casefold() != customer.strip().casefold():
             continue
-        quote = QuoteStore.load(summary["id"])
+        quote = quote_store.load(summary["id"])
         if quote is None:
             raise DocumentStoreError("A saved quote no longer exists.")
         identities = {(quote.part_number.strip().casefold(), quote.revision.strip().casefold())}
@@ -122,13 +125,10 @@ def collect_documents(
                     if name.casefold() in quote_names:
                         collector.add(Path(directory) / name, "Quotes")
 
-    if purchase_order_id:
-        purchase_order = PurchaseOrderStore.load(purchase_order_id)
-        if purchase_order is None:
-            raise DocumentStoreError("This purchase order is no longer saved in the database.")
-        orders = [purchase_order]
-        if purchase_order.order_type == "Release" and purchase_order.blanket_order_id:
-            blanket = PurchaseOrderStore.load(purchase_order.blanket_order_id)
+    if selected_order is not None:
+        orders = [selected_order]
+        if selected_order.order_type == "Release" and selected_order.blanket_order_id:
+            blanket = order_store.load(selected_order.blanket_order_id)
             if blanket is None:
                 gathered.warnings.append("The release's parent blanket order no longer exists.")
             else:

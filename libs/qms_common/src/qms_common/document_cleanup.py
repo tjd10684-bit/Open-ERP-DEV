@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import date
 
+from . import desktop_api
 from .database import open_connection, schema_setup
 
 
@@ -32,7 +33,11 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
 
 
 def reminder_due(root_id: str, today: date | None = None) -> bool:
-    month = (today or date.today()).strftime("%Y-%m")
+    today = today or date.today()
+    client = desktop_api.current()
+    if client is not None:
+        return client._get("/v1/documents/reminder", {"root_id": root_id, "today": today.isoformat()})["due"]
+    month = today.strftime("%Y-%m")
     with open_connection() as connection:
         ensure_schema(connection)
         row = connection.execute(
@@ -42,10 +47,15 @@ def reminder_due(root_id: str, today: date | None = None) -> bool:
 
 
 def acknowledge_reminder(root_id: str, today: date | None = None) -> None:
+    today = today or date.today()
+    client = desktop_api.current()
+    if client is not None:
+        client._put("/v1/documents/reminder", {"root_id": root_id, "today": today.isoformat()})
+        return
     with open_connection() as connection:
         ensure_schema(connection)
         connection.execute(
             """INSERT INTO document_cleanup_reminders VALUES (?, ?)
                ON CONFLICT(root_id) DO UPDATE SET reviewed_month=excluded.reviewed_month""",
-            (root_id, (today or date.today()).strftime("%Y-%m")),
+            (root_id, today.strftime("%Y-%m")),
         )

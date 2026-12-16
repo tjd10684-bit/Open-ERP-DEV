@@ -16,6 +16,7 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
+from . import desktop_api
 from .database import open_connection, schema_setup
 from .document_store import (
     DocumentStoreError,
@@ -54,6 +55,11 @@ def get_record_folder(
 ) -> str | None:
     """The stored root-relative folder link for a record, or None."""
     if connection is None:
+        client = desktop_api.current()
+        if client is not None:
+            return client._get("/v1/documents/folder", {
+                "record_type": record_type, "record_id": record_id,
+            })["link"]
         with open_connection() as owned:
             return get_record_folder(record_type, record_id, connection=owned)
     ensure_schema(connection)
@@ -68,6 +74,12 @@ def set_record_folder(
     record_type: str, record_id: str, link: str, *, connection: sqlite3.Connection | None = None
 ) -> None:
     if connection is None:
+        client = desktop_api.current()
+        if client is not None:
+            client._put("/v1/documents/folder", {
+                "record_type": record_type, "record_id": record_id, "link": link,
+            })
+            return
         with open_connection() as owned:
             set_record_folder(record_type, record_id, link, connection=owned)
         return
@@ -173,9 +185,6 @@ def planned_move(
     example a duplicate record's), because a move never overwrites; offering it would only fail.
     """
     base = Path(root)
-    link = get_record_folder(record_type, record_id)
-    if not link:
-        return None
     current = locate_record_folder(base, record_type, record_id)
     if current is None:
         return None
@@ -205,6 +214,18 @@ def move_record_folder(
     except OSError as error:
         raise DocumentStoreError(f"Could not move {current} to {destination}: {error}") from error
     new_link = _link_for(base, destination)
+    client = desktop_api.current()
+    if client is not None:
+        client._put("/v1/documents/move", {
+            "record_type": record_type, "record_id": record_id, "old_link": old_link, "link": new_link,
+        })
+    else:
+        move_folder_links(record_type, record_id, old_link, new_link)
+    return destination
+
+
+def move_folder_links(record_type: str, record_id: str, old_link: str, new_link: str) -> None:
+    """Update the moved record and its descendants in one database transaction."""
     with open_connection() as connection:
         ensure_schema(connection)
         set_record_folder(record_type, record_id, new_link, connection=connection)
@@ -218,7 +239,6 @@ def move_record_folder(
             set_record_folder(
                 row[0], row[1], new_link + "/" + row[2][len(prefix):], connection=connection
             )
-    return destination
 
 
 __all__ = [

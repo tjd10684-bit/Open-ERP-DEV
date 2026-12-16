@@ -89,9 +89,13 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Users & Permissions still uses SQLite-only `COLLATE NOCASE`.
   On PostgreSQL, driver errors escaping `open_connection` stay
   `sqlite3.Error` rather than becoming `DatabaseError`, so some screens' error handling misses them.
-  Other workflows still use direct access; separate-server
-  multi-user operation is not ready for production. See the [API pilot](./packages/erp-api/README.md)
-  and [PostgreSQL backup guide](./docs/postgresql-server.md#4-set-up-server-side-backups).
+  Local SQLite file selection, legacy employee-number sign-in and Users & Permissions still
+  use direct access. Phases 1 (local workspaces) and 2 (identity and setup) now have stable
+  workspace IDs, a copy action, and a private HTTPS server setup pilot. The server pilot uses
+  its own user accounts and revocable sessions; it never exposes business routes or opens
+  the business shell. Next is Phase 3, server-side business permissions. See the
+  [workspace and access roadmap](./docs/workspace-and-access-roadmap.md) and
+  [API pilot](./packages/erp-api/README.md#start-a-private-https-setup-pilot).
   Shop Board's focused SQLite tests and API/shell wiring pass; a disposable PostgreSQL API
   round trip also passed for snapshot, proposal, review, advance, stale-action rejection and
   machine capacity. Shop-floor document files remain local to the desktop.

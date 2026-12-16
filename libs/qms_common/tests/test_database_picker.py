@@ -92,3 +92,135 @@ def test_slow_check_does_not_block_picker_or_cancel(tmp_path, monkeypatch):
     finally:
         release.set()
         root.destroy()
+
+
+def test_workspace_view_labels_example_and_preserves_saved_selection(tmp_path, monkeypatch):
+    from qms_common import database
+
+    monkeypatch.setenv("OPEN_ERP_DISABLE_DRAG_AND_DROP", "1")
+    monkeypatch.setattr(database, "_database_path", None)
+    registry = DatabaseRegistry(tmp_path / "settings.json")
+    example = create_database_file(tmp_path / "example.sqlite3")
+    local = create_database_file(tmp_path / "local.sqlite3")
+    registry.remember(example)
+    registry.remember(local)
+    opened = []
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        dialog = picker.DatabasePicker(
+            root, registry, example_path=example, workspace_view=True,
+            authorize=lambda path, employee: opened.append((path, employee)),
+        )
+        entries = dialog.database_list.get(0, tk.END)
+        assert any(f"Example | {example}" in entry for entry in entries)
+        assert any(f"Local | {local}" in entry for entry in entries)
+        dialog.employee_number.set("123")
+        dialog.open_selected()
+        assert dialog.selected_path == local
+        assert opened == [(local, "123")]
+    finally:
+        root.destroy()
+
+
+@pytest.mark.parametrize("answer", [True, False, None])
+def test_picker_handles_an_identity_shared_with_another_saved_workspace(tmp_path, monkeypatch, answer):
+    import shutil
+    from qms_common import database
+    from qms_common.database import ensure_workspace_id, open_connection
+
+    monkeypatch.setenv("OPEN_ERP_DISABLE_DRAG_AND_DROP", "1")
+    monkeypatch.setattr(database, "_database_path", None)
+    original = create_database_file(tmp_path / "original.sqlite3")
+    duplicate = tmp_path / "duplicate.sqlite3"
+    shutil.copy2(original, duplicate)
+    with open_connection(original) as connection:
+        original_id = ensure_workspace_id(connection)
+    registry = DatabaseRegistry(tmp_path / "databases.json")
+    registry.remember(original, workspace_id=original_id)
+    registry.remember(duplicate, workspace_id=original_id)
+    prompts = []
+    monkeypatch.setattr(picker.messagebox, "askyesnocancel", lambda *args, **kwargs: prompts.append(args) or answer)
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        dialog = picker.DatabasePicker(root, registry, workspace_view=True)
+        dialog._attach(duplicate)
+        with open_connection(duplicate) as connection:
+            duplicate_id = ensure_workspace_id(connection)
+        assert len(prompts) == 1
+        if answer is True:
+            assert duplicate_id != original_id
+            assert dialog.selected_path == duplicate.resolve()
+            assert registry.matching_workspace_ids(duplicate, duplicate_id) == []
+        elif answer is False:
+            assert duplicate_id == original_id
+            assert dialog.selected_path == duplicate.resolve()
+            assert registry.matching_workspace_ids(duplicate, duplicate_id) == []
+            assert registry.load()["databases"] == [str(duplicate.resolve())]
+        else:
+            assert duplicate_id == original_id
+            assert dialog.selected_path is None
+            assert dialog.window.winfo_exists()
+    finally:
+        root.destroy()
+
+
+def test_copy_as_new_workspace_preserves_data_and_assigns_new_identity(tmp_path, monkeypatch):
+    from qms_common import database
+
+    monkeypatch.setenv("OPEN_ERP_DISABLE_DRAG_AND_DROP", "1")
+    monkeypatch.setattr(database, "_database_path", None)
+    source = create_database_file(tmp_path / "shop.sqlite3")
+    with database.open_connection(source) as connection:
+        original_id = database.ensure_workspace_id(connection)
+        connection.execute("CREATE TABLE sample_data (value TEXT NOT NULL)")
+        connection.execute("INSERT INTO sample_data VALUES ('preserved')")
+    target = tmp_path / "shop-copy.sqlite3"
+    registry = DatabaseRegistry(tmp_path / "databases.json")
+    registry.remember(source, workspace_id=original_id)
+    monkeypatch.setattr(picker.filedialog, "asksaveasfilename", lambda **kwargs: str(target))
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        dialog = picker.DatabasePicker(root, registry, workspace_view=True)
+        dialog.database_list.selection_set(0)
+        dialog.copy_selected_workspace()
+
+        assert dialog.selected_path == target.resolve()
+        with database.open_connection(source) as connection:
+            assert database.ensure_workspace_id(connection) == original_id
+        with database.open_connection(target) as connection:
+            assert database.ensure_workspace_id(connection) != original_id
+            assert connection.execute("SELECT value FROM sample_data").fetchone()[0] == "preserved"
+        assert registry.load()["default"] == str(target.resolve())
+    finally:
+        root.destroy()
+
+
+def test_failed_workspace_copy_removes_only_its_incomplete_target(tmp_path, monkeypatch):
+    from qms_common import database
+
+    monkeypatch.setenv("OPEN_ERP_DISABLE_DRAG_AND_DROP", "1")
+    monkeypatch.setattr(database, "_database_path", None)
+    source = create_database_file(tmp_path / "invalid-id.sqlite3")
+    with database.open_connection(source) as connection:
+        connection.execute("UPDATE suite_metadata SET value='invalid' WHERE key='workspace_id'")
+    target = tmp_path / "failed-copy.sqlite3"
+    registry = DatabaseRegistry(tmp_path / "databases.json")
+    registry.remember(source)
+    monkeypatch.setattr(picker.filedialog, "asksaveasfilename", lambda **kwargs: str(target))
+    errors = []
+    monkeypatch.setattr(picker.messagebox, "showerror", lambda *args, **kwargs: errors.append(args))
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        dialog = picker.DatabasePicker(root, registry, workspace_view=True)
+        dialog.database_list.selection_set(0)
+        dialog.copy_selected_workspace()
+
+        assert errors and "identity is invalid" in errors[0][1]
+        assert not target.exists()
+        assert source.is_file()
+    finally:
+        root.destroy()

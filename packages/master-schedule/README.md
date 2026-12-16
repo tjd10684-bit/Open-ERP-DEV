@@ -40,7 +40,8 @@ steps and bar/plate stock sizing (requires Part Builder permission), loaded thro
 Builder's own loader without prices, charges or costs. Results follow Master Schedule's existing
 production status rules and omit prices, invoice/payment details, employee/pay data, comments and
 document paths. Component jobs require Job Traveler permission. Queries use the existing
-schedule store on a SQLite read-only connection; the API does not run schema setup or migrations.
+schedule store through the application API in connected mode or a read-only SQLite connection
+in standalone mode. Assistant queries do not run schema setup or migrations.
 Open Master Schedule first so its normal workflow has prepared the schedule tables.
 
 The read-only `blankets.query` capability reconciles saved blanket and release

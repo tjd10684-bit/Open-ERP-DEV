@@ -9,12 +9,13 @@ from __future__ import annotations
 
 from tkinter import Menu, Widget
 
-from .gui import InvoicingFrame
+from .gui import InvoicingFrame, TravelerLookups
 
 
 def build_content(
     parent: Widget, store=None, purchase_order_store=None, customer_store=None,
     quote_store=None, part_build_store=None, operation_rates=None, quote_settings_store=None,
+    *, traveler_lookups: TravelerLookups | None = None,
 ) -> InvoicingFrame:
     """Build this module's screen inside ``parent``.
 
@@ -30,6 +31,7 @@ def build_content(
         part_build_store=part_build_store,
         operation_rates=operation_rates,
         quote_settings_store=quote_settings_store,
+        traveler_lookups=traveler_lookups,
     )
 
 

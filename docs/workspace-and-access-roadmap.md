@@ -1,0 +1,102 @@
+# Workspace, Startup, and Access Roadmap
+
+Agreed direction: one Open ERP application, two deployment modes, and one identity model.
+Workspace selection answers **where to connect**, sign-in answers **who is connecting**,
+and permissions answer **what they can do**. This is a working checklist, not a record
+of shipped features. Mark items complete after their acceptance checks pass.
+
+## 1. Workspace selection and startup
+
+- [x] Present local and example workspaces in the desktop startup picker. Preserve
+  creating a local workspace, opening existing SQLite files, and preselecting the
+  saved file. Standalone module pickers still use database terminology.
+- [x] Persist a stable UUID in each workspace's suite metadata and expose it through
+  the API. Moving a database file preserves its identity.
+- [x] Provide an explicit **Copy as New Workspace** action that preserves database contents
+  and assigns a new ID. When a selected file matches an identity already saved in the picker,
+  let the user create a separate copy, retain the identity for a move/restore, or cancel.
+- [x] When local API mode is enabled, verify API health and compatibility before
+  starting the shell. Report failure without falling back to direct access.
+- [x] Add server workspace profiles and verify API version, workspace identity and account
+  before allowing the desktop setup pilot to open.
+- [x] In opt-in local API mode, start the loopback API and move module schema preparation
+  to its host-side callback. Verify workspace identity, readiness and API compatibility
+  before opening the shell; failures return to the chooser without direct-database fallback.
+- [ ] Move first-time SQLite file recognition and legacy sign-in schema access behind
+  the API as part of replacing the current picker authorization callback.
+- [x] For server workspaces, verify HTTPS certificates and refuse redirects; the desktop
+  never needs PostgreSQL credentials.
+- [x] Verify existing SQLite workspaces, legacy workspace-ID creation, startup flow,
+  and that choosing an example workspace remains isolated from live data.
+
+## 2. Sign-in, account setup, and recovery
+
+- [x] Separate user accounts from Employee Registry records, with an optional link.
+  Disabling an account must not remove employee history. Support non-employee users.
+- [x] Keep sign-in optional for personal SQLite workspaces and require a user session for
+  server-mode API requests other than login. Treat employee numbers as identifiers, not credentials.
+- [x] Choose the initial sign-in method: username/password for server accounts. Keep
+  personal SQLite sign-in optional and preserve the existing employee-number option.
+  Employee numbers identify an employee; they are not credentials. The first server
+  administrator is provisioned through a trusted, one-time server-local setup.
+- [x] Add server user accounts, password verification, first-admin provisioning, and
+  revocable sign-in sessions. Keep the API's current loopback application token and
+  standalone SQLite sign-in behavior unchanged during this phase.
+- [x] Provide administrator-only account creation, activation/deactivation, and password
+  resets. In an emergency, a trusted server operator can reset an existing active
+  administrator locally. Never grant access because no administrator exists.
+- [x] Rate-limit server logins by username and client address. Validate trusted proxy
+  configuration as part of remote deployment.
+- [x] Verify that disabling or changing accounts cannot leave the workspace without
+  an active administrator or accidentally open access.
+- [x] Integrate desktop server sign-in and first-run administrator setup for company,
+  host-managed shared documents and backups, and user onboarding.
+- [x] Keep business API routes and the desktop business shell unavailable in the server
+  pilot until server-side permissions are in place. Preserve local and example workspaces.
+
+## 3. Server-side permissions
+
+- [ ] Carry forward Administrator, Office, Shop Floor, and custom roles, plus individual
+  overrides. Separate system administration from access to sensitive business data.
+- [ ] Make the API the authority for reads and writes. Derive identity and effective
+  permissions from the session, not desktop-supplied flags. Keep the desktop's menus
+  and controls in sync with what the user can do.
+- [ ] Enforce record and field restrictions at the API boundary. For example, shop-floor
+  schedule responses must omit financial fields, and own-time access must be scoped to
+  the signed-in employee.
+- [ ] Test allowed and denied operations through the desktop and direct API requests.
+  Do not allow the pilot's shared application token to bypass employee permissions.
+
+## 4. Sessions and audit history
+
+- [ ] Support sign-out, automatic and manual lock, and switching users. Keep drafts
+  isolated by workspace and user, and clear the previous user's data on switch.
+- [ ] Allow administrators to view and revoke sessions. Verify that role changes,
+  account deactivation, and revocation take effect without restarting the desktop.
+- [ ] Record server-verified actors and timestamps for sensitive actions such as stock
+  changes, PO due-date edits, invoice deletion, permission changes, and journal posting.
+
+## 5. Granular permissions and migration
+
+- [ ] Add action-level permissions where needed first: PO delete/cancel, pricing
+  visibility, reconciliation, journal posting, period close, and financial exports.
+- [ ] Document and test moving a local workspace to the server, including identity,
+  employee links, roles, document links, backups, and recovery. Do not treat legacy
+  employee numbers as credentials.
+
+## 6. Server rollout
+
+- [ ] Document dedicated-server installation, database configuration, upgrades,
+  backups, restore, and administrator recovery.
+- [ ] Test multiple workstations, concurrent changes, disconnections, and recovery
+  on a disposable PostgreSQL workspace. Recheck standalone SQLite behavior.
+- [ ] Keep the production multi-user rollout disabled until authentication,
+  API authorization, and session handling are verified. A working login screen
+  is not sufficient.
+
+**Current stage:** Phase 2 is complete for the private setup pilot. Phase 3 is server-side
+business permissions. Production rollout, including scheduled backup and restore validation
+at the deployment site, remains gated.
+
+Related: [Application API ADR](./adr/0025-application-api-for-every-client.md) and
+[ERP API documentation](../packages/erp-api/README.md).

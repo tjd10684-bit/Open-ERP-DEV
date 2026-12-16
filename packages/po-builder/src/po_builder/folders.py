@@ -10,6 +10,7 @@ from customer_registry.folders import (
     customer_folder_relative,
     ensure_customer_folder,
 )
+from qms_common.document_records import orders
 from qms_common.document_store import DocumentStoreError, list_documents, order_folder, release_folder
 from qms_common.record_folders import (
     PURCHASE_ORDER,
@@ -18,7 +19,6 @@ from qms_common.record_folders import (
     relative_folder,
 )
 
-from .persistence import PurchaseOrderStore
 from .po_model import PurchaseOrder
 
 
@@ -36,7 +36,7 @@ def _release_due(purchase_order: PurchaseOrder) -> str:
 def _blanket(purchase_order: PurchaseOrder) -> PurchaseOrder | None:
     if purchase_order.order_type != "Release" or not purchase_order.blanket_order_id:
         return None
-    return PurchaseOrderStore.load(purchase_order.blanket_order_id)
+    return orders().load(purchase_order.blanket_order_id)
 
 
 def _own_order_path(customer: PurePosixPath, purchase_order: PurchaseOrder) -> PurePosixPath:
@@ -91,7 +91,7 @@ def customer_documents(root: Path, purchase_order_id: str) -> list[Path] | None:
 
 
 def ensure_purchase_order_folder_by_id(root: Path, purchase_order_id: str) -> Path:
-    purchase_order = PurchaseOrderStore.load(purchase_order_id) if purchase_order_id else None
+    purchase_order = orders().load(purchase_order_id) if purchase_order_id else None
     if purchase_order is None:
         raise DocumentStoreError("This purchase order is not saved in the database.")
     return ensure_purchase_order_folder(root, purchase_order)

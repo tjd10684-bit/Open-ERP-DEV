@@ -57,3 +57,78 @@ def test_postgresql_backend_shows_server_managed_message(root, monkeypatch):
         assert not any("Second drive:" in line for line in _labels(dialog))
     finally:
         dialog.window.destroy()
+
+
+def test_remote_backup_settings_never_use_local_policy_or_mirror_paths(root, monkeypatch):
+    from master_front_end import backup_dialog
+
+    class Client:
+        def _request(self, method, path, **kwargs):
+            assert path == "/v1/backups/policy"
+            if method == "GET":
+                return {"keep_daily_days": 11}
+            assert method == "PUT"
+            assert kwargs["params"] == {"cleanup": "True"}
+            assert "second_location" not in kwargs["payload"]
+            assert kwargs["payload"]["keep_daily_days"] == 5
+            return {"policy": kwargs["payload"], "removed": 3}
+
+    monkeypatch.setattr(backup_dialog, "get_database_target", lambda: pytest.fail("local database access"))
+    messages = []
+    monkeypatch.setattr(backup_dialog.messagebox, "showinfo", lambda _, text, **kwargs: messages.append(text))
+    dialog = BackupSettingsDialog(root, Client())
+    assert dialog.days_var.get() == "11"
+    assert not any("Second drive:" in text for text in _labels(dialog))
+    dialog.days_var.set("5")
+    dialog.clean_up_now()
+    assert "Removed 3" in messages[0]
+    dialog.window.destroy()
+
+
+def test_shell_routes_manual_hourly_close_and_timeout_snapshots_to_host(root, monkeypatch):
+    from master_front_end import shell as shell_module
+
+    calls = []
+
+    class Client:
+        def _request(self, method, path, **kwargs):
+            assert (method, path) == ("POST", "/v1/backups/snapshots")
+            calls.append(kwargs["payload"]["automatic"])
+            return {"snapshot": "snapshot"}
+
+    shell = shell_module.MasterShell(root)
+    shell._api_client = Client()
+    monkeypatch.setattr(shell_module, "backups_enabled", lambda: pytest.fail("local policy access"))
+    monkeypatch.setattr(shell_module, "create_recovery_snapshot", lambda: pytest.fail("local snapshot"))
+    monkeypatch.setattr(shell_module.sync_guard, "stamp_if_changed", lambda: pytest.fail("local stamp"))
+    monkeypatch.setattr(shell_module.messagebox, "showinfo", lambda *args, **kwargs: None)
+    shell._manual_backup()
+    shell._periodic_backup()
+    assert shell._confirm_close()
+    shell.session_timeout.time_out()
+    assert calls == [False, True, True, True]
+
+
+def test_shell_restores_selected_host_snapshot_without_local_file_picker(root, monkeypatch):
+    from master_front_end import shell as shell_module
+
+    class Client:
+        def _request(self, method, path, **kwargs):
+            if method == "GET":
+                assert path == "/v1/backups/snapshots"
+                return ["newer", "older"]
+            assert (method, path) == ("POST", "/v1/backups/restore")
+            assert kwargs["payload"] == {"snapshot_id": "older"}
+            return {"database": "restored.sqlite3", "missing_exports": ["finance.json"]}
+
+    messages = []
+    monkeypatch.setattr(shell_module.messagebox, "showinfo", lambda _, text, **kwargs: messages.append(text))
+    shell = shell_module.MasterShell(root)
+    shell._api_client = Client()
+    shell._restore_exports()
+    dialog = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel) and w.title() == "Recovery Snapshots")
+    widgets = dialog.winfo_children()[0].winfo_children()
+    next(w for w in widgets if w.winfo_class() == "TCombobox").current(1)
+    next(w for w in widgets if w.winfo_class() == "TButton" and w.cget("text").startswith("Restore")).invoke()
+    assert "restored.sqlite3" in messages[0]
+    assert "finance.json" in messages[0]

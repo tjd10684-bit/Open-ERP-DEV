@@ -1,0 +1,103 @@
+"""Desktop server profiles and sign-in; no local database selection or credentials."""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from uuid import UUID
+
+from erp_api.client import ApiClient, ApiError, server_origin
+from qms_common.database import DatabaseError, get_config_dir
+
+logger = logging.getLogger(__name__)
+API_VERSION = "1"
+
+
+class ServerProfiles:
+    """Remember only the HTTPS origin and the last confirmed workspace UUID."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path if path is not None else get_config_dir() / "server-workspaces.json"
+
+    def load(self) -> dict[str, str]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("Expected workspace profiles.")
+            return {server_origin(url): str(UUID(workspace_id)) for url, workspace_id in data.items()}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            raise DatabaseError("Could not read the saved server workspace profiles.") from error
+
+    def _save(self, profiles: dict[str, str]) -> None:
+        temporary = None
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, delete=False) as file:
+                temporary = Path(file.name)
+                json.dump(profiles, file, indent=2)
+                file.write("\n")
+            temporary.replace(self.path)
+        except OSError as error:
+            raise DatabaseError("Could not save server workspace profiles.") from error
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def remember(self, url: str, workspace_id: str) -> None:
+        profiles = self.load()
+        existing = profiles.get(url)
+        if existing is not None and existing != workspace_id:
+            raise DatabaseError(
+                "This server now reports a different workspace. Check the URL with your administrator. "
+                "To connect after a confirmed change, remove the saved server profile first."
+            )
+        if existing is None:
+            profiles[url] = workspace_id
+            self._save(profiles)
+
+    def forget(self, url: str) -> None:
+        profiles = self.load()
+        if url in profiles:
+            del profiles[url]
+            self._save(profiles)
+
+
+@dataclass(frozen=True)
+class ServerSession:
+    client: ApiClient
+    workspace_id: str
+    backend: str
+    account_id: str
+    username: str
+    is_admin: bool
+
+
+def connect_server(profiles: ServerProfiles, url: str, username: str, password: str) -> ServerSession:
+    client = ApiClient.for_server(url)
+    if not username.strip() or not password:
+        raise ValueError("Enter your username and password.")
+    client.login(username, password)
+    try:
+        health = client.health()
+        if not isinstance(health, dict) or health.get("status") != "ok" or health.get("api_version") != API_VERSION:
+            raise ApiError("The server is not ready or is incompatible with this desktop.")
+        workspace = client.workspace()
+        if workspace["api_version"] != API_VERSION or workspace["backend"] not in ("sqlite", "postgresql"):
+            raise ApiError("The server returned an incompatible workspace.")
+        identity = client.current_user()
+        if not isinstance(identity.get("username"), str) or not isinstance(identity.get("is_admin"), bool):
+            raise ApiError("The server returned an invalid account identity.")
+        workspace_id = str(UUID(workspace["workspace_id"]))
+        profiles.remember(client.base_url, workspace_id)
+        return ServerSession(client, workspace_id, workspace["backend"], identity["id"], identity["username"],
+                             identity["is_admin"])
+    except (DatabaseError, OSError, ValueError):
+        try:
+            client.logout()
+        except (DatabaseError, OSError, ValueError):
+            logger.warning("Could not revoke the rejected server workspace session", exc_info=True)
+        raise

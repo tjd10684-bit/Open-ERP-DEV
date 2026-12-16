@@ -22,7 +22,9 @@ from expense_tracker.persistence import ensure_schema as ensure_expense_schema
 from material_certificates.persistence import ensure_schema as ensure_certificate_schema
 from material_planner.persistence import ensure_schema as ensure_material_planner_schema
 from tooling_library.persistence import ensure_schema as ensure_tooling_schema
-from qms_common.database import DatabaseRegistry, configure_database, create_database_file, open_connection
+from qms_common.database import (
+    DatabaseRegistry, configure_database, create_database_file, initialize_database, open_connection,
+)
 from qms_common.database_picker import choose_database
 from qms_common.inflation import ensure_schema as ensure_cpi_schema, refresh_cpi
 from qms_common.measurement_modules.host import start_measurement_modules, stop_measurement_modules
@@ -49,14 +51,17 @@ def _is_shared_database_file(database_path) -> bool:
 
 def _prepare_database(database_path: Path) -> None:
     """Create or upgrade every module's tables before the window opens."""
+    from erp_api.accounts import ensure_auth_schema
+
     with open_connection(database_path) as connection:
         metrology_db.initialize_schema(connection)
         metrology_db.has_inventory_schema(connection)
+        initialize_database(connection)
     for ensure_schema in (
         ensure_employee_schema, ensure_time_schema, ensure_quote_schema, ensure_po_schema, ensure_job_schema, ensure_customer_schema,
         ensure_invoicing_schema, ensure_expense_schema, ensure_certificate_schema,
         ensure_material_planner_schema, ensure_tooling_schema, ensure_access_schema, ensure_cpi_schema,
-        ensure_tag_schema,
+        ensure_tag_schema, ensure_auth_schema,
     ):
         with open_connection(database_path) as connection:
             ensure_schema(connection)
@@ -229,6 +234,10 @@ def main() -> None:
         root.destroy()
         return
     signed_in: list[Access] = [FULL_ACCESS]
+    api_enabled = any(
+        os.environ.get(name, "").strip() == "1"
+        for name in ("OPEN_ERP_API", "OPEN_ERP_MASTER_SCHEDULE_API")
+    )
 
     def authorize(path: Path, employee_number: str) -> None:
         # The made-up example database is for trying things out, so it never asks.
@@ -236,12 +245,18 @@ def main() -> None:
         same_file = example.exists() and path.resolve() == example.resolve()
         signed_in[0] = FULL_ACCESS if same_file else sign_in(path, employee_number)
 
+    def open_servers(parent: tk.Misc) -> None:
+        from .server_workspace_dialog import show_server_workspaces
+
+        show_server_workspaces(parent)
+
     while True:
         try:
             database_path = choose_database(
                 root, registry, example_path=example_database_path(),
                 create_example=lambda replace: create_example_database(replace=replace),
-                recover_database=recover_database_dialog, authorize=authorize,
+                recover_database=recover_database_dialog, authorize=authorize, workspace_view=True,
+                open_server_workspaces=open_servers,
             )
             if database_path is None:
                 root.destroy()
@@ -259,14 +274,36 @@ def main() -> None:
                 configure_database(None)
                 root.destroy()
                 return
+        local_api_server = None
+        api_client = None
         try:
-            _prepare_database(database_path)
-        except (RuntimeError, OSError, sqlite3.Error) as error:
-            logger.exception("Startup failed while preparing the database")
+            if api_enabled:
+                from erp_api.client import ApiClient
+                from erp_api.local import LocalApiServer
+
+                local_api_server = LocalApiServer(
+                    workspace_preparer=lambda: _prepare_database(database_path),
+                )
+                api_client = ApiClient(local_api_server.base_url, local_api_server.token)
+                health = api_client.health()
+                if not isinstance(health, dict) or health.get("status") != "ok" \
+                        or health.get("api_version") != "1":
+                    raise RuntimeError("The local Open ERP API is not ready or is incompatible with this desktop.")
+                api_client.prepare_workspace()
+                identity = api_client.workspace()
+                if identity["backend"] != "sqlite":
+                    raise RuntimeError("The selected local workspace is not using SQLite.")
+                logger.info("Prepared workspace %s", identity["workspace_id"])
+            else:
+                _prepare_database(database_path)
+        except (ImportError, RuntimeError, OSError, sqlite3.Error) as error:
+            logger.exception("Startup failed while preparing the workspace")
+            if local_api_server is not None:
+                local_api_server.stop()
             configure_database(None)
             messagebox.showerror(
-                "Unable to Open Database",
-                f"{error}\n\nReturning to the database chooser. "
+                "Unable to Prepare Workspace",
+                f"{error}\n\nReturning to the workspace chooser. "
                 "Use Recover Database... to recover a backup to a new file.",
                 parent=root,
             )
@@ -281,34 +318,12 @@ def main() -> None:
     logger.info("Using database %s", database_path)
     if signed_in[0].employee_name:
         logger.info("Signed in as %s", signed_in[0].employee_name)
-    try:
-        start_measurement_modules(__version__)
-    except Exception:  # noqa: BLE001 - device modules must never stop Open ERP from opening.
-        logger.exception("Could not start measurement modules")
-
-    schedule_api_server = None
-    api_client = None
-    # OPEN_ERP_API routes every screen migrated so far through the local API;
-    # OPEN_ERP_MASTER_SCHEDULE_API is the pilot's earlier name for the same switch.
-    if any(os.environ.get(name, "").strip() == "1" for name in ("OPEN_ERP_API", "OPEN_ERP_MASTER_SCHEDULE_API")):
-        try:
-            from erp_api.client import ApiClient
-            from erp_api.local import LocalApiServer
-
-            schedule_api_server = LocalApiServer()
-            api_client = ApiClient(schedule_api_server.base_url, schedule_api_server.token)
-        except (ImportError, OSError, RuntimeError) as error:
-            logger.exception("Could not start the Open ERP API")
-            if schedule_api_server is not None:
-                schedule_api_server.stop()
-            messagebox.showerror("Open ERP API Startup Failed", str(error), parent=root)
-            stop_measurement_modules()
-            sync_guard.end_session()
-            root.destroy()
-            return
-
     shell = None
     try:
+        try:
+            start_measurement_modules(__version__)
+        except Exception:  # noqa: BLE001 - device modules must never stop Open ERP from opening.
+            logger.exception("Could not start measurement modules")
         shell = MasterShell(root, access=signed_in[0], api_client=api_client)
         root.deiconify()
         root.after(500, shell.offer_drafts)
@@ -319,8 +334,8 @@ def main() -> None:
     finally:
         if shell is not None:
             shell.stop_agent_api()
-        if schedule_api_server is not None:
-            schedule_api_server.stop()
+        if local_api_server is not None:
+            local_api_server.stop()
         stop_measurement_modules()
         sync_guard.end_session()
 

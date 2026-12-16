@@ -65,6 +65,30 @@ def test_scan_loads_exact_po_line_customer_terms_and_remaining_quantity(screen):
     assert not frame.traveler_scan_var.get()
 
 
+def test_scan_uses_injected_traveler_lookups(screen, monkeypatch):
+    from erp_api.client import ApiClient, RemoteProductionLookups
+    from erp_api.local import LocalApiServer
+
+    original = po_review.require_current
+
+    def require_current(traveler_id):
+        import threading
+
+        assert threading.current_thread() is not threading.main_thread()
+        return original(traveler_id)
+
+    frame, po, _traveler, errors = screen
+    server = LocalApiServer()
+    try:
+        monkeypatch.setattr(po_review, "require_current", require_current)
+        frame._traveler_lookups = RemoteProductionLookups(ApiClient(server.base_url, server.token))
+        assert frame._scan_traveler() == "break"
+        assert not errors
+        assert frame.po_lines_tree.selection() == (po.line_items[0].entity_id,)
+    finally:
+        server.stop()
+
+
 @pytest.mark.parametrize("problem", ["invalid", "unknown", "out_of_sync", "closed", "removed"])
 def test_rejected_scan_preserves_invoice(screen, problem):
     frame, po, _traveler, errors = screen

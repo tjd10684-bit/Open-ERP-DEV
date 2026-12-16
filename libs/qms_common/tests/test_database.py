@@ -80,6 +80,30 @@ def test_database_registry_remembers_and_forgets_selected_database(tmp_path):
     assert registry.load()["default"] == str(first.resolve())
 
 
+def test_database_registry_tracks_workspace_ids_and_drops_forgotten_entries(tmp_path):
+    registry = DatabaseRegistry(tmp_path / "config" / "databases.json")
+    first = tmp_path / "first.sqlite3"
+    second = tmp_path / "second.sqlite3"
+    workspace_id = "949cfa76-a8f7-4e16-a4cf-29eb84f77f5f"
+
+    registry.remember(first, workspace_id=workspace_id)
+    registry.remember(second)
+
+    assert registry.matching_workspace_ids(second, workspace_id) == [str(first.resolve())]
+    registry.forget(first)
+    assert registry.load().get("workspace_ids") is None
+
+
+def test_database_registry_rejects_malformed_workspace_id(tmp_path):
+    settings = tmp_path / "databases.json"
+    settings.write_text(
+        '{"default": null, "databases": [], "workspace_ids": {"copy.sqlite3": "not-a-uuid"}}',
+        encoding="utf-8",
+    )
+    with pytest.raises(DatabaseError, match="invalid identity"):
+        DatabaseRegistry(settings).load()
+
+
 def test_database_registry_tolerates_a_utf8_bom(tmp_path):
     # External editors (e.g. Windows PowerShell Set-Content -Encoding utf8) write a BOM.
     settings = tmp_path / "databases.json"
@@ -143,6 +167,20 @@ def test_initialize_database_does_not_write_once_set_up(tmp_path):
     with open_connection(path) as connection:
         initialize_database(connection)
     assert _change_counter(path) == before
+
+
+def test_workspace_identity_is_created_for_existing_schema_and_remains_stable(tmp_path):
+    from qms_common.database import ensure_workspace_id
+
+    path = create_database_file(tmp_path / "workspace.sqlite3")
+    with open_connection(path) as connection:
+        original = ensure_workspace_id(connection)
+        connection.execute("DELETE FROM suite_metadata WHERE key='workspace_id'")
+        initialize_database(connection)
+        migrated = ensure_workspace_id(connection)
+        initialize_database(connection)
+        assert migrated != original
+        assert ensure_workspace_id(connection) == migrated
 
 
 def test_schema_setup_runs_once_until_the_schema_changes(tmp_path):

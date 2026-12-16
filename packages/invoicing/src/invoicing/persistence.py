@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -15,6 +15,7 @@ from po_builder.persistence import cancellation_states, ensure_schema as ensure_
 from po_builder.po_model import order_display_number
 from qms_common.customer_links import current_customer_names, ensure_customer_link
 from qms_common.database import (
+    Connection,
     DatabaseError,
     initialize_database,
     open_connection,
@@ -493,6 +494,7 @@ class InvoiceStore:
     @staticmethod
     def save_blanket_closeout(
         invoice: Invoice, rows: Sequence[CloseoutRow], *, jobs: list[CloseoutJobPlan] | None = None,
+        validate_source: Callable[[Connection], None] | None = None,
     ) -> str:
         """Save a closeout invoice, its printed history and reviewed job trees atomically.
 
@@ -520,6 +522,8 @@ class InvoiceStore:
                 ensure_job_schema(connection)
             connection.commit()
             begin_write(connection)
+            if validate_source is not None:
+                validate_source(connection)
             parent = connection.execute(
                 "SELECT order_type FROM purchase_orders WHERE id=?", (invoice.purchase_order_id,)
             ).fetchone()

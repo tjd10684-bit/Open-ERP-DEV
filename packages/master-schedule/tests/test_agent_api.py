@@ -1,6 +1,7 @@
 import json
 from datetime import date, datetime, time, timedelta, timezone
 import shutil
+from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -18,11 +19,11 @@ from qms_common.database import configure_database, create_database_file, open_c
 
 from master_schedule.persistence import ScheduleStore, ensure_schema
 from master_schedule.agent_api import (
-    AgentApiServer, CAPABILITIES, SESSION_IDLE_SECONDS, add_material_plan_lines, open_erp_module, open_part_build,
+    AgentApiServer, CAPABILITIES, RemoteAgentReads, SESSION_IDLE_SECONDS, add_material_plan_lines, open_erp_module, open_part_build,
     open_saved_record, propose_part_step_edit, query_contacts, query_crystal_ball_parts, query_jobs, query_ordered_together,
     query_blankets, query_part_operations, query_record_timestamps, show_crystal_ball_parts, show_saved_document,
 )
-from master_schedule.record_timestamps import SOURCES
+from master_schedule.record_timestamps import SOURCES, search_timestamps
 
 
 @pytest.fixture
@@ -326,6 +327,10 @@ def test_record_timestamps_filter_and_order_precise_instants_without_financial_f
     now = datetime(2026, 12, 6, 18, tzinfo=timezone.utc)
     request = {"kind": "quote", "last_days": 5, "customer": " sampleton ", "limit": 2}
     first = query_record_timestamps(schedule_database, Access(), request, now=now)
+    with open_connection(schedule_database) as connection:
+        # The PostgreSQL adapter exposes execute, but cannot register SQLite functions.
+        portable = search_timestamps(SimpleNamespace(execute=connection.execute), Access(), request, now=now)
+    assert portable == {key: value for key, value in first.items() if key != "api_version"}
     assert first["timestamp"] == "updated_at"
     assert first["total"] == 3 and first["truncated"]
     assert first["invalid_timestamps"] == 1 and first["missing_timestamps"] == 1
@@ -633,6 +638,103 @@ def test_pairing_is_one_time_and_queries_require_the_paired_token(schedule_datab
         assert result["records"] == []
     finally:
         server.stop()
+
+
+@pytest.fixture(scope="module")
+def erp_server():
+    from erp_api.local import LocalApiServer
+
+    with LocalApiServer() as server:
+        yield server
+
+
+def test_connected_agent_reads_and_resolves_edits_without_saving(schedule_database, erp_server):
+    from dataclasses import replace
+
+    from erp_api.client import ApiClient, ApiError
+    from qms_common.database_targets import PostgreSQLTarget
+
+    with pytest.raises(ApiError) as denied:
+        RemoteAgentReads(ApiClient(erp_server.base_url, "wrong"))
+    assert denied.value.status == 401
+    build_id = _save_saw_part()
+    remote = RemoteAgentReads(ApiClient(erp_server.base_url, erp_server.token))
+    edits = []
+    server = AgentApiServer(remote, Access(), edit_step=lambda edit: edits.append(edit) or True)
+    try:
+        _, pairing = _post(server, "/v1/pair", {"code": server.pairing_code})
+        postgres = isinstance(schedule_database, PostgreSQLTarget)
+        assert pairing["database_name"] == (schedule_database.database if postgres else schedule_database.name)
+        token = pairing["access_token"]
+        query = {"part_number": "SAW-100"}
+        _, operations = _post(server, "/v1/parts/operations", query, token)
+        assert operations == query_part_operations(schedule_database, Access(), query)
+        assert "123.45" not in json.dumps(operations)
+        _, result = _post(server, "/v1/parts/edit-step", _step_edit_request(build_id), token)
+        assert result["staged"] and not result["saved"]
+        assert edits[0]["part_build_id"] == build_id
+        assert query_part_operations(schedule_database, Access(), query) == operations
+        if postgres:
+            configure_database(replace(schedule_database, database=f"{schedule_database.database}_different"))
+        else:
+            configure_database(create_database_file(schedule_database.with_name("different.sqlite3")))
+        with pytest.raises(HTTPError) as changed:
+            _post(server, "/v1/parts/edit-step", _step_edit_request(build_id), token)
+        assert changed.value.code == 503 and len(edits) == 1
+    finally:
+        configure_database(schedule_database)
+        server.stop()
+
+
+def test_connected_agent_uses_desktop_permissions_not_assistant_fields(schedule_database, erp_server):
+    from erp_api.client import ApiClient
+
+    with open_connection(schedule_database) as connection:
+        connection.executemany("INSERT INTO employees (id, name) VALUES (?, ?)", [("a", "Alice"), ("b", "Bob")])
+        connection.executemany(
+            'INSERT INTO work_sessions (id, employee_id, "start", "end", notes) VALUES (?, ?, ?, ?, ?)',
+            [(emp, emp, "2026-12-05T08:00", "2026-12-05T09:00", "private") for emp in ("a", "b")],
+        )
+    remote = RemoteAgentReads(ApiClient(erp_server.base_url, erp_server.token))
+    access = Access(permissions=frozenset({"master_schedule", "time_tracker"}), employee_id="a")
+    server = AgentApiServer(remote, access)
+    try:
+        _, pairing = _post(server, "/v1/pair", {"code": server.pairing_code})
+        token = pairing["access_token"]
+        route = "/v1/records/timestamps"
+        _, own = _post(server, route, {"kind": "work_session"}, token)
+        assert [r["employee"] for r in own["records"]] == ["Alice"]
+        assert "private" not in json.dumps(own)
+        with pytest.raises(HTTPError) as bad:
+            _post(server, route, {"kind": "work_session", "admin": True}, token)
+        assert bad.value.code == 400
+        with pytest.raises(HTTPError) as denied:
+            _post(server, "/v1/jobs/query", {"filters": {"include_components": True}}, token)
+        assert denied.value.code == 403
+    finally:
+        server.stop()
+
+
+def test_connected_agent_schedule_and_plan_resolution_match_local(schedule_database, erp_server):
+    from erp_api.client import ApiClient
+
+    _plan_orders()
+    _add_job(schedule_database, "MILL", date.today())
+    remote = RemoteAgentReads(ApiClient(erp_server.base_url, erp_server.token))
+    access = Access()
+    for operation, local, query in (
+        ("jobs", query_jobs, {}),
+        ("blankets", query_blankets, {"po_number": "9001"}),
+        ("ordered_together", query_ordered_together, {}),
+        ("crystal_ball_parts", query_crystal_ball_parts, {"parts": [{"part_number": "SAW-100"}]}),
+        ("contacts", query_contacts, {"name": "Sampleton"}),
+    ):
+        assert remote.read(operation, access, query) == local(schedule_database, access, query)
+    actions = []
+    request = {"lines": [{"po_number": "9002", "part_number": "SAW-100", "revision": "B"}]}
+    for source in (schedule_database, remote):
+        add_material_plan_lines(source, access, request, lambda action: actions.append(action) or {})
+    assert actions[0] == actions[1]
 
 
 def _save_saw_part(part_number="SAW-100", revision="B", status="Active"):

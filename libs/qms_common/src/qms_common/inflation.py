@@ -13,6 +13,7 @@ from pathlib import Path
 import time
 from urllib.request import Request, urlopen
 
+from . import desktop_api
 from .database import DatabaseError, begin_write, open_connection, schema_setup
 
 
@@ -128,9 +129,13 @@ def refresh_cpi(database_path: str | Path | None = None, *, force: bool = False)
     if not force and _refresh_state is not None and time.monotonic() - _refresh_state[0] < REFRESH_SECONDS:
         return _refresh_state[1]
     try:
-        with open_connection(database_path) as connection:
-            ensure_schema(connection)
-            values = read_cpi(connection)
+        client = desktop_api.current()
+        if client is not None and database_path is None:
+            values = _annual_values(client.cpi_values())
+        else:
+            with open_connection(database_path) as connection:
+                ensure_schema(connection)
+                values = read_cpi(connection)
     except (DatabaseError, OSError, ValueError) as error:
         _logger.warning("Could not load shared CPI data; retaining existing CPI values: %s", error)
         _refresh_state = (time.monotonic(), False)
@@ -145,6 +150,9 @@ def claim_cpi_check(now: datetime, *, manual: bool, updated_by: str = "",
 
     The check and the write share one transaction, so two PCs cannot both claim the same quarter.
     """
+    client = desktop_api.current()
+    if client is not None and database_path is None:
+        return client.claim_cpi_check(manual, updated_by)
     with open_connection(database_path) as connection:
         ensure_schema(connection)
         begin_write(connection)
@@ -214,6 +222,10 @@ def save_cpi_update(values: dict[int, float], now: datetime | None = None, *,
     validated = _annual_values({str(year): value for year, value in values.items()})
     if any(year >= now.year for year in validated):
         raise ValueError("Only completed-year annual CPI may be saved.")
+    client = desktop_api.current()
+    if client is not None and database_path is None:
+        _publish(_annual_values(client.save_cpi(validated, updated_by)))
+        return
     with open_connection(database_path) as connection:
         ensure_schema(connection)
         begin_write(connection)

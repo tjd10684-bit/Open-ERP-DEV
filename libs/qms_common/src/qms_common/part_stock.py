@@ -10,13 +10,21 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import date, datetime, timezone
+from typing import Protocol
 from uuid import uuid4
 
 from .customer_links import ensure_customer_link
-from .database import initialize_database, open_connection, run_script, schema_setup
+from .database import begin_write, initialize_database, open_connection, run_script, schema_setup
 from .database_adapter import PostgreSQLConnection
 
 StockCounts = dict[tuple[str, str, str], tuple[int, str]]
+
+
+class StockStore(Protocol):
+    def stock_counts(self) -> StockCounts: ...
+    def set_stock(
+        self, customer: str, part_number: str, revision: str, stock: int | None, checked: date | None = None,
+    ) -> None: ...
 
 
 def part_key(customer: str, part_number: str, revision: str) -> tuple[str, str, str]:
@@ -103,6 +111,7 @@ def set_stock(
         raise ValueError("Stock can't be negative.")
     checked_text = "" if stock is None else (checked or date.today()).isoformat()
     with open_connection() as connection:
+        begin_write(connection)
         ensure_part_stock_schema(connection)
         part_id = ensure_part(connection, customer, part_number, revision)
         connection.execute(

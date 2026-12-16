@@ -510,7 +510,7 @@ class JobStore:
                 FROM jobs j
                 LEFT JOIN purchase_orders p ON p.id=j.purchase_order_id
                 LEFT JOIN purchase_orders parent ON parent.id=p.blanket_order_id
-                ORDER BY j.part_number COLLATE NOCASE, j.customer COLLATE NOCASE, j.updated_at DESC
+                ORDER BY LOWER(j.part_number), LOWER(j.customer), j.updated_at DESC
                 """
             ).fetchall()
         summaries = []
@@ -669,7 +669,7 @@ class JobTravelerStore:
                 """
                 SELECT id, part_number, revision, customer, po_number, quantity, due_date, updated_at
                 FROM job_travelers
-                ORDER BY part_number COLLATE NOCASE, customer COLLATE NOCASE, updated_at DESC
+                ORDER BY LOWER(part_number), LOWER(customer), updated_at DESC
                 """
             ).fetchall()
         return [dict(row) for row in rows]

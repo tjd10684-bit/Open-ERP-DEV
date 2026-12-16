@@ -9,6 +9,7 @@ from customer_registry.folders import (
     customer_folder_relative,
     ensure_customer_folder,
 )
+from qms_common.document_records import builds
 from qms_common.document_store import (
     DRAWINGS_FOLDER,
     REVISION_SUBFOLDERS,
@@ -26,7 +27,6 @@ from qms_common.record_folders import (
 )
 
 from .part_model import PartBuild
-from .persistence import PartBuildStore
 
 
 def _revision_path(customer: PurePosixPath, part_number: str, revision: str) -> PurePosixPath:
@@ -65,7 +65,7 @@ def ensure_revision_folder(root: Path, customer_name: str, part_number: str, rev
     return ensure_folder(root, relative)
 
 def ensure_part_build_folder_by_id(root: Path, part_build_id: str) -> Path:
-    part_build = PartBuildStore.load(part_build_id) if part_build_id else None
+    part_build = builds().load(part_build_id) if part_build_id else None
     if part_build is None:
         raise DocumentStoreError("This part build is not saved in the database.")
     return ensure_part_build_folder(root, part_build)

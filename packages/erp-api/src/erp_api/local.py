@@ -6,6 +6,7 @@ import secrets
 import socket
 import threading
 import time
+from collections.abc import Callable
 
 import uvicorn
 
@@ -18,13 +19,16 @@ class LocalApiServer:
     Use as a context manager, or call :meth:`stop` when the app closes.
     """
 
-    def __init__(self, *, start_timeout: float = 10.0) -> None:
+    def __init__(
+        self, *, start_timeout: float = 10.0, workspace_preparer: Callable[[], None] | None = None,
+    ) -> None:
         self.token = secrets.token_urlsafe(32)
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._socket.bind(("127.0.0.1", 0))
         self.port = self._socket.getsockname()[1]
         config = uvicorn.Config(
-            create_app(self.token), log_level="warning", access_log=False, lifespan="off",
+            create_app(self.token, workspace_preparer=workspace_preparer),
+            log_level="warning", access_log=False, lifespan="off",
         )
         self._server = uvicorn.Server(config)
         self._thread = threading.Thread(

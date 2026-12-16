@@ -15,11 +15,13 @@ import re
 import shutil
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterable, Iterator
 
+from . import desktop_api
 from .database import (
     DOCUMENT_ROOT_ID_KEY,
     DOCUMENT_ROOT_NAME_KEY,
@@ -440,8 +442,24 @@ def write_root_setting(connection: sqlite3.Connection, setting: DocumentRootSett
 
 
 def load_root_setting(database_path: str | Path | PostgreSQLTarget | None = None) -> DocumentRootSetting | None:
+    client = desktop_api.current()
+    if client is not None and database_path is None:
+        return client.document_root_setting()
     with open_connection(database_path) as connection:
         return read_root_setting(connection)
+
+
+@contextmanager
+def _root_change(database_path: str | Path | None):
+    """Only the identity is shared. Validate the marker on the PC that can see the drive."""
+    client = desktop_api.current()
+    if client is not None and database_path is None:
+        existing = client.document_root_setting()
+        yield existing, lambda setting: client.change_document_root(setting, existing)
+    else:
+        with open_connection(database_path) as connection:
+            begin_write(connection)
+            yield read_root_setting(connection), lambda setting: write_root_setting(connection, setting)
 
 
 def setup_document_root(
@@ -458,9 +476,7 @@ def setup_document_root(
     """
     registry = registry if registry is not None else DocumentRootRegistry()
     target = Path(folder).expanduser().resolve()
-    with open_connection(database_path) as connection:
-        begin_write(connection)
-        existing = read_root_setting(connection)
+    with _root_change(database_path) as (existing, save):
         if existing is not None:
             raise DocumentStoreError(
                 "This database already has a document folder. Use Locate to point to it instead."
@@ -472,7 +488,7 @@ def setup_document_root(
             )
         root_id = marker.root_id if marker is not None else str(uuid.uuid4())
         root = create_document_root(target, root_id)
-        write_root_setting(connection, DocumentRootSetting(root_id=root_id, name=root.name))
+        save(DocumentRootSetting(root_id=root_id, name=root.name))
     registry.remember(root_id, root)
     return root
 
@@ -491,8 +507,7 @@ def locate_root_manually(
     """
     registry = registry if registry is not None else DocumentRootRegistry()
     target = Path(folder).expanduser().resolve()
-    with open_connection(database_path) as connection:
-        setting = read_root_setting(connection)
+    with _root_change(database_path) as (setting, save):
         if setting is None:
             raise DocumentRootNotConfigured("No document folder has been set up for this database.")
         marker = read_root_marker(target) if target.is_dir() else None
@@ -505,7 +520,7 @@ def locate_root_manually(
                 raise DocumentRootUnmarked(f"{target} is not marked as an Open ERP document folder.")
             create_document_root(target, setting.root_id)
         if target.name != setting.name:
-            write_root_setting(connection, DocumentRootSetting(setting.root_id, target.name))
+            save(DocumentRootSetting(setting.root_id, target.name))
     registry.remember(setting.root_id, target)
     return target
 
@@ -521,7 +536,9 @@ def current_document_root(
     Raises DocumentRootNotConfigured when none is set up, or DocumentRootUnavailable when it
     cannot be found; callers should disable document actions and keep other work available.
     """
-    database = Path(database_path).expanduser().resolve() if database_path else get_database_target()
+    database = Path(database_path).expanduser().resolve() if database_path else (
+        None if desktop_api.current() is not None else get_database_target()
+    )
     setting = load_root_setting(database)
     if setting is None:
         raise DocumentRootNotConfigured(

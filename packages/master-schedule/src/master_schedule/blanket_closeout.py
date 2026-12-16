@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
+from hashlib import sha256
 
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
@@ -28,8 +29,9 @@ from invoicing.invoice_model import (
 )
 from invoicing.persistence import InvoiceStore
 from job_traveler.po_review import CloseoutJobPlan, prepare_closeout_jobs
+from qms_common.database import Connection, StaleRecordError, open_connection
 
-from .persistence import ScheduleStore
+from .persistence import ScheduleStore, ensure_schema
 from .schedule_model import BlanketLine, ScheduleRow, blanket_lines
 
 
@@ -61,6 +63,7 @@ class BlanketCloseoutPlan:
     parts: list[CloseoutPart] = field(default_factory=list)
     customer_code: str = ""
     jobs: list[CloseoutJobPlan] = field(default_factory=list)
+    reviewed_version: str = ""
 
     @property
     def total(self) -> float:
@@ -76,10 +79,10 @@ def release_label(row: ScheduleRow) -> str:
     return f"R{row.release_number:02d}" if row.release_number else f"Line {row.line_number}"
 
 
-def load_blanket_po(purchase_order_id: str) -> list[BlanketLine]:
+def load_blanket_po(purchase_order_id: str, *, connection: Connection | None = None) -> list[BlanketLine]:
     """Every blanket part on one PO, reloaded so the closeout never uses stale numbers."""
     blankets = [
-        blanket for blanket in blanket_lines(ScheduleStore.load_rows(include_closed=True))
+        blanket for blanket in blanket_lines(ScheduleStore.load_rows(include_closed=True, connection=connection))
         if blanket.purchase_order_id == purchase_order_id
     ]
     if not blankets:
@@ -165,14 +168,40 @@ def plan_closeout(
     return BlanketCloseoutPlan(first.purchase_order_id, first.display_number, invoice, rows, parts, customer_code)
 
 
+def _blanket_version(connection: Connection, po_id: str) -> str:
+    """Cover every balance and release, including those that generate no closeout job."""
+    rows = connection.execute(
+        """SELECT p.id, p.updated_at, p.order_type, p.blanket_order_id, p.release_number, p.customer,
+                  p.customer_id, p.po_number, p.date_received, l.id, l.position, l.part_number, l.revision,
+                  l.quantity, l.unit_price, l.part_build_id, l.due_date, n.manual_status, c.closed_at, a.action,
+                  i.id, i.updated_at, il.id, il.quantity_invoiced, il.price_each
+           FROM purchase_orders p
+           LEFT JOIN purchase_order_line_items l ON l.purchase_order_id=p.id
+           LEFT JOIN master_schedule_line_notes n ON n.purchase_order_line_item_id=l.id
+           LEFT JOIN purchase_order_line_closures c ON c.purchase_order_line_item_id=l.id
+           LEFT JOIN purchase_order_actions a ON a.line_id=l.id AND a.purchase_order_id=p.id
+           LEFT JOIN invoice_line_items il ON il.purchase_order_line_item_id=l.id
+           LEFT JOIN invoices i ON i.id=il.invoice_id
+           WHERE p.id=? OR p.blanket_order_id=?
+           ORDER BY p.id, l.id, il.id, a.id""", (po_id, po_id),
+    )
+    return sha256(repr(tuple(tuple(row) for row in rows)).encode()).hexdigest()
+
+
 def build_closeout_plan(purchase_order_id: str, *, today: date | None = None) -> BlanketCloseoutPlan:
     """Reload the blanket PO and its customer, then plan its closeout."""
-    blankets = load_blanket_po(purchase_order_id)
+    with open_connection() as connection:
+        ensure_schema(connection)
+        connection.commit()
+        connection.execute("BEGIN")
+        version = _blanket_version(connection, purchase_order_id)
+        blankets = load_blanket_po(purchase_order_id, connection=connection)
     try:
         customer = CustomerStore.for_record("purchase_orders", purchase_order_id, blankets[0].customer)
     except (RuntimeError, OSError):
         customer = None
     plan = plan_closeout(blankets, customer, today=today)
+    plan.reviewed_version = version
     quantities: dict[str, int] = {}
     for line in plan.invoice.line_items:
         key = line.purchase_order_line_item_id
@@ -183,12 +212,18 @@ def build_closeout_plan(purchase_order_id: str, *, today: date | None = None) ->
 
 def save_closeout(plan: BlanketCloseoutPlan) -> str:
     """Number and save the closeout invoice and its jobs; returns the invoice id."""
+    def validate_source(connection: Connection) -> None:
+        if _blanket_version(connection, plan.purchase_order_id) != plan.reviewed_version:
+            raise StaleRecordError("The blanket, releases or invoices changed since preview. Refresh and close out again.")
+
     invoice_date = date.fromisoformat(plan.invoice.date)
     attempt = 0
     while True:
         plan.invoice.invoice_number = InvoiceStore.next_invoice_number(plan.customer_code, invoice_date)
         try:
-            return InvoiceStore.save_blanket_closeout(plan.invoice, plan.rows, jobs=plan.jobs)
+            return InvoiceStore.save_blanket_closeout(
+                plan.invoice, plan.rows, jobs=plan.jobs, validate_source=validate_source,
+            )
         except ValueError as error:
             attempt += 1
             # Another PC took the same number between numbering and saving.

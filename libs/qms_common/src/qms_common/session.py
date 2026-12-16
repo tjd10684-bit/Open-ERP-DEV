@@ -24,7 +24,8 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog
 from typing import Any, Iterator, Protocol, runtime_checkable
 
-from .database import get_database_path, open_connection
+from . import desktop_api
+from .database import begin_write, get_database_path, open_connection
 
 SESSION_TIMEOUT_KEY = "session_timeout_minutes"
 DEFAULT_TIMEOUT_MINUTES = 60
@@ -289,14 +290,19 @@ def _user_name() -> str:
         return ""
 
 
-def get_timeout_minutes(database_path: Path | str | None = None) -> int:
+def get_timeout_minutes(database_path: Path | str | None = None, *, strict: bool = False) -> int:
     """The shop-wide idle timeout stored in the database (``suite_metadata``)."""
+    client = desktop_api.current()
+    if client is not None and database_path is None:
+        return client.timeout_minutes()
     try:
         with open_connection(database_path) as connection:
             row = connection.execute(
                 "SELECT value FROM suite_metadata WHERE key = ?", (SESSION_TIMEOUT_KEY,)
             ).fetchone()
     except (RuntimeError, OSError):
+        if strict:
+            raise
         return DEFAULT_TIMEOUT_MINUTES
     try:
         return clamp_timeout(int(row[0])) if row else DEFAULT_TIMEOUT_MINUTES
@@ -309,7 +315,12 @@ def set_timeout_minutes(minutes: int, database_path: Path | str | None = None) -
         raise ValueError(
             f"The session timeout must be between {MIN_TIMEOUT_MINUTES} and {MAX_TIMEOUT_MINUTES} minutes."
         )
+    client = desktop_api.current()
+    if client is not None and database_path is None:
+        client.save_timeout_minutes(int(minutes))
+        return int(minutes)
     with open_connection(database_path) as connection:
+        begin_write(connection)
         connection.execute(
             "INSERT INTO suite_metadata (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

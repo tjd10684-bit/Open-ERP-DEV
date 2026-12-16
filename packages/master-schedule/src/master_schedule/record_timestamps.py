@@ -7,6 +7,8 @@ from datetime import date, datetime, time, timedelta, timezone
 import sqlite3
 from typing import Any
 
+from qms_common.database import Connection, table_names
+
 
 @dataclass(frozen=True)
 class TimestampSource:
@@ -97,7 +99,7 @@ SOURCES = {
     ),
     "material_assignment": TimestampSource(
         "material_planner", "Material Planner", ("material_planner_part_materials",),
-        """SELECT part_number || char(31) || revision AS record_ref, part_number, revision, updated_at
+        """SELECT part_number || '\x1f' || revision AS record_ref, part_number, revision, updated_at
            FROM material_planner_part_materials""",
         timestamps=("updated_at",), filters=("part_number", "revision"),
     ),
@@ -293,7 +295,7 @@ def _integer(value: Any, name: str, minimum: int, maximum: int) -> int:
 
 
 def search_timestamps(
-    connection: sqlite3.Connection, access, request: dict, *, now: datetime | None = None,
+    connection: Connection, access, request: dict, *, now: datetime | None = None,
 ) -> dict:
     if not isinstance(request, dict) or set(request) - _REQUEST_FIELDS:
         raise ValueError("Unsupported timestamp search field.")
@@ -336,25 +338,25 @@ def search_timestamps(
     )
     upper_inclusive = days is not None
 
-    present = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    present = table_names(connection)
     if any(table not in present for table in source.tables):
         raise ValueError(f"{source.label} timestamp data is not available in this database; "
                          f"open {source.label} normally and try again.")
 
-    clauses = []
-    values: list[Any] = []
+    filters = {}
     for field in sorted(set(request) & _FILTERS):
         value = request[field]
         if not isinstance(value, str) or len(value) > 200 or (field != "revision" and not value.strip()):
             raise ValueError(f"{field} must be text of at most 200 characters"
                              + ("." if field == "revision" else " and not blank."))
-        clauses.append(f"agent_normalized({field}) = ?")
-        values.append(value.strip().casefold())
+        filters[field] = value.strip().casefold()
+    scope = []
+    scope_values = []
     if source.employee_scope and not access.allows("access_admin"):
         if not access.employee_id:
             raise PermissionError("Time Tracker searches require a signed-in employee.")
-        clauses.append("_employee_id = ?")
-        values.append(access.employee_id)
+        scope.append("_employee_id = ?")
+        scope_values.append(access.employee_id)
 
     def normalized(value: Any) -> str:
         return (value or "").strip().casefold()
@@ -363,34 +365,35 @@ def search_timestamps(
         parsed = _read_timestamp(value, source.local_times)
         return _microseconds(parsed) if parsed is not None else None
 
-    connection.create_function("agent_normalized", 1, normalized)
-    connection.create_function("agent_timestamp", 1, instant)
     source_sql = f"({source.query}) AS records"
-    scope = " AND ".join(clauses) if clauses else "1 = 1"
-    unusable = connection.execute(
-        f"""SELECT
-                COUNT(*) FILTER (WHERE {timestamp} IS NULL OR trim({timestamp}) = '') AS missing,
-                COUNT(*) FILTER (WHERE {timestamp} IS NOT NULL AND trim({timestamp}) <> ''
-                                 AND agent_timestamp({timestamp}) IS NULL) AS invalid
-            FROM {source_sql} WHERE {scope}""",
-        values,
-    ).fetchone()
-    matches = [scope, f"agent_timestamp({timestamp}) IS NOT NULL"]
-    query_values = list(values)
-    if lower is not None:
-        matches.append(f"agent_timestamp({timestamp}) >= ?")
-        query_values.append(_microseconds(lower))
-    if upper is not None:
-        matches.append(f"agent_timestamp({timestamp}) {'<=' if upper_inclusive else '<'} ?")
-        query_values.append(_microseconds(upper))
-    where = " AND ".join(matches)
-    total = connection.execute(f"SELECT COUNT(*) FROM {source_sql} WHERE {where}", query_values).fetchone()[0]
-    rows = connection.execute(
-        f"""SELECT * FROM {source_sql} WHERE {where}
-            ORDER BY agent_timestamp({timestamp}) {'DESC' if order == 'newest' else 'ASC'}, record_ref ASC
-            LIMIT ? OFFSET ?""",
-        [*query_values, limit, offset],
-    ).fetchall()
+    if isinstance(connection, sqlite3.Connection):
+        connection.create_function("agent_normalized", 1, normalized)
+        connection.create_function("agent_timestamp", 1, instant)
+        clauses = [*scope, *(f"agent_normalized({field}) = ?" for field in filters)]
+        values = [*scope_values, *filters.values()]
+        rows, total, unusable = _sqlite_page(
+            connection, source_sql, timestamp, clauses, values, lower, upper, upper_inclusive, order, limit, offset,
+        )
+    else:
+        # PostgreSQL cannot register Python SQLite functions. Restrict employee scope in SQL
+        # before applying the same case folding and tolerant timestamp parsing on the host.
+        where = "WHERE " + " AND ".join(scope) if scope else ""
+        unusable = {"missing": 0, "invalid": 0}
+        matches = []
+        for row in connection.execute(f"SELECT * FROM {source_sql} {where}", scope_values):
+            if any(normalized(row[field]) != value for field, value in filters.items()):
+                continue
+            parsed = _read_timestamp(row[timestamp], source.local_times)
+            if parsed is None:
+                unusable["invalid" if normalized(row[timestamp]) else "missing"] += 1
+                continue
+            if lower and parsed < lower or upper and (parsed > upper or parsed == upper and not upper_inclusive):
+                continue
+            stamp = _microseconds(parsed)
+            matches.append((stamp if order == "oldest" else -stamp, row["record_ref"], row))
+        total = len(matches)
+        matches.sort(key=lambda item: item[:2])
+        rows = [row for _, _, row in matches[offset:offset + limit]]
     records = []
     for row in rows:
         record = dict(row)
@@ -423,3 +426,32 @@ def search_timestamps(
             "changes can make their converted instants ambiguous."
         )
     return result
+
+
+def _sqlite_page(connection, source_sql, timestamp, clauses, values, lower, upper, upper_inclusive, order, limit, offset):
+    scope = " AND ".join(clauses) if clauses else "1 = 1"
+    unusable = connection.execute(
+        f"""SELECT
+                COUNT(*) FILTER (WHERE {timestamp} IS NULL OR trim({timestamp}) = '') AS missing,
+                COUNT(*) FILTER (WHERE {timestamp} IS NOT NULL AND trim({timestamp}) <> ''
+                                 AND agent_timestamp({timestamp}) IS NULL) AS invalid
+            FROM {source_sql} WHERE {scope}""",
+        values,
+    ).fetchone()
+    matches = [scope, f"agent_timestamp({timestamp}) IS NOT NULL"]
+    query_values = list(values)
+    if lower is not None:
+        matches.append(f"agent_timestamp({timestamp}) >= ?")
+        query_values.append(_microseconds(lower))
+    if upper is not None:
+        matches.append(f"agent_timestamp({timestamp}) {'<=' if upper_inclusive else '<'} ?")
+        query_values.append(_microseconds(upper))
+    where = " AND ".join(matches)
+    total = connection.execute(f"SELECT COUNT(*) FROM {source_sql} WHERE {where}", query_values).fetchone()[0]
+    rows = connection.execute(
+        f"""SELECT * FROM {source_sql} WHERE {where}
+            ORDER BY agent_timestamp({timestamp}) {'DESC' if order == 'newest' else 'ASC'}, record_ref ASC
+            LIMIT ? OFFSET ?""",
+        [*query_values, limit, offset],
+    ).fetchall()
+    return rows, total, unusable

@@ -66,6 +66,22 @@ def test_plan_snapshots_blanket_numbers_and_shop_steps(blanket):
     assert snapshot.overrun(75) == 0 and snapshot.overrun(120) == 20
 
 
+def test_temporary_traveler_uses_injected_stock_store(blanket, monkeypatch):
+    key, _order, _tmp = blanket
+
+    class StockStore:
+        def stock_counts(self):
+            return {("acme", "brkt", "b"): (40, "2026-10-01")}
+
+    monkeypatch.setattr(
+        CrystalBallStore, "stock_counts",
+        lambda: pytest.fail("API mode must not read stock from the local database"),
+    )
+    plan = plan_blanket_traveler(*load_fresh_blanket(key, stock_store=StockStore()))
+    assert plan.snapshot.stock == 40
+    assert plan.snapshot.stock_checked == "2026-10-01"
+
+
 def test_pdf_goes_to_downloads_without_any_database_change(blanket):
     key, _order, tmp_path = blanket
     load_fresh_blanket(key)  # Opening the Blankets tab already seeds lazy schema defaults.

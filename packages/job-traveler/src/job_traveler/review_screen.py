@@ -19,7 +19,8 @@ from qms_common.folder_actions import offer_folder_move
 from qms_common.generated_files import (
     complete_generated_files, confirm_generated_replacement, generated_destination,
 )
-from qms_common.part_stock import part_key as stock_key
+from qms_common import part_stock
+from qms_common.part_stock import StockCounts, StockStore, part_key as stock_key
 from qms_common.record_folders import JOB
 from qms_common.record_picker import RecordList, RecordPicker
 from qms_common.save_shortcut import SaveButton
@@ -32,7 +33,7 @@ from .job_model import Job, JobTraveler, JobTree, PurchasedComponentRequirement
 from .persistence import JobStore, JobTravelerStore
 from .folders import ensure_job_folder_by_id, job_target
 from .report_generator import default_report_filename, generate_report
-from .stock_check import COVERS, NONE, PARTIAL, StockStatus, load_counts, save_count, stock_status
+from .stock_check import COVERS, NONE, PARTIAL, StockStatus, stock_status
 from .stock_dialog import StockDialog
 from .traveler_factory import validate_due_date
 from . import po_review
@@ -43,10 +44,15 @@ class POReviewFrame(ttk.Frame):
 
     session_key = "job_traveler.job"
 
-    def __init__(self, parent: tk.Misc, *, review_store: po_review.ReviewStore = po_review, part_store=PartBuildStore) -> None:
+    def __init__(
+        self, parent: tk.Misc, *, review_store: po_review.ReviewStore = po_review, part_store=PartBuildStore,
+        stock_store: StockStore | None = None, production=None,
+    ) -> None:
         super().__init__(parent, padding=16)
         self._review_store = review_store
         self._part_store = part_store
+        self._stock_store = stock_store if stock_store is not None else part_stock
+        self._production = production
         self.job = Job()
         self.traveler = JobTraveler()
         self.job_tree: JobTree | None = None
@@ -61,7 +67,7 @@ class POReviewFrame(ttk.Frame):
         self.on_traveler_saved: Callable[[Job, JobTraveler], tuple[Path | None, str]] | None = None
         # The host window can restrict who may change the shelf count (Crystal Ball's permission).
         self.stock_update_allowed: Callable[[], bool] = lambda: True
-        self._stock_counts: dict[tuple[str, str, str], tuple[int, str]] | None = {}
+        self._stock_counts: StockCounts | None = {}
         self._stock_level = NONE
         self._stock_colors: dict[str, str] = {}
         self._build_ui()
@@ -484,10 +490,9 @@ class POReviewFrame(ttk.Frame):
 
     # ---------- shelf stock (Crystal Ball's hand counts) ----------
 
-    @staticmethod
-    def _read_stock_counts() -> dict[tuple[str, str, str], tuple[int, str]] | None:
+    def _read_stock_counts(self) -> StockCounts | None:
         try:
-            return load_counts()
+            return self._stock_store.stock_counts()
         except (DatabaseError, OSError, RuntimeError, ValueError):
             return None
 
@@ -546,7 +551,7 @@ class POReviewFrame(ttk.Frame):
         if not dialog.accepted:
             return
         try:
-            save_count(customer, part_number, revision, dialog.count)
+            self._stock_store.set_stock(customer, part_number, revision, dialog.count)
         except (DatabaseError, OSError, RuntimeError, ValueError) as error:
             messagebox.showerror("Update Stock", str(error), parent=self)
             return
@@ -795,7 +800,7 @@ class POReviewFrame(ttk.Frame):
                 raise ValueError("Select a PO line and create its traveler before printing.")
             if self._current_review_stamp() != self._reviewed_version:
                 raise ValueError("The PO, part build or traveler changed since review. Review the refreshed line before printing.")
-            job, traveler = po_review.require_current(self.current_traveler_id)
+            job, traveler = self._require_current(self.current_traveler_id)
             if (job.purchase_order_id, job.purchase_order_line_item_id) != (self._selected_po_id, self._review_line_id):
                 raise ValueError("The selected PO line changed. Refresh before printing.")
             if self._current_review_stamp() != self._reviewed_version:
@@ -807,7 +812,14 @@ class POReviewFrame(ttk.Frame):
             self._refresh_review()
             return False
 
+    def _require_current(self, traveler_id: str) -> tuple[Job, JobTraveler]:
+        if self._production is not None:
+            return self._production.require_current(traveler_id)
+        return po_review.require_current(traveler_id)
+
     def _current_review_stamp(self) -> str:
+        if self._production is not None:
+            return self._production.source_version(self._selected_po_id, self._review_line_id)
         return po_review.review_stamp(po_review.source_version(self._selected_po_id, self._review_line_id))
 
     def _report_component_context(
@@ -815,21 +827,28 @@ class POReviewFrame(ttk.Frame):
     ) -> tuple[str, list[tuple[str, str, str, str, str]]]:
         job = job or self.job
         if job.parent_job_id:
-            parent = JobStore.load(job.parent_job_id)
+            parent = (self._production.job(job.parent_job_id) if self._production is not None
+                      else JobStore.load(job.parent_job_id))
             if parent is None:
                 raise ValueError("The parent assembly job no longer exists.")
             reference = f"{parent.part_number} Rev {parent.revision} | PO {job.po_number}"
         else:
             reference = ""
+        if self._production is not None:
+            children = self._production.child_jobs(job.entity_id)
+            requirements = self._production.purchased_requirements(job.entity_id)
+        else:
+            children = JobStore.children(job.entity_id)
+            requirements = JobStore.purchased_requirements(job.entity_id)
         rows = [
             ("Manufactured", child.part_number, child.revision, str(child.quantity),
              f"Job {child.entity_id[:8]}")
-            for child in JobStore.children(job.entity_id)
+            for child in children
         ]
         rows.extend(
             ("Purchased", item.name, "", f"{item.required_quantity:g}",
              "Received" if item.received else "Needed")
-            for item in JobStore.purchased_requirements(job.entity_id)
+            for item in requirements
         )
         return reference, rows
 
@@ -842,10 +861,11 @@ class POReviewFrame(ttk.Frame):
             return
         node = record[1]
         try:
-            travelers = JobTravelerStore.list_for_job(node.job.entity_id)
+            travelers = (self._production.travelers_for_job(node.job.entity_id) if self._production is not None
+                         else JobTravelerStore.list_for_job(node.job.entity_id))
             if len(travelers) != 1:
                 raise ValueError("Update the assembly traveler before printing this component traveler.")
-            job, traveler = po_review.require_current(travelers[0].entity_id)
+            job, traveler = self._require_current(travelers[0].entity_id)
             if job.entity_id != node.job.entity_id:
                 raise ValueError("The selected component changed. Refresh the assembly traveler and try again.")
         except (DatabaseError, OSError, ValueError) as error:
@@ -866,7 +886,7 @@ class POReviewFrame(ttk.Frame):
         if not self._print_ready():
             return
         try:
-            job, traveler = po_review.require_current(traveler.entity_id)
+            job, traveler = self._require_current(traveler.entity_id)
             assembly_reference, component_rows = self._report_component_context(job)
             path = generate_report(
                 traveler, destination, order_reference=self._active_purchase_order.display_number,
@@ -951,7 +971,7 @@ class POReviewFrame(ttk.Frame):
             raise ValueError("Save the component changes before reopening the traveler packet.")
         if not self._selection_valid or not self.current_traveler_id:
             raise ValueError("The review selection changed. Reopen the traveler packet.")
-        po_review.require_current(self.current_traveler_id)
+        self._require_current(self.current_traveler_id)
         if self._current_review_stamp() != self._reviewed_version:
             raise ValueError("Records changed while the packet was open. Close it and refresh the traveler review.")
 

@@ -2,25 +2,111 @@
 
 The application API every Open ERP client uses to reach shop data (see
 [ADR 0025](../../docs/adr/0025-application-api-for-every-client.md)). Screens, phones and Edgar
-call the API, and only the API reads or writes the database.
+use the API for connected business workflows. In opt-in local mode, module schema
+preparation runs on the API host. The chooser's SQLite file validation/selection and
+legacy sign-in still access that local database directly; Users & Permissions are not
+yet API-enforced. The loopback application token identifies the local app, not an employee.
 
 - **Single-user:** the desktop app starts the API on this PC with
   `erp_api.local.LocalApiServer`. It listens only on `127.0.0.1`, on a free port, with a new
   random token each time.
-- **PostgreSQL pilot:** the same API can run against PostgreSQL for development and testing.
-  Separate-server multi-user operation is not yet production-ready.
+- **Server setup pilot:** a restricted HTTPS API lets users sign in and administrators
+  prepare a workspace. Business routes are not registered in this mode. Keep the pilot
+  on a private interface; it is not the production multi-user server.
+
+Server-hosted API mode (`create_app(None)`) accepts database-backed user sessions instead of a
+shared application token. Create a desktop client with `ApiClient.for_server(url)` before
+signing in. It verifies the HTTPS certificate and does not follow redirects. Sessions expire
+after eight hours and can be revoked with `logout()`. Accounts are independent of Employee
+Registry records and may optionally link to one. Passwords are stored as salted PBKDF2 hashes.
+
+### Start a private HTTPS setup pilot
+
+1. Select the workspace on the **host** using its saved PostgreSQL connection and OS credential
+   vault, or set `OPEN_ERP_DATABASE_PATH` to an existing disposable SQLite file for testing.
+   The desktop does not need those settings or any database credentials.
+2. Bootstrap the administrator as described below. Run the server as the same host OS account
+   so it uses the intended workspace, credential vault, and document-folder settings.
+3. Use a certificate whose name matches the server URL and whose issuer the desktop trusts.
+   For a loopback-only trial with a certificate for `localhost`:
+
+   ```powershell
+   python -m uvicorn erp_api.server_pilot:create_pilot_app --factory --host 127.0.0.1 --port 8443 --ssl-certfile "C:\TLS\server.pem" --ssl-keyfile "C:\TLS\server-key.pem" --no-proxy-headers
+   ```
+
+   For a private workstation pilot, bind explicitly to the host's private address, limit
+   access with the host firewall, and set `OPEN_ERP_PILOT_HOST` to the certificate's exact
+   DNS name. Do not bind a public interface or turn off certificate verification.
+4. Open **Server Workspaces...** in the desktop workspace picker and sign in. The administrator
+   panel provides company settings, document-folder status, backup settings/test backup, and
+   account onboarding. Other users can confirm they can sign in; no one opens business screens.
+5. To initialize or locate the shared folder, run this on the API host with its workspace
+   configuration, then check **Shared Documents** in the desktop:
+
+   ```powershell
+   python -m erp_api.server_pilot --document-folder "D:\Open ERP Documents"
+   ```
+
+6. For PostgreSQL, configure `OPEN_ERP_POSTGRES_BACKUP_DIR` and install `pg_dump` (or set
+   `OPEN_ERP_PG_DUMP` to the executable). Create a test backup from setup. Schedule and verify
+   routine backups on the host using `python -m qms_common.postgresql_backup --connection <saved-credential-id>`
+   or the site's backup system. Back up shared documents separately. A test backup is not a
+   schedule or a restore test. The SQLite test snapshot contains an intact database copy;
+   the separate SQLite JSON exports are not a server-account recovery format.
+
+### Server account setup and recovery
+
+- On the trusted server host, run `python -m erp_api.auth_admin` from an interactive terminal
+  under the same workspace configuration as the API. Verify the displayed database before
+  entering credentials. Bootstrap succeeds only while no accounts exist.
+- A signed-in administrator can list and create accounts, disable or re-enable them, and
+  reset passwords. Use the `is_admin` flag at creation to provision a second administrator.
+  The API refuses to disable the last active administrator. Disabling an account does not
+  change Employee Registry records.
+- If no administrator can sign in, a trusted server operator can run
+  `python -m erp_api.auth_admin --recover` against the API's workspace. This only resets an
+  existing active administrator; it does not create, reactivate, or promote accounts.
+  There is no network recovery endpoint. Both kinds of password reset and account
+  deactivation revoke all sessions for the affected account.
+- Sign-in allows five attempts per normalized username and 30 per client address in a
+  60-second window, including successful attempts. Limits are shared by API workers using
+  the workspace database. A throttled request returns `429` with `Retry-After` in seconds.
 
 Clients use `erp_api.client.ApiClient`, which needs only the Python standard library. The same
-client works in both modes; only the base URL and token change.
+client works in both modes, but the normal business routes are available only in the loopback
+application-token mode until server-side business authorization is implemented.
 
 ## Endpoints (version 1, pilot)
 
-Every request needs `Authorization: Bearer <token>`. Requests with any `Host` other than
-`127.0.0.1` or `localhost` are refused. Money is sent as decimal strings, for example `"168.00"`.
+Business requests need `Authorization: Bearer <token>`; server-mode login is the only
+unauthenticated endpoint. Requests with any `Host` other than `127.0.0.1` or `localhost` are
+refused by default. Money is sent as decimal strings, for example `"168.00"`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| POST | `/v1/auth/login` | In server mode, exchanges a username/password for an eight-hour bearer session. |
+| GET | `/v1/auth/me` | Returns the account and session identity for a user session. |
+| POST | `/v1/auth/logout` | Revokes the current user session. |
+| GET, POST | `/v1/auth/accounts` | Administrator only. List accounts or create one with `username`, `password`, optional `employee_id` and optional `is_admin` (defaults to false). |
+| PUT | `/v1/auth/accounts/{id}/active` | Administrator only. Set `{"active": false}` or `{"active": true}`. Disabling the last active administrator returns 409. |
+| POST | `/v1/auth/accounts/{id}/reset-password` | Administrator only. Set a new `password` and revoke the account's existing sessions. |
 | GET | `/health` | Confirms the API is running and reports `api_version`. |
+| GET | `/v1/workspace` | Returns the stable workspace UUID, backend, and API version. |
+| GET | `/v1/setup/documents` | Server pilot administrator only. Reports whether the host can find the shared folder, without returning its full path. |
+| POST | `/v1/workspace/prepare` | Runs workspace schema preparation on the API host. The local desktop supplies its host callback; standalone API hosts must configure one. |
+| GET, PUT | `/v1/settings/{company,todo,timeout,document-root,cpi}` | Shared settings; document root changes compare the previous ID and name. |
+| PUT | `/v1/settings/margin-limits` | Save quote margin thresholds. |
+| POST | `/v1/settings/cpi/check` | Claim a CPI check before fetching data. |
+| GET | `/v1/quote-history` | Price history by `part_number`. |
+| GET | `/v1/jobs/{job_id}/purchased-requirements` | Purchased components for traveler packets. |
+| GET, POST | `/v1/master-schedule/blankets/{po_id}/closeout` | Load or commit a reviewed closeout, including jobs and travelers. |
+| GET | `/v1/master-schedule/blankets/{po_id}/closeout/preview` | Prepare the closeout for review. |
+| GET | `/v1/master-schedule/blankets/temporary-traveler` | Temporary traveler data by `key`, without creating jobs. |
+| GET, PUT, POST | `/v1/documents/*` | Inbox, job and calibration lookups, folder links, moves, reminders and cleanup checks. |
+| GET, PUT | `/v1/backups/policy` | Host backup settings and retention. |
+| GET, POST | `/v1/backups/snapshots` | List or create host snapshots. |
+| POST | `/v1/backups/restore` | Restore a host JSON export to a new database (requires the desktop recovery package on the host). |
+| GET, POST | `/v1/agent/target`, `/v1/agent/read` | Verify the database and resolve permitted assistant queries and action targets. |
 | GET | `/v1/invoices/status` | Invoice payment status. Optional query: `as_of=YYYY-MM-DD`, `number=<invoice number>`, `open_only=true`. |
 | GET | `/v1/invoices` | Invoice summaries used by Invoicing. |
 | GET | `/v1/invoices/next-number` | Assigns the next number for `customer_code`; optionally pass `invoice_date=YYYY-MM-DD`. |
@@ -127,6 +213,7 @@ Every request needs `Authorization: Bearer <token>`. Requests with any `Host` ot
 | PUT | `/v1/crystal-ball/part-info`, `/stock`, `/history` | Saves part info, stock counts and yearly history. |
 | DELETE | `/v1/crystal-ball/history` | Deletes a stored yearly history entry. |
 | GET | `/v1/crystal-ball/revision-usage`, `/pricing-analysis`, `/margin-limits` | Loads revision dependencies, pricing analysis and shared margin thresholds. |
+| GET | `/v1/crystal-ball/stock` | Lists hand-counted shelf stock and count dates for Job Builder and Master Schedule. |
 | GET | `/v1/crystal-ball/stock-label-settings` | Loads the shop color/monochrome settings for desktop-generated stock labels. |
 | POST | `/v1/crystal-ball/pricing-folder` | Prepares the Part Builder folder on the API host for a locally generated pricing report. |
 | POST | `/v1/crystal-ball/revisions/combine` | Takes a host-side recovery snapshot, then atomically combines revisions across modules. |
@@ -180,9 +267,10 @@ Screens moved to the API so far:
   and reopening use the API. Record Payment loads invoices and saves payments through the same
   API as Invoice Builder. Shop Board cards, route review, production progress, history, work-center
   setup and machine capacity also use the API. The Quotes tab and quote calendar use it to list
-  sent quotes and edit follow-up dates and status. Salesperson visibility is still filtered by
-  the screen, not enforced by the pilot's shared token. Shop-floor documents, follow-up notes,
-  stock, blanket travelers and blanket closeout still use local workflows.
+  sent quotes and edit follow-up dates and status. Blanket stock displays and temporary traveler
+  stock lookups use Crystal Ball's API store. Salesperson visibility is still filtered by the
+  screen, not enforced by the pilot's shared token. Blanket previews, closeout saves and linked
+  record lookups use the API. Shop-floor files and follow-up notes stay local.
 - **Part Builder:** part search, open, create, edit, status changes, assembly-component lookups and
   operation rates use the API. Deletion reference checks and recovery snapshots also use the API;
   the API host must be able to access the configured document root to scan inspection folders.
@@ -201,8 +289,7 @@ Screens moved to the API so far:
   own-time-only lock for signed-in non-administrators is still enforced by the screen only.
 - **Contact Registry:** list, open, save (including the "changed by someone else" prompt) and
   delete (including the in-use refusal), through `erp_api.client.RemoteCustomerStore`. Contact
-  document folders are still resolved on this PC, and other modules' customer pickers still
-  read the local database until those modules move.
+  folder paths are resolved on this PC using API-backed record links.
 - **Sales:** the customer list and the customer lookup before opening a folder use
   `RemoteCustomerStore`. Contact-notes Word documents stay in the `Sales` folder beside the
   SQLite database on this PC; with a PostgreSQL database there is no such folder yet.
@@ -212,8 +299,9 @@ Screens moved to the API so far:
   Document folders remain local. PostgreSQL deletion requires
   [backup configuration on the API host](../../docs/postgresql-server.md#4-set-up-server-side-backups).
 - **Job Builder:** production PO search, saved job/traveler review, component previews, build
-  relinking, and Create/Update Traveler use the API. Stock controls, printing, document folders
-  and inspection sync remain local.
+  relinking, and Create/Update Traveler use the API. Shelf stock counts are read and updated
+  through Crystal Ball's API store. Print checks and packet data use the API; printing,
+  folder operations and inspection files stay local.
 - **Shop Board:** board reads, route review, production progress, history, work-center setup and
   machine capacity use the API. Production mutations revalidate current server-side board state;
   document-file access remains local to the desktop.
@@ -221,9 +309,17 @@ Screens moved to the API so far:
   payment-date changes, payment recording and recovery-protected deletion use the API. The
   screen also uses API-backed PO and customer stores. Exact Quote line prices, latest-Quote
   cost snapshots, Part Build fallback
-  pricing, operation rates and rounding settings also use the API. Traveler scans,
-  report/label generation, document gathering, and Master Schedule's blanket-closeout workflow
-  still use their existing local paths.
+  pricing, operation rates and rounding settings also use the API. Traveler scans use API-backed
+  lookups to verify the current traveler and PO line. Report/label generation and gathering
+  document files stay local, using the API for record lookups.
+
+- **To Do:** PO, invoice and quote reminders use the API's schedule and quote follow-up reads.
+  Shared reminder settings use the API; hiding reminders for today stays local.
+- **Backups:** SQLite snapshots and retention run on the API host. PostgreSQL uses server
+  backups and manual dumps, not the desktop schedule.
+- **Documents:** the desktop handles root markers and files. The API stores the shared
+  identity and folder links. Cleanup checks run before local deletion; filesystem changes
+  and database acknowledgments are separate operations.
 
 - **Material Certificates:** list, open, register and metadata saves (with the "changed by
   someone else" check) use the API through `erp_api.client.RemoteCertificateStore`. The supplier

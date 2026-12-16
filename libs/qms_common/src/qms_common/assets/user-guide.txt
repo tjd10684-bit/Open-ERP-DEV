@@ -43,6 +43,20 @@ CONTENTS
 GETTING STARTED AND SHARED SETTINGS
 ==================================
 
+Choose a workspace
+------------------
+Select a local SQLite workspace, open an existing file, create a local workspace,
+or open Example Workspace... to practice with sample records. For an independent
+copy of a local workspace, use Copy as New Workspace...; it leaves the original
+file untouched. Keep using the employee number prompt if your local workspace
+requires it.
+
+Server Workspaces... is a private HTTPS setup pilot. Sign in with the username
+and password issued by the administrator, not your employee number. Only the
+server URL and workspace ID are remembered on this PC. Administrators can set up
+the company profile, check shared documents, test backups and manage accounts.
+Business screens are not available in the server pilot.
+
 Keyboard shortcuts and foot pedals
 ---------------------------------
 Shortcut        Action             Where it works
@@ -284,7 +298,7 @@ Verify the restored records before switching production work to the recovered fi
 
 EXAMPLE DATABASE
 ---------------
-At startup choose Example Database... to open the sample shop. If an older example
+At startup choose Example Workspace... to open the sample shop. If an older example
 exists, you may open it or replace it with fresh sample records. Replacement discards
 edits to the example database; it does not replace your production database.
 

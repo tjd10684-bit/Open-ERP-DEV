@@ -22,10 +22,11 @@ from crystal_ball.ordered_together import OrderedLine, ordered_together
 from crystal_ball.projection_model import AVERAGE_YEARS, HistoryEntry, OrderRecord, PartRecord, part_key
 from part_builder.persistence import PartBuildStore
 from po_builder.po_model import order_display_number
-from qms_common.database import existing_database_uri
+from qms_common.database import Connection, DatabaseTarget, existing_database_uri, open_connection, table_names
+from qms_common.database_targets import PostgreSQLTarget
 
 from .persistence import ScheduleStore
-from .record_timestamps import date_filter as _date_filter, search_timestamps
+from .record_timestamps import SOURCES, date_filter as _date_filter, search_timestamps
 from .schedule_model import blanket_lines
 
 API_VERSION = "1"
@@ -43,6 +44,48 @@ MAX_CONTACT_COMPANIES = 20
 UI_ACTION_TIMEOUT_SECONDS = 120
 _STATUSES = ("NEW", "IN PROCESS", "COMPLETE", "DELIVERED")
 _logger = logging.getLogger("open_erp")
+
+
+class RemoteAgentReads:
+    """Pin the approved API database; only the desktop supplies the signed-in user's scope."""
+
+    def __init__(self, client):
+        self.client = client
+        target = client._get("/v1/agent/target")
+        self.name = target["name"]
+        self.identity = target["identity"]
+
+    def check_target(self) -> None:
+        if self.client._get("/v1/agent/target")["identity"] != self.identity:
+            raise ValueError("Open ERP's database changed after the Agent API started; restart the API.")
+
+    def read(self, operation: str, access, request: dict) -> dict:
+        from erp_api.client import ApiError
+
+        modules = {source.module for source in SOURCES.values()}
+        payload = {
+            "identity": self.identity,
+            "operation": operation,
+            "request": request,
+            "modules": sorted(module for module in modules if access.module_allowed(module)),
+            "admin": access.allows("access_admin"),
+            "employee_id": access.employee_id,
+        }
+        try:
+            return self.client._request("POST", "/v1/agent/read", payload=payload)
+        except ApiError as error:
+            if isinstance(error.detail, str):
+                if error.status == 403:
+                    raise PermissionError(error.detail) from error
+                if error.status == 400:
+                    raise ValueError(error.detail) from error
+            raise OSError("The Open ERP database is unavailable or changed; restart the Agent API.") from error
+
+
+def _read(target, operation, access, request, expected_identity):
+    if isinstance(target, RemoteAgentReads):
+        return target.read(operation, access, request)
+    return AGENT_READS[operation](target, access, request, expected_identity=expected_identity)
 
 
 def _reject_json_constant(value: str) -> None:
@@ -78,7 +121,7 @@ def _safe_record(row) -> dict[str, Any]:
 
 
 def query_jobs(
-    database_path: Path,
+    database_path: DatabaseTarget,
     access,
     request: dict,
     *,
@@ -199,7 +242,7 @@ def query_jobs(
 
 
 def query_blankets(
-    database_path: Path,
+    database_path: DatabaseTarget,
     access,
     request: dict,
     *,
@@ -324,7 +367,7 @@ def query_blankets(
 
 
 def query_record_timestamps(
-    database_path: Path,
+    database_path: DatabaseTarget,
     access,
     request: dict,
     *,
@@ -380,7 +423,7 @@ def _safe_part_build(build) -> dict[str, Any]:
 
 
 def query_part_operations(
-    database_path: Path,
+    database_path: DatabaseTarget,
     access,
     request: dict,
     *,
@@ -435,7 +478,7 @@ def query_part_operations(
 
 
 def open_part_build(
-    database_path: Path,
+    database_path: Path | RemoteAgentReads,
     access,
     request: dict,
     open_part: Callable[[dict[str, str]], bool],
@@ -443,6 +486,18 @@ def open_part_build(
     expected_identity: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Request UI navigation to an exact saved build, preserving Part Builder's normal prompts."""
+    row = _read(database_path, "resolve_part", access, request, expected_identity)
+    opened = open_part(dict(row))
+    return {
+        "opened": bool(opened),
+        "cancelled": not bool(opened),
+        "part_number": row["part_number"],
+        "revision": row["revision"],
+        "customer": row["customer"],
+    }
+
+
+def _resolve_part(database_path, access, request, *, expected_identity):
     if not access.module_allowed("part_builder"):
         raise PermissionError("Your Open ERP permissions do not allow Part Builder access.")
     if not isinstance(request, dict) or set(request) != {"build_ref", "part_number", "revision", "customer"}:
@@ -463,18 +518,11 @@ def open_part_build(
         raise ValueError("The requested saved part build no longer exists.")
     if any(request[key] != row[key] for key in ("part_number", "revision", "customer")):
         raise ValueError("The requested part details do not match the saved build.")
-    opened = open_part({
+    return {
         "part_build_id": row["id"],
         "customer": row["customer"],
         "part_number": row["part_number"],
         "revision": row["revision"],
-    })
-    return {
-        "opened": bool(opened),
-        "cancelled": not bool(opened),
-        "part_number": row["part_number"],
-        "revision": row["revision"],
-        "customer": row["customer"],
     }
 
 
@@ -505,7 +553,7 @@ _STEP_CHANGE_FIELDS = {"description", "op_type", "total_minutes", "work_center"}
 
 
 def propose_part_step_edit(
-    database_path: Path,
+    database_path: Path | RemoteAgentReads,
     access,
     request: dict,
     edit_step: Callable[[dict], bool],
@@ -513,6 +561,24 @@ def propose_part_step_edit(
     expected_identity: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Ask Part Builder to show a build-step edit for review; Open ERP itself never saves it here."""
+    row = _read(database_path, "resolve_step", access, request, expected_identity)
+    staged = edit_step(dict(row))
+    return {
+        "staged": bool(staged),
+        "cancelled": not bool(staged),
+        "saved": False,
+        "part_number": row["part_number"],
+        "revision": row["revision"],
+        "customer": row["customer"],
+        "position": row["position"],
+        "next_step": (
+            "The edit is on screen in Part Builder but not saved; click Save there to keep it."
+            if staged else "The reviewer cancelled; nothing was changed."
+        ),
+    }
+
+
+def _resolve_step(database_path, access, request, *, expected_identity):
     if not access.module_allowed("part_builder"):
         raise PermissionError("Your Open ERP permissions do not allow Part Builder access.")
     required = {"build_ref", "part_number", "revision", "customer", "position", "current", "changes"}
@@ -561,7 +627,7 @@ def propose_part_step_edit(
     if all(getattr(line, key) == value for key, value in changes.items()):
         raise ValueError(f"The proposed values are already on step {position}.")
 
-    staged = edit_step({
+    return {
         "part_build_id": row["id"],
         "customer": row["customer"],
         "part_number": row["part_number"],
@@ -569,19 +635,6 @@ def propose_part_step_edit(
         "position": position,
         "current": dict(current),
         "changes": dict(changes),
-    })
-    return {
-        "staged": bool(staged),
-        "cancelled": not bool(staged),
-        "saved": False,
-        "part_number": row["part_number"],
-        "revision": row["revision"],
-        "customer": row["customer"],
-        "position": position,
-        "next_step": (
-            "The edit is on screen in Part Builder but not saved; click Save there to keep it."
-            if staged else "The reviewer cancelled; nothing was changed."
-        ),
     }
 
 
@@ -596,16 +649,7 @@ def _plan_line_label(line: dict) -> str:
     return f"PO {line['po_number']}{release}{number} {line['part_number']} rev {line['revision']}"
 
 
-def add_material_plan_lines(
-    database_path: Path,
-    access,
-    request: dict,
-    add_lines: Callable[[dict], dict],
-    *,
-    expected_identity: tuple[int, int] | None = None,
-    today: Callable[[], date] = date.today,
-) -> dict[str, Any]:
-    """Add open customer PO lines to this week's saved material plan through Material Planner."""
+def _resolve_plan_lines(database_path, access, request, *, expected_identity):
     if not access.module_allowed("material_planner"):
         raise PermissionError("Your Open ERP permissions do not allow Material Planner access.")
     if not isinstance(request, dict) or "lines" not in request or set(request) - {"lines", "material", "notes"}:
@@ -633,7 +677,7 @@ def add_material_plan_lines(
     with _read_only_connection(database_path, expected_identity) as connection:
         rows = _order_lines(connection)
 
-    resolved: list[tuple[dict, Any]] = []
+    resolved = []
     problems: list[str] = []
     for line in lines:
         candidates = [
@@ -647,7 +691,7 @@ def add_material_plan_lines(
         open_rows = [row for row in candidates if not row["closed"]]
         label = _plan_line_label(line)
         if len(open_rows) == 1:
-            resolved.append((line, open_rows[0]))
+            resolved.append(open_rows[0])
         elif open_rows:
             choices = "; ".join(
                 f"release {row['release_number']} line {row['line_number']} qty {row['quantity']}"
@@ -663,12 +707,24 @@ def add_material_plan_lines(
     if problems:
         raise ValueError("Nothing was saved. " + " ".join(problems))
 
-    unique: dict[str, tuple[dict, Any]] = {}
-    for line, row in resolved:
-        unique.setdefault(row["line_id"], (line, row))
+    fields = ("order_id", "po_number", "order_type", "release_number", "line_number", "part_number", "revision")
+    return {row["line_id"]: {key: row[key] for key in fields} for row in resolved}
+
+
+def add_material_plan_lines(
+    database_path: Path | RemoteAgentReads,
+    access,
+    request: dict,
+    add_lines: Callable[[dict], dict],
+    *,
+    expected_identity: tuple[int, int] | None = None,
+    today: Callable[[], date] = date.today,
+) -> dict[str, Any]:
+    """Add open customer PO lines to this week's saved material plan through Material Planner."""
+    unique = _read(database_path, "resolve_plan_lines", access, request, expected_identity)
     result = add_lines({
         "week_of": today(),
-        "line_refs": [(row["order_id"], line_id) for line_id, (_, row) in unique.items()],
+        "line_refs": [(row["order_id"], line_id) for line_id, row in unique.items()],
         "material": request.get("material", ""),
         "notes": request.get("notes", ""),
     })
@@ -685,7 +741,7 @@ def add_material_plan_lines(
 
     added = []
     for plan_line in result.get("added", []):
-        _, row = unique[plan_line.source_line_id]
+        row = unique[plan_line.source_line_id]
         added.append({
             **described(row),
             "quantity": plan_line.quantity,
@@ -695,7 +751,7 @@ def add_material_plan_lines(
             "problems": [*plan_line.problems(), *([plan_line.note] if plan_line.note else [])],
         })
     skipped = [
-        {**described(unique[item["line_id"]][1]), "reason": item["reason"]}
+        {**described(unique[item["line_id"]]), "reason": item["reason"]}
         for item in result.get("skipped", []) if item["line_id"] in unique
     ]
     saved = bool(result.get("saved"))
@@ -782,7 +838,7 @@ def _company_identities(companies, name: str, kind: str | None, include_inactive
 
 
 def query_contacts(
-    database_path: Path,
+    database_path: DatabaseTarget,
     access,
     request: dict,
     *,
@@ -812,7 +868,7 @@ def query_contacts(
             if identities_only else
             "id, name, customer_code, phone, email, is_customer, is_supplier, inactive"
         )
-        companies = connection.execute(f"SELECT {fields} FROM customers ORDER BY name COLLATE NOCASE, id").fetchall()
+        companies = connection.execute(f"SELECT {fields} FROM customers ORDER BY lower(name), id").fetchall()
         if identities_only:
             return {"api_version": API_VERSION, "request": request,
                     **_company_identities(companies, name, kind, include_inactive)}
@@ -870,7 +926,7 @@ _DOCUMENT_KINDS = {
 }
 
 
-def _saved_document_row(database_path: Path, access, request: dict, expected_identity) -> sqlite3.Row:
+def _saved_document_row(database_path: DatabaseTarget, access, request: dict, expected_identity):
     """The newest saved quote or invoice with this number (and customer, when given)."""
     kind = request["kind"]
     module_id, label, table, column = _DOCUMENT_KINDS[kind]
@@ -902,8 +958,18 @@ def _saved_document_row(database_path: Path, access, request: dict, expected_ide
     return max(rows, key=lambda row: row["updated_at"] or "")
 
 
+def _resolve_document(database_path, access, request, *, expected_identity):
+    if not isinstance(request, dict) or set(request) - {"kind", "number", "customer"} or not {"kind", "number"} <= set(request):
+        raise ValueError("The request must contain kind and number, and may contain customer.")
+    kind = request["kind"]
+    if kind not in _DOCUMENT_KINDS:
+        raise ValueError("kind must be quote or invoice.")
+    newest = _saved_document_row(database_path, access, request, expected_identity)
+    return {key: newest[key] for key in ("id", "number", "customer")}
+
+
 def show_saved_document(
-    database_path: Path,
+    database_path: Path | RemoteAgentReads,
     access,
     request: dict,
     show_document: Callable[[dict], dict],
@@ -911,13 +977,9 @@ def show_saved_document(
     expected_identity: tuple[int, int] | None = None,
 ) -> dict:
     """Show the PDF that Quote Builder or Invoice Builder generated for one saved record in File Explorer."""
-    if not isinstance(request, dict) or set(request) - {"kind", "number", "customer"} or not {"kind", "number"} <= set(request):
-        raise ValueError("The request must contain kind and number, and may contain customer.")
+    newest = _read(database_path, "resolve_document", access, request, expected_identity)
     kind = request["kind"]
-    if kind not in _DOCUMENT_KINDS:
-        raise ValueError("kind must be quote or invoice.")
     label = _DOCUMENT_KINDS[kind][1]
-    newest = _saved_document_row(database_path, access, request, expected_identity)
     shown = show_document({"kind": kind, "record_id": newest["id"]})
     found = bool(shown.get("found"))
     return {
@@ -951,18 +1013,7 @@ def _order_choice(row) -> str:
     return f"{kind} for {row['customer']}"
 
 
-def open_saved_record(
-    database_path: Path,
-    access,
-    request: dict,
-    open_record: Callable[[dict], bool],
-    *,
-    expected_identity: tuple[int, int] | None = None,
-) -> dict[str, Any]:
-    """Show one saved PO, quote or invoice in its builder, or a customer PO line in Job Builder.
-
-    Each builder keeps its own prompt before discarding unsaved work; nothing is changed here.
-    """
+def _resolve_record(database_path, access, request, *, expected_identity):
     if not isinstance(request, dict) or request.get("kind") not in _RECORD_KINDS:
         raise ValueError(f"kind must be one of: {', '.join(_RECORD_KINDS)}.")
     kind = request["kind"]
@@ -987,7 +1038,7 @@ def open_saved_record(
 
     if kind in _DOCUMENT_KINDS:
         row = _saved_document_row(database_path, access, request, expected_identity)
-        opened = open_record({"kind": kind, "record_id": row["id"]})
+        action = {"kind": kind, "record_id": row["id"]}
         result = {"number": row["number"], "customer": row["customer"]}
     else:
         number = _text_filter(request, "number")
@@ -1021,9 +1072,9 @@ def open_saved_record(
             raise ValueError(f"{wanted} matches more than one {'line' if kind == 'job' else 'order'} ({choices}); "
                              f"include {'customer, release_number or line_number' if kind == 'job' else 'customer or release_number'}.")
         row = rows[0]
-        opened = open_record({
+        action = {
             "kind": kind, "record_id": row["order_id"], **({"line_id": row["line_id"]} if kind == "job" else {}),
-        })
+        }
         result = {
             "number": row["po_number"],
             "customer": row["customer"],
@@ -1032,11 +1083,26 @@ def open_saved_record(
         }
         if kind == "job":
             result.update(line_number=row["line_number"], part_number=row["part_number"], revision=row["revision"])
-    opened = bool(opened)
+    return {"action": action, "result": result}
+
+
+def open_saved_record(
+    database_path: Path | RemoteAgentReads,
+    access,
+    request: dict,
+    open_record: Callable[[dict], bool],
+    *,
+    expected_identity: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """Show a saved record in its builder, keeping its prompt before discarding unsaved work."""
+    resolved = _read(database_path, "resolve_record", access, request, expected_identity)
+    kind = request["kind"]
+    label = _RECORD_KINDS[kind][1]
+    opened = bool(open_record(resolved["action"]))
     return {
         "kind": kind,
         "module": label,
-        **result,
+        **resolved["result"],
         "opened": opened,
         "next_step": (
             f"{label} is showing it." if opened else
@@ -1050,7 +1116,7 @@ MAX_ORDERED_TOGETHER = 50
 
 
 def query_ordered_together(
-    database_path: Path,
+    database_path: DatabaseTarget,
     access,
     request: dict,
     *,
@@ -1177,9 +1243,9 @@ MAX_CRYSTAL_BALL_READ = 50
 _CRYSTAL_BALL_YEARS = 5
 
 
-def _crystal_ball_records(connection: sqlite3.Connection) -> dict[tuple[str, str, str], PartRecord]:
+def _crystal_ball_records(connection: Connection) -> dict[tuple[str, str, str], PartRecord]:
     """Crystal Ball's parts as ``CrystalBallStore.load_parts`` builds them, read-only and without prices."""
-    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    tables = table_names(connection)
     parts: dict[tuple[str, str, str], PartRecord] = {}
     if "crystal_ball_parts" in tables:
         for row in connection.execute(
@@ -1222,7 +1288,7 @@ def _crystal_ball_records(connection: sqlite3.Connection) -> dict[tuple[str, str
 
 
 def query_crystal_ball_parts(
-    database_path: Path,
+    database_path: DatabaseTarget,
     access,
     request: dict,
     *,
@@ -1304,7 +1370,7 @@ def query_crystal_ball_parts(
     }
 
 
-def _orders(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+def _orders(connection: Connection):
     """Customer POs with the number people use: a release goes by its blanket's number."""
     return connection.execute("""
         SELECT po.id AS order_id, po.customer, po.order_type, po.release_number,
@@ -1317,7 +1383,7 @@ def _orders(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     """).fetchall()
 
 
-def _order_lines(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+def _order_lines(connection: Connection):
     """Standard and release PO lines (not blanket balances), with whether each is closed."""
     return connection.execute("""
         SELECT li.id AS line_id, po.id AS order_id, po.customer, po.order_type, po.release_number,
@@ -1337,9 +1403,39 @@ def _order_lines(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     """).fetchall()
 
 
+QUERY_ROUTES = {
+    "/v1/jobs/query": "jobs",
+    "/v1/blankets/query": "blankets",
+    "/v1/parts/operations": "operations",
+    "/v1/contacts/query": "contacts",
+    "/v1/parts/ordered-together": "ordered_together",
+    "/v1/crystal-ball/parts": "crystal_ball_parts",
+    "/v1/records/timestamps": "timestamps",
+}
+AGENT_READS = {
+    "jobs": query_jobs,
+    "blankets": query_blankets,
+    "operations": query_part_operations,
+    "contacts": query_contacts,
+    "ordered_together": query_ordered_together,
+    "crystal_ball_parts": query_crystal_ball_parts,
+    "timestamps": query_record_timestamps,
+    "resolve_part": _resolve_part,
+    "resolve_step": _resolve_step,
+    "resolve_plan_lines": _resolve_plan_lines,
+    "resolve_document": _resolve_document,
+    "resolve_record": _resolve_record,
+}
+
+
 @contextmanager
-def _read_only_connection(database_path: Path, expected_identity: tuple[int, int] | None):
-    """One read-only transaction on the file the API was started for."""
+def _read_only_connection(database_path: DatabaseTarget, expected_identity: tuple[int, int] | None):
+    """One read-only transaction on the database the API was started for."""
+    if isinstance(database_path, PostgreSQLTarget):
+        with open_connection(database_path) as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            yield connection
+        return
     database_path = Path(database_path).resolve(strict=True)
     initial_stat = database_path.stat()
     initial_identity = (initial_stat.st_dev, initial_stat.st_ino)
@@ -1361,7 +1457,7 @@ class AgentApiServer:
 
     def __init__(
         self,
-        database_path: Path,
+        database_path: Path | RemoteAgentReads,
         access,
         *,
         open_part: Callable[[dict[str, str]], bool] | None = None,
@@ -1376,12 +1472,16 @@ class AgentApiServer:
     ):
         if not access.module_allowed("master_schedule"):
             raise PermissionError("Your Open ERP permissions do not allow Master Schedule access.")
-        self.database_path = Path(database_path).resolve(strict=True)
-        if not self.database_path.is_file():
-            raise ValueError("The selected Open ERP database is not a local file.")
+        if isinstance(database_path, RemoteAgentReads):
+            self.database_path = database_path
+            self._database_identity = None
+        else:
+            self.database_path = Path(database_path).resolve(strict=True)
+            if not self.database_path.is_file():
+                raise ValueError("The selected Open ERP database is not a local file.")
+            database_stat = self.database_path.stat()
+            self._database_identity = (database_stat.st_dev, database_stat.st_ino)
         self.database_name = self.database_path.name
-        database_stat = self.database_path.stat()
-        self._database_identity = (database_stat.st_dev, database_stat.st_ino)
         self._open_part = open_part
         self._edit_step = edit_step
         self._add_plan_lines = add_plan_lines
@@ -1471,15 +1571,7 @@ class AgentApiServer:
                         owner._disconnect()
                         self._respond(200, {"disconnected": True})
                         return
-                    handler = {
-                        "/v1/jobs/query": query_jobs,
-                        "/v1/blankets/query": query_blankets,
-                        "/v1/parts/operations": query_part_operations,
-                        "/v1/contacts/query": query_contacts,
-                        "/v1/parts/ordered-together": query_ordered_together,
-                        "/v1/crystal-ball/parts": query_crystal_ball_parts,
-                        "/v1/records/timestamps": query_record_timestamps,
-                    }.get(self.path)
+                    operation = QUERY_ROUTES.get(self.path)
                     is_open_part = self.path == "/v1/parts/open" and owner._open_part is not None
                     is_edit_step = self.path == "/v1/parts/edit-step" and owner._edit_step is not None
                     is_plan_lines = (self.path == "/v1/material-plans/add-lines"
@@ -1489,7 +1581,7 @@ class AgentApiServer:
                     is_record = self.path == "/v1/records/open" and owner._open_record is not None
                     is_crystal_ball = (self.path == "/v1/crystal-ball/show-parts"
                                        and owner._show_crystal_ball is not None)
-                    if handler is None and not (
+                    if operation is None and not (
                         is_open_part or is_edit_step or is_plan_lines or is_document or is_module or is_record
                         or is_crystal_ball
                     ):
@@ -1528,10 +1620,7 @@ class AgentApiServer:
                     elif is_crystal_ball:
                         response = show_crystal_ball_parts(access, payload, owner._show_crystal_ball)
                     else:
-                        response = handler(
-                            owner.database_path, access, payload,
-                            expected_identity=owner._database_identity,
-                        )
+                        response = _read(owner.database_path, operation, access, payload, owner._database_identity)
                     self._respond(200, response)
                 except PermissionError as error:
                     self._respond(403, {"error": {"code": "forbidden", "message": str(error)}})

@@ -7,7 +7,7 @@ from master_front_end import todo_window
 from master_front_end.access import Access
 from master_front_end.shell import MasterShell
 from master_front_end.todo_summary import (
-    INVOICE, PO, QUOTE, TodoSettings, build_summary, invoice_items, load_settings, pick_message, po_items,
+    INVOICE, PO, QUOTE, TodoSettings, build_summary, invoice_items, load_settings, load_summary, pick_message, po_items,
     quote_items, save_settings, set_skipped_today, skipped_today, write_pdf,
 )
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
@@ -38,6 +38,21 @@ def quote(number="Q-1", due="2026-11-20", status="Open", person="p1"):
 
 def numbers(items):
     return [item.reference for item in items]
+
+
+def test_api_reminders_ignore_components_and_skip_quote_reads_for_shop_floor(tk_root, monkeypatch):
+    from erp_api.client import ApiClient
+
+    client = ApiClient("http://localhost", "test-token")
+    monkeypatch.setattr(client, "master_schedule_rows", lambda: [
+        line("1"), line("2", is_component_job=True), line("3", closed=True),
+    ])
+    monkeypatch.setattr(client, "sent_quote_follow_ups", lambda: pytest.fail("Shop floor should not fetch quotes"))
+    monkeypatch.setattr("master_front_end.todo_summary.ScheduleStore.load_rows",
+                        lambda: pytest.fail("API reminders should not use the local schedule store"))
+    summary = load_summary(tk_root, include_billing=False, today=TODAY, settings=TodoSettings(), api_client=client)
+    assert [section.key for section in summary.sections] == [PO]
+    assert numbers(summary.sections[0].items) == ["1"]
 
 
 def test_po_section_looks_two_weeks_ahead_and_lists_overdue_lines_first():

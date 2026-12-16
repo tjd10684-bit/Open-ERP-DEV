@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path, PurePosixPath
 
+from qms_common.document_records import customers
 from qms_common.document_store import (
     DocumentStoreError,
     current_document_root,
@@ -24,7 +25,6 @@ from qms_common.record_folders import (
 )
 
 from .customer_model import Customer
-from .persistence import CustomerStore
 
 
 def default_customer_folder(customer: Customer) -> PurePosixPath:
@@ -55,7 +55,7 @@ def customer_by_name(name: str) -> Customer:
     """The registered customer behind a module's free-text customer field."""
     if not name.strip():
         raise DocumentStoreError("Choose a customer before opening folders.")
-    customer = CustomerStore.find_by_name(name)
+    customer = customers().find_by_name(name)
     if customer is None:
         raise DocumentStoreError(
             f"'{name.strip()}' is not in Contact Registry. Add it there, with a Contact Code, "

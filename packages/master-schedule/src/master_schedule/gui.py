@@ -10,6 +10,7 @@ from tkinter import messagebox, simpledialog, ttk
 from typing import Protocol
 
 from crystal_ball.persistence import CrystalBallStore
+from qms_common.part_stock import StockStore
 from invoicing.document_packet import DocumentPart, gather_documents
 from invoicing.invoice_model import Invoice
 from invoicing.payment_gui import PaymentDialog
@@ -20,8 +21,10 @@ from job_traveler.persistence import JobStore
 from part_builder.folders import ensure_part_build_folder_by_id, ensure_revision_folder
 from po_builder.folders import ensure_purchase_order_folder_by_id
 from po_builder.persistence import PurchaseOrderStore
+from po_builder.po_model import PurchaseOrder
 from qms_common.column_layout import ColumnLayout
 from qms_common.database import DatabaseError, database_signature
+from qms_common.document_records import job_summaries
 from qms_common.folder_actions import open_record_folder
 from qms_common.generated_files import show_generated_files
 from qms_common.gui_helpers import center_window
@@ -34,6 +37,7 @@ from .persistence import ScheduleStore
 from .blanket_closeout import BlanketCloseoutPlan, build_closeout_plan, save_closeout
 from .blanket_traveler import (
     BlanketSnapshot,
+    BlanketTravelerPlan,
     load_fresh_blanket,
     plan_blanket_traveler,
     save_to_downloads,
@@ -196,6 +200,13 @@ class ScheduleInvoices(Protocol):
     ) -> None: ...
 
 
+class BlanketActions(Protocol):
+    def existing_closeout(self, po_id: str) -> tuple[str, str] | None: ...
+    def preview_closeout(self, po_id: str) -> BlanketCloseoutPlan: ...
+    def save_closeout(self, plan: BlanketCloseoutPlan) -> str: ...
+    def temporary_traveler(self, key: str) -> BlanketTravelerPlan: ...
+
+
 class MasterScheduleFrame(ttk.Frame):
     # Shared by every schedule screen until Open ERP exits; never saved to settings.
     _skip_close_confirmation = False
@@ -221,6 +232,10 @@ class MasterScheduleFrame(ttk.Frame):
         capacity_store: MachineCapacityActions | None = None,
         quote_store: FollowUpQuoteLookup | None = None,
         quote_follow_up_store: QuoteFollowUpActions | None = None,
+        stock_store: StockStore | None = None,
+        blanket_actions: BlanketActions | None = None,
+        order_loader: Callable[[str], PurchaseOrder | None] | None = None,
+        job_loader: Callable[[str], Job | None] | None = None,
     ) -> None:
         if api_preview and (schedule_rows_loader is None or limited):
             raise ValueError("An API schedule preview requires a row loader and the Schedule tab.")
@@ -249,6 +264,10 @@ class MasterScheduleFrame(ttk.Frame):
         self._capacity_store = capacity_store
         self._quote_store = quote_store
         self._quote_follow_up_store = quote_follow_up_store
+        self._stock_store = stock_store if stock_store is not None else CrystalBallStore
+        self._blanket_actions = blanket_actions
+        self._order_loader = order_loader
+        self._job_loader = job_loader
         self._all_rows: list[ScheduleRow] = []
         self._quote_records: list[dict[str, str]] = []
         self._blankets: list[BlanketLine] = []
@@ -552,6 +571,8 @@ class MasterScheduleFrame(ttk.Frame):
     # ==================================================
 
     def _signature(self) -> tuple[object, ...] | None:
+        if self._schedule_rows_loader is not None:
+            return None  # Local file timestamps cannot tell us when the server's schedule changed.
         signature = database_signature()
         # The date is part of it because overdue colours and days-left change at midnight.
         return None if signature is None else (signature, date.today())
@@ -586,7 +607,7 @@ class MasterScheduleFrame(ttk.Frame):
         self._blankets = blanket_lines(self._all_rows)
         self._stock_error = False
         try:
-            apply_stock(self._blankets, CrystalBallStore.stock_counts())
+            apply_stock(self._blankets, self._stock_store.stock_counts())
         except (RuntimeError, OSError, DatabaseError):
             self._stock_error = True
             pass  # Stock columns stay blank; the rest of the tab still works.
@@ -928,7 +949,9 @@ class MasterScheduleFrame(ttk.Frame):
             return
         title = "Close Blanket"
         try:
-            existing = InvoiceStore.closeout_invoices().get(blanket.purchase_order_id)
+            actions = self._blanket_actions
+            existing = (actions.existing_closeout(blanket.purchase_order_id) if actions is not None
+                        else InvoiceStore.closeout_invoices().get(blanket.purchase_order_id))
             if existing is not None:
                 invoice_id, number = existing
                 if messagebox.askyesno(
@@ -937,14 +960,15 @@ class MasterScheduleFrame(ttk.Frame):
                 ):
                     self._on_open_invoice(invoice_id)
                 return
-            plan = build_closeout_plan(blanket.purchase_order_id)
+            plan = (actions.preview_closeout(blanket.purchase_order_id) if actions is not None
+                    else build_closeout_plan(blanket.purchase_order_id))
         except (ValueError, RuntimeError, OSError, DatabaseError) as error:
             messagebox.showerror(title, str(error), parent=self)
             return
         if not _BlanketCloseoutDialog(self, plan).confirmed:
             return
         try:
-            invoice_id = save_closeout(plan)
+            invoice_id = actions.save_closeout(plan) if actions is not None else save_closeout(plan)
         except (ValueError, RuntimeError, OSError, DatabaseError) as error:
             messagebox.showerror(title, f"No closeout invoice was saved:\n{error}", parent=self)
             return
@@ -983,8 +1007,11 @@ class MasterScheduleFrame(ttk.Frame):
             return
         title = "Temporary Blanket Traveler"
         try:
-            fresh, stock_unavailable = load_fresh_blanket(blanket.key)
-            plan = plan_blanket_traveler(fresh, stock_unavailable=stock_unavailable)
+            if self._blanket_actions is not None:
+                plan = self._blanket_actions.temporary_traveler(blanket.key)
+            else:
+                fresh, stock_unavailable = load_fresh_blanket(blanket.key, stock_store=self._stock_store)
+                plan = plan_blanket_traveler(fresh, stock_unavailable=stock_unavailable)
         except (ValueError, RuntimeError, OSError, DatabaseError) as error:
             messagebox.showerror(title, str(error), parent=self)
             return
@@ -1416,13 +1443,13 @@ class MasterScheduleFrame(ttk.Frame):
 
     def _selected_part_build_id(self, row: ScheduleRow) -> str:
         if row.is_component_job:
-            job = JobStore.load(row.job_id)
+            job = (self._job_loader or JobStore.load)(row.job_id)
             if job is None or not job.parent_job_id or job.purchase_order_id != row.purchase_order_id:
                 raise ValueError("This component job changed or was removed. Refresh the schedule.")
             if not job.part_build_id:
                 raise ValueError("This component job has no linked Part Build. Review the assembly in Job Builder.")
             return job.part_build_id
-        purchase_order = PurchaseOrderStore.load(row.purchase_order_id)
+        purchase_order = (self._order_loader or PurchaseOrderStore.load)(row.purchase_order_id)
         if purchase_order is None:
             return ""
         line = next((item for item in purchase_order.line_items if item.entity_id == row.line_id), None)
@@ -1455,7 +1482,7 @@ class MasterScheduleFrame(ttk.Frame):
             if row.is_component_job:
                 self._selected_part_build_id(row)
                 return ensure_job_folder_by_id(root, row.job_id)
-            job = next((item for item in JobStore.list_for_purchase_order(row.purchase_order_id)
+            job = next((item for item in job_summaries(row.purchase_order_id)
                         if item["purchase_order_line_item_id"] == row.line_id), None)
             if job is None:
                 raise ValueError("This line has no job yet. Create one in Job Traveler.")

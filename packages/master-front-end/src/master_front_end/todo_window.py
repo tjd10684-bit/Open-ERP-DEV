@@ -9,6 +9,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox, ttk
+from typing import TYPE_CHECKING
 
 from qms_common.company_profile import load_company_profile
 from qms_common.database import DatabaseError
@@ -23,6 +24,9 @@ from .todo_summary import (
 )
 
 logger = logging.getLogger(__name__)
+if TYPE_CHECKING:
+    from erp_api.client import ApiClient
+
 _TITLE = "To Do"
 _ERRORS = (DatabaseError, OSError, RuntimeError, ValueError)
 TAG_LATE, TAG_SOON = "late", "soon"
@@ -36,10 +40,14 @@ class TodoWindow:
 
     _current: "TodoWindow | None" = None
 
-    def __init__(self, parent: tk.Misc, *, include_billing: bool, open_record: OpenRecord | None) -> None:
+    def __init__(
+        self, parent: tk.Misc, *, include_billing: bool, open_record: OpenRecord | None,
+        api_client: ApiClient | None = None,
+    ) -> None:
         self.parent = parent
         self.include_billing = include_billing
         self.open_record = open_record
+        self._api_client = api_client
         self.summary: TodoSummary | None = None
         self.message = ""
         self.window = tk.Toplevel(parent)
@@ -140,8 +148,10 @@ class TodoWindow:
 
     def refresh(self) -> None:
         try:
-            settings = load_settings()
-            self.summary = load_summary(self.parent, include_billing=self.include_billing, settings=settings)
+            settings = self._api_client.todo_settings() if self._api_client is not None else load_settings()
+            self.summary = load_summary(
+                self.parent, include_billing=self.include_billing, settings=settings, api_client=self._api_client,
+            )
         except _ERRORS as error:
             logger.exception("Could not load the To Do summary")
             self.summary = None
@@ -242,6 +252,7 @@ class TodoWindow:
 
 def show_todo(
     parent: tk.Misc, *, include_billing: bool, open_record: OpenRecord | None = None, automatic: bool = False,
+    api_client: ApiClient | None = None,
 ) -> TodoWindow | None:
     """Open the To Do window, or bring the open one forward. ``automatic`` is the startup call,
     which stays quiet when the user chose not to see it again today."""
@@ -256,23 +267,28 @@ def show_todo(
         TodoWindow._current = None
     if automatic and skipped_today():
         return None
-    TodoWindow._current = TodoWindow(parent, include_billing=include_billing, open_record=open_record)
+    TodoWindow._current = TodoWindow(
+        parent, include_billing=include_billing, open_record=open_record, api_client=api_client,
+    )
     return TodoWindow._current
 
 
 class TodoSettingsDialog:
     """Administrators: how many days ahead each section looks, and the all-clear messages."""
 
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(self, parent: tk.Misc, *, api_client: ApiClient | None = None) -> None:
+        self._api_client = api_client
         self.saved = False
         self.dialog = tk.Toplevel(parent)
         self.dialog.title("To Do Settings")
         self.dialog.transient(parent.winfo_toplevel())
         self.dialog.resizable(False, False)
         try:
-            settings = load_settings()
-        except _ERRORS:
-            settings = TodoSettings()
+            settings = api_client.todo_settings() if api_client is not None else load_settings()
+        except _ERRORS as error:
+            self.dialog.destroy()
+            messagebox.showerror("To Do Settings", f"Could not load the settings:\n{error}", parent=parent)
+            return
         frame = ttk.Frame(self.dialog, padding=14)
         frame.pack(fill=tk.BOTH, expand=True)
         ttk.Label(frame, text="Show items that are due within this many days (overdue items always show).",
@@ -318,7 +334,11 @@ class TodoSettingsDialog:
             return
         lines = tuple(line.strip() for line in self.messages.get("1.0", "end-1c").splitlines() if line.strip())
         try:
-            save_settings(TodoSettings(days[PO], days[INVOICE], days[QUOTE], lines))
+            settings = TodoSettings(days[PO], days[INVOICE], days[QUOTE], lines)
+            if self._api_client is None:
+                save_settings(settings)
+            else:
+                self._api_client.save_todo_settings(settings)
         except _ERRORS as error:
             messagebox.showerror("To Do Settings", f"Could not save the settings:\n{error}", parent=self.dialog)
             return

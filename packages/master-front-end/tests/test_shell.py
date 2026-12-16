@@ -832,7 +832,7 @@ def test_master_schedule_deliver_opens_the_line_in_invoice_builder(tmp_path, mon
 def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
     from erp_api.client import (
         ApiClient, RemoteBoardStore, RemoteCertificateStore, RemoteCustomerStore, RemoteEmployeeRegistryStore,
-        RemoteEmployeeStore, RemoteMaterialPlannerStore, RemoteMetrologyStore, RemoteToolingStore,
+        RemoteCrystalBallStore, RemoteEmployeeStore, RemoteMaterialPlannerStore, RemoteMetrologyStore, RemoteToolingStore,
         RemoteInvoiceStore, RemoteJobReviewStore, RemoteMachineCapacityStore,
         RemotePurchaseOrderDeletion, RemoteOperationRates, RemotePartBuildDeletion, RemotePartBuildStore,
         RemotePurchaseOrderStore, RemoteQuoteFollowUpStore, RemoteQuoteSettingsStore, RemoteQuoteStore,
@@ -857,6 +857,13 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
     monkeypatch.setattr(client, "employees", lambda **_kwargs: [])
     monkeypatch.setattr(client, "employee_choices", lambda **_kwargs: [])
     monkeypatch.setattr(client, "time_sessions", lambda *_args: [])
+    monkeypatch.setattr(client, "crystal_ball_stock_counts", lambda: {})
+    from qms_common.company_profile import CompanyProfile
+    from quote_builder.margin import MarginLimits
+    monkeypatch.setattr(client, "company_profile", CompanyProfile)
+    monkeypatch.setattr(client, "timeout_minutes", lambda: 60)
+    monkeypatch.setattr(client, "crystal_ball_margin_limits", MarginLimits)
+    monkeypatch.setattr(client, "document_root_setting", lambda: None)
     from part_builder.operation_rates import OperationRates
     monkeypatch.setattr(client, "operation_rates", lambda: OperationRates().load())
     try:
@@ -873,6 +880,7 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
         assert isinstance(schedule.board_view.capacity_store, RemoteMachineCapacityStore)
         assert isinstance(schedule.quotes_view._quote_store, RemoteQuoteStore)
         assert isinstance(schedule.quotes_view._follow_up_store, RemoteQuoteFollowUpStore)
+        assert isinstance(schedule._stock_store, RemoteCrystalBallStore)
 
         shell.open_module("customer_registry")
         root.update()
@@ -901,6 +909,7 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
         job_builder = shell._containers["job_traveler"].winfo_children()[0]
         assert isinstance(job_builder._review_store, RemoteJobReviewStore)
         assert isinstance(job_builder._part_store, RemotePartBuildStore)
+        assert isinstance(job_builder._stock_store, RemoteCrystalBallStore)
 
         shell.open_module("invoicing")
         root.update()

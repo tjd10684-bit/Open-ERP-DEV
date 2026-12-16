@@ -72,10 +72,24 @@ API (`erp_api.client.RemoteCustomerStore`); the Sales folders stay beside the da
 A PostgreSQL database has no local database folder, so Open Customer Folder and Save As Copy
 report an error there until Sales documents move to the shared document folder.
 
+The startup picker labels SQLite files as local or example workspaces. When API mode is enabled,
+the local API reports its stable workspace ID and runs module schema preparation before the
+desktop shell opens. File validation/selection and existing employee-number sign-in remain local.
+Use **Copy as New Workspace...** to make an independent SQLite copy with a fresh workspace ID.
+If a selected file shares an ID with another saved workspace, choose whether to re-identify it
+as an independent copy, keep the identity for a move or restore, or cancel.
+
+**Server Workspaces...** opens the private HTTPS setup pilot. Enter the server URL and sign in
+with your Open ERP username and password. Successful connections save only the URL and
+workspace ID, not your password or session. If the ID changes, verify the workspace with the
+administrator before forgetting its saved profile. Administrators can use the first-run panel
+to set the company profile, check shared documents, test backups, and onboard accounts.
+Business screens remain locked in this pilot. See [server setup](../erp-api/README.md#start-a-private-https-setup-pilot).
+
 ## Optional assistant integration (training databases only)
 
 Open **Master Schedule** once, then choose **Database > Agent API...** to review the
-selected SQLite database and enable one paired assistant on this computer. The API is off
+selected database and enable one paired assistant on this computer. The Agent API is off
 until you enable it; Open ERP does not verify that the selected database is a training copy.
 Use only a trusted assistant and a disposable training database, not live shop data.
 
@@ -206,14 +220,14 @@ Metrology use that selected file.
 creates `Documents\Open ERP Example\Example.sqlite3` and selects it in the database window. It is
 filled with a made-up shop ("Example Precision Machining"), linked business records, and an
 owner-approved snapshot of the live collet/drill/reamer reference catalog, but no documents.
-Testers can change it freely. **Example Database...** in the database window opens it
+Testers can change it freely. **Example Workspace...** in the startup workspace picker opens it
 again later, or replaces it with a fresh copy. Computers that already list a database are left
 alone. `example_data.build_example_database` builds it, and
 `python -m master_front_end.example_data <path>` makes one by hand.
 
 ### Example coverage
 
-Existing example copies are not silently upgraded or overwritten. Choose **Example Database...**
+Existing example copies are not silently upgraded or overwritten. Choose **Example Workspace...**
 at startup and request a fresh copy to get updated seed records (this discards edits to the
 example database only). The live database and its files are not read when building examples.
 

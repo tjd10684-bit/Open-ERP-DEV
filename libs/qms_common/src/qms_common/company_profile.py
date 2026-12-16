@@ -17,7 +17,8 @@ from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from .database import open_connection, schema_setup, table_columns, table_exists
+from . import desktop_api
+from .database import begin_write, open_connection, schema_setup, table_columns, table_exists
 
 logger = logging.getLogger(__name__)
 MAX_LOGO_BYTES = 5 * 1024 * 1024
@@ -154,11 +155,14 @@ def read_logo_file(path: str | Path) -> bytes:
     return data
 
 
-def load_company_profile(database_path: str | Path | None = None) -> CompanyProfile:
+def load_company_profile(database_path: str | Path | None = None, *, strict: bool = False) -> CompanyProfile:
     """The saved profile, or a blank one when no database or profile is available.
 
     Reports still print without a letterhead rather than failing when the database is offline.
     """
+    client = desktop_api.current()
+    if client is not None and database_path is None:
+        return client.company_profile()
     try:
         with open_connection(database_path) as connection:
             exists = table_exists(connection, "company_profile")
@@ -166,6 +170,8 @@ def load_company_profile(database_path: str | Path | None = None) -> CompanyProf
                 "SELECT * FROM company_profile WHERE id = 1"
             ).fetchone() if exists else None
     except (RuntimeError, OSError):
+        if strict:
+            raise
         return CompanyProfile()
     if row is None:
         return CompanyProfile()
@@ -187,6 +193,10 @@ def save_company_profile(profile: CompanyProfile, database_path: str | Path | No
         raise ValueError("The logo must be a PNG or JPEG image.")
     if len(profile.logo) > MAX_LOGO_BYTES:
         raise ValueError(f"The logo must be smaller than {MAX_LOGO_BYTES // (1024 * 1024)} MB.")
+    client = desktop_api.current()
+    if client is not None and database_path is None:
+        client.save_company_profile(profile)
+        return
     values = (
         profile.name.strip(), profile.address.strip(), profile.phone.strip(), profile.email.strip(),
         base64.b64encode(profile.logo).decode("ascii") if profile.logo else "",
@@ -195,6 +205,7 @@ def save_company_profile(profile: CompanyProfile, database_path: str | Path | No
     )
     with open_connection(database_path) as connection:
         ensure_schema(connection)
+        begin_write(connection)
         connection.execute(
             """INSERT INTO company_profile
                 (id, name, address, phone, email, logo, report_color, packing_label_mode, application_icon)

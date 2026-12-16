@@ -5,9 +5,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from tkinter import Menu, Widget
 
+from job_traveler.job_model import Job
+from po_builder.po_model import PurchaseOrder
+from qms_common.part_stock import StockStore
+
 from .board_store import BoardStoreActions
 from .capacity import MachineCapacityActions
-from .gui import MasterScheduleFrame, ScheduleActions, ScheduleInvoices
+from .gui import BlanketActions, MasterScheduleFrame, ScheduleActions, ScheduleInvoices
 from .quotes_view import FollowUpQuoteLookup, QuoteFollowUpActions
 from .schedule_model import ScheduleRow
 
@@ -30,6 +34,10 @@ def build_content(
     capacity_store: MachineCapacityActions | None = None,
     quote_store: FollowUpQuoteLookup | None = None,
     quote_follow_up_store: QuoteFollowUpActions | None = None,
+    stock_store: StockStore | None = None,
+    blanket_actions: BlanketActions | None = None,
+    order_loader: Callable[[str], PurchaseOrder | None] | None = None,
+    job_loader: Callable[[str], Job | None] | None = None,
 ) -> MasterScheduleFrame:
     """Build this module's screen inside ``parent``; callers pack/grid the returned frame.
 
@@ -53,7 +61,9 @@ def build_content(
                                schedule_comment_saver=schedule_comment_saver,
                                schedule_store=schedule_store, invoice_store=invoice_store,
                                board_store=board_store, capacity_store=capacity_store,
-                               quote_store=quote_store, quote_follow_up_store=quote_follow_up_store)
+                               quote_store=quote_store, quote_follow_up_store=quote_follow_up_store,
+                               stock_store=stock_store, blanket_actions=blanket_actions,
+                               order_loader=order_loader, job_loader=job_loader)
 
 
 def add_menu(menu_bar: Menu, dialog_parent: Widget) -> None:

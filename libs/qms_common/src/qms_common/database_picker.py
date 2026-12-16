@@ -14,8 +14,11 @@ from tkinter import filedialog, messagebox, ttk
 from .database import (
     DatabaseError,
     DatabaseRegistry,
+    WORKSPACE_ID_KEY,
+    assign_new_workspace_id,
     configure_database,
     connect_existing,
+    ensure_workspace_id,
     has_suite_schema,
     initialize_database,
 )
@@ -60,6 +63,8 @@ class DatabasePicker:
         create_example: Callable[[bool], Path] | None = None,
         recover_database: Callable[[tk.Misc], Path | None] | None = None,
         authorize: Callable[[Path, str], None] | None = None,
+        workspace_view: bool = False,
+        open_server_workspaces: Callable[[tk.Misc], None] | None = None,
     ) -> None:
         self.root = root
         self.registry = registry
@@ -69,6 +74,8 @@ class DatabasePicker:
         # Called with (database path, employee number) before the database is chosen; raising
         # ValueError keeps the picker open with that message.
         self.authorize = authorize
+        self.workspace_view = workspace_view
+        self.open_server_workspaces = open_server_workspaces
         self.employee_number = tk.StringVar(master=root)
         self.health: dict[str, tuple[str, str]] = {}
         self._results: queue.Queue[tuple[int, str, tuple[str, str]]] = queue.Queue()
@@ -77,7 +84,7 @@ class DatabasePicker:
         self.settings = registry.load()
 
         self.window = tk.Toplevel(root)
-        self.window.title("Choose Open ERP Database")
+        self.window.title("Choose Open ERP Workspace" if workspace_view else "Choose Open ERP Database")
         self.window.geometry("900x500")
         self.window.minsize(760, 450)
         self.window.protocol("WM_DELETE_WINDOW", self.cancel)
@@ -96,11 +103,17 @@ class DatabasePicker:
     def _build_layout(self) -> None:
         frame = ttk.Frame(self.window, padding=18)
         frame.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(frame, text="Choose an Open ERP database", font=("", 16, "bold")).pack(anchor=tk.W)
+        heading = "Choose an Open ERP workspace" if self.workspace_view else "Choose an Open ERP database"
+        ttk.Label(frame, text=heading, font=("", 16, "bold")).pack(anchor=tk.W)
+        selection_help = (
+            "Select a local workspace or open an existing SQLite file (you can also drag it here). "
+            if self.workspace_view else
+            "Select a recent SQLite database, browse for one (or drag it here), or create a new database. "
+        )
         ttk.Label(
             frame,
             text=(
-                "Select a recent SQLite database, browse for one (or drag it here), or create a new database. "
+                f"{selection_help}"
                 "Use one active copy at a time; close Open ERP and allow file sync to finish "
                 "before opening it at another location."
             ),
@@ -138,18 +151,27 @@ class DatabasePicker:
         ttk.Button(recovery, text="Recheck", command=self._start_checks).pack(side=tk.LEFT)
         if self.recover_database is not None:
             ttk.Button(recovery, text="Recover Database...", command=self.recover).pack(side=tk.LEFT, padx=8)
+        if self.open_server_workspaces is not None:
+            ttk.Button(recovery, text="Server Workspaces...", command=self._open_servers).pack(side=tk.RIGHT)
         ttk.Label(recovery, text="Ready means a quick check passed, not a full data audit.").pack(side=tk.LEFT)
 
         actions = ttk.Frame(frame)
         actions.pack(fill=tk.X, pady=(12, 0))
         ttk.Button(actions, text="Remove from List", command=self.remove_selected).pack(side=tk.LEFT)
-        ttk.Button(actions, text="Browse...", command=self.browse_database).pack(side=tk.RIGHT)
-        ttk.Button(actions, text="Create Database...", command=self.create_database).pack(
+        ttk.Button(actions, text="Open Existing..." if self.workspace_view else "Browse...",
+                   command=self.browse_database).pack(side=tk.RIGHT)
+        ttk.Button(actions, text="Create Local Workspace..." if self.workspace_view else "Create Database...",
+                   command=self.create_database).pack(
             side=tk.RIGHT, padx=8
         )
         ttk.Button(actions, text="Open Selected", command=self.open_selected).pack(side=tk.RIGHT)
+        if self.workspace_view:
+            ttk.Button(actions, text="Copy as New Workspace...", command=self.copy_selected_workspace).pack(
+                side=tk.LEFT, padx=8
+            )
         if self.create_example is not None and self.example_path is not None:
-            ttk.Button(actions, text="Example Database...", command=self.open_example).pack(
+            ttk.Button(actions, text="Example Workspace..." if self.workspace_view else "Example Database...",
+                       command=self.open_example).pack(
                 side=tk.LEFT, padx=8
             )
 
@@ -162,6 +184,9 @@ class DatabasePicker:
         for index, path in enumerate(databases):
             file_path = Path(path)
             display = str(file_path)
+            if self.workspace_view:
+                kind = "Example" if self.example_path is not None and file_path == self.example_path else "Local"
+                display = f"{kind} | {display}"
             status = self.health.get(path, ("Checking...", ""))[0]
             display = f"[{status}]  {display}"
             self.database_list.insert(tk.END, display)
@@ -255,10 +280,10 @@ class DatabasePicker:
                     if not confirmed:
                         return
                 initialize_database(connection)
+                workspace_id = ensure_workspace_id(connection)
                 connection.commit()
             finally:
                 connection.close()
-            self.registry.remember(path)
         except (OSError, sqlite3.Error, DatabaseError) as error:
             messagebox.showerror(
                 "Unable to open database", f"{error}\n\nThe database was not opened. "
@@ -278,9 +303,127 @@ class DatabasePicker:
                     self.employee_entry.focus_set()
                     self.employee_entry.select_range(0, tk.END)
                 return
+        if self.workspace_view:
+            try:
+                duplicates = self.registry.matching_workspace_ids(path, workspace_id)
+            except DatabaseError as error:
+                messagebox.showerror("Unable to Check Workspace Identity", str(error), parent=self.window)
+                return
+            if duplicates:
+                existing = "\n".join(duplicates[:3])
+                if len(duplicates) > 3:
+                    existing += f"\n(and {len(duplicates) - 3} more)"
+                answer = messagebox.askyesnocancel(
+                    "Workspace Identity Already in Use",
+                    f"This database has the same workspace identity as:\n{existing}\n\n"
+                    "Yes - assign a new identity and open this as an independent copy.\n"
+                    "No - keep the identity for a move/restore and replace the old path in the recent list "
+                    "(the old file is not deleted).\n"
+                    "Cancel - return to the workspace picker.",
+                    parent=self.window,
+                )
+                if answer is None:
+                    return
+                replace_paths: tuple[str, ...] = ()
+                if answer:
+                    try:
+                        connection = connect_existing(path)
+                        try:
+                            workspace_id = assign_new_workspace_id(connection)
+                            connection.commit()
+                        finally:
+                            connection.close()
+                    except (OSError, sqlite3.Error, DatabaseError) as error:
+                        messagebox.showerror(
+                            "Unable to Copy Workspace",
+                            f"Could not assign a new workspace identity:\n{error}",
+                            parent=self.window,
+                        )
+                        return
+                else:
+                    replace_paths = tuple(duplicates)
+            else:
+                replace_paths = ()
+        else:
+            replace_paths = ()
+        try:
+            self.registry.remember(
+                path, workspace_id=workspace_id, replace_paths=replace_paths,
+            )
+        except DatabaseError as error:
+            messagebox.showerror("Unable to Update Workspace List", str(error), parent=self.window)
+            return
         configure_database(path)
         self.selected_path = path
         self.window.destroy()
+
+    def copy_selected_workspace(self) -> None:
+        source = self._selected_path()
+        if source is None:
+            messagebox.showinfo("Select a workspace", "Choose a workspace to copy first.", parent=self.window)
+            return
+        source = source.expanduser().resolve()
+        filename = filedialog.asksaveasfilename(
+            parent=self.window,
+            title="Copy as a New Open ERP Workspace",
+            initialdir=source.parent,
+            initialfile=f"{source.stem} Copy{source.suffix}",
+            defaultextension=".sqlite3",
+            filetypes=(("SQLite databases", "*.db *.sqlite *.sqlite3"), ("All files", "*.*")),
+        )
+        if not filename:
+            return
+        target = Path(filename).expanduser().resolve()
+        if target == source:
+            messagebox.showerror(
+                "Choose a Different File", "The copy must be saved to a different file.", parent=self.window,
+            )
+            return
+        if target.exists():
+            messagebox.showerror(
+                "File Already Exists", "The destination already exists. Choose a new file.", parent=self.window,
+            )
+            return
+        created = False
+        source_connection = None
+        target_connection = None
+        copy_error: Exception | None = None
+        try:
+            if not source.is_file():
+                raise DatabaseError(f"The selected workspace does not exist: {source}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source_connection = connect_existing(source, mode="ro")
+            source_connection.execute("PRAGMA query_only=ON")
+            if not has_suite_schema(source_connection):
+                raise DatabaseError("Only an existing Open ERP workspace can be copied.")
+            with target.open("xb"):
+                pass
+            created = True
+            target_connection = sqlite3.connect(target)
+            source_connection.backup(target_connection)
+            initialize_database(target_connection)
+            assign_new_workspace_id(target_connection)
+            target_connection.commit()
+        except (OSError, sqlite3.Error, DatabaseError) as error:
+            copy_error = error
+        finally:
+            if target_connection is not None:
+                target_connection.close()
+            if source_connection is not None:
+                source_connection.close()
+        if copy_error is not None:
+            messagebox.showerror("Unable to Copy Workspace", str(copy_error), parent=self.window)
+            if created:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    messagebox.showerror(
+                        "Incomplete Workspace Copy",
+                        f"The copy failed and its incomplete file could not be removed:\n{target}\n\n{cleanup_error}",
+                        parent=self.window,
+                    )
+            return
+        self._attach(target)
 
     def open_selected(self) -> None:
         path = self._selected_path()
@@ -318,7 +461,7 @@ class DatabasePicker:
         if path.exists():
             messagebox.showinfo(
                 "File already exists",
-                "That file already exists. Select it with Open Selected or Browse instead.",
+                "That file already exists. Select it with Open Selected or open the existing file instead.",
                 parent=self.window,
             )
             return
@@ -379,6 +522,14 @@ class DatabasePicker:
     def cancel(self) -> None:
         self.window.destroy()
 
+    def _open_servers(self) -> None:
+        if self.open_server_workspaces is not None:
+            try:
+                self.open_server_workspaces(self.window)
+            finally:
+                if self.window.winfo_exists():
+                    self.window.grab_set()
+
 
 def choose_database(
     root: tk.Tk,
@@ -388,8 +539,11 @@ def choose_database(
     create_example: Callable[[bool], Path] | None = None,
     recover_database: Callable[[tk.Misc], Path | None] | None = None,
     authorize: Callable[[Path, str], None] | None = None,
+    workspace_view: bool = False,
+    open_server_workspaces: Callable[[tk.Misc], None] | None = None,
 ) -> Path | None:
     picker = DatabasePicker(root, registry, example_path=example_path, create_example=create_example,
-                            recover_database=recover_database, authorize=authorize)
+                            recover_database=recover_database, authorize=authorize, workspace_view=workspace_view,
+                            open_server_workspaces=open_server_workspaces)
     root.wait_window(picker.window)
     return picker.selected_path

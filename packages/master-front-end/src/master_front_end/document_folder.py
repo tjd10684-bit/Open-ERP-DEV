@@ -6,6 +6,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from qms_common import desktop_api
 from qms_common.database import get_database_path
 from qms_common.document_store import (
     DocumentRootAlreadyMarked,
@@ -30,7 +31,9 @@ _INTRO = (
 )
 
 
-def suggested_folder(database_path: Path) -> Path:
+def suggested_folder(database_path: Path | None) -> Path:
+    if database_path is None:
+        return Path.home() / DEFAULT_FOLDER_NAME
     return Path(database_path.anchor or database_path.parent) / DEFAULT_FOLDER_NAME
 
 
@@ -45,7 +48,9 @@ class DocumentFolderDialog:
         registry: DocumentRootRegistry | None = None,
     ) -> None:
         self.parent = parent
-        self.database_path = Path(database_path) if database_path else get_database_path()
+        self.database_path = Path(database_path) if database_path else (
+            None if desktop_api.current() is not None else get_database_path()
+        )
         self.registry = registry if registry is not None else DocumentRootRegistry()
         self.root_path: Path | None = None
         self.configured = False
@@ -62,7 +67,7 @@ class DocumentFolderDialog:
             row=0, column=0, columnspan=3, sticky=tk.W, pady=(0, 12)
         )
         ttk.Label(frame, text="Database").grid(row=1, column=0, sticky=tk.NW, padx=(0, 10), pady=2)
-        ttk.Label(frame, text=str(self.database_path), wraplength="4.5i", justify=tk.LEFT).grid(
+        ttk.Label(frame, text=str(self.database_path or "ERP API"), wraplength="4.5i", justify=tk.LEFT).grid(
             row=1, column=1, columnspan=2, sticky=tk.W, pady=2
         )
         ttk.Label(frame, text="Status").grid(row=2, column=0, sticky=tk.NW, padx=(0, 10), pady=2)

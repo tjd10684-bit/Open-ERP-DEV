@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 
+from qms_common import desktop_api
 from qms_common.customer_links import current_customer_names
 from qms_common.database import open_connection
 from qms_common.inflation import CPI_ANNUAL, dollar_base_year, inflation_factor
@@ -25,6 +26,9 @@ def list_history(part_number: str) -> list[dict[str, object]]:
     """Match exact part spelling, ignoring case and surrounding whitespace only."""
     if not part_number.strip():
         raise ValueError("Enter a part number to view quote history.")
+    client = desktop_api.current()
+    if client is not None:
+        return client.quote_history(part_number)
     with open_connection() as connection:
         ensure_schema(connection)
         saved = connection.execute(

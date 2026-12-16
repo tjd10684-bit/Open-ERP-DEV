@@ -260,9 +260,8 @@ API-backed stores.
 The switch remains off by default, so standalone and normal single-user operation continue to
 use the local database stores.
 
-Pricing lookups, traveler scans, PDF and label generation, document gathering, and Master
-Schedule's blanket-closeout workflow are not part of this migration and continue to use their
-existing database paths.
+Pricing, traveler verification, document record lookups and Master Schedule blanket closeouts
+use the API. PDF and label generation and gathering the files remain on the desktop.
 
 ## Not yet built
 

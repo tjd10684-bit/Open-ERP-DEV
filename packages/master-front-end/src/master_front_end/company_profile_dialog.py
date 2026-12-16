@@ -6,6 +6,7 @@ import tkinter as tk
 from io import BytesIO
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
+from typing import TYPE_CHECKING
 
 from PIL import Image, ImageTk
 
@@ -17,6 +18,7 @@ from qms_common.company_profile import (
     save_company_profile,
 )
 from qms_common.database import DatabaseError, get_database_path
+from qms_common import desktop_api
 from qms_common.gui_helpers import center_window
 from qms_common.report_widgets import ScrollableTab
 from qms_common.save_shortcut import SaveButton
@@ -26,6 +28,9 @@ from .user_guide import show_user_guide
 from .application_icon import set_window_icon
 from .icon_crop_dialog import IconCropDialog
 
+if TYPE_CHECKING:
+    from erp_api.client import ApiClient
+
 _INTRO = (
     "Company details and logo are printed on quotes, invoices, job travelers and inspection reports. "
     "The optional application icon is separate. Saved in the database and shared by every computer."
@@ -33,10 +38,15 @@ _INTRO = (
 
 
 class CompanyProfileDialog:
-    def __init__(self, parent: tk.Misc, *, database_path: Path | None = None) -> None:
+    def __init__(
+        self, parent: tk.Misc, *, database_path: Path | None = None, api_client: ApiClient | None = None,
+    ) -> None:
         self.parent = parent
-        self.database_path = Path(database_path) if database_path else get_database_path()
-        profile = load_company_profile(self.database_path)
+        self.api_client = api_client
+        self.database_path = Path(database_path) if database_path else (
+            None if api_client is not None or desktop_api.current() is not None else get_database_path()
+        )
+        profile = api_client.company_profile() if api_client is not None else load_company_profile(self.database_path)
         self.logo = profile.logo
         self.application_icon = profile.application_icon
         self.saved = False
@@ -283,12 +293,15 @@ class CompanyProfileDialog:
 
     def save(self) -> bool:
         try:
-            save_company_profile(self.profile(), self.database_path)
+            if self.api_client is not None:
+                self.api_client.save_company_profile(self.profile())
+            else:
+                save_company_profile(self.profile(), self.database_path)
         except (DatabaseError, OSError, ValueError, RuntimeError) as error:
             messagebox.showerror("Company Profile", f"Could not save the company profile:\n{error}", parent=self.window)
             return False
         self.saved = True
-        if not set_window_icon(self.parent._root(), self.application_icon):
+        if self.api_client is None and not set_window_icon(self.parent._root(), self.application_icon):
             messagebox.showwarning("Company Profile", "The profile was saved, but its window icon could not be applied. "
                                    "Check the application log and try reopening Open ERP.", parent=self.window)
         self.window.destroy()

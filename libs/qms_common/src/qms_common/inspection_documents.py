@@ -3,6 +3,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+from . import desktop_api
 from .database import open_connection, table_columns
 from .workbook_reader import open_workbook, text
 
@@ -335,12 +336,21 @@ def certificate_link(measurement):
         return measurement.calibration_certificate_path
     if not measurement.calibration_event_id:
         return ""
+    client = desktop_api.current()
+    if client is not None:
+        return client._get("/v1/documents/calibration", {
+            "event_id": str(measurement.calibration_event_id),
+        })["link"]
+    return calibration_link(measurement.calibration_event_id)
+
+
+def calibration_link(event_id):
     with open_connection() as connection:
         columns = table_columns(connection, "calibration_events")
         if "certificate_path" not in columns:
             return ""
         event = connection.execute(
-            "SELECT certificate_path FROM calibration_events WHERE id = ?", (measurement.calibration_event_id,),
+            "SELECT certificate_path FROM calibration_events WHERE id = ?", (event_id,),
         ).fetchone()
     return (event["certificate_path"] or "") if event else ""
 

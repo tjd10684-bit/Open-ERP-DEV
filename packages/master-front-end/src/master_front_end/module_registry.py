@@ -258,11 +258,15 @@ def _build_job_traveler(parent: Widget) -> MenuBuilder:
 
     options = {}
     if _api_client is not None:
-        from erp_api.client import RemoteJobReviewStore, RemotePartBuildStore
+        from erp_api.client import (
+            RemoteCrystalBallStore, RemoteJobReviewStore, RemotePartBuildStore, RemoteProductionLookups,
+        )
 
         options = {
             "review_store": RemoteJobReviewStore(_api_client),
+            "production": RemoteProductionLookups(_api_client),
             "part_store": RemotePartBuildStore(_api_client),
+            "stock_store": RemoteCrystalBallStore(_api_client),
         }
     frame = build_content(parent, **options)
     frame.on_traveler_saved = _sync_traveler_inspection
@@ -330,6 +334,7 @@ def _build_invoicing(parent: Widget) -> MenuBuilder:
             RemoteInvoiceStore,
             RemoteOperationRates,
             RemotePartBuildStore,
+            RemoteProductionLookups,
             RemotePurchaseOrderStore,
             RemoteQuoteSettingsStore,
             RemoteQuoteStore,
@@ -343,6 +348,7 @@ def _build_invoicing(parent: Widget) -> MenuBuilder:
             "part_build_store": RemotePartBuildStore(_api_client),
             "operation_rates": RemoteOperationRates(_api_client),
             "quote_settings_store": RemoteQuoteSettingsStore(_api_client),
+            "traveler_lookups": RemoteProductionLookups(_api_client),
         }
     frame = build_content(parent, **options)
     frame.on_open_job = _open_in_job_builder if _access.module_allowed("job_traveler") else None
@@ -465,20 +471,26 @@ def _build_master_schedule(parent: Widget) -> MenuBuilder:
     comment_saver = _schedule_comment_saver
     options = {}
     if _api_client is not None:
+        from erp_api.blankets import RemoteBlanketActions
         from erp_api.client import (
-            RemoteBoardStore, RemoteInvoiceStore, RemoteMachineCapacityStore, RemoteQuoteFollowUpStore,
-            RemoteQuoteStore, RemoteScheduleStore,
+            RemoteBoardStore, RemoteCrystalBallStore, RemoteInvoiceStore, RemoteMachineCapacityStore,
+            RemoteProductionLookups, RemotePurchaseOrderStore,
+            RemoteQuoteFollowUpStore, RemoteQuoteStore, RemoteScheduleStore,
         )
 
         rows_loader = rows_loader or _api_client.master_schedule_rows
         comment_saver = comment_saver or _api_client.set_master_schedule_comment
         options = {
             "schedule_store": RemoteScheduleStore(_api_client),
+            "blanket_actions": RemoteBlanketActions(_api_client),
+            "order_loader": RemotePurchaseOrderStore(_api_client).load,
+            "job_loader": RemoteProductionLookups(_api_client).job,
             "invoice_store": RemoteInvoiceStore(_api_client),
             "board_store": RemoteBoardStore(_api_client),
             "capacity_store": RemoteMachineCapacityStore(_api_client),
             "quote_store": RemoteQuoteStore(_api_client),
             "quote_follow_up_store": RemoteQuoteFollowUpStore(_api_client),
+            "stock_store": RemoteCrystalBallStore(_api_client),
         }
     frame = build_content(parent, on_deliver=allowed("invoicing", _deliver_in_invoice_builder),
                           on_open_part=allowed("part_builder", _open_in_part_builder),
@@ -652,6 +664,10 @@ def show_saved_document_pdf(kind: str, record_id: str) -> dict:
         raise ValueError("kind must be quote or invoice.")
     if not _access.module_allowed(module_id):
         raise PermissionError(f"You don't have access to {label}.")
+    if _api_client is not None:
+        from erp_api.client import RemoteInvoiceStore, RemoteQuoteStore
+
+        store = RemoteQuoteStore(_api_client) if kind == "quote" else RemoteInvoiceStore(_api_client)
     record = store.load(record_id)
     if record is None:
         raise ValueError(f"The saved {kind} no longer exists.")

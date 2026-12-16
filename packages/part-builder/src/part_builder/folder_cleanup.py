@@ -6,11 +6,13 @@ import os
 import shutil
 import sqlite3
 import stat
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from qms_common import desktop_api
 from qms_common.database import open_connection, begin_write, table_columns, table_exists, table_names
 from qms_common.document_cleanup import ensure_schema
 from qms_common.document_store import (
@@ -124,33 +126,47 @@ def record_deleted_folder(
     )
 
 
-def _protect(connection: sqlite3.Connection, root: Path, folder: Path, part_id: str) -> None:
+def _cleanup_session(*, write: bool = False):
+    return nullcontext() if desktop_api.current() is not None else cleanup_transaction(write=write)
+
+
+@contextmanager
+def cleanup_transaction(*, write: bool = False):
+    with open_connection() as connection:
+        ensure_schema(connection)
+        ensure_folder_schema(connection)
+        if write:
+            connection.commit()
+            begin_write(connection)
+        yield connection
+
+
+def cleanup_inventory(connection: sqlite3.Connection, root_id: str) -> dict:
+    rows = connection.execute(
+        "SELECT * FROM deleted_part_folders WHERE root_id=? AND cleaned_at=''", (root_id,),
+    )
+    return {
+        "deleted": [dict(row) for row in rows],
+        "live_ids": [row["id"] for row in connection.execute("SELECT id FROM part_builds")]
+        if table_exists(connection, "part_builds") else [],
+    }
+
+
+def cleanup_protections(
+    connection: sqlite3.Connection, root_id: str, part_id: str, part_number: str,
+    revision: str, deleting: bool,
+) -> dict:
+    """Check database history; return links for resolution on the workstation."""
     tables = table_names(connection)
-    live_ids = {
-        row["id"] for row in connection.execute("SELECT id FROM part_builds")
-    } if "part_builds" in tables else set()
-    if part_id in live_ids:
+    if "part_builds" in tables and connection.execute(
+        "SELECT 1 FROM part_builds WHERE id=?", (part_id,),
+    ).fetchone():
         raise DocumentStoreError("This part exists again in the database; cleanup is blocked.")
-    for directory, _subfolders, _files in os.walk(folder, onerror=_raise_walk_error):
-        tag = _tag(Path(directory))
-        if tag is not None and not (
-            Path(directory) == folder and tag.record_type == PART_BUILD
-            and tag.record_id == part_id and part_id not in live_ids
-        ):
-            raise DocumentStoreError(f"Another tagged record is inside this folder:\n{directory}")
-    if "record_folders" in tables:
-        for row in connection.execute("SELECT * FROM record_folders"):
-            linked = resolve_link(row["folder_path"], root).resolve()
-            if (row["record_type"] == PART_BUILD and row["record_id"] == part_id
-                    and part_id not in live_ids and linked == folder):
-                continue
-            if _is_within(linked, folder) or (
-                row["record_type"] == PART_BUILD and _is_within(folder, linked)
-            ):
-                raise DocumentStoreError(f"A record folder link protects this path:\n{linked}")
+    records = [dict(row) for row in connection.execute(
+        "SELECT record_type, record_id, folder_path FROM record_folders"
+    )]
+    links = []
     # Also protect untagged/manual work and conventional folders not yet registered.
-    revision = folder.name.removeprefix(ORPHAN_PREFIX)
-    part_number = folder.parent.name
     for table in tables - {"deleted_part_folders", "document_cleanup_reminders", "record_folders"}:
         quoted = '"' + table.replace('"', '""') + '"'
         columns = table_columns(connection, table)
@@ -175,31 +191,16 @@ def _protect(connection: sqlite3.Connection, root: Path, folder: Path, part_id: 
                 if row["link"]:
                     if str(row["link"]).lower().startswith(("http://", "https://", "mailto:")):
                         continue
-                    linked = resolve_link(row["link"], root).resolve()
-                    if _is_within(linked, folder):
-                        raise DocumentStoreError(f"A document link in {table}.{column} protects this folder.")
-
-
-def _check_candidate(
-    connection: sqlite3.Connection, root: Path, candidate: CleanupCandidate, *, deleting: bool,
-) -> None:
-    if root_identity(root) != candidate.root_id:
-        raise DocumentStoreError("This folder belongs to another document root.")
-    _safe_folder(root, candidate.path)
-    _protect(connection, root, candidate.path, candidate.part_id)
+                    links.append((f"{table}.{column}", row["link"]))
+    deleted = None
     if deleting:
         row = connection.execute(
             """SELECT * FROM deleted_part_folders
                WHERE root_id=? AND part_build_id=? AND cleaned_at=''""",
-            (candidate.root_id, candidate.part_id),
+            (root_id, part_id),
         ).fetchone()
-        if row is None or not candidate.eligible:
+        if row is None:
             raise DocumentStoreError("Only recorded Open ERP part deletions can be cleaned up.")
-        if resolve_link(row["folder_path"], root) != candidate.path:
-            raise DocumentStoreError("The recorded folder path changed. Refresh the cleanup list.")
-        tag = _tag(candidate.path)
-        if tag is None or tag.record_type != PART_BUILD or tag.record_id != candidate.part_id:
-            raise DocumentStoreError("The deleted part's folder tag no longer matches.")
         from .part_model import PartBuild
 
         original = PartBuild(
@@ -208,6 +209,53 @@ def _check_candidate(
         )
         if database_references(connection, original):
             raise DocumentStoreError("New database history refers to the deleted part; cleanup is blocked.")
+        deleted = dict(row)
+    return {"records": records, "links": links, "deleted": deleted}
+
+
+def _check_candidate(
+    connection: sqlite3.Connection | None, root: Path, candidate: CleanupCandidate, *, deleting: bool,
+) -> None:
+    if root_identity(root) != candidate.root_id:
+        raise DocumentStoreError("This folder belongs to another document root.")
+    folder = candidate.path
+    _safe_folder(root, folder)
+    for directory, _subfolders, _files in os.walk(folder, onerror=_raise_walk_error):
+        tag = _tag(Path(directory))
+        if tag is not None and not (
+            Path(directory) == folder and tag.record_type == PART_BUILD and tag.record_id == candidate.part_id
+        ):
+            raise DocumentStoreError(f"Another tagged record is inside this folder:\n{directory}")
+    request = {
+        "root_id": candidate.root_id, "part_id": candidate.part_id, "part_number": folder.parent.name,
+        "revision": folder.name.removeprefix(ORPHAN_PREFIX), "deleting": deleting,
+    }
+    if connection is None:
+        protections = desktop_api.current()._request(
+            "POST", "/v1/documents/cleanup/check", payload=request,
+        )
+        if protections.get("blocked"):
+            raise DocumentStoreError(protections["blocked"])
+    else:
+        protections = cleanup_protections(connection, **request)
+    for row in protections["records"]:
+        linked = resolve_link(row["folder_path"], root).resolve()
+        if row["record_type"] == PART_BUILD and row["record_id"] == candidate.part_id and linked == folder:
+            continue
+        if _is_within(linked, folder) or (row["record_type"] == PART_BUILD and _is_within(folder, linked)):
+            raise DocumentStoreError(f"A record folder link protects this path:\n{linked}")
+    for source, link in protections["links"]:
+        if _is_within(resolve_link(link, root).resolve(), folder):
+            raise DocumentStoreError(f"A document link in {source} protects this folder.")
+    if deleting:
+        row = protections["deleted"]
+        if row is None or not candidate.eligible:
+            raise DocumentStoreError("Only recorded Open ERP part deletions can be cleaned up.")
+        if row["deleted_at"] != candidate.deleted_at or resolve_link(row["folder_path"], root) != candidate.path:
+            raise DocumentStoreError("The recorded folder path changed. Refresh the cleanup list.")
+        tag = _tag(candidate.path)
+        if tag is None or tag.record_type != PART_BUILD or tag.record_id != candidate.part_id:
+            raise DocumentStoreError("The deleted part's folder tag no longer matches.")
         if inspection_references(candidate.path):
             raise DocumentStoreError("Inspection workbooks now exist here; review this folder manually.")
 
@@ -217,16 +265,13 @@ def scan(root: Path) -> list[CleanupCandidate]:
     root = root.resolve()
     root_id = root_identity(root)
     candidates: dict[Path, CleanupCandidate] = {}
-    with open_connection() as connection:
-        ensure_schema(connection)
-        ensure_folder_schema(connection)
-        rows = connection.execute(
-            "SELECT * FROM deleted_part_folders WHERE root_id=? AND cleaned_at=''", (root_id,),
-        ).fetchall()
-        live_ids = {
-            row["id"] for row in connection.execute("SELECT id FROM part_builds")
-        } if table_exists(connection, "part_builds") else set()
-        for row in rows:
+    with _cleanup_session() as connection:
+        inventory = (
+            desktop_api.current()._get("/v1/documents/cleanup", {"root_id": root_id})
+            if connection is None else cleanup_inventory(connection, root_id)
+        )
+        live_ids = set(inventory["live_ids"])
+        for row in inventory["deleted"]:
             folder = resolve_link(row["folder_path"], root)
             if not folder.exists():
                 continue
@@ -277,41 +322,56 @@ def scan(root: Path) -> list[CleanupCandidate]:
 
 def delete_folder(root: Path, candidate: CleanupCandidate) -> None:
     """Revalidate a specific confirmed target; never remove parent folders."""
-    with open_connection() as connection:
-        ensure_schema(connection)
-        connection.commit()
-        begin_write(connection)
+    with _cleanup_session(write=True) as connection:
         _check_candidate(connection, root.resolve(), candidate, deleting=True)
         shutil.rmtree(candidate.path)
-        connection.execute(
-            "UPDATE deleted_part_folders SET cleaned_at=? WHERE root_id=? AND part_build_id=?",
-            (datetime.now(timezone.utc).isoformat(), candidate.root_id, candidate.part_id),
-        )
+        if connection is None:
+            desktop_api.current()._put("/v1/documents/cleanup/deleted", {
+                "root_id": candidate.root_id, "part_id": candidate.part_id, "deleted_at": candidate.deleted_at,
+            })
+        else:
+            mark_cleaned(connection, candidate.root_id, candidate.part_id, candidate.deleted_at)
+
+
+def mark_cleaned(connection: sqlite3.Connection, root_id: str, part_id: str, deleted_at: str) -> None:
+    connection.execute(
+        """UPDATE deleted_part_folders SET cleaned_at=?
+           WHERE root_id=? AND part_build_id=? AND deleted_at=? AND cleaned_at=''""",
+        (datetime.now(timezone.utc).isoformat(), root_id, part_id, deleted_at),
+    )
 
 
 def rename_orphan(root: Path, candidate: CleanupCandidate) -> Path:
     """Prefix a reviewed orphan without overwriting or making it deletion-eligible."""
     if candidate.eligible:
         raise DocumentStoreError("Recorded deletions should be reviewed in the deletion list.")
-    with open_connection() as connection:
-        ensure_schema(connection)
-        connection.commit()
-        begin_write(connection)
+    with _cleanup_session(write=True) as connection:
         _check_candidate(connection, root.resolve(), candidate, deleting=False)
         if candidate.path.name.startswith(ORPHAN_PREFIX):
             return candidate.path
         destination = candidate.path.with_name(ORPHAN_PREFIX + candidate.path.name)
         if os.path.lexists(destination):
             raise DocumentStoreError(f"Cannot rename: the destination already exists:\n{destination}")
+        request = {
+            "root_id": candidate.root_id, "part_id": candidate.part_id,
+            "old_link": to_relative(root, candidate.path), "link": to_relative(root, destination),
+        }
         candidate.path.rename(destination)
-        connection.execute(
-            """UPDATE deleted_part_folders SET folder_path=?
-               WHERE root_id=? AND folder_path=? AND cleaned_at=''""",
-            (to_relative(root, destination), candidate.root_id, to_relative(root, candidate.path)),
-        )
-        connection.execute(
-            """UPDATE record_folders SET folder_path=?
-               WHERE record_type=? AND record_id=? AND folder_path=?""",
-            (to_relative(root, destination), PART_BUILD, candidate.part_id, to_relative(root, candidate.path)),
-        )
+        if connection is None:
+            desktop_api.current()._put("/v1/documents/cleanup/renamed", request)
+        else:
+            mark_renamed(connection, **request)
     return destination
+
+
+def mark_renamed(connection: sqlite3.Connection, root_id: str, part_id: str, old_link: str, link: str) -> None:
+    connection.execute(
+        """UPDATE deleted_part_folders SET folder_path=?
+           WHERE root_id=? AND folder_path=? AND cleaned_at=''""",
+        (link, root_id, old_link),
+    )
+    connection.execute(
+        """UPDATE record_folders SET folder_path=?
+           WHERE record_type=? AND record_id=? AND folder_path=?""",
+        (link, PART_BUILD, part_id, old_link),
+    )

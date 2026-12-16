@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
@@ -573,10 +574,11 @@ def require_current(traveler_id: str) -> tuple[Job, JobTraveler]:
     return job, traveler
 
 
-def require_invoiceable(job: Job) -> None:
+def require_invoiceable(job: Job, *, top_level_job: Callable[[str], Job | None] | None = None) -> None:
     if not job.parent_job_id:
         return
-    assembly = JobStore.top_level(job.entity_id)
+    find_assembly = JobStore.top_level if top_level_job is None else top_level_job
+    assembly = find_assembly(job.entity_id)
     if assembly is None:
         raise ValueError("This component job has no valid assembly job.")
     raise ValueError(

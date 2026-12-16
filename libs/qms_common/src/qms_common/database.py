@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterator
 from urllib.parse import quote
+from uuid import UUID, uuid4
 
 from .database_adapter import PostgreSQLConnection, connect_postgresql
 from .database_targets import PostgreSQLCredentialStore, PostgreSQLTarget
@@ -39,6 +40,7 @@ DOCUMENT_ROOT_ID_KEY = "document_root_id"
 DOCUMENT_ROOT_NAME_KEY = "document_root_name"
 # suite_metadata key holding the latest save stamp (see sync_guard).
 SAVE_STAMP_KEY = "save_stamp"
+WORKSPACE_ID_KEY = "workspace_id"
 
 
 def get_config_dir() -> Path:
@@ -72,6 +74,19 @@ class DatabaseRegistry:
         if not isinstance(databases, list) or not all(isinstance(item, str) for item in databases):
             raise DatabaseError("Saved database preferences contain an invalid database list.")
         result: dict[str, object] = {"default": default, "databases": databases}
+        if "workspace_ids" in settings:
+            workspace_ids = settings["workspace_ids"]
+            if not isinstance(workspace_ids, dict) or not all(
+                isinstance(path, str) and isinstance(identity, str)
+                for path, identity in workspace_ids.items()
+            ):
+                raise DatabaseError("Saved workspace preferences contain invalid identities.")
+            try:
+                result["workspace_ids"] = {
+                    path: str(UUID(identity)) for path, identity in workspace_ids.items()
+                }
+            except ValueError as error:
+                raise DatabaseError("Saved workspace preferences contain an invalid identity.") from error
         if "servers" in settings:
             servers = settings["servers"]
             if not isinstance(servers, list) or not all(isinstance(item, dict) for item in servers):
@@ -89,17 +104,52 @@ class DatabaseRegistry:
             result["servers"] = servers
         return result
 
-    def remember(self, path: str | Path) -> None:
+    def remember(
+        self,
+        path: str | Path,
+        *,
+        workspace_id: str | None = None,
+        replace_paths: tuple[str | Path, ...] = (),
+    ) -> None:
         database_path = str(Path(path).expanduser().resolve())
+        replaced_paths = {
+            str(Path(replaced).expanduser().resolve()) for replaced in replace_paths
+        }
         settings = self.load()
         databases = settings["databases"]
         assert isinstance(databases, list)
-        databases = [item for item in databases if Path(item) != Path(database_path)]
+        databases = [
+            item for item in databases
+            if Path(item) != Path(database_path)
+            and str(Path(item).expanduser().resolve()) not in replaced_paths
+        ]
         databases.insert(0, database_path)
         updated: dict[str, object] = {"default": database_path, "databases": databases[:20]}
+        workspace_ids = settings.get("workspace_ids", {})
+        assert isinstance(workspace_ids, dict)
+        for replaced in replaced_paths:
+            workspace_ids.pop(replaced, None)
+        if workspace_id is not None:
+            try:
+                workspace_ids[database_path] = str(UUID(workspace_id))
+            except ValueError as error:
+                raise DatabaseError("The saved workspace identity is invalid.") from error
+        retained = {path: identity for path, identity in workspace_ids.items() if path in databases[:20]}
+        if retained:
+            updated["workspace_ids"] = retained
         if "servers" in settings:
             updated["servers"] = settings["servers"]
         self._save(updated)
+
+    def matching_workspace_ids(self, path: str | Path, workspace_id: str) -> list[str]:
+        current = Path(path).expanduser().resolve()
+        settings = self.load()
+        workspace_ids = settings.get("workspace_ids", {})
+        assert isinstance(workspace_ids, dict)
+        return [
+            saved_path for saved_path, saved_id in workspace_ids.items()
+            if saved_id == workspace_id and Path(saved_path).expanduser().resolve() != current
+        ]
 
     def forget(self, path: str | Path) -> None:
         database_path = str(Path(path).expanduser().resolve())
@@ -115,6 +165,11 @@ class DatabaseRegistry:
                 servers[0].get("credential_id") if servers else None
             )
         updated = {"default": default, "databases": databases}
+        workspace_ids = settings.get("workspace_ids", {})
+        assert isinstance(workspace_ids, dict)
+        retained = {path: identity for path, identity in workspace_ids.items() if path in databases}
+        if retained:
+            updated["workspace_ids"] = retained
         if "servers" in settings:
             updated["servers"] = settings["servers"]
         self._save(updated)
@@ -238,6 +293,10 @@ def database_signature(path: str | Path | PostgreSQLTarget | None = None) -> tup
     rollback-journal mode) plus the file's stat. A WAL database does not bump the counter, so
     then the answer is None and callers should simply reload.
     """
+    from . import desktop_api
+
+    if path is None and desktop_api.current() is not None:
+        return None
     try:
         if isinstance(path, PostgreSQLTarget) or (
             path is None and isinstance(_database_path, PostgreSQLTarget)
@@ -545,6 +604,7 @@ def initialize_database(connection: Connection) -> None:
             f"This database schema version ({version}) is newer than this application supports."
         )
     if version == 1 and has_suite_schema(connection) and table_exists(connection, "schema_migrations"):
+        ensure_workspace_id(connection)
         return
     run_script(
         connection,
@@ -566,6 +626,41 @@ def initialize_database(connection: Connection) -> None:
         record_schema_version(connection, "suite", 1)
     elif version != 1:
         connection.execute("PRAGMA user_version = 1")
+    ensure_workspace_id(connection)
+
+
+def ensure_workspace_id(connection: Connection) -> str:
+    """Create the stable identity for this database once, then return it."""
+    row = connection.execute(
+        "SELECT value FROM suite_metadata WHERE key = ?", (WORKSPACE_ID_KEY,),
+    ).fetchone()
+    if row is None:
+        candidate = str(uuid4())
+        connection.execute(
+            "INSERT INTO suite_metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
+            (WORKSPACE_ID_KEY, candidate),
+        )
+        row = connection.execute(
+            "SELECT value FROM suite_metadata WHERE key = ?", (WORKSPACE_ID_KEY,),
+        ).fetchone()
+    if row is None:
+        raise DatabaseError("Could not establish the Open ERP workspace identity.")
+    try:
+        return str(UUID(str(row[0])))
+    except ValueError as error:
+        raise DatabaseError("The Open ERP workspace identity is invalid.") from error
+
+
+def assign_new_workspace_id(connection: Connection) -> str:
+    """Assign a fresh identity when the user explicitly creates an independent copy."""
+    workspace_id = str(uuid4())
+    begin_write(connection)
+    cursor = connection.execute(
+        "UPDATE suite_metadata SET value = ? WHERE key = ?", (workspace_id, WORKSPACE_ID_KEY),
+    )
+    if cursor.rowcount != 1:
+        raise DatabaseError("Could not assign an identity to the Open ERP workspace copy.")
+    return workspace_id
 
 
 def _widen_postgresql_real_columns(connection: PostgreSQLConnection) -> None:

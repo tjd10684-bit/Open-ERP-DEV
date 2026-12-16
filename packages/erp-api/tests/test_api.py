@@ -89,6 +89,113 @@ def test_client_schedule_rows_match_the_direct_store(server, sample_invoice):
     assert actual == expected
 
 
+def test_local_api_prepares_workspace_on_host_and_keeps_stable_identity(tmp_path, monkeypatch):
+    import threading
+
+    from erp_api.local import LocalApiServer
+    from master_front_end.__main__ import _prepare_database
+    from qms_common import database
+
+    path = create_database_file(tmp_path / "workspace.sqlite3")
+    with database.open_connection(path) as connection:
+        connection.execute("DELETE FROM suite_metadata WHERE key='workspace_id'")
+    monkeypatch.setattr(database, "_database_path", path)
+    desktop_thread = threading.get_ident()
+    preparation_threads = []
+
+    def prepare():
+        preparation_threads.append(threading.get_ident())
+        _prepare_database(path)
+
+    with LocalApiServer(workspace_preparer=prepare) as running:
+        client = ApiClient(running.base_url, running.token)
+        client.prepare_workspace()
+        identity = client.workspace()
+        assert identity["backend"] == "sqlite"
+        assert identity["workspace_id"] == client.workspace()["workspace_id"]
+        assert preparation_threads and preparation_threads[0] != desktop_thread
+
+    with database.open_connection(path) as connection:
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='access_settings'"
+        ).fetchone()
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='erp_user_accounts'"
+        ).fetchone()
+        assert connection.execute(
+            "SELECT value FROM suite_metadata WHERE key='workspace_id'"
+        ).fetchone()[0] == identity["workspace_id"]
+
+
+def test_workspace_preparation_requires_host_setup(server):
+    with pytest.raises(ApiError) as error:
+        ApiClient(server.base_url, server.token).prepare_workspace()
+    assert error.value.status == 503
+
+
+def test_shared_settings_and_document_identity_use_host_database(server, sample_invoice, tmp_path, monkeypatch):
+    from io import BytesIO
+    from threading import get_ident
+
+    from PIL import Image
+    from qms_common import desktop_api, document_store, inflation, session
+    from qms_common.company_profile import CompanyProfile, load_company_profile, save_company_profile
+    from qms_common.todo_settings import TodoSettings, load_settings
+    from quote_builder.margin import MarginLimits, load_margin_limits, save_margin_limits
+
+    client = ApiClient(server.base_url, server.token)
+    desktop = get_ident()
+    original = suite_database.connect_existing
+
+    def host_only(*args, **kwargs):
+        assert get_ident() != desktop, "The desktop attempted to open the database"
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(suite_database, "connect_existing", host_only)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "preferences"))
+    monkeypatch.setattr(inflation, "CPI_ANNUAL", inflation.CPI_ANNUAL.copy())
+    monkeypatch.setattr(inflation, "_refresh_state", None)
+    icon = BytesIO()
+    Image.new("RGB", (256, 256), "blue").save(icon, format="PNG")
+    profile = CompanyProfile(
+        name="Example", logo=icon.getvalue(), application_icon=icon.getvalue(), packing_label_mode="Monochrome",
+    )
+    todo = TodoSettings(1, 2, 3, ())
+    limits = MarginLimits(Decimal("0.18"), Decimal("0.42"))
+    desktop_api.configure(client)
+    try:
+        save_company_profile(profile)
+        assert load_company_profile() == profile
+        client.save_todo_settings(todo)
+        assert client.todo_settings() == todo
+        session.set_timeout_minutes(27)
+        with pytest.raises(ValueError, match="timeout"):
+            client.save_timeout_minutes(session.MAX_TIMEOUT_MINUTES + 1)
+        assert session.get_timeout_minutes() == 27
+        save_margin_limits(limits)
+        assert load_margin_limits() == limits
+        assert client.claim_cpi_check(False, "Example")
+        assert not client.claim_cpi_check(False, "Example")
+        inflation.save_cpi_update({2020: 250.125})
+        with pytest.raises(ValueError, match="positive"):
+            client.save_cpi({2020: -1}, "Example")
+        assert inflation.refresh_cpi(force=True) and inflation.CPI_ANNUAL[2020] == 250.125
+        root = document_store.setup_document_root(tmp_path / "Docs")
+        before = document_store.load_root_setting()
+        assert document_store.current_document_root() == root
+        renamed = root.rename(tmp_path / "Renamed")
+        document_store.locate_root_manually(renamed)
+        assert document_store.current_document_root() == renamed
+        with pytest.raises(document_store.DocumentStoreError, match="changed"):
+            client.change_document_root(before, before)
+    finally:
+        desktop_api.configure(None)
+    monkeypatch.setattr(suite_database, "connect_existing", original)
+    assert load_settings() == todo
+    assert load_company_profile() == profile
+    assert document_store.load_root_setting().name == "Renamed"
+
+
 def test_remote_expenses_roundtrip_bills_and_supplier_credit(server, tmp_path, monkeypatch):
     monkeypatch.setattr(suite_database, "_database_path", create_database_file(tmp_path / "expenses.sqlite3"))
     client = ApiClient(server.base_url, server.token)
@@ -413,6 +520,7 @@ def test_remote_crystal_ball_reads_edits_history_and_pricing(server, sample_invo
     assert remote.load_parts() == CrystalBallStore.load_parts()
     remote.save_part_info("API Crystal", "CR-1", "A", "Anodize", "Shared notes")
     remote.set_stock("API Crystal", "CR-1", "A", 7)
+    assert remote.stock_counts()[("api crystal", "cr-1", "a")] == (7, date.today().isoformat())
     remote.set_history("API Crystal", "CR-1", "A", 2025, 20, 100.0)
     part = next(part for part in remote.load_parts() if part.part_number == "CR-1")
     assert (part.treatment, part.notes, part.stock) == ("Anodize", "Shared notes", 7)
@@ -694,14 +802,14 @@ def test_remote_date_change_preserves_history_and_rejects_stale_writes(server, s
 
 def test_job_builder_screen_reviews_rescheduled_traveler_and_saves_through_api(server, sample_invoice, monkeypatch):
     import tkinter as tk
+    from erp_api.client import RemoteProductionLookups
     from job_traveler import review_screen
     from job_traveler.persistence import JobStore, JobTravelerStore
-    from qms_common.part_stock import set_stock
-
     client = ApiClient(server.base_url, server.token)
     store = RemoteJobReviewStore(client)
     parts = RemotePartBuildStore(client)
     orders = RemotePurchaseOrderStore(client)
+    stock = RemoteCrystalBallStore(client)
     build = PartBuild(
         customer="Sampleton", part_number="JOB-API", revision="A",
         operation_lines=[OperationLine(op_type="Mill", description="Original steps", total_minutes=5)],
@@ -713,8 +821,9 @@ def test_job_builder_screen_reviews_rescheduled_traveler_and_saves_through_api(s
     keys = po.entity_id, line.entity_id
     assert po.entity_id in {row["id"] for row in store.production_order_summaries()}
     assert store.newest_order_id() == po.entity_id
-    set_stock(po.customer, line.part_number, line.revision, 9)
-    set_stock(po.customer.lower(), line.part_number.lower(), line.revision.lower(), 11)
+    stock.set_stock(po.customer, line.part_number, line.revision, 9)
+    stock.set_stock(po.customer.lower(), line.part_number.lower(), line.revision.lower(), 11)
+    assert stock.stock_counts()[("sampleton", "job-api", "a")] == (11, date.today().isoformat())
     with suite_database.open_connection() as connection:
         assert connection.execute("SELECT COUNT(*) FROM crystal_ball_parts").fetchone()[0] == 1
 
@@ -722,17 +831,35 @@ def test_job_builder_screen_reviews_rescheduled_traveler_and_saves_through_api(s
     monkeypatch.setattr(review_screen, "JobTravelerStore", None)
     monkeypatch.setattr(review_screen, "offer_folder_move", lambda *_args: None)
     monkeypatch.setattr(review_screen.messagebox, "askyesno", lambda *_args, **_kwargs: True)
+    class StockDialog:
+        accepted = True
+        count = 15
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def wait(self):
+            return self
+
+    monkeypatch.setattr(review_screen, "StockDialog", StockDialog)
     root = tk.Tk()
     root.withdraw()
     try:
-        screen = review_screen.POReviewFrame(root, review_store=store, part_store=parts)
+        screen = review_screen.POReviewFrame(
+            root, review_store=store, part_store=parts, stock_store=stock, production=RemoteProductionLookups(client),
+        )
         assert screen.open_po_line(*keys)
         assert "11 on the shelf" in screen.stock_label.cget("text")
+        screen._update_stock()
+        assert stock.stock_counts()[("sampleton", "job-api", "a")] == (15, date.today().isoformat())
         assert screen.traveler.operation_steps[0].description == "Original steps"
         assert JobStore.list_for_purchase_order(po.entity_id) == []
         screen._save_selected()
         original_job, original_traveler = screen.job, screen.traveler
         assert screen.current_traveler_id == original_traveler.entity_id
+        assert screen._print_ready()
+        assert screen._report_component_context() == ("", [])
+        screen._validate_packet()
         stale = store.review_line(*keys, original_traveler.entity_id)
 
         new_date = "2026-11-02"
@@ -1337,6 +1464,8 @@ def test_remote_quote_store_round_trips_and_rejects_stale_or_duplicate_saves(ser
 
     assert quote.updated_at
     assert remote.load(entity_id) == QuoteStore.load(entity_id)
+    from quote_builder.history import list_history
+    assert client.quote_history("api-part") == list_history("api-part")
     assert remote.find_line_item("Sampleton", "API-PART", "A", 10) == {
         "quote_number": "API-Q-1",
         "price_each": 16.5,

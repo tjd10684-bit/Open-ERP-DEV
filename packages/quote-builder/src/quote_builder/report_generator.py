@@ -8,8 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 from random import choice
 
-from customer_registry.persistence import CustomerStore
 from employee_registry.persistence import EmployeeStore
+from qms_common import desktop_api, document_records
 from .quote_model import Quote
 from .persistence import QuoteSettingsStore
 from qms_common.company_profile import CompanyProfile, load_company_profile, logo_flowable, markup
@@ -96,7 +96,9 @@ def generate_report(
     )
 
     story = []
-    employee = EmployeeStore.load(quote.salesperson_id) if quote.salesperson_id else None
+    client = desktop_api.current()
+    load_employee = client.employee if client is not None else EmployeeStore.load
+    employee = load_employee(quote.salesperson_id) if quote.salesperson_id else None
     if quote.salesperson_id and employee is None:
         raise ValueError("The quote's salesperson is missing. Select an employee before generating the PDF.")
     contact_lines = [
@@ -135,7 +137,7 @@ def generate_report(
     story.append(HRFlowable(width="100%", thickness=3, color=colors.HexColor(company.report_color)))
     story.append(Spacer(1, 0.18 * inch))
 
-    customer = CustomerStore.for_record("quotes", quote.entity_id, quote.customer)
+    customer = document_records.customers().for_record("quotes", quote.entity_id, quote.customer)
     address_lines = [quote.customer, quote.requested_by]
     if customer:
         locality = ", ".join(value.strip() for value in (customer.city, customer.state) if value.strip())
@@ -226,10 +228,10 @@ def generate_report(
         def draw(self):
             self.tagline.drawOn(self.canv, 0, (self.height - self._text_height) / 2)
 
-    messages = (
-        QuoteSettingsStore.get_closing_messages()
-        if closing_messages is None else closing_messages
-    )
+    messages = closing_messages
+    if messages is None:
+        messages = (client.quote_settings()["closing_messages"] if client is not None
+                    else QuoteSettingsStore.get_closing_messages())
     if messages:
         story.append(ClosingMessage(choice(messages)))
     if reasons is not None:
