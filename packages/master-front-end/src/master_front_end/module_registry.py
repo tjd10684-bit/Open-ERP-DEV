@@ -369,7 +369,12 @@ def _build_time_tracker(parent: Widget) -> None:
 def _build_sales(parent: Widget) -> None:
     from .sales import SalesFrame
 
-    SalesFrame(parent).pack(fill="both", expand=True)
+    store = None
+    if _api_client is not None:
+        from erp_api.client import RemoteCustomerStore
+
+        store = RemoteCustomerStore(_api_client)
+    SalesFrame(parent, store=store).pack(fill="both", expand=True)
 
 
 def _build_expense_tracker(parent: Widget) -> MenuBuilder:

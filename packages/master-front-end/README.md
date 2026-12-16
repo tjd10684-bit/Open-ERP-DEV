@@ -67,6 +67,11 @@ Sales documents, like other external files, need their own backup; database reco
 do not include them. `python-docx` is a shell dependency, and the startup self-test exercises
 the bundled template as well as opening the Sales screen.
 
+With the opt-in application API (`OPEN_ERP_API=1`), the customer list and lookups go through the
+API (`erp_api.client.RemoteCustomerStore`); the Sales folders stay beside the database on this PC.
+A PostgreSQL database has no local database folder, so Open Customer Folder and Save As Copy
+report an error there until Sales documents move to the shared document folder.
+
 ## Optional assistant integration (training databases only)
 
 Open **Master Schedule** once, then choose **Database > Agent API...** to review the

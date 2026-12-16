@@ -149,6 +149,9 @@ Screens moved to the API so far:
   delete (including the in-use refusal), through `erp_api.client.RemoteCustomerStore`. Contact
   document folders are still resolved on this PC, and other modules' customer pickers still
   read the local database until those modules move.
+- **Sales:** the customer list and the customer lookup before opening a folder use
+  `RemoteCustomerStore`. Contact-notes Word documents stay in the `Sales` folder beside the
+  SQLite database on this PC; with a PostgreSQL database there is no such folder yet.
 - **PO Builder:** list, open, create, edit, check line usage, record due-date changes and
   cancellations, and delete (including blocker and recovery-snapshot checks) use the API.
   Part Builder lookups and exact historical Quote line-price lookups also use the API.

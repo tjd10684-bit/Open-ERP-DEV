@@ -849,6 +849,11 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
         assert isinstance(tracker._employee_store, RemoteEmployeeStore)
         assert isinstance(tracker._session_store, RemoteSessionStore)
 
+        shell.open_module("sales")
+        root.update()
+        sales_screen = shell._containers["sales"].winfo_children()[0]
+        assert isinstance(sales_screen._store, RemoteCustomerStore)
+
         monkeypatch.setattr(client, "material_certificates", lambda **_kwargs: [])
         shell.open_module("material_certificates")
         root.update()

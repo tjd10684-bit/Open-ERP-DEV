@@ -35,7 +35,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Part Builder part reads/writes, lifecycle status, safe deletion and operation rates; Master
   Schedule rows, comments, status edits, payments, closing and reopening lines, and the Quotes
   tab/calendar follow-up workflow; Contact
-  Registry; Employee Registry (with a "changed by someone else" save prompt) and Time Tracker
+  Registry and the Sales customer list; Employee Registry (with a "changed by someone else" save prompt) and Time Tracker
   sessions; core PO Builder workflows; Job Builder PO review, component previews, build
   relinking and transactional traveler saves; Shop Board reads, route review, production progress,
   history, work-center setup and machine capacity; and core Invoicing reads,

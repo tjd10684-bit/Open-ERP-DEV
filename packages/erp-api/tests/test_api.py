@@ -745,6 +745,34 @@ def test_api_errors_are_reported_like_database_errors(server):
         ApiClient(server.base_url, "x" * 43).customer_summaries()
 
 
+def test_sales_screen_lists_and_opens_customers_through_the_api(server, sample_invoice, monkeypatch):
+    import tkinter as tk
+
+    from master_front_end import sales
+
+    CustomerStore.save(Customer(name="Example", customer_code="EX"), as_new=True)
+    CustomerStore.save(Customer(name="Former", inactive=True), as_new=True)
+    CustomerStore.save(Customer(name="Supplier", is_customer=False, is_supplier=True), as_new=True)
+    opened = []
+    monkeypatch.setattr(sales, "CustomerStore", None)
+    monkeypatch.setattr(sales, "open_file", opened.append)
+    monkeypatch.setattr(sales.messagebox, "showerror", lambda title, message, **kw: pytest.fail(message))
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        screen = sales.SalesFrame(root, store=RemoteCustomerStore(ApiClient(server.base_url, server.token)))
+        assert [row["name"] for row in screen.customers.records] == ["Example"]
+        screen.inactive_var.set(True)
+        screen.refresh()
+        assert [row["name"] for row in screen.customers.records] == ["Example", "Former"]
+        example = next(row for row in screen.customers.records if row["name"] == "Example")
+        screen.customers.tree.selection_set(example["id"])
+        screen.open_folder()
+        assert opened == [suite_database.get_database_path().parent / "Sales" / "Example"]
+    finally:
+        root.destroy()
+
+
 def test_contact_registry_screen_saves_resolves_conflicts_and_deletes_through_the_api(
     server, sample_invoice, monkeypatch,
 ):

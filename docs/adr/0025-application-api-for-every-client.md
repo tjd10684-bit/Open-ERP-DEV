@@ -61,7 +61,8 @@ that module, so they give the same answer.
    transactional traveler saves use the API. Shop Board reads, route review, production progress,
    history and machine capacity also use the API; mutations are revalidated against current server
    state. Printing, stock controls, inspection sync and shop-floor document files stay local.
-   Employee Registry profiles (with stale-save checks) and Time Tracker sessions use the
+   Employee Registry profiles (with stale-save checks), Time Tracker sessions and the Sales
+   customer list use the
    API; employee endpoints carry pay and personal details and need per-user permissions before
    multi-user use. Material Certificates list, open, register and versioned metadata saves use
    the API. Registration is the first route that carries file contents: new PDFs are uploaded

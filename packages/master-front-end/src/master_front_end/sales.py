@@ -23,8 +23,10 @@ _ERRORS = (DatabaseError, DocumentStoreError, OSError, ValueError)
 
 
 class SalesFrame(ttk.Frame):
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(self, parent: tk.Misc, store=None) -> None:
         super().__init__(parent, padding=12)
+        # An injected store routes customer lookups through the API; the default stays local.
+        self._store = store if store is not None else CustomerStore
         ttk.Label(self, text="Sales", font=("", 18, "bold")).pack(anchor=tk.W)
         ttk.Label(
             self, text="Customer contact and engineering notes",
@@ -72,7 +74,7 @@ class SalesFrame(ttk.Frame):
 
     def refresh(self) -> None:
         try:
-            records = CustomerStore.list_summaries(
+            records = self._store.list_summaries(
                 customers_only=True, active_only=not self.inactive_var.get(),
             )
         except _ERRORS as error:
@@ -93,7 +95,7 @@ class SalesFrame(ttk.Frame):
         selection = self.customers.tree.selection()
         if not selection:
             raise ValueError("Select a customer first.")
-        customer = CustomerStore.load(selection[0])
+        customer = self._store.load(selection[0])
         if customer is None or not customer.is_customer:
             raise ValueError("This customer is no longer available. Refresh the list.")
         return customer
