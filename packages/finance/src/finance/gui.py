@@ -41,11 +41,20 @@ class FinanceFrame(ttk.Frame):
         *,
         period_actor: str = "",
         can_reopen_periods: bool = True,
+        store=None,
+        reconciliation_store=None,
+        expense_store=None,
     ) -> None:
         super().__init__(parent, padding=12)
         self.on_open_source = on_open_source
         self.period_actor = period_actor
         self.can_reopen_periods = can_reopen_periods
+        self.store = store
+        self.reconciliation_store = reconciliation_store
+        self.expense_store = expense_store
+        provided = (store is not None, reconciliation_store is not None, expense_store is not None)
+        if any(provided) and not all(provided):
+            raise ValueError("Finance requires all API stores together.")
         self.today = date.today()
         self._loaded = False
         self._groups = {}
@@ -57,8 +66,8 @@ class FinanceFrame(ttk.Frame):
         self._reconciliation_month = calendar.month_name[self.today.month]
         self._loaded_signature: tuple[object, ...] | None = None
         self._build_ui()
-        summaries = ScenarioStore.list_summaries()
-        self.scenario = ScenarioStore.load(summaries[0]["id"])
+        summaries = self._list_scenarios()
+        self.scenario = self._load_scenario(summaries[0]["id"])
         self._write_scenario()
         self._saved_snapshot = self._snapshot()
         self._reload_scenarios()
@@ -101,14 +110,16 @@ class FinanceFrame(ttk.Frame):
         self.tax_page = TaxPage(self.tax_tab.content, lambda source, identity: self.on_open_source(source, identity)
                                 if self.on_open_source else messagebox.showinfo(
                                     "Tax Preparation", "Open this purchase in Expense Tracker; source navigation "
-                                    "requires the main Open ERP suite.", parent=self))
+                                    "requires the main Open ERP suite.", parent=self), store=self.store)
         self.reconciliation_page = ReconciliationPage(
             self.reconciliation_tab.content, self.refresh, self.on_open_source, self.select_calendar_month,
+            store=self.reconciliation_store, expense_store=self.expense_store,
+            document_root=self.store.document_root if self.store is not None else None,
         )
         self.reconciliation_page.pack(fill=tk.BOTH, expand=True)
         self.ledger_page = LedgerPage(
             self.ledger_tab.content, period_actor=self.period_actor,
-            can_reopen_periods=self.can_reopen_periods,
+            can_reopen_periods=self.can_reopen_periods, store=self.store,
         )
         self.ledger_page.pack(fill=tk.BOTH, expand=True)
         self.notebook.bind("<<NotebookTabChanged>>", self._tab_changed)
@@ -349,6 +360,8 @@ class FinanceFrame(ttk.Frame):
         raise ValueError("Choose a valid reporting period.")
 
     def _signature(self) -> tuple[object, ...] | None:
+        if self.store is not None:
+            return None
         signature = database_signature()
         return None if signature is None else (
             signature, self.year_var.get(), self.period_var.get(), self.revenue_basis_var.get(),
@@ -359,7 +372,7 @@ class FinanceFrame(ttk.Frame):
         self._loaded_signature = self._signature()
         try:
             year, months = self._period()
-            data = load_data()
+            data = self.store.load_data() if self.store is not None else load_data()
             self.data, self.report_year, self.report_months = data, year, months
             self._loaded = True
             self._render_overview()
@@ -656,8 +669,14 @@ class FinanceFrame(ttk.Frame):
             messagebox.showinfo("Open Source", "Open Finance through the Open ERP shell to navigate "
                                 "to PO Builder, Invoice Builder or Expense Tracker.", parent=self)
 
+    def _list_scenarios(self):
+        return self.store.list_scenarios() if self.store is not None else ScenarioStore.list_summaries()
+
+    def _load_scenario(self, identity):
+        return self.store.load_scenario(identity) if self.store is not None else ScenarioStore.load(identity)
+
     def _reload_scenarios(self) -> None:
-        summaries = ScenarioStore.list_summaries()
+        summaries = self._list_scenarios()
         self._scenario_names = {row["name"]: row["id"] for row in summaries}
         self.scenario_combo.configure(values=list(self._scenario_names))
         self.scenario_var.set(self.scenario.name)
@@ -807,7 +826,10 @@ class FinanceFrame(ttk.Frame):
     def save_scenario(self) -> None:
         try:
             self._read_scenario()
-            ScenarioStore.save(self.scenario)
+            if self.store is not None:
+                self.store.save_scenario(self.scenario)
+            else:
+                ScenarioStore.save(self.scenario)
             self._saved_snapshot = self._snapshot()
             self.scenario_status.set("Saved planning assumptions")
             self._reload_scenarios()
@@ -821,7 +843,7 @@ class FinanceFrame(ttk.Frame):
             self.scenario_var.set(self.scenario.name)
             return
         try:
-            scenario = ScenarioStore.load(self._scenario_names[name])
+            scenario = self._load_scenario(self._scenario_names[name])
             self.scenario = scenario
             self._write_scenario()
             self._saved_snapshot = self._snapshot()
@@ -931,7 +953,7 @@ class FinanceFrame(ttk.Frame):
                 self._render_detail(self._groups[selected_group])
         path = filedialog.asksaveasfilename(
             parent=self, title="Export Finance View", defaultextension=".csv",
-            initialdir=str(finance_export_folder()),
+            initialdir=str(Path.home() if self.store is not None else finance_export_folder()),
             initialfile=f"finance-{self.today}.csv", filetypes=[("CSV files", "*.csv")],
         )
         if not path:

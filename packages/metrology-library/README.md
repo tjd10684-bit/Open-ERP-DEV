@@ -1,15 +1,21 @@
 # Metrology
 
-Metrology is a Python desktop application for an inspection-tool inventory. It stores the inventory in a portable SQLite database file. SQLite files are ordinary files that remain available to other software even when Metrology is closed.
+Metrology is a Python desktop application for an inspection-tool inventory. Standalone and direct local mode use a portable SQLite database file. When launched from the Open ERP shell with API mode enabled, Metrology uses the API-selected database, including PostgreSQL.
 
 ## Using Metrology inside Open ERP
 
-When launched from the Open ERP master front end, Metrology uses the same SQLite database
-selected at suite startup. Its `inspection_tools`, `calibration_events` and
+When launched from the Open ERP master front end, Metrology uses the database selected at suite
+startup. With API mode enabled, inventory, asset-tag settings, lookup lists and calibration history
+are read and written through the application API, which supports SQLite and PostgreSQL. Its
+`inspection_tools`, `calibration_events` and
 `metrology_lookup_settings` tables coexist with
 the operational tables owned by Part Builder and Quote Builder. The suite database picker is
 the only place to switch the active database in this mode; Metrology's Database menu shows the
 current location but does not switch only Metrology to a different file.
+
+Calibration PDF files are uploaded to the API host and stored in the shared Document Folder.
+Viewing a certificate remains a local action, so the client must be able to access that same
+document root.
 
 The standalone `metrology` launcher retains its own database picker for compatibility. If an
 existing standalone Metrology database is selected by Open ERP, the suite asks before adding
@@ -160,7 +166,7 @@ values, certificate_source=None)`, `attach_calibration_certificate(event_id, sou
 `resolve_calibration_certificate(event)`, and `open_calibration_certificate(event)`.
 The first two own their database transaction and return the saved `CalibrationEvent`.
 
-The `inspection_tools` table stores physical tools, including stable UUIDs, names, categories, manufacturer/model, optional serial and asset tags, calibration information, status, an optional measurement size range (`range_min`/`range_max`/`range_unit`), and timestamps. A separate, append-only `calibration_events` table records every calibration/qualification event performed on a tool (performed-on date, next-due date, performed-by/vendor, certificate number, offset/deviation notes, free-text notes) so historical calibration data is preserved even as tools are re-qualified over time. The schema is readable SQL in `inspection_tools/schema.sql`. SQLite is included with Python, so there is no separate database server to install or run.
+The `inspection_tools` table stores physical tools, including stable UUIDs, names, categories, manufacturer/model, optional serial and asset tags, calibration information, status, an optional measurement size range (`range_min`/`range_max`/`range_unit`), and timestamps. A separate, append-only `calibration_events` table records every calibration/qualification event performed on a tool (performed-on date, next-due date, performed-by/vendor, certificate number, offset/deviation notes, free-text notes) so historical calibration data is preserved even as tools are re-qualified over time. The schema is readable SQL in `inspection_tools/schema.sql`. SQLite is included with Python for standalone and direct local use; API mode can use the configured PostgreSQL backend.
 
 Category and Manufacturer choices come from the selected database through
 `inspection_tools/reference_data.py`. Manufacturer also accepts free text. Use

@@ -9,6 +9,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
+from typing import Protocol
 
 from qms_common.database import DatabaseError
 from qms_common.date_picker import DatePicker
@@ -26,16 +27,30 @@ from qms_common.theme import add_theme_listener, palette
 from qms_common.report_widgets import (
     ScrollableTab as _ScrollableTab, cash as _cash, report_tree as _tree,
 )
-from qms_common.session import jsonable, read_variables, write_variables
+from qms_common.session import read_variables, write_variables
 from qms_common.unsaved_changes import confirm_unsaved_changes
 
 from .expense_model import (
     BUSINESS_FUNDS, CHARGE_CATEGORIES, PAID_FROM, CreditAllocation, ExpenseLine, Purchase, ZERO, iso_date, money,
-    number,
+    number, purchase_from_dict, purchase_to_dict,
 )
 from .persistence import ExpenseStore
 from .reporting import Filters, breakdown, expense_rows, export_csv, filtered_rows, period_dates
 from .supplier_picker import supplier_combobox
+
+
+class ExpenseDataStore(Protocol):
+    def references(self, kind: str, *, active_only: bool = False) -> list[dict]: ...
+    def supplier_choices(self) -> list[dict]: ...
+    def resolve_supplier(self, name: str) -> str: ...
+    def save_reference(
+        self, kind: str, name: str, description: str = "", *, entity_id: str | None = None, active: bool = True,
+    ) -> str: ...
+    def load(self, entity_id: str) -> Purchase | None: ...
+    def all_purchases(self) -> list[Purchase]: ...
+    def duplicate_references(self, purchase: Purchase) -> list[Purchase]: ...
+    def credit_status(self, identity: str) -> dict[str, Decimal]: ...
+    def save(self, purchase: Purchase) -> str: ...
 
 
 def _document_root() -> Path | None:
@@ -46,8 +61,9 @@ def _document_root() -> Path | None:
 
 
 class ExpenseTrackerFrame(ttk.Frame):
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(self, parent: tk.Misc, *, store: ExpenseDataStore | None = None) -> None:
         super().__init__(parent, padding=12)
+        self.store: ExpenseDataStore = store if store is not None else ExpenseStore
         self.purchase = Purchase()
         self._editing: str | None = None
         self._all_rows = []
@@ -101,7 +117,9 @@ class ExpenseTrackerFrame(ttk.Frame):
         self.is_bill_var = tk.BooleanVar(value=False)
         self.due_date_var = tk.StringVar()
         ttk.Label(header, text="Supplier / Payee").grid(row=0, column=0, sticky="w", padx=6)
-        self.supplier_combo = supplier_combobox(header, self.supplier_var)
+        self.supplier_combo = supplier_combobox(
+            header, self.supplier_var, load_choices=lambda: self.store.supplier_choices(),
+        )
         self.supplier_combo.grid(row=0, column=1, sticky="ew", pady=3)
         self.supplier_search = self.supplier_combo.suggestions
         ttk.Label(header, text="Date").grid(row=0, column=2, sticky="w", padx=6)
@@ -345,9 +363,9 @@ class ExpenseTrackerFrame(ttk.Frame):
             ttk.Button(buttons, text=label, command=command).pack(side=tk.LEFT, padx=(0, 6))
 
     def _reload_references(self) -> None:
-        self.suppliers = ExpenseStore.references("suppliers")
-        self.categories = ExpenseStore.references("categories")
-        self._supplier_choices = ExpenseStore.supplier_choices()
+        self.suppliers = self.store.references("suppliers")
+        self.categories = self.store.references("categories")
+        self._supplier_choices = self.store.supplier_choices()
         self._supplier_by_name = {row["name"].casefold(): row for row in self.suppliers}
         self._category_by_name = {row["name"]: row for row in self.categories}
         self.supplier_combo.configure(values=[row["name"] for row in self._supplier_choices])
@@ -418,7 +436,7 @@ class ExpenseTrackerFrame(ttk.Frame):
 
     def session_draft(self) -> dict:
         return {
-            "purchase": jsonable(self.purchase),
+            "purchase": purchase_to_dict(self.purchase),
             "fields": read_variables(self._header_variables()),
             "item": {
                 **read_variables(self._item_variables()),
@@ -427,20 +445,7 @@ class ExpenseTrackerFrame(ttk.Frame):
         }
 
     def session_restore(self, draft: dict) -> None:
-        data = dict(draft["purchase"])
-        lines = [
-            ExpenseLine(**{
-                **line,
-                "quantity": Decimal(line["quantity"]) if line.get("quantity") is not None else None,
-                "price": Decimal(line["price"]),
-            })
-            for line in data.pop("lines", [])
-        ]
-        for name in ("tax", "shipping"):
-            data[name] = Decimal(data[name]) if data.get(name) is not None else None
-        data["credit_allocations"] = [CreditAllocation(**{**a, "amount": Decimal(a["amount"])})
-                                      for a in data.get("credit_allocations", [])]
-        self.purchase = Purchase(**data, lines=lines)
+        self.purchase = purchase_from_dict(draft["purchase"])
         self._write_purchase()
         write_variables(self._header_variables(), draft.get("fields", {}))
         self._toggle_bill_due_date()
@@ -603,8 +608,8 @@ class ExpenseTrackerFrame(ttk.Frame):
                 "New Supplier", f"Add {name!r} to the supplier list?", parent=self,
             ):
                 raise ValueError("Choose an existing supplier or add the new one.")
-            identity = (ExpenseStore.resolve_supplier(choice["name"]) if choice
-                        else ExpenseStore.save_reference("suppliers", name))
+            identity = (self.store.resolve_supplier(choice["name"]) if choice
+                        else self.store.save_reference("suppliers", name))
             self._reload_references()
             supplier = next(row for row in self.suppliers if row["id"] == identity)
         self.purchase.supplier_id = supplier["id"]
@@ -625,8 +630,8 @@ class ExpenseTrackerFrame(ttk.Frame):
             self.credit_summary.set("Enter positive amounts. Credit reduces recorded costs on its issue date. "
                                     "Linking an original purchase is not settlement. Match actual bank refunds "
                                     "in Finance > Reconciliation; applying to a new purchase is noncash.")
-            if ExpenseStore.load(self.purchase.entity_id) is not None:
-                status = ExpenseStore.credit_status(self.purchase.entity_id)
+            if self.store.load(self.purchase.entity_id) is not None:
+                status = self.store.credit_status(self.purchase.entity_id)
                 self.credit_summary.set(self.credit_summary.get() +
                     f" Saved: applied {_cash(status['applied'])}; bank matched {_cash(status['bank_matched'])}; "
                     f"remaining {_cash(status['remaining'])}. Bank matches may need source recheck.")
@@ -662,7 +667,7 @@ class ExpenseTrackerFrame(ttk.Frame):
         try:
             self._read_purchase()
             self.purchase.validate()
-            duplicates = ExpenseStore.duplicate_references(self.purchase)
+            duplicates = self.store.duplicate_references(self.purchase)
             if duplicates and not messagebox.askyesno(
                 "Possible Duplicate",
                 f"{len(duplicates)} other purchase(s) use this supplier and reference.\nSave anyway?",
@@ -670,7 +675,7 @@ class ExpenseTrackerFrame(ttk.Frame):
             ):
                 return
             self.purchase.receipt = self._file_receipt()
-            ExpenseStore.save(self.purchase)
+            self.store.save(self.purchase)
             self._write_purchase()
             self._saved_snapshot = self._snapshot()
             self.status_var.set("Saved")
@@ -726,7 +731,7 @@ class ExpenseTrackerFrame(ttk.Frame):
     def _credit_allocations(self) -> None:
         try:
             self._read_purchase()
-            targets = [p for p in ExpenseStore.all_purchases()
+            targets = [p for p in self.store.all_purchases()
                        if p.kind == "Expense" and p.supplier_id == self.purchase.supplier_id]
             dialog = _CreditAllocationDialog(self, targets, self.purchase.credit_allocations)
             if dialog.result is not None:
@@ -794,7 +799,7 @@ class ExpenseTrackerFrame(ttk.Frame):
                 search=self.search_var.get(),
             )
             filters.validate()
-            purchases = ExpenseStore.all_purchases()
+            purchases = self.store.all_purchases()
             self._purchases = {purchase.entity_id: purchase for purchase in purchases}
             self._all_rows = expense_rows(purchases, self.suppliers, self.categories)
             self._filtered = filtered_rows(self._all_rows, filters)
@@ -888,7 +893,7 @@ class ExpenseTrackerFrame(ttk.Frame):
         if not self.confirm_discard():
             return False
         try:
-            purchase = ExpenseStore.load(identity)
+            purchase = self.store.load(identity)
             if purchase is None:
                 raise ValueError("This purchase no longer exists. Refresh the overview.")
             self.purchase = purchase.duplicate() if duplicate else purchase
@@ -967,9 +972,9 @@ class ExpenseTrackerFrame(ttk.Frame):
             filter_category_id = self._category_by_name.get(self.filter_category_var.get(), {}).get("id")
             _ReferenceDialog(self, kind)
             # Renames update displayed labels without discarding the in-memory purchase.
-            supplier = next((row for row in ExpenseStore.references("suppliers")
+            supplier = next((row for row in self.store.references("suppliers")
                              if row["id"] == supplier_id), None)
-            category = next((row for row in ExpenseStore.references("categories")
+            category = next((row for row in self.store.references("categories")
                              if row["id"] == category_id), None)
             self._reload_references()
             if supplier:
@@ -1069,6 +1074,7 @@ class _CreditAllocationDialog(simpledialog.Dialog):
 class _ReferenceDialog:
     def __init__(self, parent: ExpenseTrackerFrame, kind: str) -> None:
         self.kind = kind
+        self.store = parent.store
         self.identity: str | None = None
         self.dialog = tk.Toplevel(parent)
         self.dialog.title("Manage Suppliers / Payees" if kind == "suppliers" else "Manage Categories")
@@ -1114,7 +1120,7 @@ class _ReferenceDialog:
         )
 
     def _refresh(self) -> None:
-        self.rows = ExpenseStore.references(self.kind)
+        self.rows = self.store.references(self.kind)
         self.tree.delete(*self.tree.get_children())
         for row in self.rows:
             self.tree.insert("", tk.END, iid=row["id"], values=(
@@ -1149,7 +1155,7 @@ class _ReferenceDialog:
 
     def _save(self) -> None:
         try:
-            self.identity = ExpenseStore.save_reference(
+            self.identity = self.store.save_reference(
                 self.kind, self.name_var.get(), self.description_var.get(),
                 entity_id=self.identity, active=self.active_var.get(),
             )

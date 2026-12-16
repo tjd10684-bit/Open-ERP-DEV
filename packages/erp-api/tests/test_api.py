@@ -1,5 +1,7 @@
+import sqlite3
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
@@ -18,7 +20,17 @@ from master_schedule.board_store import BoardStore
 from master_schedule.capacity import Machine
 from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerInUseError, CustomerStore, StaleCustomerError
+from crystal_ball.persistence import CrystalBallStore
+from crystal_ball.pricing import load_analysis as load_crystal_ball_analysis
+from expense_tracker.expense_model import CreditAllocation, ExpenseLine as PurchaseLine, Purchase
+from expense_tracker.persistence import ExpenseStore
+from finance.finance_model import Scenario
+from finance.persistence import ScenarioStore, load_data as load_finance_data
+from finance.period_close import period_lock_token
+from finance.reconciliation import BankRow, ImportPreview
+from finance.tax import TAX_CATEGORIES
 from invoicing.pricing import find_pricing_basis
+from ledger.persistence import JournalLine
 from part_builder.operation_rates import OperationRate, OperationRates
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore, StaleRecordError
@@ -27,8 +39,10 @@ from quote_builder.quote_model import Quote, QuoteLineItem, QuantityTier
 
 from erp_api.app import create_app
 from erp_api.client import (
-    ApiClient, ApiError, RemoteBoardStore, RemoteCertificateStore, RemoteCustomerStore, RemoteEmployeeRegistryStore,
-    RemoteEmployeeStore,
+    ApiClient, ApiError, RemoteBoardStore, RemoteCertificateStore, RemoteCrystalBallStore, RemoteCustomerStore,
+    RemoteFinanceStore, RemoteReconciliationStore,
+    RemoteEmployeeRegistryStore,
+    RemoteEmployeeStore, RemoteExpenseStore, RemoteMetrologyStore,
     RemoteInvoiceStore, RemoteJobReviewStore, RemotePurchaseOrderDeletion, RemoteOperationRates, RemotePartBuildDeletion,
     RemotePartBuildStore, RemotePurchaseOrderStore, RemoteQuoteFollowUpStore, RemoteQuoteSettingsStore,
     RemoteQuoteStore, RemoteScheduleStore, RemoteSessionStore, RemoteMachineCapacityStore,
@@ -73,6 +87,393 @@ def test_client_schedule_rows_match_the_direct_store(server, sample_invoice):
     actual = ApiClient(server.base_url, server.token).master_schedule_rows()
 
     assert actual == expected
+
+
+def test_remote_expenses_roundtrip_bills_and_supplier_credit(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(suite_database, "_database_path", create_database_file(tmp_path / "expenses.sqlite3"))
+    client = ApiClient(server.base_url, server.token)
+    remote = RemoteExpenseStore(client)
+    supplier = remote.save_reference("suppliers", "Calibration Shop")
+    category = remote.save_reference("categories", "Calibration")
+    bill = Purchase(
+        supplier_id=supplier, expense_date="2026-01-05", reference="CS-1", is_bill=True, due_date="2026-02-05",
+        receipt="300 FINANCE/RECEIPTS/2026/bill.pdf", tax=Decimal("3.01"), shipping=Decimal("2.09"),
+        lines=[PurchaseLine(category_id=category, description="Service", quantity=Decimal("2.125"),
+                            price=Decimal("12.3456"))],
+    )
+    assert remote.save(bill) == bill.entity_id
+    assert remote.load(bill.entity_id) == ExpenseStore.load(bill.entity_id) == bill
+    wire = client._get(f"/v1/expenses/purchases/{bill.entity_id}")
+    assert wire["tax"] == "3.01"
+    assert wire["lines"][0]["price"] == "12.3456"
+    duplicate = bill.duplicate()
+    duplicate.reference = " cs-1 "
+    assert remote.duplicate_references(duplicate) == [bill]
+    assert remote.duplicate_references(bill) == []
+
+    credit = Purchase(
+        supplier_id=supplier, expense_date="2026-01-06", kind="Supplier Credit",
+        lines=[PurchaseLine(category_id=category, description="Adjustment", pricing_mode="Flat Amount",
+                            quantity=None, price=Decimal("20.50"))],
+        credit_allocations=[CreditAllocation(bill.entity_id, Decimal("10.13"), "Applied to Purchase", "2026-01-07")],
+    )
+    remote.save(credit)
+    assert remote.all_purchases() == [credit, bill]
+    assert remote.credit_status(credit.entity_id) == {
+        "total": Decimal("20.50"), "applied": Decimal("10.13"),
+        "bank_matched": Decimal("0.00"), "remaining": Decimal("10.37"),
+    }
+
+    credit.credit_allocations[0].amount = Decimal("25.00")
+    with pytest.raises(ValueError, match="exceed the credit total"):
+        remote.save(credit)
+    assert remote.load(credit.entity_id).credit_allocations[0].amount == Decimal("10.13")
+    assert remote.load("missing") is None
+
+
+def test_remote_expense_reference_choices_and_validation(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(suite_database, "_database_path", create_database_file(tmp_path / "expense-references.sqlite3"))
+    remote = RemoteExpenseStore(ApiClient(server.base_url, server.token))
+    contact = Customer(name="API Supplier", customer_code="APS", is_supplier=True, is_customer=False)
+    CustomerStore.save(contact)
+
+    choice = next(row for row in remote.supplier_choices() if row["name"] == contact.name)
+    assert choice["id"] == contact.entity_id and "APS" in choice["description"]
+    assert all(row["name"] != contact.name for row in remote.references("suppliers"))
+
+    identity = remote.resolve_supplier("api supplier")
+    assert identity != contact.entity_id
+    assert remote.resolve_supplier(contact.name) == identity
+    remote.save_reference("suppliers", contact.name, "Old supplier", entity_id=identity, active=False)
+    assert all(row["id"] != identity for row in remote.references("suppliers", active_only=True))
+    assert all(row["name"] != contact.name for row in remote.supplier_choices())
+    with pytest.raises(ValueError, match="active supplier"):
+        remote.resolve_supplier(contact.name)
+
+    tax = next(row for row in remote.references("categories") if row["name"] == "TAX")
+    with pytest.raises(ValueError, match="cannot be renamed"):
+        remote.save_reference("categories", "Sales tax", entity_id=tax["id"])
+    with pytest.raises(ApiError) as error:
+        RemoteExpenseStore(ApiClient(server.base_url, "x" * 32)).all_purchases()
+    assert error.value.status == 401
+
+
+def test_remote_finance_report_scenarios_tax_and_payables_match_local(server, sample_invoice):
+    remote = RemoteFinanceStore(ApiClient(server.base_url, server.token))
+
+    assert remote.load_data() == load_finance_data()
+    summaries = remote.list_scenarios()
+    assert summaries
+    identity = summaries[0]["id"]
+    scenario = remote.load_scenario(identity)
+    assert scenario == ScenarioStore.load(identity)
+    scenario.monthly_revenue = Decimal("125.50")
+    assert remote.save_scenario(scenario) == identity
+    assert remote.load_scenario(identity) == scenario
+
+    supplier = ExpenseStore.resolve_supplier("McMaster-Carr")
+    categories = {row["name"]: row["id"] for row in ExpenseStore.references("categories")}
+    bill = Purchase(
+        supplier_id=supplier, expense_date="2026-01-05", reference="FIN-1", is_bill=True, due_date="2026-01-10",
+        tax=Decimal("3.25"), lines=[PurchaseLine(category_id=categories["TOOLING"], description="Fixture",
+                                                quantity=Decimal("2"), price=Decimal("10.125"))],
+    )
+    ExpenseStore.save(bill)
+    payables = remote.accounts_payable("2026-01-31")
+    assert len(payables) == 1
+    assert (payables[0]["supplier"], payables[0]["total"], payables[0]["balance"], payables[0]["aging"]) == (
+        "McMaster-Carr", Decimal("23.50"), Decimal("23.50"), "1-30 days",
+    )
+
+    remote.save_tax_mapping(categories["TOOLING"], TAX_CATEGORIES[1])
+    report = remote.tax_report(2026, date(2026, 12, 31))
+    expected = next(row for row in report.rows if row.expense.purchase_id == bill.entity_id)
+    assert expected.tax_category == TAX_CATEGORIES[1]
+    assert expected.expense.amount == Decimal("20.250")
+
+    with pytest.raises(ValueError, match="as-of date"):
+        remote.accounts_payable("2026-2-1")
+    with pytest.raises(ValueError, match="supported tax preparation"):
+        remote.save_tax_mapping(categories["TOOLING"], "Unsupported")
+
+
+def test_remote_reconciliation_import_match_review_and_conflict(server, sample_invoice):
+    remote = RemoteReconciliationStore(ApiClient(server.base_url, server.token))
+    account_id = remote.add_account("API Test Checking", "Checking")
+    period_id = remote.save_period(
+        account_id, "2026-01-01", "2026-01-31", "100.00", "80.00",
+    )
+    row_key = "a" * 64
+    preview = ImportPreview(
+        sha256="b" * 64,
+        rows=(
+            BankRow("2026-01-05", "Shop purchase", Decimal("-20.00"), Decimal("80.00"), row_key),
+        ),
+        pending=(),
+        warnings=(),
+    )
+    assert remote.import_csv(account_id, preview, "bank.csv", period_id=period_id) == 1
+    report = remote.report(period_id)
+    assert report["difference"] == "0.00"
+    entry = report["entries"][0]
+
+    supplier = ExpenseStore.resolve_supplier("McMaster-Carr")
+    category = next(row["id"] for row in ExpenseStore.references("categories") if row["name"] == "TOOLING")
+    expense = Purchase(
+        supplier_id=supplier,
+        expense_date="2026-01-04",
+        lines=[PurchaseLine(category_id=category, description="Fixture", pricing_mode="Flat Amount",
+                            quantity=None, price=Decimal("20.00"))],
+    )
+    ExpenseStore.save(expense)
+    candidates = remote.candidates(entry["id"])
+    candidate = next(row for row in candidates if row["id"] == expense.entity_id)
+    assert candidate["remaining"] == Decimal("20.00")
+    remote.match(
+        entry["id"], [("Expense", expense.entity_id, "20.00", candidate["hash"])], entry["token"],
+    )
+    matched = remote.report(period_id)["entries"][0]
+    assert matched["status"] == "Matched"
+    with pytest.raises(ValueError, match="changed since preview"):
+        remote.annotate(entry["id"], "stale", "", entry["token"])
+
+    reviewed = remote.report(period_id)
+    remote.review(period_id, reviewed["hash"])
+    assert remote.report(period_id)["period"]["reviewed_hash"] == reviewed["hash"]
+    board = remote.load_board(period_id)
+    assert board["report"]["period"]["id"] == period_id
+    assert next(card["total"] for card in board["expenses"] if card["id"] == expense.entity_id) == Decimal("20")
+    assert remote.allocated_amount(entry["id"], matched["token"]) == Decimal("20")
+    assert remote.reconciliation_snapshot(period_id)["entries"][0]["sources"][0]["id"] == expense.entity_id
+
+
+def test_remote_ledger_opening_journals_reports_and_reversal(server, sample_invoice):
+    finance = RemoteFinanceStore(ApiClient(server.base_url, server.token))
+    account = finance.add_opening_balance_account("API opening account", "Asset")
+    with pytest.raises(ValueError, match="already uses that name"):
+        finance.add_opening_balance_account("api OPENING account", "Asset")
+    equity = next(row["id"] for row in finance.accounts() if row["system_role"] == "owner_contributions")
+    preview = finance.preview_opening_balances({account: 12500})
+    assert preview.lines[0] == JournalLine(
+        account, debit_cents=12500, description="Verified opening balance at 2026-01-01",
+    )
+    with pytest.raises(ValueError, match="changed since preview"):
+        finance.confirm_opening_balances({account: 100}, "Finance Tester", preview.signature)
+    opening_id = finance.confirm_opening_balances(preview.balances, "Finance Tester", preview.signature)
+    assert finance.confirmed_opening_balances()[0]["entry_id"] == opening_id
+    assert "API opening account" not in finance.report_accounts()["unknown_openings"]
+
+    lines = [JournalLine(account, debit_cents=777), JournalLine(equity, credit_cents=777)]
+    entry_id = finance.post("2026-02-01", "Manual posting", lines)
+    with suite_database.open_connection() as connection:
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            connection.execute("UPDATE gl_journal_entries SET memo=? WHERE id=?", ("changed", entry_id))
+        connection.rollback()
+    reversal_id = finance.reverse(entry_id, "2026-02-02", "Reverse manual posting")
+    rows = finance.report("General Ledger", "2026-02-01", "2026-02-28", account)
+    assert [(row["entry_id"], row["running_balance_cents"]) for row in rows] == [
+        (entry_id, 13277), (reversal_id, 12500),
+    ]
+    for report in ("Trial Balance", "Profit & Loss", "Balance Sheet"):
+        rows = finance.report(report, "2026-01-01", "2026-02-28")
+        assert rows and all(type(row["balance_cents"]) is int for row in rows)
+    assert isinstance(finance.report("Cash Flow", "2026-01-01", "2026-02-28"), list)
+
+
+@pytest.mark.skipif(date.today() <= date(2026, 1, 31), reason="Requires a completed January 2026")
+def test_remote_ledger_cash_posting_and_period_close_are_reviewed(server, sample_invoice):
+    client = ApiClient(server.base_url, server.token)
+    finance = RemoteFinanceStore(client)
+    bank = RemoteReconciliationStore(client)
+    account = bank.add_account("API close checking", "Checking")
+    period = bank.save_period(account, "2026-01-01", "2026-01-31", "100", "101")
+    assert not finance.period_close_readiness(2026, 1)["ready"]
+    preview = ImportPreview(
+        "a" * 64, (BankRow("2026-01-20", "Verification", Decimal("1"), Decimal("101"), "b" * 64),), (), (),
+    )
+    bank.import_csv(account, preview, "bank.csv", period_id=period)
+    entry = bank.report(period)["entries"][0]
+    bank.classify(entry["id"], "Account Verification", "Verified", "", entry["token"])
+    posting = finance.preview_cash_postings("2026-01-01", "2026-01-31")
+    assert len(posting.candidates) == 1
+    with pytest.raises(ValueError, match="preview changed"):
+        finance.post_cash_postings("2026-01-01", "2026-01-31", expected_signature="stale")
+    result = finance.post_cash_postings("2026-01-01", "2026-01-31", expected_signature=posting.signature())
+    assert result.posted_count == 1
+    cash_rows = finance.report("Cash Flow", "2026-01-01", "2026-01-31")
+    assert sum(row["amount_cents"] for row in cash_rows) == 100
+    bank.review(period, bank.report(period)["hash"])
+    ready = finance.period_close_readiness(2026, 1)
+    assert ready["ready"], ready["blockers"]
+    with pytest.raises(ValueError, match="changed since review"):
+        finance.close_period(2026, 1, "Finance Tester", expected_snapshot="stale")
+    closed = finance.close_period(2026, 1, "Finance Tester", expected_snapshot=ready["snapshot_hash"])
+    with pytest.raises(ValueError, match="period 2026-01 is closed"):
+        finance.post("2026-01-20", "Closed period", list(posting.candidates[0].lines))
+    with suite_database.open_connection() as connection:
+        with pytest.raises(sqlite3.IntegrityError, match="period is closed"):
+            connection.execute("UPDATE finance_bank_transactions SET notes=? WHERE id=?", ("changed", entry["id"]))
+        connection.rollback()
+    reopened = finance.reopen_period(
+        "2026-01-01", "Finance Admin", "Correct accounting records", period_lock_token(closed["closed"]),
+    )
+    assert [(event["action"], event["actor"]) for event in reopened["events"]] == [
+        ("Closed", "Finance Tester"), ("Reopened", "Finance Admin"),
+    ]
+
+
+def test_remote_reconciliation_import_copies_originals_on_api_host(server, sample_invoice, tmp_path):
+    from qms_common.document_store import resolve_link, setup_document_root
+
+    root = setup_document_root(tmp_path / "Documents")
+    remote = RemoteReconciliationStore(ApiClient(server.base_url, server.token))
+    account_id = remote.add_account("API Files Checking", "Checking")
+    content = b"Transaction Date,Transaction Description,Amount,Balance\r\n"
+    content += b"2026-02-05,Shop purchase,-20.00,80.00\r\n"
+    import hashlib
+
+    file_hash = hashlib.sha256(content).hexdigest()
+    csv_path = tmp_path / "statement.csv"
+    csv_path.write_bytes(content)
+    preview = ImportPreview(
+        sha256=file_hash,
+        rows=(BankRow("2026-02-05", "Shop purchase", Decimal("-20.00"), Decimal("80.00"), "c" * 64),),
+        pending=(),
+        warnings=(),
+    )
+    count = remote.import_with_files(
+        account_id, preview, csv_path, create_period=("2026-02-01", "2026-02-28", "100.00", "80.00"),
+    )
+    assert count == 1
+    period = remote.periods(account_id)[0]
+    imports = remote.report(period["id"])["imports"]
+    imported = next(row for row in imports if row["sha256"] == file_hash)
+    assert Path(resolve_link(imported["csv_link"], root)).read_bytes() == content
+    assert remote.verify_import_files(imports, require_pdf=False) == []
+
+    unlinked_account = remote.add_account("API Pending Originals", "Checking")
+    unlinked_period = remote.save_period(unlinked_account, "2026-02-01", "2026-02-28", "100", "80")
+    remote.import_csv(unlinked_account, preview, csv_path.name, period_id=unlinked_period)
+    unlinked = remote.report(unlinked_period)["imports"][0]
+    wrong = tmp_path / "not-the-original.csv"
+    wrong.write_bytes(b"wrong file")
+    with pytest.raises(ValueError, match="SHA256"):
+        remote.attach_import_files(unlinked["id"], csv_path=wrong)
+    remote.attach_import_files(unlinked["id"], csv_path=csv_path)
+    attached = remote.report(unlinked_period)["imports"]
+    assert Path(resolve_link(attached[0]["csv_link"], root)).read_bytes() == content
+    assert remote.verify_import_files(attached, require_pdf=False) == []
+
+
+def test_finance_desktop_reads_all_tabs_over_http(server, sample_invoice, monkeypatch):
+    import tkinter as tk
+    from threading import get_ident
+
+    from erp_api.client import RemoteExpenseStore
+    from finance.app import build_content
+
+    desktop = get_ident()
+    target = suite_database.get_database_target()
+
+    def api_host_database():
+        if get_ident() == desktop:
+            raise AssertionError("Finance desktop must not open the database in API mode")
+        return target
+
+    monkeypatch.setattr(suite_database, "get_database_target", api_host_database)
+    client = ApiClient(server.base_url, server.token)
+    finance = RemoteFinanceStore(client)
+    reconciliation = RemoteReconciliationStore(client)
+    account = reconciliation.add_account("API UI Checking", "Checking")
+    reconciliation.save_period(account, "2026-01-01", "2026-01-31", "100", "100")
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        frame = build_content(
+            root, store=finance, reconciliation_store=reconciliation, expense_store=RemoteExpenseStore(client),
+        )
+        assert frame.refresh()
+        assert frame.data is not None
+        assert frame.scenario.entity_id == finance.list_scenarios()[0]["id"]
+        assert frame.tax_page.report is not None
+        assert frame.reconciliation_page.report["period"]["account_id"] == account
+        assert frame.ledger_page.refresh()
+        assert frame.ledger_page.database_var.get() == "Database: ERP API"
+    finally:
+        root.destroy()
+
+
+def test_remote_crystal_ball_reads_edits_history_and_pricing(server, sample_invoice, tmp_path):
+    from qms_common.company_profile import load_company_profile
+    from qms_common.document_store import setup_document_root
+
+    client = ApiClient(server.base_url, server.token)
+    remote = RemoteCrystalBallStore(client)
+
+    assert remote.load_parts() == CrystalBallStore.load_parts()
+    remote.save_part_info("API Crystal", "CR-1", "A", "Anodize", "Shared notes")
+    remote.set_stock("API Crystal", "CR-1", "A", 7)
+    remote.set_history("API Crystal", "CR-1", "A", 2025, 20, 100.0)
+    part = next(part for part in remote.load_parts() if part.part_number == "CR-1")
+    assert (part.treatment, part.notes, part.stock) == ("Anodize", "Shared notes", 7)
+    assert part.history[2025].quantity == 20
+    assert remote.load_stock_label_settings().report_color == load_company_profile().report_color
+
+    setup_document_root(tmp_path / "Documents")
+    if CustomerStore.find_by_name("Sampleton") is None:
+        CustomerStore.save(Customer(name="Sampleton", customer_code="SMP"), as_new=True)
+    build = PartBuild(
+        customer="Sampleton", part_number="SMT520760", revision="A",
+        operation_lines=[OperationLine(description="Setup fee", line_charge=10)],
+    )
+    PartBuildStore.save(build)
+    direct = load_crystal_ball_analysis("Sampleton", "SMT520760", "A", 2026)
+    actual = remote.load_analysis("Sampleton", "SMT520760", "A", 2026)
+    expected_payload = direct.to_dict()
+    actual_payload = actual.to_dict()
+    expected_payload.pop("captured_at")
+    actual_payload.pop("captured_at")
+    assert actual_payload == expected_payload
+    assert actual.margin_limits == direct.margin_limits
+    part_folder = remote.prepare_pricing_folder(build.entity_id)
+    assert part_folder.is_dir()
+    assert remote.load_margin_limits() == CrystalBallStore.load_margin_limits()
+
+
+def test_remote_crystal_ball_revision_combine_snapshots_on_api_host(server, sample_invoice):
+    from qms_common import database
+
+    remote = RemoteCrystalBallStore(ApiClient(server.base_url, server.token))
+    remote.save_part_info("API Crystal", "CR-REV", "", "Paint", "")
+    remote.save_part_info("API Crystal", "CR-REV", "B", "Anodize", "")
+
+    usages = remote.revision_usage("API Crystal", "CR-REV")
+    assert {usage.revision for usage in usages} == {"", "B"}
+    remote.combine_revisions("API Crystal", "CR-REV", [""], "B")
+
+    parts = [part for part in remote.load_parts() if part.part_number == "CR-REV"]
+    assert len(parts) == 1
+    assert parts[0].revision == "B"
+    backup_root = database.get_database_path().parent / "open_erp_backups"
+    assert any(path.is_dir() for path in backup_root.iterdir())
+
+
+def test_remote_crystal_ball_revision_combine_stops_if_snapshot_fails(server, sample_invoice, monkeypatch):
+    import erp_api.app as api_app
+
+    remote = RemoteCrystalBallStore(ApiClient(server.base_url, server.token))
+    remote.save_part_info("API Crystal", "CR-FAIL", "", "Paint", "")
+    remote.save_part_info("API Crystal", "CR-FAIL", "B", "Anodize", "")
+
+    def fail_snapshot(*_args):
+        raise OSError("backup destination unavailable")
+
+    monkeypatch.setattr(api_app, "create_recovery_snapshot", fail_snapshot)
+    with pytest.raises(ApiError) as error:
+        remote.combine_revisions("API Crystal", "CR-FAIL", [""], "B")
+
+    assert error.value.status == 503
+    assert {part.revision for part in remote.load_parts() if part.part_number == "CR-FAIL"} == {"", "B"}
 
 
 def test_remote_shop_board_routes_progress_and_machine_capacity(server, sample_invoice):
@@ -1551,3 +1952,166 @@ def test_quality_builder_metrology_lookups_through_api(server, sample_invoice):
     assert remote.same_asset("A", "tool-a") and not remote.same_asset("A", "other")
     with pytest.raises(ValueError, match="requires 'Micrometer'"):
         remote.asset_evidence("A", "2026-06-01", "Micrometer")
+
+
+def test_metrology_inventory_and_calibration_records_round_trip_through_api(server, sample_invoice, tmp_path):
+    import fitz
+    from inspection_tools import db as metrology_db
+    from qms_common.document_store import setup_document_root
+
+    setup_document_root(tmp_path / "ERP Documents")
+    client = ApiClient(server.base_url, server.token)
+    store = RemoteMetrologyStore(client)
+    values = {
+        "name": "API Caliper", "category": "Caliper", "manufacturer": "Acme", "model": "C-1",
+        "serial_number": "API-001", "asset_tag": None, "description": None,
+        "calibration_interval_days": 365, "last_calibrated_on": None, "next_calibration_due_on": None,
+        "status": "serviceable", "range_min": 0.0, "range_max": 150.0, "range_unit": "mm",
+    }
+
+    tool = store.add_tool(values)
+    assert tool.asset_tag == "TAG-CAL-0001"
+    assert store.list_tools() == [tool]
+    assert store.find_tool_by_asset_tag("tag-cal-0001") == tool
+    assert store.get_tool(tool.id) == tool
+    assert store.preview_asset_tag("Caliper") == "TAG-CAL-0002"
+
+    updated_values = {**tool.to_dict(), "description": "Updated over API"}
+    updated = store.update_tool(tool.id, updated_values, expected_updated_at=tool.updated_at)
+    assert updated.description == "Updated over API"
+    with pytest.raises(RuntimeError, match="changed on another computer"):
+        store.update_tool(tool.id, updated_values, expected_updated_at=tool.updated_at)
+
+    pdf = tmp_path / "calibration.pdf"
+    with fitz.open() as document:
+        document.new_page().insert_text((40, 40), "Calibration certificate")
+        document.save(pdf)
+    event = store.record_calibration_event(
+        tool.id,
+        {"performed_on": date(2026, 12, 1), "next_due_on": date(2027, 12, 1),
+         "performed_by": "Vendor", "certificate_number": "CERT-API", "offset_notes": None, "notes": "Verified"},
+        pdf,
+    )
+    assert event in store.list_calibration_events(tool.id)
+    assert store.get_calibration_event(event.id) == event
+    assert event.certificate_path
+    assert (tmp_path / "ERP Documents" / event.certificate_path).is_file()
+    assert store.get_tool(tool.id).next_calibration_due_on == date(2027, 12, 1)
+
+    settings = store.get_tag_settings()
+    assert store.set_prefix("QC", expected=settings.prefix) == "QC"
+    with pytest.raises(RuntimeError, match="changed to"):
+        store.set_prefix("OLD", expected=settings.prefix)
+    assert store.set_type_code("Caliper", "QCL", expected="CAL") == "QCL"
+    assert next(row for row in store.list_type_codes() if row.category == "Caliper").code == "QCL"
+
+    lists = store.load_lookup_lists()
+    categories = [*lists["categories"], "Optical Comparator"]
+    store.set_lookup_list("categories", categories, expected=lists["categories"])
+    with pytest.raises(RuntimeError, match="changed on another computer"):
+        store.set_lookup_list("categories", lists["categories"], expected=lists["categories"])
+    assert "Optical Comparator" in store.load_lookup_lists()["categories"]
+
+    # The API setup initializes the same backend-neutral schema used by the desktop store.
+    with metrology_db.open_connection() as connection:
+        assert metrology_db.find_tool_by_asset_tag(connection, "tag-cal-0001").id == tool.id
+        legacy_tool = metrology_db.add_tool(
+            connection, {
+                **values, "name": "Legacy Gauge", "serial_number": "LEG-003", "asset_tag": "LEG-0003",
+            },
+        )
+    store.retag_legacy_tools({str(legacy_tool.id): "LEG-0003"})
+    alias_match = store.find_tool_by_asset_tag("leg-0003")
+    assert alias_match is not None and alias_match.id == legacy_tool.id
+    with metrology_db.open_connection() as connection:
+        with pytest.raises(sqlite3.IntegrityError, match="reserved"):
+            metrology_db.add_tool(connection, {**values, "asset_tag": "leg-0003"})
+        with pytest.raises(sqlite3.IntegrityError, match="already assigned"):
+            metrology_db.add_tool(connection, {**values, "asset_tag": "tag-cal-0001"})
+
+
+def test_material_plans_and_purchase_order_import_round_trip_through_api(server, sample_invoice):
+    from erp_api.client import RemoteMaterialPlannerStore
+    from material_planner.model import MaterialPlan, PlanLine
+
+    order = PurchaseOrder(po_number="MP-API-1", customer="Sampleton")
+    order.add_line_item("MP-100", "A", 3, "2026-12-30")
+    PurchaseOrderStore.save(order)
+    store = RemoteMaterialPlannerStore(ApiClient(server.base_url, server.token))
+    plan = MaterialPlan(name="Weekly Material Plan", lines=[
+        PlanLine(part_number="MP-100", revision="A", customer="Sampleton", material="316L", max_cut_in=1.5),
+    ])
+
+    store.save(plan)
+    assert store.load(plan.entity_id) == plan
+    assert any(row["id"] == plan.entity_id for row in store.list_summaries())
+    assert store.remembered_material("mp-100", "a") == "316L"
+    assert "316L" in store.material_suggestions()
+    (imported,) = store.lines_from_purchase_order(order.entity_id)
+    assert imported.source_line_id == order.line_items[0].entity_id
+    assert imported.material == "316L"
+
+    result = store.add_order_lines_to_plan(
+        "weekly material plan", [(order.entity_id, order.line_items[0].entity_id)], material="4140",
+    )
+    assert result["saved"] and not result["created"] and result["plan_id"] == plan.entity_id
+    assert result["added"][0].material == "4140"
+    assert len(store.load(plan.entity_id).lines) == 2
+    assert store.remembered_material("MP-100", "A") == "4140"
+
+    store.delete(plan.entity_id)
+    assert not any(row["id"] == plan.entity_id for row in store.list_summaries())
+
+
+def test_tooling_library_crud_and_fusion_import_round_trip_through_api(server, sample_invoice):
+    from erp_api.client import RemoteToolingStore
+    from tooling_library.churn import ChurnProfile, WearLine
+    from tooling_library.fusion import FusionTool
+    from tooling_library.model import Component, SupplierPrice, ToolAssembly, ToolItem
+    from tooling_library.persistence import ToolingStore
+
+    store = RemoteToolingStore(ApiClient(server.base_url, server.token))
+    item = ToolItem(description="Remote end mill", suppliers=[
+        SupplierPrice(supplier="Sampleton", supplier_part="EM-100", price=24, is_preferred=True),
+    ])
+    store.save_item(item)
+    assert store.items()[item.entity_id] == item
+
+    assembly = ToolAssembly(name="Remote tool", machine="Remote Mill", tool_number=3, components=[
+        Component(item_id=item.entity_id, role="Cutter"),
+    ])
+    store.save_assembly(assembly)
+    assert store.assemblies() == ToolingStore.assemblies()
+    assert store.usage()[item.entity_id] == 1
+    assert "Remote Mill" in store.machines()
+    machine = store.find_machine("Remote Mill")
+    assert machine is not None and machine.entity_id == store.assemblies()[0].machine_id
+    with pytest.raises(ValueError, match="used in 1 tool assembly"):
+        store.delete_item(item.entity_id)
+
+    store.add_type("Remote Cutter", False)
+    store.add_series("Remote Cutter", "Series A")
+    store.update_type("Remote Cutter", "Remote End Mill", False)
+    assert store.stored_series()["Remote End Mill"] == ["Series A"]
+    store.rename_series("Remote End Mill", "Series A", "Series B")
+    assert store.stored_series()["Remote End Mill"] == ["Series B"]
+    store.remove_series("Remote End Mill", "Series B")
+    store.remove_type("Remote End Mill")
+
+    profile = ChurnProfile(name="Remote Profile", lines=[
+        WearLine(description="Remote insert", unit_cost=2, life_minutes=60, usage_percent=20),
+    ])
+    store.save_profile(profile)
+    assert store.profiles() == [profile]
+    store.delete_profile(profile.entity_id)
+
+    fusion_item = ToolItem(item_type="End Mill", description="Fusion end mill", fusion_type="flat end mill")
+    fusion = FusionTool("fusion-guid-1", "Fusion tool", fusion_item, None, 7, 0.75)
+    preview = store.preview_import([fusion], "Remote Fusion Mill")
+    assert preview.count("Assembly", "New") == 1
+    applied = store.apply_import([fusion], "Remote Fusion Mill")
+    assert applied.count("Assembly", "New") == 1
+    imported_assembly = next(row for row in store.assemblies() if row.fusion_guid == fusion.guid)
+    store.delete_assembly(imported_assembly.entity_id)
+    store.delete_assembly(assembly.entity_id)
+    store.delete_item(item.entity_id)

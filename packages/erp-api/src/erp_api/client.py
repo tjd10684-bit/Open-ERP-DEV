@@ -9,26 +9,42 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
-from datetime import date
-from decimal import Decimal
-from pathlib import Path
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
+from crystal_ball.pricing import CostRow, PricingAnalysis, PricingOrder, PricingYear
+from crystal_ball.projection_model import HistoryEntry, OrderRecord, PartRecord
+from crystal_ball.revisions import RevisionUsage
 from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerInUseError, StaleCustomerError
 from employee_registry.persistence import Employee
+from expense_tracker.expense_model import Purchase, purchase_from_dict, purchase_to_dict
+from expense_tracker.reporting import ExpenseRow
+from finance.finance_model import (
+    FinanceData, Scenario, finance_data_from_dict, scenario_from_dict,
+)
+from finance.ledger_sync import CashPosting, PostingIssue, PostingPreview
+from finance.opening_balances import OpeningBalancePreview
+from finance.tax import TaxReport, TaxRow
 from inspection_front_end.modules.asset_traceability import AssetEvidence
+from inspection_tools.asset_tags import TagSettings, TypeCode
+from inspection_tools.models import CalibrationEvent, InspectionTool
 from invoicing.invoice_model import CloseoutRow, Invoice, InvoiceLineItem
 from invoicing.persistence import MissingInvoiceError, PaidInvoiceError, PaymentConflictError, StalePaymentError
 from job_traveler.job_model import Job, JobTraveler, JobTree, PurchasedComponentRequirement, TravelerOperationStep
 from job_traveler.po_review import LineReview, OrderReview
+from ledger.persistence import JournalLine
 from master_schedule.board_model import BoardCard, BoardStep
 from master_schedule.capacity import Machine
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
+from material_planner.model import MaterialPlan, PlanLine, plan_from_dict, plan_to_dict
 from material_certificates.persistence import (
     CERTS_FOLDER, MAX_UPLOAD_BYTES, Certificate, CertificateStore, StaleCertificateError,
 )
@@ -38,11 +54,22 @@ from part_builder.persistence import StaleRecordError
 from po_builder.persistence import DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import DatabaseError
-from qms_common.document_store import DocumentStoreError, current_document_root, to_relative
+from qms_common.company_profile import CompanyProfile
+from qms_common.document_store import (
+    DocumentRootNotConfigured, DocumentStoreError, current_document_root, ensure_folder,
+    locate_document_root, to_relative,
+)
+from quote_builder.margin import MarginLimits
 from quote_builder.quote_model import Quote
 from quote_builder.followup import FollowUp
 from time_tracker.persistence import WorkSession
 from tooling_library.churn import ChurnProfile
+from tooling_library.fusion import FusionTool, ImportResult, PreviewRow
+from tooling_library.model import (
+    SupplierPrice, ToolAssembly, ToolItem, assembly_from_dict, item_to_dict,
+)
+from qms_common.machines import Machine as SharedMachine
+from qms_common.session import jsonable
 
 
 class ApiError(DatabaseError):
@@ -580,6 +607,314 @@ class ApiClient:
     def material_certificates(self, *, available_only: bool = False) -> list[Certificate]:
         payload = self._get("/v1/material-certificates", {"available_only": _flag(available_only)})
         return [Certificate(**item) for item in payload["certificates"]]
+
+    def material_plan_summaries(self) -> list[dict[str, object]]:
+        return self._get("/v1/material-plans")["plans"]
+
+    def material_plan(self, entity_id: str) -> MaterialPlan:
+        try:
+            return plan_from_dict(self._get(f"/v1/material-plans/{quote(entity_id, safe='')}"))
+        except ApiError as error:
+            if error.status == 404:
+                raise ValueError("The selected material plan is no longer saved.") from error
+            raise
+
+    def save_material_plan(self, plan: MaterialPlan) -> None:
+        result = self._request(
+            "PUT", f"/v1/material-plans/{quote(plan.entity_id, safe='')}",
+            payload={"plan": plan_to_dict(plan)},
+        )
+        if result is not None:
+            raise ApiError("The Open ERP API returned an unexpected response.")
+
+    def delete_material_plan(self, entity_id: str) -> None:
+        self._request("DELETE", f"/v1/material-plans/{quote(entity_id, safe='')}")
+
+    def material_plan_suggestions(self) -> list[str]:
+        return self._get("/v1/material-plans/material-suggestions")["materials"]
+
+    def remembered_material(self, part_number: str, revision: str) -> str:
+        return self._get(
+            "/v1/material-plans/remembered-material",
+            {"part_number": part_number, "revision": revision},
+        )["material"]
+
+    def material_plan_lines_from_purchase_order(self, order_id: str) -> list[PlanLine]:
+        payload = self._get(f"/v1/material-plans/purchase-orders/{quote(order_id, safe='')}/lines")
+        return [PlanLine(**line) for line in payload["lines"]]
+
+    def add_order_lines_to_material_plan(
+        self, plan_name: str, line_refs: list[tuple[str, str]], *, material: str = "", notes: str = "",
+    ) -> dict[str, object]:
+        result = self._request(
+            "POST", "/v1/material-plans/add-order-lines",
+            payload={
+                "plan_name": plan_name, "line_refs": line_refs, "material": material, "notes": notes,
+            },
+        )
+        result["added"] = [PlanLine(**line) for line in result["added"]]
+        return result
+
+    def crystal_ball_parts(self) -> list[PartRecord]:
+        try:
+            parts = []
+            for row in self._get("/v1/crystal-ball/parts")["parts"]:
+                values = dict(row)
+                values["history"] = {
+                    int(entry["year"]): HistoryEntry(**entry) for entry in values["history"]
+                }
+                values["orders"] = [OrderRecord(**order) for order in values["orders"]]
+                parts.append(PartRecord(**values))
+            return parts
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid Crystal Ball part history.") from error
+
+    def save_crystal_ball_part_info(
+        self, customer: str, part_number: str, revision: str, treatment: str, notes: str,
+    ) -> None:
+        self._crystal_ball_write("PUT", "/v1/crystal-ball/part-info", {
+            "customer": customer, "part_number": part_number, "revision": revision,
+            "treatment": treatment, "notes": notes,
+        })
+
+    def set_crystal_ball_stock(
+        self, customer: str, part_number: str, revision: str, stock: int | None, checked: date | None = None,
+    ) -> None:
+        self._crystal_ball_write("PUT", "/v1/crystal-ball/stock", {
+            "customer": customer, "part_number": part_number, "revision": revision,
+            "stock": stock, "checked": checked.isoformat() if checked else None,
+        })
+
+    def set_crystal_ball_history(
+        self, customer: str, part_number: str, revision: str, year: int, quantity: int, revenue: float | None,
+    ) -> None:
+        self._crystal_ball_write("PUT", "/v1/crystal-ball/history", {
+            "customer": customer, "part_number": part_number, "revision": revision,
+            "year": year, "quantity": quantity, "revenue": revenue,
+        })
+
+    def delete_crystal_ball_history(self, customer: str, part_number: str, revision: str, year: int) -> None:
+        params = urlencode({
+            "customer": customer, "part_number": part_number, "revision": revision, "year": year,
+        })
+        self._crystal_ball_write("DELETE", f"/v1/crystal-ball/history?{params}")
+
+    def crystal_ball_revision_usage(self, customer: str, part_number: str) -> list[RevisionUsage]:
+        try:
+            rows = self._get("/v1/crystal-ball/revision-usage", {
+                "customer": customer, "part_number": part_number,
+            })["revisions"]
+            return [RevisionUsage(**row) for row in rows]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid Crystal Ball revision usage.") from error
+
+    def combine_crystal_ball_revisions(
+        self, customer: str, part_number: str, revisions: list[str], new_revision: str,
+    ) -> dict[str, int]:
+        try:
+            return self._request("POST", "/v1/crystal-ball/revisions/combine", payload={
+                "customer": customer, "part_number": part_number,
+                "revisions": revisions, "new_revision": new_revision,
+            })["changed"]
+        except ApiError as error:
+            if error.status in (400, 409) and _error_kind(error) == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def crystal_ball_pricing_analysis(
+        self, customer: str, part_number: str, revision: str, year: int,
+    ) -> PricingAnalysis:
+        try:
+            payload = self._get("/v1/crystal-ball/pricing-analysis", {
+                "customer": customer, "part_number": part_number, "revision": revision, "year": str(year),
+            })
+            return _pricing_analysis_from_dict(payload)
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid Crystal Ball pricing data.") from error
+
+    def crystal_ball_margin_limits(self) -> MarginLimits:
+        try:
+            values = self._get("/v1/crystal-ball/margin-limits")
+            return MarginLimits(
+                red_below=Decimal(values["red_below"]), green_above=Decimal(values["green_above"]),
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid Crystal Ball margin limits.") from error
+
+    def crystal_ball_stock_label_settings(self) -> CompanyProfile:
+        try:
+            values = self._get("/v1/crystal-ball/stock-label-settings")
+            return CompanyProfile(
+                report_color=values["report_color"],
+                packing_label_mode=values["packing_label_mode"],
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid stock-label settings.") from error
+
+    def prepare_crystal_ball_pricing_folder(self, build_id: str) -> Path:
+        try:
+            values = self._request(
+                "POST", "/v1/crystal-ball/pricing-folder", payload={"build_id": build_id},
+            )
+        except ApiError as error:
+            if error.status == 404 and _error_kind(error) == "not_found":
+                raise ValueError(_error_message(error)) from error
+            raise
+        try:
+            relative = PurePosixPath(values["folder"])
+            if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+                raise ValueError("The API returned an invalid pricing folder.")
+            return ensure_folder(current_document_root(), relative)
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid pricing folder.") from error
+
+    def _crystal_ball_write(self, method: str, path: str, payload: Any = None) -> None:
+        try:
+            result = self._request(method, path, payload=payload)
+        except ApiError as error:
+            if error.status in (400, 404, 409) and _error_kind(error) in ("invalid", "not_found"):
+                raise ValueError(_error_message(error)) from error
+            raise
+        if result is not None:
+            raise ApiError("The Open ERP API returned an unexpected response.")
+
+    def tooling_items(self) -> dict[str, ToolItem]:
+        try:
+            rows = self._get("/v1/tooling/items")["items"]
+            items = []
+            for row in rows:
+                values = dict(row)
+                values["suppliers"] = [SupplierPrice(**supplier) for supplier in values.get("suppliers", [])]
+                items.append(ToolItem(**values))
+            return {item.entity_id: item for item in items}
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid tooling catalog data.") from error
+
+    def tooling_assemblies(self) -> list[ToolAssembly]:
+        try:
+            return [assembly_from_dict(row) for row in self._get("/v1/tooling/assemblies")["assemblies"]]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid tooling assembly data.") from error
+
+    def tooling_usage(self) -> dict[str, int]:
+        try:
+            usage = self._get("/v1/tooling/usage")["usage"]
+            if not isinstance(usage, dict) or any(type(value) is not int or value < 0 for value in usage.values()):
+                raise TypeError("usage must map item IDs to non-negative counts")
+            return usage
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned invalid tooling usage data.") from error
+
+    def tooling_machines(self) -> list[SharedMachine]:
+        try:
+            return [
+                SharedMachine(**{**row, "weekdays": tuple(row["weekdays"])})
+                for row in self._get("/v1/tooling/machines")["machines"]
+            ]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid tooling machine data.") from error
+
+    def tooling_machine_by_name(self, name: str) -> SharedMachine | None:
+        try:
+            row = self._get("/v1/tooling/machines/by-name", {"name": name})
+            return None if row is None else SharedMachine(**{**row, "weekdays": tuple(row["weekdays"])})
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid tooling machine data.") from error
+
+    def tooling_custom_types(self) -> dict[str, bool]:
+        try:
+            values = self._get("/v1/tooling/types")["types"]
+            if not isinstance(values, dict) or any(type(value) is not bool for value in values.values()):
+                raise TypeError("types must map names to booleans")
+            return values
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned invalid tooling type data.") from error
+
+    def tooling_stored_series(self) -> dict[str, list[str]]:
+        try:
+            values = self._get("/v1/tooling/series")["series"]
+            if not isinstance(values, dict) or any(
+                not isinstance(rows, list) or not all(isinstance(row, str) for row in rows)
+                for rows in values.values()
+            ):
+                raise TypeError("series must map types to lists of names")
+            return values
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned invalid tooling series data.") from error
+
+    def tooling_churn_profiles(self) -> list[ChurnProfile]:
+        try:
+            return [ChurnProfile.from_dict(row) for row in self._get("/v1/tooling/churn-profiles")["profiles"]]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid tooling churn profiles.") from error
+
+    def tooling_fusion_import(self, tools: list[FusionTool], machine: str, *, preview: bool) -> ImportResult:
+        action = "preview" if preview else "apply"
+        result = self._request(
+            "POST", f"/v1/tooling/fusion-import/{action}",
+            payload={"machine": machine, "tools": [asdict(tool) for tool in tools]},
+        )
+        try:
+            return ImportResult(rows=[PreviewRow(**row) for row in result["rows"]])
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid Fusion import preview.") from error
+
+    def _tooling_write(self, method: str, path: str, payload: Any = None) -> Any:
+        try:
+            return self._request(method, path, payload=payload)
+        except ApiError as error:
+            if error.status in (400, 404, 409) and _error_kind(error) in ("invalid", "not_found"):
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def save_tooling_item(self, item: ToolItem) -> None:
+        self._tooling_write("PUT", f"/v1/tooling/items/{quote(item.entity_id, safe='')}",
+                            {"record": item_to_dict(item)})
+
+    def delete_tooling_item(self, entity_id: str) -> None:
+        self._tooling_write("DELETE", f"/v1/tooling/items/{quote(entity_id, safe='')}")
+
+    def save_tooling_assembly(self, assembly: ToolAssembly) -> None:
+        self._tooling_write("PUT", f"/v1/tooling/assemblies/{quote(assembly.entity_id, safe='')}",
+                            {"record": asdict(assembly)})
+
+    def delete_tooling_assembly(self, entity_id: str) -> None:
+        self._tooling_write("DELETE", f"/v1/tooling/assemblies/{quote(entity_id, safe='')}")
+
+    def add_tooling_type(self, name: str, is_component: bool) -> str:
+        return self._tooling_write("POST", "/v1/tooling/types", {
+            "name": name, "is_component": is_component,
+        })["name"]
+
+    def update_tooling_type(self, old: str, new: str, is_component: bool) -> int:
+        return self._tooling_write("PUT", f"/v1/tooling/types/{quote(old, safe='')}", {
+            "new_name": new, "is_component": is_component,
+        })["items_changed"]
+
+    def remove_tooling_type(self, name: str) -> None:
+        self._tooling_write("DELETE", f"/v1/tooling/types/{quote(name, safe='')}")
+
+    def add_tooling_series(self, item_type: str, name: str) -> str:
+        return self._tooling_write("POST", "/v1/tooling/series", {
+            "item_type": item_type, "name": name,
+        })["name"]
+
+    def rename_tooling_series(self, item_type: str, old: str, new: str) -> int:
+        path = f"/v1/tooling/series/{quote(item_type, safe='')}/{quote(old, safe='')}"
+        return self._tooling_write("PUT", path, {"new_name": new})["items_changed"]
+
+    def remove_tooling_series(self, item_type: str, name: str) -> int:
+        path = f"/v1/tooling/series/{quote(item_type, safe='')}/{quote(name, safe='')}"
+        return self._tooling_write("DELETE", path)["items_changed"]
+
+    def save_tooling_churn_profile(self, profile: ChurnProfile) -> None:
+        self._tooling_write(
+            "PUT", f"/v1/tooling/churn-profiles/{quote(profile.entity_id, safe='')}",
+            {"profile": profile.to_dict()},
+        )
+
+    def delete_tooling_churn_profile(self, entity_id: str) -> None:
+        self._tooling_write("DELETE", f"/v1/tooling/churn-profiles/{quote(entity_id, safe='')}")
 
     def material_certificate(self, entity_id: str) -> Certificate:
         try:
@@ -1206,6 +1541,512 @@ class RemoteCertificateStore:
     pdf = staticmethod(CertificateStore.pdf)
 
 
+class RemoteMaterialPlannerStore:
+    """Material Planner's saved plans and order-line imports, backed by the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def list_summaries(self) -> list[dict[str, object]]:
+        return self._client.material_plan_summaries()
+
+    def load(self, entity_id: str) -> MaterialPlan:
+        return self._client.material_plan(entity_id)
+
+    def save(self, plan: MaterialPlan) -> None:
+        self._client.save_material_plan(plan)
+
+    def delete(self, entity_id: str) -> None:
+        self._client.delete_material_plan(entity_id)
+
+    def remembered_material(self, part_number: str, revision: str) -> str:
+        return self._client.remembered_material(part_number, revision)
+
+    def material_suggestions(self) -> list[str]:
+        return self._client.material_plan_suggestions()
+
+    def lines_from_purchase_order(self, order_id: str) -> list[PlanLine]:
+        return self._client.material_plan_lines_from_purchase_order(order_id)
+
+    def add_order_lines_to_plan(
+        self, plan_name: str, line_refs: list[tuple[str, str]], *, material: str = "", notes: str = "",
+    ) -> dict[str, object]:
+        return self._client.add_order_lines_to_material_plan(
+            plan_name, line_refs, material=material, notes=notes,
+        )
+
+
+class RemoteReconciliationStore:
+    """Finance reconciliation operations executed against the API host."""
+
+    _ACTIONS = frozenset({
+        "accounts", "bank_rules", "save_bank_rule", "delete_bank_rule", "payee_choices", "payee_rules",
+        "save_payee_rule", "delete_payee_rule", "add_account", "rename_account", "periods", "save_period",
+        "import_csv", "attach_import_files", "candidates", "match", "classify", "annotate", "create_expense",
+        "mark_owner_paid", "mark_paid_to_owner", "invoice_payment_eligible", "record_invoice_payment", "report",
+        "review", "open_items", "load_board", "journal_accounts", "source_record", "transaction",
+        "allocation_effect", "verify_import_files", "reconciliation_snapshot", "allocated_amount",
+        "duplicate_expense_hashes",
+    })
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    @staticmethod
+    def _upload_data(path: Path, expected_hash: str | None = None) -> tuple[str, str]:
+        contents = Path(path).read_bytes()
+        if len(contents) > MAX_UPLOAD_BYTES:
+            raise ValueError("The bank file exceeds the 50 MB upload limit.")
+        if expected_hash is not None and hashlib.sha256(contents).hexdigest() != expected_hash:
+            raise ValueError(f"{Path(path).name} does not match the saved or previewed SHA256.")
+        return Path(path).name, base64.b64encode(contents).decode("ascii")
+
+    def import_with_files(
+        self, account_id: str, preview: Any, csv_path: Path, *, pdf_path: Path | None = None,
+        period_id: str | None = None, complete_interim: bool = False, expected_period: str | None = None,
+        create_period: tuple[str, str, Any, Any] | None = None, saved_name: str | None = None,
+    ) -> int:
+        csv_name, csv_data = self._upload_data(Path(csv_path), preview.sha256)
+        pdf_name = pdf_data = None
+        if preview.evidence is not None:
+            if pdf_path is None:
+                raise ValueError("Select the statement PDF used in the import preview.")
+            pdf_name, pdf_data = self._upload_data(Path(pdf_path), preview.evidence.sha256)
+        elif pdf_path is not None:
+            raise ValueError("A statement PDF cannot be attached without verified PDF evidence.")
+        try:
+            result = self._client._request(
+                "POST", "/v1/finance/reconciliation/import", timeout=60,
+                payload={
+                    "account_id": account_id, "preview": self._preview_payload(preview),
+                    "csv_filename": csv_name, "csv_base64": csv_data,
+                    "pdf_filename": pdf_name, "pdf_base64": pdf_data,
+                    "period_id": period_id, "complete_interim": complete_interim,
+                    "expected_period": expected_period, "create_period": create_period, "saved_name": saved_name,
+                },
+            )
+            return int(result["imported"])
+        except ApiError as error:
+            if error.status == 400 and _error_kind(error) == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def attach_import_files(
+        self, identity: str, *, csv_path: Path | None = None, pdf_path: Path | None = None,
+    ) -> None:
+        csv_name = csv_data = pdf_name = pdf_data = None
+        if csv_path is not None:
+            csv_name, csv_data = self._upload_data(csv_path)
+        if pdf_path is not None:
+            pdf_name, pdf_data = self._upload_data(pdf_path)
+        try:
+            self._client._request(
+                "POST", "/v1/finance/reconciliation/attach-files", timeout=60,
+                payload={
+                    "identity": identity, "csv_filename": csv_name, "csv_base64": csv_data,
+                    "pdf_filename": pdf_name, "pdf_base64": pdf_data,
+                },
+            )
+        except ApiError as error:
+            if error.status == 400 and _error_kind(error) == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    @staticmethod
+    def _preview_payload(preview: Any) -> dict:
+        payload = jsonable(preview)
+        if preview.evidence is not None:
+            payload["evidence"]["activity"] = [
+                [when, str(amount), count] for (when, amount), count in preview.evidence.activity.items()
+            ]
+        return payload
+
+    def _call(self, action: str, *args, **kwargs) -> Any:
+        values = list(args)
+        if action == "import_csv":
+            values[1] = self._preview_payload(values[1])
+        elif action == "create_expense":
+            values[1] = purchase_to_dict(values[1])
+        try:
+            result = self._client._request(
+                "POST", "/v1/finance/reconciliation/action",
+                payload={"action": action, "args": jsonable(values), "kwargs": jsonable(kwargs)},
+            )
+        except ApiError as error:
+            if error.status == 400 and _error_kind(error) == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+        if action == "candidates":
+            for row in result:
+                for key in ("total", "remaining"):
+                    row[key] = Decimal(row[key])
+        elif action == "source_record":
+            result = tuple(result)
+            result = (Decimal(result[0]), *result[1:])
+        elif action in ("allocation_effect", "allocated_amount"):
+            result = Decimal(result)
+        elif action == "load_board":
+            for card in (*result["expenses"], *result["invoices"]):
+                for key in ("total", "used", "remaining"):
+                    card[key] = Decimal(card[key])
+        return result
+
+    def __getattr__(self, name: str):
+        if name not in self._ACTIONS:
+            raise AttributeError(name)
+        return lambda *args, **kwargs: self._call(name, *args, **kwargs)
+
+
+class RemoteFinanceStore:
+    """Finance reports, planning, and ledger operations backed by the application API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def _request(
+        self, method: str, path: str, *, payload: Any = None, params: dict[str, str] | None = None,
+    ) -> Any:
+        try:
+            return self._client._request(method, f"/v1/finance/{path}", payload=payload, params=params)
+        except ApiError as error:
+            if error.status == 400 and _error_kind(error) == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def load_data(self) -> FinanceData:
+        try:
+            return finance_data_from_dict(self._request("GET", "data"))
+        except (KeyError, TypeError, ValueError, InvalidOperation) as error:
+            raise ApiError("The Open ERP API returned invalid Finance report data.") from error
+
+    def accounts_payable(self, as_of: str) -> list[dict]:
+        rows = self._request("GET", "accounts-payable", params={"as_of": as_of})
+        try:
+            for row in rows:
+                for key in ("total", "paid", "balance"):
+                    row[key] = Decimal(row[key])
+            return rows
+        except (KeyError, TypeError, ValueError, InvalidOperation) as error:
+            raise ApiError("The Open ERP API returned invalid accounts-payable data.") from error
+
+    def tax_report(self, year: int, as_of: date) -> TaxReport:
+        payload = self._request("GET", "tax-report", params={
+            "year": str(year), "as_of": as_of.isoformat(),
+        })
+        try:
+            rows = []
+            for row in payload["rows"]:
+                expense = dict(row["expense"])
+                for key in ("quantity", "price", "amount"):
+                    expense[key] = Decimal(expense[key]) if expense[key] is not None else None
+                rows.append(TaxRow(ExpenseRow(**expense), row["tax_category"], row["receipt"]))
+            return TaxReport(
+                year=payload["year"], through=payload["through"], categories=payload["categories"],
+                mappings=payload["mappings"], rows=rows,
+            )
+        except (KeyError, TypeError, ValueError, InvalidOperation) as error:
+            raise ApiError("The Open ERP API returned invalid Finance tax report data.") from error
+
+    def save_tax_mapping(self, category_id: str, tax_category: str) -> None:
+        self._request("PUT", "tax-mapping", payload={
+            "category_id": category_id, "tax_category": tax_category,
+        })
+
+    def list_scenarios(self) -> list[dict]:
+        return self._request("GET", "scenarios")
+
+    def load_scenario(self, identity: str) -> Scenario:
+        try:
+            payload = self._request("GET", f"scenarios/{quote(identity, safe='')}")
+            return scenario_from_dict(payload)
+        except (KeyError, TypeError, ValueError, InvalidOperation) as error:
+            raise ApiError("The Open ERP API returned invalid Finance scenario data.") from error
+
+    def save_scenario(self, scenario: Scenario) -> str:
+        scenario.validate()
+        return self._request("PUT", "scenarios", payload={"scenario": jsonable(scenario)})["id"]
+
+    def document_root(self) -> Path:
+        setting = self._request("GET", "document-root")
+        if setting is None:
+            raise DocumentRootNotConfigured("No document folder has been set up on the Finance API host.")
+        return locate_document_root(setting["root_id"], setting["name"])
+
+    def reports(self):
+        return nullcontext(self)
+
+    def report_accounts(self) -> dict:
+        return self._request("GET", "ledger/report-accounts")
+
+    def report(self, name: str, start: str, end: str, account_id: str = "") -> list[dict]:
+        if name == "Accounts Payable":
+            return self.accounts_payable(end)
+        return self._request("GET", "ledger/report", params={
+            "name": name, "start": start, "end": end, "account_id": account_id,
+        })
+
+    def accounts(self) -> list[dict]:
+        return self._request("GET", "ledger/accounts")
+
+    def post(self, entry_date: str, memo: str, lines: list[JournalLine]) -> str:
+        return self._request("POST", "ledger/journals", payload={
+            "entry_date": entry_date, "memo": memo, "lines": [
+                {"account_id": line.account_id, "description": line.description,
+                 "debit_cents": line.debit_cents, "credit_cents": line.credit_cents} for line in lines
+            ],
+        })["id"]
+
+    def reverse(self, entry_id: str, reversal_date: str, memo: str) -> str:
+        return self._request("POST", f"ledger/journals/{quote(entry_id, safe='')}/reverse", payload={
+            "reversal_date": reversal_date, "memo": memo,
+        })["id"]
+
+    @staticmethod
+    def _posting_preview(data: dict) -> PostingPreview:
+        return PostingPreview(
+            candidates=[CashPosting(**(row | {"lines": tuple(JournalLine(**line) for line in row["lines"])}))
+                        for row in data["candidates"]],
+            issues=[PostingIssue(**row) for row in data["issues"]],
+            already_posted=data["already_posted"], posted_count=data["posted_count"],
+        )
+
+    def preview_cash_postings(self, start: str, end: str) -> PostingPreview:
+        return self._posting_preview(self._request("GET", "ledger/cash-postings", params={"start": start, "end": end}))
+
+    def post_cash_postings(self, start: str, end: str, *, expected_signature: str) -> PostingPreview:
+        return self._posting_preview(self._request("POST", "ledger/cash-postings", payload={
+            "start": start, "end": end, "expected_signature": expected_signature,
+        }))
+
+    def opening_balance_accounts(self) -> list[dict]:
+        return self._request("GET", "ledger/opening-accounts")
+
+    def add_opening_balance_account(self, name: str, account_type: str) -> str:
+        return self._request("POST", "ledger/opening-accounts", payload={
+            "name": name, "account_type": account_type,
+        })["id"]
+
+    def confirmed_opening_balances(self) -> list[dict]:
+        return self._request("GET", "ledger/opening-balances")
+
+    def preview_opening_balances(self, balances: dict[str, int]) -> OpeningBalancePreview:
+        data = self._request("POST", "ledger/opening-balances/preview", payload={"balances": balances})
+        return OpeningBalancePreview(**(data | {
+            "rows": tuple(data["rows"]), "lines": tuple(JournalLine(**line) for line in data["lines"]),
+        }))
+
+    def confirm_opening_balances(
+        self, balances: dict[str, int], actor: str, expected_signature: str,
+    ) -> str | None:
+        return self._request("POST", "ledger/opening-balances", payload={
+            "balances": balances, "actor": actor, "expected_signature": expected_signature,
+        })["id"]
+
+    def period_close_readiness(self, year: int, month: int) -> dict:
+        return self._request("GET", f"ledger/periods/{year}/{month}")
+
+    def close_period(self, year: int, month: int, actor: str, *, expected_snapshot: str) -> dict:
+        return self._request("POST", f"ledger/periods/{year}/{month}/close", payload={
+            "actor": actor, "expected_snapshot": expected_snapshot,
+        })
+
+    def reopen_period(self, starts: str, actor: str, reason: str, expected: str) -> dict:
+        return self._request("POST", f"ledger/periods/{quote(starts, safe='')}/reopen", payload={
+            "actor": actor, "reason": reason, "expected": expected,
+        })
+
+
+class RemoteExpenseStore:
+    """Expense Tracker store backed by the application API, not the desktop database."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def _request(
+        self, method: str, path: str, *, payload: Any = None, params: dict[str, str] | None = None,
+    ) -> Any:
+        try:
+            return self._client._request(method, f"/v1/expenses/{path}", payload=payload, params=params)
+        except ApiError as error:
+            if error.status == 400 and _error_kind(error) == "invalid":
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def references(self, kind: str, *, active_only: bool = False) -> list[dict]:
+        return self._request("GET", f"references/{quote(kind, safe='')}", params={"active_only": str(active_only)})
+
+    def supplier_choices(self) -> list[dict]:
+        return self._request("GET", "supplier-choices")
+
+    def resolve_supplier(self, name: str) -> str:
+        return self._request("POST", "supplier-choices/resolve", payload={"name": name})["id"]
+
+    def save_reference(
+        self, kind: str, name: str, description: str = "", *, entity_id: str | None = None, active: bool = True,
+    ) -> str:
+        return self._request("PUT", f"references/{quote(kind, safe='')}", payload={
+            "name": name, "description": description, "entity_id": entity_id, "active": active,
+        })["id"]
+
+    def load(self, entity_id: str) -> Purchase | None:
+        try:
+            payload = self._request("GET", f"purchases/{quote(entity_id, safe='')}")
+        except ApiError as error:
+            if error.status == 404 and _error_kind(error) == "not_found":
+                return None
+            raise
+        return self._parse_purchase(payload)
+
+    def all_purchases(self) -> list[Purchase]:
+        return [self._parse_purchase(row) for row in self._request("GET", "purchases")]
+
+    def duplicate_references(self, purchase: Purchase) -> list[Purchase]:
+        rows = self._request("POST", "purchases/duplicate-references", payload=purchase_to_dict(purchase))
+        return [self._parse_purchase(row) for row in rows]
+
+    def credit_status(self, identity: str) -> dict[str, Decimal]:
+        payload = self._request("GET", f"purchases/{quote(identity, safe='')}/credit-status")
+        try:
+            return {key: Decimal(payload[key]) for key in ("total", "applied", "bank_matched", "remaining")}
+        except (KeyError, TypeError, InvalidOperation) as error:
+            raise ApiError("The Open ERP API returned invalid supplier credit totals.") from error
+
+    def save(self, purchase: Purchase) -> str:
+        return self._request("PUT", "purchases", payload=purchase_to_dict(purchase))["id"]
+
+    @staticmethod
+    def _parse_purchase(payload: dict) -> Purchase:
+        try:
+            return purchase_from_dict(payload)
+        except (KeyError, TypeError, ValueError, InvalidOperation) as error:
+            raise ApiError("The Open ERP API returned invalid purchase data.") from error
+
+
+class RemoteCrystalBallStore:
+    """Crystal Ball history, pricing and revision operations, backed by the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def load_parts(self) -> list[PartRecord]:
+        return self._client.crystal_ball_parts()
+
+    def save_part_info(
+        self, customer: str, part_number: str, revision: str, treatment: str = "", notes: str = "",
+    ) -> None:
+        self._client.save_crystal_ball_part_info(customer, part_number, revision, treatment, notes)
+
+    def set_stock(self, customer: str, part_number: str, revision: str, stock: int | None) -> None:
+        self._client.set_crystal_ball_stock(customer, part_number, revision, stock)
+
+    def set_history(
+        self, customer: str, part_number: str, revision: str, year: int, quantity: int, revenue: float | None,
+    ) -> None:
+        self._client.set_crystal_ball_history(customer, part_number, revision, year, quantity, revenue)
+
+    def delete_history(self, customer: str, part_number: str, revision: str, year: int) -> None:
+        self._client.delete_crystal_ball_history(customer, part_number, revision, year)
+
+    def revision_usage(self, customer: str, part_number: str) -> list[RevisionUsage]:
+        return self._client.crystal_ball_revision_usage(customer, part_number)
+
+    def combine_revisions(
+        self, customer: str, part_number: str, revisions: list[str], new_revision: str,
+    ) -> dict[str, int]:
+        return self._client.combine_crystal_ball_revisions(customer, part_number, revisions, new_revision)
+
+    def load_analysis(self, customer: str, part_number: str, revision: str, year: int) -> PricingAnalysis:
+        return self._client.crystal_ball_pricing_analysis(customer, part_number, revision, year)
+
+    def load_margin_limits(self) -> MarginLimits:
+        return self._client.crystal_ball_margin_limits()
+
+    def load_stock_label_settings(self) -> CompanyProfile:
+        return self._client.crystal_ball_stock_label_settings()
+
+    def prepare_pricing_folder(self, build_id: str) -> Path:
+        return self._client.prepare_crystal_ball_pricing_folder(build_id)
+
+
+class RemoteToolingStore:
+    """Tooling Library catalog, assemblies, churn and Fusion imports, backed by the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def items(self) -> dict[str, ToolItem]:
+        return self._client.tooling_items()
+
+    def assemblies(self) -> list[ToolAssembly]:
+        return self._client.tooling_assemblies()
+
+    def usage(self) -> dict[str, int]:
+        return self._client.tooling_usage()
+
+    def machine_records(self) -> list[SharedMachine]:
+        return self._client.tooling_machines()
+
+    def find_machine(self, name: str) -> SharedMachine | None:
+        return self._client.tooling_machine_by_name(name)
+
+    def machines(self) -> list[str]:
+        return sorted((machine.name for machine in self.machine_records()), key=str.casefold)
+
+    def custom_types(self) -> dict[str, bool]:
+        return self._client.tooling_custom_types()
+
+    def component_types(self) -> set[str]:
+        return {name for name, is_component in self.custom_types().items() if is_component}
+
+    def stored_series(self) -> dict[str, list[str]]:
+        return self._client.tooling_stored_series()
+
+    def save_item(self, item: ToolItem) -> None:
+        self._client.save_tooling_item(item)
+
+    def delete_item(self, entity_id: str) -> None:
+        self._client.delete_tooling_item(entity_id)
+
+    def save_assembly(self, assembly: ToolAssembly) -> None:
+        self._client.save_tooling_assembly(assembly)
+
+    def delete_assembly(self, entity_id: str) -> None:
+        self._client.delete_tooling_assembly(entity_id)
+
+    def add_type(self, name: str, is_component: bool) -> str:
+        return self._client.add_tooling_type(name, is_component)
+
+    def update_type(self, old: str, new: str, is_component: bool) -> int:
+        return self._client.update_tooling_type(old, new, is_component)
+
+    def remove_type(self, name: str) -> None:
+        self._client.remove_tooling_type(name)
+
+    def add_series(self, item_type: str, name: str) -> str:
+        return self._client.add_tooling_series(item_type, name)
+
+    def rename_series(self, item_type: str, old: str, new: str) -> int:
+        return self._client.rename_tooling_series(item_type, old, new)
+
+    def remove_series(self, item_type: str, name: str) -> int:
+        return self._client.remove_tooling_series(item_type, name)
+
+    def profiles(self) -> list[ChurnProfile]:
+        return self._client.tooling_churn_profiles()
+
+    def save_profile(self, profile: ChurnProfile) -> None:
+        self._client.save_tooling_churn_profile(profile)
+
+    def delete_profile(self, entity_id: str) -> None:
+        self._client.delete_tooling_churn_profile(entity_id)
+
+    def preview_import(self, tools: list[FusionTool], machine: str) -> ImportResult:
+        return self._client.tooling_fusion_import(tools, machine, preview=True)
+
+    def apply_import(self, tools: list[FusionTool], machine: str) -> ImportResult:
+        return self._client.tooling_fusion_import(tools, machine, preview=False)
+
+
 class RemoteEmployeeStore:
     """Read-only employee choices (name, number, active) for pickers using the API database."""
 
@@ -1630,6 +2471,184 @@ class RemoteMetrologyLookups:
             raise ApiError("The Open ERP API returned an invalid asset check.") from error
 
 
+class RemoteMetrologyStore:
+    """Inventory, tag settings and calibration history through the Open ERP API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def _request(
+        self, method: str, path: str, *, payload: Any = None, params: dict[str, str] | None = None,
+        missing_ok: bool = False,
+    ) -> Any:
+        try:
+            return self._client._request(method, path, payload=payload, params=params)
+        except ApiError as error:
+            kind = _error_kind(error)
+            if missing_ok and error.status == 404 and kind == "not_found":
+                return None
+            if error.status in (400, 404) and kind in ("invalid", "not_found"):
+                raise ValueError(_error_message(error)) from error
+            if error.status == 409 and kind == "stale":
+                raise RuntimeError(_error_message(error)) from error
+            if error.status in (409, 413) and kind in ("conflict", "document", "invalid"):
+                if kind == "document":
+                    raise DocumentStoreError(_error_message(error)) from error
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    @staticmethod
+    def _tool(payload: dict[str, Any]) -> InspectionTool:
+        try:
+            return InspectionTool.from_record(payload)
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid Metrology tool.") from error
+
+    @staticmethod
+    def _event(payload: dict[str, Any]) -> CalibrationEvent:
+        try:
+            return CalibrationEvent.from_record(payload)
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid calibration event.") from error
+
+    def list_tools(self) -> list[InspectionTool]:
+        result = self._request("GET", "/v1/metrology/tools")
+        try:
+            return [self._tool(item) for item in result["tools"]]
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid Metrology inventory.") from error
+
+    def find_tool_by_asset_tag(self, tag: str) -> InspectionTool | None:
+        result = self._request("GET", "/v1/metrology/tools/by-tag", params={"tag": tag}, missing_ok=True)
+        return None if result is None else self._tool(result)
+
+    def get_tool(self, tool_id: UUID) -> InspectionTool | None:
+        result = self._request(
+            "GET", f"/v1/metrology/tools/{quote(str(tool_id), safe='')}", missing_ok=True,
+        )
+        return None if result is None else self._tool(result)
+
+    def add_tool(self, values: dict[str, object]) -> InspectionTool:
+        result = self._request("POST", "/v1/metrology/tools", payload=values)
+        return self._tool(result)
+
+    def update_tool(
+        self, tool_id: UUID, values: dict[str, object], *, expected_updated_at: datetime | str | None = None,
+    ) -> InspectionTool:
+        if expected_updated_at is None:
+            raise ValueError("An expected tool version is required to save changes.")
+        expected = expected_updated_at.isoformat() if isinstance(expected_updated_at, datetime) else expected_updated_at
+        result = self._request(
+            "PUT", f"/v1/metrology/tools/{quote(str(tool_id), safe='')}",
+            payload=values, params={"expected_updated_at": expected},
+        )
+        return self._tool(result)
+
+    def list_calibration_events(self, tool_id: UUID) -> list[CalibrationEvent]:
+        result = self._request(
+            "GET", f"/v1/metrology/tools/{quote(str(tool_id), safe='')}/calibrations",
+        )
+        try:
+            return [self._event(item) for item in result["events"]]
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned invalid calibration history.") from error
+
+    def get_calibration_event(self, event_id: UUID) -> CalibrationEvent | None:
+        result = self._request(
+            "GET", f"/v1/metrology/calibrations/{quote(str(event_id), safe='')}", missing_ok=True,
+        )
+        return None if result is None else self._event(result)
+
+    def record_calibration_event(
+        self, tool_id: UUID, values: dict[str, object], certificate_source: str | Path | None = None,
+    ) -> CalibrationEvent:
+        payload: dict[str, Any] = {
+            key: value.isoformat() if isinstance(value, (date, datetime)) else value
+            for key, value in values.items()
+        }
+        if certificate_source:
+            try:
+                payload["certificate_base64"] = base64.b64encode(Path(certificate_source).read_bytes()).decode("ascii")
+            except OSError:
+                raise
+        result = self._request(
+            "POST", f"/v1/metrology/tools/{quote(str(tool_id), safe='')}/calibrations", payload=payload,
+        )
+        return self._event(result)
+
+    def attach_calibration_certificate(self, event_id: UUID, source: str | Path) -> CalibrationEvent:
+        try:
+            encoded = base64.b64encode(Path(source).read_bytes()).decode("ascii")
+        except OSError:
+            raise
+        result = self._request(
+            "PUT", f"/v1/metrology/calibrations/{quote(str(event_id), safe='')}/certificate",
+            payload={"pdf_base64": encoded},
+        )
+        return self._event(result)
+
+    def preview_asset_tag(self, category: str) -> str:
+        result = self._request("GET", "/v1/metrology/tag-settings/preview", params={"category": category})
+        try:
+            return str(result["tag"])
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid asset tag preview.") from error
+
+    def get_tag_settings(self) -> TagSettings:
+        result = self._request("GET", "/v1/metrology/tag-settings")
+        try:
+            return TagSettings(prefix=str(result["prefix"]), next_sequence=int(result["next_sequence"]))
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned invalid asset tag settings.") from error
+
+    def set_prefix(self, prefix: str, *, expected: str | None = None) -> str:
+        result = self._request(
+            "PUT", "/v1/metrology/tag-settings/prefix", payload={"prefix": prefix, "expected": expected},
+        )
+        try:
+            return str(result["prefix"])
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned invalid asset tag settings.") from error
+
+    def list_type_codes(self) -> list[TypeCode]:
+        result = self._request("GET", "/v1/metrology/type-codes")
+        try:
+            return [TypeCode(**row) for row in result["rows"]]
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned invalid asset tag type codes.") from error
+
+    def set_type_code(self, category: str, code: str, *, expected: str | None = None) -> str:
+        self._request(
+            "PUT", "/v1/metrology/type-codes",
+            payload={"category": category, "code": code, "expected": expected},
+        )
+        return code.strip().upper()
+
+    def retag_legacy_tools(self, expected: dict[str, str]) -> dict[str, str]:
+        result = self._request("POST", "/v1/metrology/retag-legacy", payload={"expected": expected})
+        try:
+            return dict(result["tags"])
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid asset tag update.") from error
+
+    def load_lookup_lists(self) -> dict[str, list[str]]:
+        result = self._request("GET", "/v1/metrology/lookup-lists")
+        try:
+            return {"categories": list(result["categories"]), "manufacturers": list(result["manufacturers"])}
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned invalid lookup lists.") from error
+
+    def set_lookup_list(self, key: str, items: list[str], *, expected: list[str] | None = None) -> None:
+        if key not in ("categories", "manufacturers"):
+            raise ValueError(f"Unknown lookup list: {key}")
+        if expected is None:
+            raise ValueError("An expected lookup list is required to save changes.")
+        self._request(
+            "PUT", "/v1/metrology/lookup-lists",
+            payload={"key": key, "values": items, "expected": expected},
+        )
+
+
 def _job_review_payload(
     traveler_id: str | None, reviewed_version: str | None, due_date_overrides: dict[tuple[str, ...], str] | None,
     received_overrides: dict[tuple[str, ...], bool] | None,
@@ -1721,6 +2740,49 @@ class RemoteInvoiceStore:
 
 def _flag(value: bool) -> str:
     return "true" if value else "false"
+
+
+def _pricing_analysis_from_dict(payload: Mapping[str, Any]) -> PricingAnalysis:
+    def decimal(value: object) -> Decimal:
+        if value is None:
+            raise ValueError("A required pricing amount was missing.")
+        return Decimal(str(value))
+
+    def optional_decimal(value: object) -> Decimal | None:
+        return None if value is None else decimal(value)
+
+    values = dict(payload)
+    values["build_cost"] = optional_decimal(values["build_cost"])
+    values["proposed"] = optional_decimal(values["proposed"])
+    values["costs"] = tuple(
+        CostRow(**{
+            **row,
+            "minutes": optional_decimal(row["minutes"]),
+            "rate_per_minute": optional_decimal(row["rate_per_minute"]),
+            "line_charge": optional_decimal(row["line_charge"]),
+            "unit_cost": decimal(row["unit_cost"]),
+        })
+        for row in values["costs"]
+    )
+    values["orders"] = tuple(
+        PricingOrder(**{**row, "unit_price": optional_decimal(row["unit_price"])})
+        for row in values["orders"]
+    )
+    values["years"] = tuple(
+        PricingYear(**{
+            **row,
+            "sales": optional_decimal(row["sales"]),
+            "cpi_factor": optional_decimal(row["cpi_factor"]),
+        })
+        for row in values["years"]
+    )
+    values["warnings"] = tuple(values["warnings"])
+    limits = values["margin_limits"]
+    values["margin_limits"] = MarginLimits(
+        red_below=Decimal(str(limits["red_below"])),
+        green_above=Decimal(str(limits["green_above"])),
+    )
+    return PricingAnalysis(**values)
 
 
 def _error_kind(error: ApiError) -> str:

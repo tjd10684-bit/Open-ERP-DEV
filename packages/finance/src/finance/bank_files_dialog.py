@@ -18,9 +18,8 @@ from qms_common.database import DatabaseError
 from qms_common.document_store import DocumentStoreError, file_sha256
 from qms_common.file_field import FileField
 
-from .bank_import_files import attach_import_files, import_with_files, verify_import_files
 from .reconciliation import (
-    PNC_POSTED_HEADERS, ReconciliationStore as Store, digest, is_interim, parse_interim_statement,
+    PNC_POSTED_HEADERS, digest, is_interim, parse_interim_statement,
     parse_statement, parse_statement_pair, related_imports,
 )
 
@@ -44,6 +43,7 @@ class BankFilesDialog(tk.Toplevel):
     def __init__(self, page):
         super().__init__(page)
         self.page = page
+        self.store = page.store
         self.account_id = page.account_id
         self.year, self.month = page.calendar_selection
         self.starts = date(self.year, self.month, 1).isoformat()
@@ -127,8 +127,8 @@ class BankFilesDialog(tk.Toplevel):
         if any(imports for imports, _require_pdf in checks):
             try:
                 warnings = [warning for imports, require_pdf in checks if imports
-                            for warning in verify_import_files(imports, require_pdf=require_pdf)]
-            except (DocumentStoreError, OSError, ValueError) as error:
+                            for warning in self.store.verify_import_files(imports, require_pdf=require_pdf)]
+            except (DatabaseError, DocumentStoreError, OSError, ValueError) as error:
                 warnings = [f"Saved files could not be checked: {error}"]
             lines.append("Saved original files: " + ("all match their recorded hashes." if not warnings else
                                                      "check these files:\n" + "\n".join(dict.fromkeys(warnings))))
@@ -152,7 +152,7 @@ class BankFilesDialog(tk.Toplevel):
             "Continue?", parent=self,
         ):
             return False
-        attach_import_files(existing["id"], csv_path=csv_path if csv_missing else None,
+        self.store.attach_import_files(existing["id"], csv_path=csv_path if csv_missing else None,
                             pdf_path=pdf_path if pdf_missing else None)
         self.finish("Original files linked. No transactions or matches changed.")
         return True
@@ -203,7 +203,7 @@ class BankFilesDialog(tk.Toplevel):
         )
         if not messagebox.askyesno("In-progress CSV Preview", description, parent=self):
             return
-        count = import_with_files(
+        count = self.store.import_with_files(
             self.account_id, preview, path, period_id=target["period"]["id"] if target else None,
             create_period=None if target else (starts, ends, "", ""), saved_name=name,
         )
@@ -251,10 +251,10 @@ class BankFilesDialog(tk.Toplevel):
         if not messagebox.askyesno("Statement Preview", description, parent=self):
             return
         period_id = target["period"]["id"] if target else None
-        count = import_with_files(
+        count = self.store.import_with_files(
             self.account_id, preview, csv_path, pdf_path=pdf_path, period_id=period_id,
             complete_interim=complete,
-            expected_period=digest(Store.report(period_id)["period"]) if complete else None,
+            expected_period=digest(self.store.report(period_id)["period"]) if complete else None,
             create_period=None if target else (evidence.starts, evidence.ends, evidence.opening, evidence.closing),
         )
         self.clear_statement_fields()

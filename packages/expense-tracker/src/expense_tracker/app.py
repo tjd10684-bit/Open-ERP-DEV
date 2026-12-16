@@ -2,11 +2,11 @@
 
 from tkinter import Menu, Widget
 
-from .gui import ExpenseTrackerFrame
+from .gui import ExpenseDataStore, ExpenseTrackerFrame
 
 
-def build_content(parent: Widget) -> ExpenseTrackerFrame:
-    return ExpenseTrackerFrame(parent)
+def build_content(parent: Widget, *, store: ExpenseDataStore | None = None) -> ExpenseTrackerFrame:
+    return ExpenseTrackerFrame(parent, store=store)
 
 
 def add_menu(menu_bar: Menu, dialog_parent: Widget, frame: ExpenseTrackerFrame) -> None:

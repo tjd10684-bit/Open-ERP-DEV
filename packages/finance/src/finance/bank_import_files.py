@@ -42,6 +42,7 @@ def import_with_files(
     account_id: str, preview: ImportPreview, csv_path: Path, *, pdf_path: Path | None = None,
     period_id: str | None = None, complete_interim: bool = False, expected_period: str | None = None,
     create_period: tuple[str, str, object, object] | None = None, saved_name: str | None = None,
+    filename: str | None = None,
 ) -> int:
     """Copy the originals, then import. ``saved_name`` renames only the stored CSV copy."""
     sources = [(Path(csv_path), preview.sha256)]
@@ -53,7 +54,7 @@ def import_with_files(
         raise ValueError("A statement PDF cannot be attached without verified PDF evidence.")
     _verified_sources(sources)
     links = _copy_sources(account_id, sources, first_name=saved_name)
-    stored_name = PurePosixPath(links[0].replace("\\", "/")).name if saved_name else csv_path
+    stored_name = PurePosixPath(links[0].replace("\\", "/")).name if saved_name else (filename or csv_path)
     try:
         return ReconciliationStore.import_csv(
             account_id, preview, stored_name, period_id=period_id, csv_link=links[0],

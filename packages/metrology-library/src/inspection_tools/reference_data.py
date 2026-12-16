@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from pathlib import Path
 
-from qms_common.database import begin_write, get_database_target, open_connection, schema_setup
+from qms_common.database import Connection, begin_write, get_database_target, open_connection, schema_setup
 from qms_common.database_targets import PostgreSQLTarget
 
 from .app_paths import get_app_root
@@ -45,7 +44,7 @@ LOOKUP_TABLE = "metrology_lookup_settings"
 
 
 @schema_setup
-def ensure_schema(connection: sqlite3.Connection) -> None:
+def ensure_schema(connection: Connection) -> None:
     connection.execute(f"""
         CREATE TABLE IF NOT EXISTS {LOOKUP_TABLE} (
             id INTEGER PRIMARY KEY CHECK(id = 1),
@@ -67,7 +66,7 @@ def validate_lists(data: object) -> dict[str, list[str]]:
     return result
 
 
-def _read(connection: sqlite3.Connection) -> dict[str, list[str]] | None:
+def _read(connection: Connection) -> dict[str, list[str]] | None:
     row = connection.execute(f"SELECT categories, manufacturers FROM {LOOKUP_TABLE} WHERE id = 1").fetchone()
     if row is None:
         return None
@@ -77,11 +76,11 @@ def _read(connection: sqlite3.Connection) -> dict[str, list[str]] | None:
         raise RuntimeError(f"Shared lookup lists contain invalid JSON: {error}") from error
 
 
-def validate_restored_settings(connection: sqlite3.Connection) -> None:
+def validate_restored_settings(connection: Connection) -> None:
     _read(connection)
 
 
-def seed_lists(connection: sqlite3.Connection, data: dict[str, list[str]]) -> None:
+def seed_lists(connection: Connection, data: dict[str, list[str]]) -> None:
     ensure_schema(connection)
     data = validate_lists(data)
     connection.execute(

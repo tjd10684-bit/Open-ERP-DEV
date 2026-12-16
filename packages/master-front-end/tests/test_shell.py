@@ -73,6 +73,80 @@ def test_part_builder_is_the_first_module():
     assert MODULES[0].label == "Part Builder"
 
 
+def test_crystal_ball_uses_remote_store_when_api_is_enabled(monkeypatch):
+    from erp_api.client import ApiClient, RemoteCrystalBallStore
+    from crystal_ball import app as crystal_ball_app
+    from master_front_end import module_registry
+
+    calls = {}
+
+    class Frame:
+        def pack(self, **_kwargs):
+            pass
+
+    monkeypatch.setattr(module_registry, "_api_client", ApiClient("http://localhost", "x" * 32))
+    monkeypatch.setattr(module_registry, "_content", {})
+    monkeypatch.setattr(
+        crystal_ball_app, "build_content",
+        lambda parent, store=None: calls.update(parent=parent, store=store) or Frame(),
+    )
+
+    module_registry._build_crystal_ball(object())
+
+    assert isinstance(calls["store"], RemoteCrystalBallStore)
+
+
+@pytest.mark.parametrize("api_enabled", [False, True])
+def test_expense_tracker_store_matches_api_mode(monkeypatch, api_enabled):
+    from erp_api.client import ApiClient, RemoteExpenseStore
+    from expense_tracker import app as expense_app
+    from master_front_end import module_registry
+
+    class Frame:
+        def pack(self, **_kwargs):
+            pass
+
+    calls = {}
+    client = ApiClient("http://localhost", "x" * 32) if api_enabled else None
+    monkeypatch.setattr(module_registry, "_api_client", client)
+    monkeypatch.setattr(module_registry, "_content", {})
+    monkeypatch.setattr(
+        expense_app, "build_content", lambda parent, *, store: calls.update(store=store) or Frame(),
+    )
+    module_registry._build_expense_tracker(object())
+
+    if api_enabled:
+        assert isinstance(calls["store"], RemoteExpenseStore)
+    else:
+        assert calls["store"] is None
+
+
+@pytest.mark.parametrize("api_enabled", [False, True])
+def test_finance_switches_all_stores_together(monkeypatch, api_enabled):
+    from erp_api.client import ApiClient, RemoteExpenseStore, RemoteFinanceStore, RemoteReconciliationStore
+    from finance import app as finance_app
+    from master_front_end import module_registry
+
+    class Frame:
+        def pack(self, **_kwargs):
+            pass
+
+    calls = {}
+    client = ApiClient("http://localhost", "x" * 32) if api_enabled else None
+    monkeypatch.setattr(module_registry, "_api_client", client)
+    monkeypatch.setattr(finance_app, "build_content", lambda parent, **kwargs: calls.update(kwargs) or Frame())
+    module_registry._build_finance(object())
+
+    for key, store_type in (
+        ("store", RemoteFinanceStore), ("reconciliation_store", RemoteReconciliationStore),
+        ("expense_store", RemoteExpenseStore),
+    ):
+        if api_enabled:
+            assert isinstance(calls[key], store_type)
+        else:
+            assert key not in calls
+
+
 def test_agent_api_part_navigation_runs_on_the_ui_thread(monkeypatch):
     from master_front_end import module_registry
 
@@ -758,7 +832,7 @@ def test_master_schedule_deliver_opens_the_line_in_invoice_builder(tmp_path, mon
 def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
     from erp_api.client import (
         ApiClient, RemoteBoardStore, RemoteCertificateStore, RemoteCustomerStore, RemoteEmployeeRegistryStore,
-        RemoteEmployeeStore,
+        RemoteEmployeeStore, RemoteMaterialPlannerStore, RemoteMetrologyStore, RemoteToolingStore,
         RemoteInvoiceStore, RemoteJobReviewStore, RemoteMachineCapacityStore,
         RemotePurchaseOrderDeletion, RemoteOperationRates, RemotePartBuildDeletion, RemotePartBuildStore,
         RemotePurchaseOrderStore, RemoteQuoteFollowUpStore, RemoteQuoteSettingsStore, RemoteQuoteStore,
@@ -809,6 +883,7 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
         root.update()
         part_builder = shell._containers["part_builder"].winfo_children()[0]
         assert isinstance(part_builder.store, RemotePartBuildStore)
+        assert isinstance(part_builder.tooling_store, RemoteToolingStore)
         assert isinstance(part_builder.deletion, RemotePartBuildDeletion)
         assert part_builder.delete_enabled
 
@@ -854,12 +929,50 @@ def test_master_shell_routes_api_screens_to_injected_api(tmp_path, monkeypatch):
         sales_screen = shell._containers["sales"].winfo_children()[0]
         assert isinstance(sales_screen._store, RemoteCustomerStore)
 
+        remote_metrology_reads = []
+        monkeypatch.setattr(RemoteMetrologyStore, "list_tools", lambda self: remote_metrology_reads.append(self) or [])
+        shell.open_module("metrology_library")
+        root.update()
+        metrology_frames = []
+
+        def find_metrology_tabs(widget):
+            for child in widget.winfo_children():
+                if hasattr(child, "store") and isinstance(child.store, RemoteMetrologyStore):
+                    metrology_frames.append(child)
+                find_metrology_tabs(child)
+
+        find_metrology_tabs(shell._containers["metrology_library"])
+        assert metrology_frames and remote_metrology_reads
+
         monkeypatch.setattr(client, "material_certificates", lambda **_kwargs: [])
         shell.open_module("material_certificates")
         root.update()
         certificates = shell._containers["material_certificates"].winfo_children()[0]
         assert isinstance(certificates.store, RemoteCertificateStore)
         assert certificates.list.store is certificates.store
+
+        monkeypatch.setattr(client, "material_plan_summaries", lambda: [])
+        shell.open_module("material_planner")
+        root.update()
+        planner = shell._containers["material_planner"].winfo_children()[0]
+        assert isinstance(planner.store, RemoteMaterialPlannerStore)
+        assert isinstance(planner.purchase_order_store, RemotePurchaseOrderStore)
+        assert isinstance(planner.part_build_store, RemotePartBuildStore)
+        assert isinstance(planner.certificate_store, RemoteCertificateStore)
+
+        monkeypatch.setattr(client, "tooling_items", lambda: {})
+        monkeypatch.setattr(client, "tooling_assemblies", lambda: [])
+        monkeypatch.setattr(client, "tooling_usage", lambda: {})
+        monkeypatch.setattr(client, "tooling_machines", lambda: [])
+        monkeypatch.setattr(client, "tooling_machine_by_name", lambda _name: None)
+        monkeypatch.setattr(client, "tooling_custom_types", lambda: {})
+        monkeypatch.setattr(client, "tooling_stored_series", lambda: {})
+        monkeypatch.setattr(client, "tooling_churn_profiles", lambda: [])
+        shell.open_module("tooling_library")
+        root.update()
+        tooling = shell._containers["tooling_library"].winfo_children()[0]
+        assert isinstance(tooling.store, RemoteToolingStore)
+        assert isinstance(tooling.supplier_store, RemoteCustomerStore)
 
         from erp_api.client import RemoteMetrologyLookups, RemoteProductionLookups
         from inspection_front_end import stores

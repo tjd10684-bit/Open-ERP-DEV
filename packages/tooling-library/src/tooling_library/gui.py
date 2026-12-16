@@ -13,7 +13,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from customer_registry.picker import supplier_combobox
-from qms_common.machines import Machine, MachineStore
+from qms_common.machines import Machine
 from qms_common.date_picker import DatePicker
 from qms_common.document_store import PRODUCTION_FOLDER, ensure_folder
 from qms_common.generated_files import (
@@ -23,7 +23,7 @@ from qms_common.record_picker import RecordList
 from qms_common.save_shortcut import SaveButton
 from qms_common.search_field import SearchField, SearchResult
 
-from .fusion import apply_import, machine_from_filename, preview_import, read_library
+from .fusion import machine_from_filename, read_library
 from .model import (
     CUTTER_TYPES, ROLES, Component, SupplierPrice, ToolAssembly, ToolItem, assembly_from_dict, assembly_to_dict,
     default_role, format_inches, format_money, is_builtin_type, item_to_dict, item_types,
@@ -124,7 +124,7 @@ def _optional_int(text: str, label: str) -> int | None:
 
 
 class SupplierDialog:
-    def __init__(self, parent: tk.Misc, supplier: SupplierPrice | None) -> None:
+    def __init__(self, parent: tk.Misc, supplier: SupplierPrice | None, supplier_store=None) -> None:
         self.result: SupplierPrice | None = None
         self.original = supplier or SupplierPrice(price_date=date.today().isoformat())
         self.window = _dialog(parent, "Supplier Price")
@@ -138,7 +138,8 @@ class SupplierDialog:
                                      else str(self.original.pack_qty))
         self.preferred = tk.BooleanVar(self.window, value=self.original.is_preferred)
         ttk.Label(body, text="Supplier").grid(row=0, column=0, sticky=tk.W, pady=2)
-        self.supplier_combo = supplier_combobox(body, self.supplier, width=34)
+        store_options = {} if supplier_store is None else {"store": supplier_store}
+        self.supplier_combo = supplier_combobox(body, self.supplier, width=34, **store_options)
         self.supplier_combo.grid(row=0, column=1, sticky=tk.EW, pady=2)
         for row, (label, variable) in enumerate((
             ("Supplier part #", self.part), ("Price (per pack)", self.price),
@@ -305,7 +306,8 @@ class ComponentDialog:
 class ImportDialog:
     """Preview what a Fusion library import will do, then apply it."""
 
-    def __init__(self, parent: tk.Misc, path: Path, machines: list[str]) -> None:
+    def __init__(self, parent: tk.Misc, path: Path, machines: list[str], store=ToolingStore) -> None:
+        self.store = store
         self.tools = read_library(path)
         self.result = None
         self.window = _dialog(parent, f"Import Fusion Library - {Path(path).name}")
@@ -340,10 +342,10 @@ class ImportDialog:
 
     def render(self) -> None:
         try:
-            known = MachineStore.find(self.machine.get())
+            known = self.store.find_machine(self.machine.get())
             if known is not None:
                 self.machine.set(known.name)
-            preview = preview_import(self.tools, self.machine.get())
+            preview = self.store.preview_import(self.tools, self.machine.get())
         except _ERRORS as error:
             self.tree.delete(*self.tree.get_children(""))
             self.summary.set("Preview unavailable.")
@@ -359,14 +361,14 @@ class ImportDialog:
 
     def refresh_machine_names(self) -> None:
         try:
-            self.machine_box.configure(values=ToolingStore.machines())
+            self.machine_box.configure(values=self.store.machines())
         except _ERRORS as error:
             self.machine_box.configure(values=[])
             messagebox.showerror("Import Fusion Library", str(error), parent=self.window)
 
     def accept(self) -> None:
         try:
-            self.result = apply_import(self.tools, self.machine.get())
+            self.result = self.store.apply_import(self.tools, self.machine.get())
         except _ERRORS as error:
             messagebox.showerror("Import Fusion Library", str(error), parent=self.window)
             return
@@ -464,7 +466,8 @@ class TypeDialog:
 class ManageTypesDialog:
     """Add, rename, merge and remove custom item types, and the series under any type."""
 
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(self, parent: tk.Misc, store=ToolingStore) -> None:
+        self.store = store
         self.changed = False
         self.items: dict[str, ToolItem] = {}
         self.custom_types: dict[str, bool] = {}
@@ -509,9 +512,9 @@ class ManageTypesDialog:
     # ----- display -----
     def reload(self, select_type: str | None = None, select_series: str | None = None) -> None:
         try:
-            self.items = ToolingStore.items()
-            self.custom_types = ToolingStore.custom_types()
-            self.stored_series = ToolingStore.stored_series()
+            self.items = self.store.items()
+            self.custom_types = self.store.custom_types()
+            self.stored_series = self.store.stored_series()
         except _ERRORS as error:
             messagebox.showerror(self.window.title(), str(error), parent=self.window)
             return
@@ -579,7 +582,7 @@ class ManageTypesDialog:
         return next((item_type for item_type in item_types(self.custom_types) if item_type.casefold() == key), None)
 
     def add_type(self, name: str, is_component: bool) -> bool:
-        return self._apply(lambda: ToolingStore.add_type(name, is_component), select_type=" ".join(name.split()))
+        return self._apply(lambda: self.store.add_type(name, is_component), select_type=" ".join(name.split()))
 
     def edit_type(self, old: str, new: str, is_component: bool) -> bool:
         new = " ".join(new.split())
@@ -591,7 +594,7 @@ class ManageTypesDialog:
                                  f"item{'s' if moving != 1 else ''} and the {old} series move to {target}, and "
                                  f"{old} is removed. This can't be undone."):
                 return False
-        return self._apply(lambda: ToolingStore.update_type(old, new, is_component),
+        return self._apply(lambda: self.store.update_type(old, new, is_component),
                            select_type=target if merging else new)
 
     def remove_type(self, name: str) -> bool:
@@ -601,11 +604,11 @@ class ManageTypesDialog:
             return False
         if not self._confirm(f"Remove the type {name}?"):
             return False
-        return self._apply(lambda: ToolingStore.remove_type(name))
+        return self._apply(lambda: self.store.remove_type(name))
 
     # ----- series -----
     def add_series(self, item_type: str, name: str) -> bool:
-        return self._apply(lambda: ToolingStore.add_series(item_type, name), select_type=item_type,
+        return self._apply(lambda: self.store.add_series(item_type, name), select_type=item_type,
                            select_series=" ".join(name.split()))
 
     def rename_series(self, item_type: str, old: str, new: str) -> bool:
@@ -620,7 +623,7 @@ class ManageTypesDialog:
                                  f"item{'s' if moving != 1 else ''} move to {target}. This can't be undone."):
                 return False
             new = target
-        return self._apply(lambda: ToolingStore.rename_series(item_type, old, new), select_type=item_type,
+        return self._apply(lambda: self.store.rename_series(item_type, old, new), select_type=item_type,
                            select_series=new)
 
     def remove_series(self, item_type: str, name: str) -> bool:
@@ -631,7 +634,7 @@ class ManageTypesDialog:
                         "with no series.")
         if not self._confirm(message):
             return False
-        return self._apply(lambda: ToolingStore.remove_series(item_type, name), select_type=item_type)
+        return self._apply(lambda: self.store.remove_series(item_type, name), select_type=item_type)
 
     # ----- prompts -----
     def _regrab(self) -> None:
@@ -1097,7 +1100,7 @@ class CatalogTab(_EditorTab):
     def manage_types(self) -> None:
         if not self.confirm_discard():
             return
-        dialog = ManageTypesDialog(self)
+        dialog = ManageTypesDialog(self, self.library.store)
         dialog.show(self)
         if not dialog.changed:
             return
@@ -1135,7 +1138,7 @@ class CatalogTab(_EditorTab):
         self.render_suppliers()
 
     def add_supplier(self) -> None:
-        supplier = SupplierDialog(self, None).show(self)
+        supplier = SupplierDialog(self, None, self.library.supplier_store).show(self)
         if supplier is not None:
             if not self.suppliers:
                 supplier.is_preferred = True
@@ -1146,7 +1149,7 @@ class CatalogTab(_EditorTab):
         if current is None:
             messagebox.showinfo(_TITLE, "Select a supplier line first.", parent=self)
             return
-        supplier = SupplierDialog(self, current).show(self)
+        supplier = SupplierDialog(self, current, self.library.supplier_store).show(self)
         if supplier is not None:
             self._store_supplier(supplier)
 
@@ -1187,7 +1190,7 @@ class CatalogTab(_EditorTab):
     def save(self) -> bool:
         try:
             item = self.collect()
-            ToolingStore.save_item(item)
+            self.library.store.save_item(item)
         except _ERRORS as error:
             messagebox.showerror(_TITLE, str(error), parent=self)
             return False
@@ -1207,7 +1210,7 @@ class CatalogTab(_EditorTab):
         if not messagebox.askyesno(_TITLE, f"Delete {self.item.label()} from the catalog?", parent=self):
             return
         try:
-            ToolingStore.delete_item(self.item.entity_id)
+            self.library.store.delete_item(self.item.entity_id)
         except _ERRORS as error:
             messagebox.showerror(_TITLE, str(error), parent=self)
             self.library.reload()
@@ -1674,7 +1677,7 @@ class AssembliesTab(_EditorTab):
     def save(self) -> bool:
         try:
             assembly = self.collect()
-            ToolingStore.save_assembly(assembly)
+            self.library.store.save_assembly(assembly)
         except _ERRORS as error:
             messagebox.showerror(_TITLE, str(error), parent=self)
             return False
@@ -1692,7 +1695,7 @@ class AssembliesTab(_EditorTab):
         if not messagebox.askyesno(_TITLE, f"Delete the tool assembly {self.assembly.label()}?", parent=self):
             return
         try:
-            ToolingStore.delete_assembly(self.assembly.entity_id)
+            self.library.store.delete_assembly(self.assembly.entity_id)
         except _ERRORS as error:
             messagebox.showerror(_TITLE, str(error), parent=self)
             return
@@ -1745,8 +1748,10 @@ class AssembliesTab(_EditorTab):
 
 
 class ToolingLibraryFrame(ttk.Frame):
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(self, parent: tk.Misc, store=ToolingStore, supplier_store=None) -> None:
         super().__init__(parent, padding=12)
+        self.store = store
+        self.supplier_store = supplier_store
         self.items: dict[str, ToolItem] = {}
         self.assemblies: list[ToolAssembly] = []
         self.usage: dict[str, int] = {}
@@ -1777,7 +1782,7 @@ class ToolingLibraryFrame(ttk.Frame):
             self.assemblies_tab.refresh_machine_choices()
 
     def refresh_machine_names(self) -> None:
-        self.machine_records = MachineStore.load()
+        self.machine_records = self.store.machine_records()
         self.machines = sorted((machine.name for machine in self.machine_records), key=str.casefold)
         names = {machine.entity_id: machine.name for machine in self.machine_records}
         for assembly in self.assemblies:
@@ -1786,12 +1791,12 @@ class ToolingLibraryFrame(ttk.Frame):
 
     def load_data(self, *, show_errors: bool = False) -> bool:
         try:
-            self.items = ToolingStore.items()
-            self.assemblies = ToolingStore.assemblies()
-            self.usage = ToolingStore.usage()
+            self.items = self.store.items()
+            self.assemblies = self.store.assemblies()
+            self.usage = self.store.usage()
             self.refresh_machine_names()
-            self.custom_types = ToolingStore.custom_types()
-            self.stored_series = ToolingStore.stored_series()
+            self.custom_types = self.store.custom_types()
+            self.stored_series = self.store.stored_series()
         except _ERRORS as error:
             if show_errors:
                 messagebox.showerror(_TITLE, str(error), parent=self)
@@ -1844,7 +1849,7 @@ class ToolingLibraryFrame(ttk.Frame):
         if not path:
             return
         try:
-            dialog = ImportDialog(self, Path(path), self.machines)
+            dialog = ImportDialog(self, Path(path), self.machines, self.store)
         except _ERRORS as error:
             messagebox.showerror(_TITLE, str(error), parent=self)
             return

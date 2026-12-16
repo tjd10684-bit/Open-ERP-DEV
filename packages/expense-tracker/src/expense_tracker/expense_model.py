@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from uuid import uuid4
@@ -195,3 +195,33 @@ class Purchase:
             credit_allocations=[], paid_from=BUSINESS_FUNDS, is_bill=False, due_date="",
             lines=[replace(line, entity_id=str(uuid4())) for line in self.lines],
         )
+
+
+def purchase_to_dict(purchase: Purchase) -> dict:
+    data = asdict(purchase)
+    for name in ("tax", "shipping"):
+        data[name] = str(data[name]) if data[name] is not None else None
+    for line in data["lines"]:
+        line["quantity"] = str(line["quantity"]) if line["quantity"] is not None else None
+        line["price"] = str(line["price"])
+    for allocation in data["credit_allocations"]:
+        allocation["amount"] = str(allocation["amount"])
+    return data
+
+
+def purchase_from_dict(payload: dict) -> Purchase:
+    """Rebuild a purchase from a draft or API payload without losing decimal precision."""
+    data = dict(payload)
+    lines = [
+        ExpenseLine(**{
+            **line,
+            "quantity": Decimal(line["quantity"]) if line.get("quantity") is not None else None,
+            "price": Decimal(line["price"]),
+        })
+        for line in data.pop("lines", [])
+    ]
+    for name in ("tax", "shipping"):
+        data[name] = Decimal(data[name]) if data.get(name) is not None else None
+    data["credit_allocations"] = [CreditAllocation(**{**a, "amount": Decimal(a["amount"])})
+                                  for a in data.get("credit_allocations", [])]
+    return Purchase(**data, lines=lines)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from qms_common.database import open_connection
+from qms_common.database import begin_write, open_connection
 
 from .churn import ChurnProfile, WearLine
 from .persistence import ensure_schema
@@ -24,7 +24,7 @@ class ChurnProfileStore:
             return [ChurnProfile(entity_id=row["id"], name=row["name"], op_type=row["op_type"],
                                  fusion_total_minutes=row["fusion_total_minutes"], notes=row["notes"],
                                  lines=lines.get(row["id"], []))
-                    for row in connection.execute("SELECT * FROM tooling_churn_profiles ORDER BY name COLLATE NOCASE")]
+                    for row in connection.execute("SELECT * FROM tooling_churn_profiles ORDER BY LOWER(name)")]
 
     @staticmethod
     def save(profile: ChurnProfile) -> None:
@@ -33,6 +33,8 @@ class ChurnProfileStore:
             raise ValueError("Enter a profile name.")
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             connection.execute("""
                 INSERT INTO tooling_churn_profiles (id, name, op_type, fusion_total_minutes, notes)
                 VALUES (?, ?, ?, ?, ?)
@@ -51,4 +53,6 @@ class ChurnProfileStore:
     def delete(entity_id: str) -> None:
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             connection.execute("DELETE FROM tooling_churn_profiles WHERE id=?", (entity_id,))

@@ -9,10 +9,12 @@ from pathlib import Path
 from inspection_tools import asset_tags, db
 from inspection_tools.app_paths import get_config_dir
 from inspection_tools.gui import InspectionToolsTab, open_manage_lookup_lists_dialog, open_type_codes_dialog
+from inspection_tools.stores import LocalMetrologyStore, MetrologyStore
 
 from .database_picker import choose_database
 from .database_registry import DatabaseRegistry
 from qms_common.administrator import is_administrator
+from qms_common.database_targets import PostgreSQLTarget
 from qms_common.theme import apply_saved_theme
 
 
@@ -28,22 +30,24 @@ class MetrologyApplication:
     def __init__(
         self,
         content_parent: tk.Widget,
-        database_path: Path,
+        database_path: Path | PostgreSQLTarget,
         registry: DatabaseRegistry | None = None,
         title_window: tk.Misc | None = None,
         allow_database_switch: bool = True,
+        store: MetrologyStore | None = None,
     ) -> None:
         self.content_parent = content_parent
         self.title_window = title_window
         self.registry = registry or DatabaseRegistry()
         self.allow_database_switch = allow_database_switch
         self.database_path = database_path
+        self.store = store or LocalMetrologyStore()
         db.configure_database(database_path)
 
         self.tabs = ttk.Notebook(content_parent)
         self.tabs.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
         self.refreshable_tabs: list[InspectionToolsTab] = []
-        self.add_tab("Inspection Tools", InspectionToolsTab(self.tabs))
+        self.add_tab("Inspection Tools", InspectionToolsTab(self.tabs, store=self.store))
 
         self._update_title()
 
@@ -72,7 +76,8 @@ class MetrologyApplication:
 
     def _update_title(self) -> None:
         if self.title_window is not None:
-            self.title_window.title(f"Metrology - {self.database_path.name}")
+            name = self.database_path.name if isinstance(self.database_path, Path) else self.database_path.database
+            self.title_window.title(f"Metrology - {name}")
 
     def manage_databases(self) -> None:
         selected_path = choose_database(self.content_parent.winfo_toplevel(), self.registry)
@@ -80,8 +85,10 @@ class MetrologyApplication:
             return
         self.database_path = selected_path
         db.configure_database(selected_path)
+        self.store = LocalMetrologyStore()
         self._update_title()
         for tab in self.refreshable_tabs:
+            tab.store = self.store
             tab.refresh_tools()
 
     def show_current_database(self) -> None:
@@ -101,8 +108,7 @@ class MetrologyApplication:
         if not self._require_administrator("Asset Tag Prefix"):
             return
         try:
-            with db.open_connection() as connection:
-                settings = asset_tags.get_settings(connection)
+            settings = self.store.get_tag_settings()
         except (RuntimeError, OSError) as error:
             messagebox.showerror("Unable to load asset tag settings", str(error), parent=self.content_parent)
             return
@@ -118,8 +124,7 @@ class MetrologyApplication:
             return
 
         try:
-            with db.open_connection() as connection:
-                saved = asset_tags.set_prefix(connection, new_prefix, expected=settings.prefix)
+            saved = self.store.set_prefix(new_prefix, expected=settings.prefix)
         except ValueError as error:
             messagebox.showerror("Invalid prefix", str(error), parent=self.content_parent)
             return
@@ -136,10 +141,10 @@ class MetrologyApplication:
 
     def edit_type_codes(self) -> None:
         if self._require_administrator("Asset Tag Type Codes"):
-            open_type_codes_dialog(self.content_parent.winfo_toplevel())
+            open_type_codes_dialog(self.content_parent.winfo_toplevel(), store=self.store)
 
     def manage_lookup_lists(self) -> None:
-        open_manage_lookup_lists_dialog(self.content_parent.winfo_toplevel())
+        open_manage_lookup_lists_dialog(self.content_parent.winfo_toplevel(), store=self.store)
 
     def open_config_folder(self) -> None:
         try:

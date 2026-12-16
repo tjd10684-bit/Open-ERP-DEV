@@ -20,7 +20,7 @@ from invoicing.invoice_model import Invoice
 from invoicing.report_generator import default_report_filename
 from qms_common.document_gathering import is_working_file
 from qms_common.document_store import (
-    DocumentRootUnavailable, DocumentStoreError, current_document_root, invoices_folder, resolve_link,
+    DocumentRootUnavailable, DocumentStoreError, current_document_root, invoices_folder, make_link, resolve_link,
 )
 
 from .reconciliation import allocation_effect, amount, balance_summary, connection, period_report, related_imports
@@ -34,7 +34,13 @@ def _text(value: object) -> str:
     return html.escape(str(value) if value is not None else "", quote=True)
 
 
-def _snapshot(period_id: str) -> dict:
+def reconciliation_snapshot(period_id: str, *, include_invoice_links: bool = False) -> dict:
+    root = None
+    if include_invoice_links:
+        try:
+            root = current_document_root()
+        except DocumentRootUnavailable:
+            pass
     with connection() as c:
         report = period_report(c, period_id)
         imports = {item["id"]: item for item in report["imports"]}
@@ -84,8 +90,22 @@ def _snapshot(period_id: str) -> dict:
                             paid_date=row["paid_date"], payment_document=row["payment_document"] or "",
                             lines=lines,
                         )
+                        if include_invoice_links:
+                            try:
+                                source["invoice_link"] = _invoice_link(root, source)
+                            except (DocumentStoreError, OSError, ValueError) as error:
+                                source["invoice_warning"] = str(error)
                 entry["sources"].append(source)
         return report
+
+
+def _invoice_link(root: Path | None, source: dict) -> str:
+    if root is None:
+        raise DocumentStoreError("ERP document folder unavailable.")
+    customer = customer_by_name(source["party"])
+    folder = invoices_folder(customer_folder_relative(root, customer), source["date"])
+    invoice = Invoice(entity_id=source["id"], invoice_number=source["reference"])
+    return make_link(root.joinpath(*folder.parts) / default_report_filename(invoice), root)
 
 
 class _Documents:
@@ -150,14 +170,11 @@ class _Documents:
 
     def invoice_pdf(self, source: dict) -> str | None:
         label = f"Invoice {source['reference']} PDF"
-        if self.root is None:
-            self.warnings.append(f"{label}: ERP document folder unavailable.")
-            return None
         try:
-            customer = customer_by_name(source["party"])
-            folder = invoices_folder(customer_folder_relative(self.root, customer), source["date"])
-            invoice = Invoice(entity_id=source["id"], invoice_number=source["reference"])
-            return self.add_link(str(self.root.joinpath(*folder.parts) / default_report_filename(invoice)), label)
+            if "invoice_warning" in source:
+                raise DocumentStoreError(source["invoice_warning"])
+            link = source["invoice_link"] if "invoice_link" in source else _invoice_link(self.root, source)
+            return self.add_link(link, label)
         except (DocumentStoreError, OSError, ValueError) as error:
             self.warnings.append(f"{label}: {error}")
             return None
@@ -295,11 +312,13 @@ def _write_printable(report: dict, docs: _Documents, destination: Path) -> None:
     summary.unlink()
 
 
-def create_reconciliation_report(period_id: str, destination: Path) -> Path:
+def create_reconciliation_report(
+    period_id: str, destination: Path, *, snapshot=reconciliation_snapshot, document_root=None,
+) -> Path:
     """Create a new portable folder without modifying source records or documents."""
-    report = _snapshot(period_id)
+    report = snapshot(period_id)
     try:
-        root = current_document_root()
+        root = (document_root or current_document_root)()
     except DocumentRootUnavailable:
         root = None
     parent = Path(destination)

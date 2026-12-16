@@ -5,20 +5,42 @@ import binascii
 import logging
 import secrets
 import sqlite3
+import tempfile
+from collections import Counter
+from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import date
-from decimal import Decimal
-from typing import Annotated
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path as FilePath, PurePosixPath
+from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerInUseError, CustomerStore, StaleCustomerError
+from crystal_ball.persistence import CrystalBallStore
+from crystal_ball.pricing import load_analysis as load_crystal_ball_analysis
+from crystal_ball.revisions import combine_revisions as combine_crystal_ball_revisions_impl
+from crystal_ball.revisions import revision_usage as crystal_ball_revision_usage
 from employee_registry.persistence import Employee, EmployeeStore
+from expense_tracker.expense_model import Purchase
+from expense_tracker.persistence import ExpenseStore
+from finance.finance_model import scenario_from_dict
+from finance.ledger_store import LocalLedgerStore
+from finance.payables import accounts_payable
+from finance.persistence import ScenarioStore, ensure_schema as ensure_finance_schema, load_data as load_finance_data
+from finance.tax import load_report as load_finance_tax_report, save_mapping as save_finance_tax_mapping
 from inspection_front_end.stores import LocalMetrologyLookups, LocalProductionLookups
+from inspection_tools import asset_tags as metrology_asset_tags
+from inspection_tools import certificates as metrology_certificates
+from inspection_tools import db as metrology_db
+from inspection_tools.asset_tags import TagSettings, TypeCode
+from inspection_tools.models import CalibrationEvent, InspectionTool
+from inspection_tools.reference_data import ReferenceData
 from job_traveler import po_review
 from job_traveler.job_model import Job, JobTraveler, JobTree
 from material_certificates.persistence import (
@@ -29,7 +51,12 @@ from master_schedule.board_store import BoardStore
 from master_schedule.capacity import CapacityStore, Machine
 from master_schedule.persistence import ScheduleStore
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
+from material_planner.model import plan_from_dict, plan_to_dict
+from material_planner.persistence import (
+    MaterialPlanStore, add_order_lines_to_plan, lines_from_purchase_order,
+)
 from part_builder import deletion as part_deletion
+from part_builder.folders import ensure_part_build_folder
 from part_builder.operation_rates import OperationRate, OperationRates, work_center_choices
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore, ensure_schema as ensure_part_schema
@@ -42,14 +69,26 @@ from invoicing.status import InvoiceStatus, invoice_statuses
 from po_builder import deletion as po_deletion
 from po_builder.persistence import DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry, PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
-from qms_common.database import DatabaseError, StaleRecordError, database_backend, open_connection
-from qms_common.document_store import DocumentStoreError
-from qms_common.postgresql_backup import PostgreSQLBackupError
+from qms_common.database import (
+    DatabaseError, StaleRecordError, begin_write, create_recovery_snapshot, database_backend, get_database_target,
+    open_connection,
+)
+from qms_common.company_profile import load_company_profile
+from qms_common.document_store import DocumentStoreError, current_document_root
+from qms_common.database_targets import PostgreSQLTarget
+from qms_common.postgresql_backup import PostgreSQLBackupError, create_postgresql_snapshot
+from qms_common.record_folders import relative_folder
 from quote_builder.persistence import QuoteSettingsStore, QuoteStore
+from quote_builder.margin import load_margin_limits
 from quote_builder.quote_model import Quote
 from quote_builder.followup import FollowUp, FollowUpStore
 from time_tracker.persistence import SessionStore, WorkSession
 from tooling_library.churn import ChurnProfile
+from tooling_library.churn_store import ChurnProfileStore
+from tooling_library.fusion import FusionTool, apply_import as apply_tooling_import, preview_import as preview_tooling_import
+from tooling_library.model import SupplierPrice, ToolItem, assembly_from_dict
+from tooling_library.persistence import ToolingStore
+from qms_common.machines import MachineStore
 
 API_VERSION = "1"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
@@ -518,6 +557,82 @@ class CertificateRegistered(BaseModel):
     reused: bool
 
 
+class MaterialPlanSaveIn(BaseModel):
+    plan: dict[str, object]
+
+
+class MaterialPlanAddOrderLinesIn(BaseModel):
+    plan_name: str
+    line_refs: list[tuple[str, str]]
+    material: str = ""
+    notes: str = ""
+
+
+class ToolingRecordIn(BaseModel):
+    record: dict[str, object]
+
+
+class ToolingTypeIn(BaseModel):
+    name: str
+    is_component: bool = False
+
+
+class ToolingTypeUpdateIn(BaseModel):
+    new_name: str
+    is_component: bool = False
+
+
+class ToolingSeriesIn(BaseModel):
+    item_type: str
+    name: str
+
+
+class ToolingSeriesUpdateIn(BaseModel):
+    new_name: str
+
+
+class ToolingFusionImportIn(BaseModel):
+    machine: str
+    tools: list[dict[str, object]]
+
+
+class ToolingChurnProfileIn(BaseModel):
+    profile: dict[str, object]
+
+
+class CrystalBallPartKeyIn(BaseModel):
+    customer: str
+    part_number: str
+    revision: str = ""
+
+
+class CrystalBallPartInfoIn(CrystalBallPartKeyIn):
+    treatment: str = ""
+    notes: str = ""
+
+
+class CrystalBallStockIn(CrystalBallPartKeyIn):
+    stock: int | None
+    checked: date | None = None
+
+
+class CrystalBallHistoryIn(CrystalBallPartKeyIn):
+    year: int
+    quantity: int
+    revenue: float | None = None
+
+
+class CrystalBallCombineIn(BaseModel):
+    customer: str
+    part_number: str
+    revisions: list[str]
+    new_revision: str = ""
+
+
+class CrystalBallPricingFolderIn(BaseModel):
+    build_id: str
+
+
 class EmployeeChoices(BaseModel):
     employees: list[dict[str, object]]
 
@@ -780,6 +895,151 @@ class SameAssetOut(BaseModel):
     same: bool
 
 
+class MetrologyToolOut(BaseModel):
+    id: UUID
+    name: str
+    category: str
+    manufacturer: str | None
+    model: str | None
+    serial_number: str | None
+    asset_tag: str | None
+    description: str | None
+    calibration_interval_days: int | None
+    last_calibrated_on: date | None
+    next_calibration_due_on: date | None
+    status: str
+    range_min: float | None
+    range_max: float | None
+    range_unit: str | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_tool(cls, tool: InspectionTool) -> "MetrologyToolOut":
+        return cls(**tool.to_dict())
+
+
+class MetrologyToolIn(BaseModel):
+    name: str = Field(min_length=1, max_length=250)
+    category: str = Field(min_length=1, max_length=200)
+    manufacturer: str | None = Field(default=None, max_length=200)
+    model: str | None = Field(default=None, max_length=200)
+    serial_number: str | None = Field(default=None, max_length=200)
+    asset_tag: str | None = Field(default=None, max_length=200)
+    description: str | None = Field(default=None, max_length=4000)
+    calibration_interval_days: int | None = Field(default=None, gt=0)
+    last_calibrated_on: date | None = None
+    next_calibration_due_on: date | None = None
+    status: Literal["serviceable", "maintenance", "retired"] = "serviceable"
+    range_min: float | None = Field(default=None, ge=0)
+    range_max: float | None = Field(default=None, ge=0)
+    range_unit: Literal["mm", "in"] | None = None
+
+    def values(self) -> dict[str, object]:
+        values = self.model_dump()
+        values["asset_tag"] = self.asset_tag or None
+        return values
+
+
+class MetrologyToolList(BaseModel):
+    tools: list[MetrologyToolOut]
+
+
+class MetrologyCalibrationIn(BaseModel):
+    performed_on: date
+    next_due_on: date | None = None
+    performed_by: str | None = Field(default=None, max_length=250)
+    certificate_number: str | None = Field(default=None, max_length=250)
+    offset_notes: str | None = Field(default=None, max_length=4000)
+    notes: str | None = Field(default=None, max_length=8000)
+    certificate_base64: str | None = Field(default=None, max_length=(MAX_UPLOAD_BYTES * 4) // 3 + 8)
+
+    def values(self) -> dict[str, object]:
+        return self.model_dump(exclude={"certificate_base64"})
+
+
+class MetrologyCalibrationOut(BaseModel):
+    id: UUID
+    tool_id: UUID
+    performed_on: date
+    next_due_on: date | None
+    performed_by: str | None
+    certificate_number: str | None
+    offset_notes: str | None
+    notes: str | None
+    created_at: datetime
+    certificate_path: str = ""
+
+    @classmethod
+    def from_event(cls, event: CalibrationEvent) -> "MetrologyCalibrationOut":
+        return cls(**event.to_dict())
+
+
+class MetrologyCalibrationList(BaseModel):
+    events: list[MetrologyCalibrationOut]
+
+
+class MetrologyCertificateIn(BaseModel):
+    pdf_base64: str = Field(min_length=1, max_length=(MAX_UPLOAD_BYTES * 4) // 3 + 8)
+
+
+class MetrologyTagSettingsOut(BaseModel):
+    prefix: str
+    next_sequence: int
+
+    @classmethod
+    def from_settings(cls, settings: TagSettings) -> "MetrologyTagSettingsOut":
+        return cls(prefix=settings.prefix, next_sequence=settings.next_sequence)
+
+
+class MetrologyAssetTagPreviewOut(BaseModel):
+    tag: str
+
+
+class MetrologyPrefixIn(BaseModel):
+    prefix: str = Field(min_length=1, max_length=8)
+    expected: str | None = Field(default=None, max_length=8)
+
+
+class MetrologyTypeCodeOut(BaseModel):
+    category: str
+    code: str
+    stored: bool
+
+    @classmethod
+    def from_type_code(cls, row: TypeCode) -> "MetrologyTypeCodeOut":
+        return cls(category=row.category, code=row.code, stored=row.stored)
+
+
+class MetrologyTypeCodeList(BaseModel):
+    rows: list[MetrologyTypeCodeOut]
+
+
+class MetrologyTypeCodeIn(BaseModel):
+    category: str = Field(min_length=1, max_length=200)
+    code: str = Field(min_length=2, max_length=4)
+    expected: str | None = Field(default=None, max_length=4)
+
+
+class MetrologyLookupListsOut(BaseModel):
+    categories: list[str]
+    manufacturers: list[str]
+
+
+class MetrologyLookupListIn(BaseModel):
+    key: Literal["categories", "manufacturers"]
+    values: list[str]
+    expected: list[str]
+
+
+class MetrologyRetagIn(BaseModel):
+    expected: dict[str, str]
+
+
+class MetrologyRetagOut(BaseModel):
+    tags: dict[str, str]
+
+
 class PurchaseOrderLineUsageIn(BaseModel):
     line_ids: list[str]
 
@@ -960,6 +1220,177 @@ def _save_quote(quote: Quote, *, as_new: bool) -> QuoteModel:
     except ValueError as error:
         raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
     return QuoteModel.from_quote(quote)
+
+
+class ExpenseSupplierIn(BaseModel):
+    name: str
+
+
+class ExpenseReferenceIn(ExpenseSupplierIn):
+    description: str = ""
+    entity_id: str | None = None
+    active: bool = True
+
+
+class FinanceTaxMappingIn(BaseModel):
+    category_id: str
+    tax_category: str
+
+
+class FinanceScenarioIn(BaseModel):
+    scenario: dict
+
+
+class FinanceReconciliationActionIn(BaseModel):
+    action: str
+    args: list = Field(default_factory=list)
+    kwargs: dict = Field(default_factory=dict)
+
+
+class FinanceJournalLineIn(BaseModel):
+    account_id: str
+    debit_cents: StrictInt = 0
+    credit_cents: StrictInt = 0
+    description: str = ""
+
+
+class FinanceJournalIn(BaseModel):
+    entry_date: date
+    memo: str
+    lines: list[FinanceJournalLineIn]
+
+
+class FinanceReversalIn(BaseModel):
+    reversal_date: date
+    memo: str
+
+
+class FinanceCashPostingIn(BaseModel):
+    start: date
+    end: date
+    expected_signature: str = Field(min_length=1)
+
+
+class FinanceOpeningBalancesIn(BaseModel):
+    balances: dict[str, StrictInt]
+
+
+class FinanceOpeningConfirmationIn(FinanceOpeningBalancesIn):
+    actor: str
+    expected_signature: str = Field(min_length=1)
+
+
+class FinanceOpeningAccountIn(BaseModel):
+    name: str
+    account_type: str
+
+
+class FinancePeriodCloseIn(BaseModel):
+    actor: str
+    expected_snapshot: str = Field(min_length=1)
+
+
+class FinancePeriodReopenIn(BaseModel):
+    actor: str
+    reason: str
+    expected: str = Field(min_length=1)
+
+
+class FinanceBankImportIn(BaseModel):
+    account_id: str = Field(min_length=1, max_length=128)
+    preview: dict
+    csv_filename: str = Field(min_length=1, max_length=255)
+    csv_base64: str = Field(min_length=1, max_length=(MAX_UPLOAD_BYTES * 4) // 3 + 8)
+    pdf_filename: str | None = Field(default=None, max_length=255)
+    pdf_base64: str | None = Field(default=None, max_length=(MAX_UPLOAD_BYTES * 4) // 3 + 8)
+    period_id: str | None = None
+    complete_interim: bool = False
+    expected_period: str | None = None
+    create_period: list | None = None
+    saved_name: str | None = None
+
+
+class FinanceBankFilesIn(BaseModel):
+    identity: str = Field(min_length=1, max_length=128)
+    csv_filename: str | None = Field(default=None, max_length=255)
+    csv_base64: str | None = Field(default=None, max_length=(MAX_UPLOAD_BYTES * 4) // 3 + 8)
+    pdf_filename: str | None = Field(default=None, max_length=255)
+    pdf_base64: str | None = Field(default=None, max_length=(MAX_UPLOAD_BYTES * 4) // 3 + 8)
+
+
+@contextmanager
+def _expense_operation():
+    try:
+        yield
+    except ValueError as error:
+        raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+    except (DatabaseError, sqlite3.Error) as error:
+        logger.exception("Expense Tracker API database operation failed")
+        raise HTTPException(503, {
+            "error": "unavailable", "message": "The Expense Tracker database operation failed.",
+        }) from error
+
+
+@contextmanager
+def _finance_operation():
+    try:
+        yield
+    except (ValueError, DocumentStoreError) as error:
+        raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+    except (DatabaseError, sqlite3.Error, OSError) as error:
+        logger.exception("Finance API database operation failed")
+        raise HTTPException(503, {
+            "error": "unavailable", "message": "The Finance database operation failed.",
+        }) from error
+
+
+def _finance_import_preview(payload: dict):
+    from finance.bank_statement_pdf import StatementEvidence
+    from finance.reconciliation import BankRow, ImportPreview
+
+    try:
+        preview = dict(payload)
+        evidence = preview.get("evidence")
+        preview["rows"] = tuple(
+            BankRow(**{
+                **row,
+                "amount": Decimal(row["amount"]),
+                "balance": Decimal(row["balance"]) if row.get("balance") is not None else None,
+            })
+            for row in preview["rows"]
+        )
+        preview["pending"] = tuple(preview["pending"])
+        preview["warnings"] = tuple(preview["warnings"])
+        if evidence is not None:
+            preview["evidence"] = StatementEvidence(**{
+                **evidence,
+                "opening": Decimal(evidence["opening"]),
+                "closing": Decimal(evidence["closing"]),
+                "daily": {key: Decimal(value) for key, value in evidence["daily"].items()},
+                "activity": Counter({
+                    (when, Decimal(value)): count for when, value, count in evidence["activity"]
+                }),
+            })
+        return ImportPreview(**preview)
+    except (KeyError, TypeError, InvalidOperation) as error:
+        raise ValueError("The bank import preview is malformed.") from error
+
+
+def _finance_upload_bytes(encoded: str) -> bytes:
+    try:
+        contents = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise HTTPException(400, {"error": "invalid", "message": "The bank file upload is damaged."}) from error
+    if len(contents) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, {"error": "invalid", "message": "The bank file exceeds the 50 MB upload limit."})
+    return contents
+
+
+def _finance_filename(name: str) -> str:
+    safe = PurePosixPath(name.replace("\\", "/")).name
+    if not safe or safe in (".", ".."):
+        raise ValueError("Choose a bank file with a valid filename.")
+    return safe
 
 
 def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> FastAPI:
@@ -1723,6 +2154,738 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
         except ValueError as error:
             raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
 
+    @app.get("/v1/material-plans")
+    def material_plans() -> dict[str, object]:
+        return {"plans": MaterialPlanStore.list_summaries()}
+
+    @app.get("/v1/material-plans/material-suggestions")
+    def material_plan_suggestions() -> dict[str, list[str]]:
+        return {"materials": MaterialPlanStore.material_suggestions()}
+
+    @app.get("/v1/material-plans/remembered-material")
+    def remembered_material(
+        part_number: Annotated[str, Query(max_length=200)],
+        revision: Annotated[str, Query(max_length=100)] = "",
+    ) -> dict[str, str]:
+        return {"material": MaterialPlanStore.remembered_material(part_number, revision)}
+
+    @app.get("/v1/material-plans/purchase-orders/{order_id}/lines")
+    def material_plan_lines_from_purchase_order(order_id: customer_id) -> dict[str, list[dict[str, object]]]:
+        try:
+            lines = lines_from_purchase_order(order_id)
+        except ValueError as error:
+            raise HTTPException(404, {"error": "not_found", "message": str(error)}) from error
+        return {"lines": [asdict(line) for line in lines]}
+
+    @app.post("/v1/material-plans/add-order-lines")
+    def add_material_plan_order_lines(payload: MaterialPlanAddOrderLinesIn) -> dict[str, object]:
+        try:
+            result = add_order_lines_to_plan(
+                payload.plan_name, payload.line_refs, material=payload.material, notes=payload.notes,
+            )
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        return {**result, "added": [asdict(line) for line in result["added"]]}
+
+    @app.get("/v1/material-plans/{entity_id}")
+    def material_plan(entity_id: customer_id) -> dict[str, object]:
+        try:
+            return plan_to_dict(MaterialPlanStore.load(entity_id))
+        except ValueError as error:
+            raise HTTPException(404, {"error": "not_found", "message": str(error)}) from error
+
+    @app.put("/v1/material-plans/{entity_id}", status_code=204)
+    def save_material_plan(payload: MaterialPlanSaveIn, entity_id: customer_id) -> None:
+        plan = plan_from_dict(payload.plan)
+        if plan.entity_id != entity_id:
+            raise HTTPException(400, {"error": "invalid", "message": "Material plan ID does not match the URL."})
+        try:
+            MaterialPlanStore.save(plan)
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.delete("/v1/material-plans/{entity_id}", status_code=204)
+    def delete_material_plan(entity_id: customer_id) -> None:
+        try:
+            MaterialPlanStore.load(entity_id)
+        except ValueError as error:
+            raise HTTPException(404, {"error": "not_found", "message": str(error)}) from error
+        MaterialPlanStore.delete(entity_id)
+
+    @app.get("/v1/tooling/items")
+    def tooling_items() -> dict[str, list[dict[str, object]]]:
+        return {"items": [asdict(item) for item in ToolingStore.items().values()]}
+
+    @app.put("/v1/tooling/items/{entity_id}", status_code=204)
+    def save_tooling_item(payload: ToolingRecordIn, entity_id: str) -> None:
+        values = dict(payload.record)
+        if values.get("entity_id") != entity_id:
+            raise HTTPException(400, {"error": "invalid", "message": "Tool item ID does not match the URL."})
+        try:
+            values["suppliers"] = [SupplierPrice(**dict(row)) for row in values.get("suppliers", [])]
+            ToolingStore.save_item(ToolItem(**values))
+        except (TypeError, ValueError) as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.delete("/v1/tooling/items/{entity_id}", status_code=204)
+    def delete_tooling_item(entity_id: str) -> None:
+        try:
+            ToolingStore.delete_item(entity_id)
+        except ValueError as error:
+            raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+
+    @app.get("/v1/tooling/assemblies")
+    def tooling_assemblies() -> dict[str, list[dict[str, object]]]:
+        return {"assemblies": [asdict(assembly) for assembly in ToolingStore.assemblies()]}
+
+    @app.put("/v1/tooling/assemblies/{entity_id}", status_code=204)
+    def save_tooling_assembly(payload: ToolingRecordIn, entity_id: str) -> None:
+        values = dict(payload.record)
+        if values.get("entity_id") != entity_id:
+            raise HTTPException(400, {"error": "invalid", "message": "Tool assembly ID does not match the URL."})
+        try:
+            ToolingStore.save_assembly(assembly_from_dict(values))
+        except (TypeError, ValueError) as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.delete("/v1/tooling/assemblies/{entity_id}", status_code=204)
+    def delete_tooling_assembly(entity_id: str) -> None:
+        ToolingStore.delete_assembly(entity_id)
+
+    @app.get("/v1/tooling/usage")
+    def tooling_usage() -> dict[str, dict[str, int]]:
+        return {"usage": ToolingStore.usage()}
+
+    @app.get("/v1/tooling/machines")
+    def tooling_machines() -> dict[str, list[dict[str, object]]]:
+        return {"machines": [asdict(machine) for machine in MachineStore.load()]}
+
+    @app.get("/v1/tooling/machines/by-name")
+    def tooling_machine_by_name(name: str) -> dict[str, object] | None:
+        machine = MachineStore.find(name)
+        return asdict(machine) if machine is not None else None
+
+    @app.get("/v1/tooling/types")
+    def tooling_types() -> dict[str, dict[str, bool]]:
+        return {"types": ToolingStore.custom_types()}
+
+    @app.post("/v1/tooling/types")
+    def add_tooling_type(payload: ToolingTypeIn) -> dict[str, str]:
+        try:
+            return {"name": ToolingStore.add_type(payload.name, payload.is_component)}
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.put("/v1/tooling/types/{old_name}")
+    def update_tooling_type(old_name: str, payload: ToolingTypeUpdateIn) -> dict[str, int]:
+        try:
+            count = ToolingStore.update_type(old_name, payload.new_name, payload.is_component)
+            return {"items_changed": count}
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.delete("/v1/tooling/types/{name}", status_code=204)
+    def remove_tooling_type(name: str) -> None:
+        try:
+            ToolingStore.remove_type(name)
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.get("/v1/tooling/series")
+    def tooling_series() -> dict[str, dict[str, list[str]]]:
+        return {"series": ToolingStore.stored_series()}
+
+    @app.post("/v1/tooling/series")
+    def add_tooling_series(payload: ToolingSeriesIn) -> dict[str, str]:
+        try:
+            return {"name": ToolingStore.add_series(payload.item_type, payload.name)}
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.put("/v1/tooling/series/{item_type}/{old_name}")
+    def rename_tooling_series(item_type: str, old_name: str, payload: ToolingSeriesUpdateIn) -> dict[str, int]:
+        try:
+            count = ToolingStore.rename_series(item_type, old_name, payload.new_name)
+            return {"items_changed": count}
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.delete("/v1/tooling/series/{item_type}/{name}")
+    def remove_tooling_series(item_type: str, name: str) -> dict[str, int]:
+        try:
+            count = ToolingStore.remove_series(item_type, name)
+            return {"items_changed": count}
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.get("/v1/tooling/churn-profiles")
+    def tooling_churn_profiles() -> dict[str, list[dict[str, object]]]:
+        return {"profiles": [asdict(profile) for profile in ChurnProfileStore.profiles()]}
+
+    @app.put("/v1/tooling/churn-profiles/{entity_id}", status_code=204)
+    def save_tooling_churn_profile(payload: ToolingChurnProfileIn, entity_id: str) -> None:
+        values = dict(payload.profile)
+        if values.get("entity_id") != entity_id:
+            raise HTTPException(400, {"error": "invalid", "message": "Churn profile ID does not match the URL."})
+        try:
+            ChurnProfileStore.save(ChurnProfile.from_dict(values))
+        except (TypeError, ValueError) as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.delete("/v1/tooling/churn-profiles/{entity_id}", status_code=204)
+    def delete_tooling_churn_profile(entity_id: str) -> None:
+        ChurnProfileStore.delete(entity_id)
+
+    def tooling_fusion_tools(payload: ToolingFusionImportIn) -> list[FusionTool]:
+        tools = []
+        try:
+            for entry in payload.tools:
+                cutter_values = dict(entry["cutter"])
+                cutter_values["suppliers"] = [SupplierPrice(**dict(row)) for row in cutter_values.get("suppliers", [])]
+                holder_values = entry.get("holder")
+                if holder_values is not None:
+                    holder_values = dict(holder_values)
+                    holder_values["suppliers"] = [
+                        SupplierPrice(**dict(row)) for row in holder_values.get("suppliers", [])
+                    ]
+                tools.append(FusionTool(
+                    guid=str(entry["guid"]), description=str(entry["description"]),
+                    cutter=ToolItem(**cutter_values),
+                    holder=ToolItem(**holder_values) if holder_values is not None else None,
+                    tool_number=entry.get("tool_number"), stick_out_in=entry.get("stick_out_in"),
+                ))
+        except (KeyError, TypeError, ValueError) as error:
+            raise HTTPException(400, {"error": "invalid", "message": f"Invalid Fusion tool data: {error}"}) from error
+        return tools
+
+    def tooling_import_result(result) -> dict[str, object]:
+        return {"rows": [asdict(row) for row in result.rows], "summary": result.summary()}
+
+    @app.post("/v1/tooling/fusion-import/preview")
+    def preview_tooling_fusion_import(payload: ToolingFusionImportIn) -> dict[str, object]:
+        try:
+            return tooling_import_result(preview_tooling_import(tooling_fusion_tools(payload), payload.machine))
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.post("/v1/tooling/fusion-import/apply")
+    def apply_tooling_fusion_import(payload: ToolingFusionImportIn) -> dict[str, object]:
+        try:
+            return tooling_import_result(apply_tooling_import(tooling_fusion_tools(payload), payload.machine))
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.get("/v1/finance/data")
+    def get_finance_data() -> dict:
+        from qms_common.session import jsonable
+
+        with _finance_operation():
+            return jsonable(load_finance_data())
+
+    @app.get("/v1/finance/accounts-payable")
+    def get_finance_accounts_payable(as_of: str) -> list[dict]:
+        from qms_common.database import open_connection
+        from qms_common.session import jsonable
+
+        with _finance_operation():
+            with open_connection() as connection:
+                ensure_finance_schema(connection)
+                return jsonable(accounts_payable(connection, as_of))
+
+    @app.get("/v1/finance/tax-report")
+    def get_finance_tax_report(year: int, as_of: date) -> dict:
+        from qms_common.session import jsonable
+
+        with _finance_operation():
+            return jsonable(load_finance_tax_report(year, as_of))
+
+    @app.put("/v1/finance/tax-mapping", status_code=204)
+    def put_finance_tax_mapping(payload: FinanceTaxMappingIn) -> None:
+        with _finance_operation():
+            save_finance_tax_mapping(payload.category_id, payload.tax_category)
+
+    @app.get("/v1/finance/scenarios")
+    def get_finance_scenarios() -> list[dict]:
+        with _finance_operation():
+            return ScenarioStore.list_summaries()
+
+    @app.get("/v1/finance/scenarios/{entity_id}")
+    def get_finance_scenario(entity_id: str) -> dict:
+        from qms_common.session import jsonable
+
+        with _finance_operation():
+            try:
+                return jsonable(ScenarioStore.load(entity_id))
+            except ValueError as error:
+                raise HTTPException(404, {
+                    "error": "not_found", "message": "The selected scenario no longer exists.",
+                }) from error
+
+    @app.put("/v1/finance/scenarios")
+    def put_finance_scenario(payload: FinanceScenarioIn) -> dict[str, str]:
+        with _finance_operation():
+            scenario = scenario_from_dict(payload.scenario)
+            scenario.validate()
+            ScenarioStore.save(scenario)
+            return {"id": scenario.entity_id}
+
+    @app.get("/v1/finance/document-root")
+    def finance_document_root() -> dict | None:
+        from qms_common.document_store import load_root_setting
+        from qms_common.session import jsonable
+
+        with _finance_operation():
+            return jsonable(load_root_setting())
+
+    @app.get("/v1/finance/ledger/report-accounts")
+    def finance_ledger_report_accounts() -> dict:
+        with _finance_operation(), LocalLedgerStore.reports() as reports:
+            return reports.report_accounts()
+
+    @app.get("/v1/finance/ledger/report")
+    def finance_ledger_report(name: str, start: date, end: date, account_id: str = "") -> list[dict]:
+        from qms_common.session import jsonable
+
+        with _finance_operation():
+            if start > end:
+                raise ValueError("Choose a valid date range.")
+            if name == "Accounts Payable":
+                return get_finance_accounts_payable(end.isoformat())
+            with LocalLedgerStore.reports() as reports:
+                return jsonable(reports.report(name, start.isoformat(), end.isoformat(), account_id))
+
+    @app.get("/v1/finance/ledger/accounts")
+    def finance_ledger_accounts() -> list[dict]:
+        with _finance_operation():
+            return LocalLedgerStore.accounts()
+
+    @app.post("/v1/finance/ledger/journals", status_code=201)
+    def finance_ledger_post(payload: FinanceJournalIn) -> dict[str, str]:
+        from ledger.persistence import JournalLine
+
+        with _finance_operation():
+            lines = [JournalLine(**line.model_dump()) for line in payload.lines]
+            return {"id": LocalLedgerStore.post(payload.entry_date.isoformat(), payload.memo, lines)}
+
+    @app.post("/v1/finance/ledger/journals/{entry_id}/reverse", status_code=201)
+    def finance_ledger_reverse(entry_id: str, payload: FinanceReversalIn) -> dict[str, str]:
+        with _finance_operation():
+            return {"id": LocalLedgerStore.reverse(entry_id, payload.reversal_date.isoformat(), payload.memo)}
+
+    @app.get("/v1/finance/ledger/cash-postings")
+    def finance_cash_preview(start: date, end: date) -> dict:
+        from qms_common.session import jsonable
+
+        with _finance_operation():
+            return jsonable(LocalLedgerStore.preview_cash_postings(start.isoformat(), end.isoformat()))
+
+    @app.post("/v1/finance/ledger/cash-postings")
+    def finance_cash_post(payload: FinanceCashPostingIn) -> dict:
+        from qms_common.session import jsonable
+
+        with _finance_operation():
+            return jsonable(LocalLedgerStore.post_cash_postings(
+                payload.start.isoformat(), payload.end.isoformat(), expected_signature=payload.expected_signature,
+            ))
+
+    @app.get("/v1/finance/ledger/opening-accounts")
+    def finance_opening_accounts() -> list[dict]:
+        with _finance_operation():
+            return LocalLedgerStore.opening_balance_accounts()
+
+    @app.post("/v1/finance/ledger/opening-accounts", status_code=201)
+    def finance_opening_account(payload: FinanceOpeningAccountIn) -> dict[str, str]:
+        with _finance_operation():
+            return {"id": LocalLedgerStore.add_opening_balance_account(payload.name, payload.account_type)}
+
+    @app.get("/v1/finance/ledger/opening-balances")
+    def finance_opening_balances() -> list[dict]:
+        with _finance_operation():
+            return LocalLedgerStore.confirmed_opening_balances()
+
+    @app.post("/v1/finance/ledger/opening-balances/preview")
+    def finance_opening_preview(payload: FinanceOpeningBalancesIn) -> dict:
+        from qms_common.session import jsonable
+
+        with _finance_operation():
+            return jsonable(LocalLedgerStore.preview_opening_balances(payload.balances))
+
+    @app.post("/v1/finance/ledger/opening-balances")
+    def finance_opening_confirm(payload: FinanceOpeningConfirmationIn) -> dict[str, str | None]:
+        with _finance_operation():
+            return {"id": LocalLedgerStore.confirm_opening_balances(
+                payload.balances, payload.actor, payload.expected_signature,
+            )}
+
+    @app.get("/v1/finance/ledger/periods/{year}/{month}")
+    def finance_period_readiness(year: int, month: int) -> dict:
+        with _finance_operation():
+            return LocalLedgerStore.period_close_readiness(year, month)
+
+    @app.post("/v1/finance/ledger/periods/{year}/{month}/close")
+    def finance_period_close(year: int, month: int, payload: FinancePeriodCloseIn) -> dict:
+        with _finance_operation():
+            return LocalLedgerStore.close_period(
+                year, month, payload.actor, expected_snapshot=payload.expected_snapshot,
+            )
+
+    @app.post("/v1/finance/ledger/periods/{starts}/reopen")
+    def finance_period_reopen(starts: date, payload: FinancePeriodReopenIn) -> dict:
+        with _finance_operation():
+            return LocalLedgerStore.reopen_period(
+                starts.isoformat(), payload.actor, payload.reason, payload.expected,
+            )
+
+    @app.post("/v1/finance/reconciliation/action")
+    def finance_reconciliation_action(payload: FinanceReconciliationActionIn) -> object:
+        from finance.reconciliation import (
+            ReconciliationStore,
+            allocation_effect, connection as reconciliation_connection, source_record, transaction,
+        )
+        from finance.reconciliation_html import reconciliation_snapshot
+        from finance.reconciliation_board_model import load_board
+        from finance.bank_import_files import verify_import_files
+        from finance.reconciliation_store import LocalReconciliationStore
+        from ledger.persistence import JournalStore
+        from qms_common.session import jsonable
+
+        actions = {
+            "accounts": ReconciliationStore.accounts,
+            "bank_rules": ReconciliationStore.bank_rules,
+            "save_bank_rule": ReconciliationStore.save_bank_rule,
+            "delete_bank_rule": ReconciliationStore.delete_bank_rule,
+            "payee_choices": ReconciliationStore.payee_choices,
+            "payee_rules": ReconciliationStore.payee_rules,
+            "save_payee_rule": ReconciliationStore.save_payee_rule,
+            "delete_payee_rule": ReconciliationStore.delete_payee_rule,
+            "add_account": ReconciliationStore.add_account,
+            "rename_account": ReconciliationStore.rename_account,
+            "periods": ReconciliationStore.periods,
+            "save_period": ReconciliationStore.save_period,
+            "import_csv": ReconciliationStore.import_csv,
+            "attach_import_files": ReconciliationStore.attach_import_files,
+            "candidates": ReconciliationStore.candidates,
+            "match": ReconciliationStore.match,
+            "classify": ReconciliationStore.classify,
+            "annotate": ReconciliationStore.annotate,
+            "create_expense": ReconciliationStore.create_expense,
+            "mark_owner_paid": ReconciliationStore.mark_owner_paid,
+            "mark_paid_to_owner": ReconciliationStore.mark_paid_to_owner,
+            "invoice_payment_eligible": ReconciliationStore.invoice_payment_eligible,
+            "record_invoice_payment": ReconciliationStore.record_invoice_payment,
+            "report": ReconciliationStore.report,
+            "review": ReconciliationStore.review,
+            "open_items": ReconciliationStore.open_items,
+            "allocated_amount": LocalReconciliationStore.allocated_amount,
+            "duplicate_expense_hashes": LocalReconciliationStore.duplicate_expense_hashes,
+        }
+        with _finance_operation():
+            action = payload.action
+            args = list(payload.args)
+            if action == "load_board":
+                result = load_board(*args, **payload.kwargs)
+            elif action == "journal_accounts":
+                result = JournalStore.accounts()
+            elif action == "verify_import_files":
+                result = verify_import_files(*args, **payload.kwargs)
+            elif action == "reconciliation_snapshot":
+                result = reconciliation_snapshot(*args, **payload.kwargs, include_invoice_links=True)
+            elif action in ("source_record", "transaction", "allocation_effect"):
+                with reconciliation_connection() as connection:
+                    if action == "source_record":
+                        result = source_record(connection, *args, **payload.kwargs)
+                    elif action == "transaction":
+                        result = transaction(connection, *args, **payload.kwargs)
+                    else:
+                        result = allocation_effect(connection, *args, **payload.kwargs)
+            else:
+                method = actions.get(action)
+                if method is None:
+                    raise HTTPException(404, {"error": "not_found", "message": "Unknown Finance reconciliation action."})
+                if action == "import_csv":
+                    args[1] = _finance_import_preview(args[1])
+                elif action == "create_expense":
+                    from expense_tracker.expense_model import purchase_from_dict
+
+                    args[1] = purchase_from_dict(args[1])
+                result = method(*args, **payload.kwargs)
+            return jsonable(result)
+
+    @app.post("/v1/finance/reconciliation/import")
+    def finance_reconciliation_import(payload: FinanceBankImportIn) -> dict[str, int]:
+        from finance.bank_import_files import import_with_files
+
+        csv_name = _finance_filename(payload.csv_filename)
+        pdf_name = _finance_filename(payload.pdf_filename) if payload.pdf_filename else None
+        if bool(payload.pdf_filename) != bool(payload.pdf_base64):
+            raise HTTPException(400, {"error": "invalid", "message": "Choose both the statement PDF and its data."})
+        with _finance_operation():
+            with tempfile.TemporaryDirectory(prefix="finance-bank-") as directory:
+                csv_path = FilePath(directory) / csv_name
+                csv_path.write_bytes(_finance_upload_bytes(payload.csv_base64))
+                pdf_path = None
+                if payload.pdf_base64 and pdf_name:
+                    pdf_path = FilePath(directory) / pdf_name
+                    pdf_path.write_bytes(_finance_upload_bytes(payload.pdf_base64))
+                count = import_with_files(
+                    payload.account_id, _finance_import_preview(payload.preview), csv_path,
+                    pdf_path=pdf_path, period_id=payload.period_id,
+                    complete_interim=payload.complete_interim, expected_period=payload.expected_period,
+                    create_period=tuple(payload.create_period) if payload.create_period else None,
+                    saved_name=payload.saved_name, filename=csv_name,
+                )
+                return {"imported": count}
+
+    @app.post("/v1/finance/reconciliation/attach-files", status_code=204)
+    def finance_reconciliation_attach_files(payload: FinanceBankFilesIn) -> None:
+        from finance.bank_import_files import attach_import_files
+
+        if bool(payload.csv_filename) != bool(payload.csv_base64) or bool(payload.pdf_filename) != bool(payload.pdf_base64):
+            raise HTTPException(400, {"error": "invalid", "message": "Choose each bank file together with its data."})
+        if not payload.csv_base64 and not payload.pdf_base64:
+            raise HTTPException(400, {"error": "invalid", "message": "Choose at least one original bank file."})
+        csv_name = _finance_filename(payload.csv_filename) if payload.csv_filename else None
+        pdf_name = _finance_filename(payload.pdf_filename) if payload.pdf_filename else None
+        with _finance_operation():
+            with tempfile.TemporaryDirectory(prefix="finance-bank-") as directory:
+                csv_path = None
+                pdf_path = None
+                if payload.csv_base64 and csv_name:
+                    csv_path = FilePath(directory) / csv_name
+                    csv_path.write_bytes(_finance_upload_bytes(payload.csv_base64))
+                if payload.pdf_base64 and pdf_name:
+                    pdf_path = FilePath(directory) / pdf_name
+                    pdf_path.write_bytes(_finance_upload_bytes(payload.pdf_base64))
+                attach_import_files(payload.identity, csv_path=csv_path, pdf_path=pdf_path)
+
+    @app.get("/v1/expenses/purchases")
+    def list_expense_purchases() -> list[Purchase]:
+        with _expense_operation():
+            return ExpenseStore.all_purchases()
+
+    @app.put("/v1/expenses/purchases")
+    def save_expense_purchase(payload: Purchase) -> dict[str, str]:
+        with _expense_operation():
+            return {"id": ExpenseStore.save(payload)}
+
+    @app.post("/v1/expenses/purchases/duplicate-references")
+    def expense_duplicate_references(payload: Purchase) -> list[Purchase]:
+        with _expense_operation():
+            return ExpenseStore.duplicate_references(payload)
+
+    @app.get("/v1/expenses/purchases/{entity_id}")
+    def get_expense_purchase(entity_id: str) -> Purchase:
+        with _expense_operation():
+            purchase = ExpenseStore.load(entity_id)
+        if purchase is None:
+            raise HTTPException(404, {"error": "not_found", "message": "This purchase no longer exists."})
+        return purchase
+
+    @app.get("/v1/expenses/purchases/{entity_id}/credit-status")
+    def expense_credit_status(entity_id: str) -> dict[str, Decimal]:
+        with _expense_operation():
+            return ExpenseStore.credit_status(entity_id)
+
+    @app.get("/v1/expenses/supplier-choices")
+    def expense_supplier_choices() -> list[dict]:
+        with _expense_operation():
+            return ExpenseStore.supplier_choices()
+
+    @app.post("/v1/expenses/supplier-choices/resolve")
+    def resolve_expense_supplier(payload: ExpenseSupplierIn) -> dict[str, str]:
+        with _expense_operation():
+            return {"id": ExpenseStore.resolve_supplier(payload.name)}
+
+    @app.get("/v1/expenses/references/{kind}")
+    def list_expense_references(kind: Literal["suppliers", "categories"], active_only: bool = False) -> list[dict]:
+        with _expense_operation():
+            return ExpenseStore.references(kind, active_only=active_only)
+
+    @app.put("/v1/expenses/references/{kind}")
+    def save_expense_reference(kind: Literal["suppliers", "categories"], payload: ExpenseReferenceIn) -> dict[str, str]:
+        with _expense_operation():
+            return {"id": ExpenseStore.save_reference(
+                kind, payload.name, payload.description, entity_id=payload.entity_id, active=payload.active,
+            )}
+
+    @app.get("/v1/crystal-ball/parts")
+    def crystal_ball_parts() -> dict[str, list[dict[str, object]]]:
+        try:
+            parts = CrystalBallStore.load_parts()
+        except (DatabaseError, sqlite3.Error, OSError, ValueError) as error:
+            logger.exception("Crystal Ball API could not load part history")
+            raise HTTPException(503, {
+                "error": "unavailable", "message": "Crystal Ball part history could not be loaded.",
+            }) from error
+        rows = []
+        for part in parts:
+            row = asdict(part)
+            row["history"] = [asdict(entry) for entry in part.history.values()]
+            row["orders"] = [asdict(order) for order in part.orders]
+            rows.append(row)
+        return {"parts": rows}
+
+    @app.put("/v1/crystal-ball/part-info", status_code=204)
+    def save_crystal_ball_part_info(payload: CrystalBallPartInfoIn) -> None:
+        try:
+            CrystalBallStore.save_part_info(
+                payload.customer, payload.part_number, payload.revision, payload.treatment, payload.notes,
+            )
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        except (DatabaseError, sqlite3.Error) as error:
+            logger.exception("Crystal Ball API could not save part information")
+            raise HTTPException(503, {
+                "error": "unavailable", "message": "Crystal Ball part information could not be saved.",
+            }) from error
+
+    @app.put("/v1/crystal-ball/stock", status_code=204)
+    def set_crystal_ball_stock(payload: CrystalBallStockIn) -> None:
+        try:
+            CrystalBallStore.set_stock(
+                payload.customer, payload.part_number, payload.revision, payload.stock, payload.checked,
+            )
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        except (DatabaseError, sqlite3.Error) as error:
+            logger.exception("Crystal Ball API could not update stock")
+            raise HTTPException(503, {
+                "error": "unavailable", "message": "Crystal Ball stock could not be updated.",
+            }) from error
+
+    @app.put("/v1/crystal-ball/history", status_code=204)
+    def save_crystal_ball_history(payload: CrystalBallHistoryIn) -> None:
+        try:
+            CrystalBallStore.set_history(
+                payload.customer, payload.part_number, payload.revision,
+                payload.year, payload.quantity, payload.revenue,
+            )
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        except (DatabaseError, sqlite3.Error) as error:
+            logger.exception("Crystal Ball API could not save yearly history")
+            raise HTTPException(503, {
+                "error": "unavailable", "message": "Crystal Ball yearly history could not be saved.",
+            }) from error
+
+    @app.delete("/v1/crystal-ball/history", status_code=204)
+    def delete_crystal_ball_history(
+        customer: Annotated[str, Query(max_length=128)],
+        part_number: Annotated[str, Query(max_length=128)],
+        revision: Annotated[str, Query(max_length=64)],
+        year: Annotated[int, Query(ge=1900, le=2999)],
+    ) -> None:
+        try:
+            CrystalBallStore.delete_history(customer, part_number, revision, year)
+        except (DatabaseError, sqlite3.Error) as error:
+            logger.exception("Crystal Ball API could not delete yearly history")
+            raise HTTPException(503, {
+                "error": "unavailable", "message": "Crystal Ball yearly history could not be deleted.",
+            }) from error
+
+    @app.get("/v1/crystal-ball/revision-usage")
+    def crystal_ball_revisions(
+        customer: Annotated[str, Query(max_length=128)],
+        part_number: Annotated[str, Query(max_length=128)],
+    ) -> dict[str, list[dict[str, object]]]:
+        try:
+            usages = crystal_ball_revision_usage(customer, part_number)
+        except (DatabaseError, sqlite3.Error, OSError) as error:
+            logger.exception("Crystal Ball API could not read revision usage")
+            raise HTTPException(503, {
+                "error": "unavailable", "message": "Crystal Ball revision usage could not be loaded.",
+            }) from error
+        return {"revisions": [asdict(usage) for usage in usages]}
+
+    @app.post("/v1/crystal-ball/revisions/combine")
+    def combine_crystal_ball_revisions(payload: CrystalBallCombineIn) -> dict[str, dict[str, int]]:
+        try:
+            target = get_database_target()
+            if isinstance(target, PostgreSQLTarget):
+                create_postgresql_snapshot(target)
+            else:
+                create_recovery_snapshot(target)
+        except (DatabaseError, PostgreSQLBackupError, OSError) as error:
+            logger.exception("Could not take a recovery snapshot before Crystal Ball revision update")
+            raise HTTPException(503, {
+                "error": "backup_failed",
+                "message": "Could not create the recovery snapshot. The revision was not changed. "
+                "Check the API host's backup settings and logs before trying again.",
+            }) from error
+        try:
+            changed = combine_crystal_ball_revisions_impl(
+                payload.customer, payload.part_number, payload.revisions, payload.new_revision,
+            )
+        except ValueError as error:
+            raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+        except (DatabaseError, sqlite3.Error) as error:
+            logger.exception("Crystal Ball API could not combine revisions")
+            raise HTTPException(503, {
+                "error": "unavailable", "message": "Crystal Ball revisions could not be updated.",
+            }) from error
+        return {"changed": changed}
+
+    @app.get("/v1/crystal-ball/pricing-analysis")
+    def crystal_ball_pricing_analysis(
+        customer: Annotated[str, Query(max_length=128)],
+        part_number: Annotated[str, Query(max_length=128)],
+        revision: Annotated[str, Query(max_length=64)],
+        year: Annotated[int, Query(ge=1900, le=2999)],
+    ) -> dict[str, object]:
+        try:
+            analysis = load_crystal_ball_analysis(customer, part_number, revision, year)
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        except (DatabaseError, sqlite3.Error, OSError) as error:
+            logger.exception("Crystal Ball API could not load pricing analysis")
+            raise HTTPException(503, {
+                "error": "unavailable", "message": "Crystal Ball pricing analysis could not be loaded.",
+            }) from error
+
+        def encode(value: object) -> object:
+            if isinstance(value, Decimal):
+                return str(value)
+            if isinstance(value, dict):
+                return {str(key): encode(item) for key, item in value.items()}
+            if isinstance(value, (tuple, list)):
+                return [encode(item) for item in value]
+            return value
+
+        return {key: encode(value) for key, value in asdict(analysis).items()}
+
+    @app.get("/v1/crystal-ball/margin-limits")
+    def crystal_ball_margin_limits() -> dict[str, str]:
+        limits = load_margin_limits()
+        return {"red_below": str(limits.red_below), "green_above": str(limits.green_above)}
+
+    @app.get("/v1/crystal-ball/stock-label-settings")
+    def crystal_ball_stock_label_settings() -> dict[str, str]:
+        profile = load_company_profile()
+        return {
+            "report_color": profile.report_color,
+            "packing_label_mode": profile.packing_label_mode,
+        }
+
+    @app.post("/v1/crystal-ball/pricing-folder")
+    def prepare_crystal_ball_pricing_folder(payload: CrystalBallPricingFolderIn) -> dict[str, str]:
+        try:
+            build = PartBuildStore.load(payload.build_id)
+            if build is None:
+                raise HTTPException(
+                    404, {"error": "not_found", "message": "The Part Builder record no longer exists."},
+                )
+            root = current_document_root()
+            folder = ensure_part_build_folder(root, build)
+            return {"folder": relative_folder(root, folder).as_posix()}
+        except HTTPException:
+            raise
+        except (DatabaseError, DocumentStoreError, sqlite3.Error, OSError) as error:
+            logger.exception("Could not prepare the Crystal Ball pricing report folder")
+            raise HTTPException(503, {
+                "error": "unavailable",
+                "message": "The pricing report folder could not be prepared on the API host.",
+            }) from error
+
     @app.get("/v1/material-certificates")
     def material_certificates(available_only: bool = False) -> CertificateList:
         return CertificateList(certificates=[
@@ -1858,5 +3021,237 @@ def create_app(token: str, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> F
         tag: Annotated[str, Query(max_length=200)] = "", asset_id: Annotated[str, Query(max_length=128)] = "",
     ) -> SameAssetOut:
         return SameAssetOut(same=metrology.same_asset(tag, asset_id))
+
+    def ensure_metrology_schema(connection) -> None:
+        metrology_db.initialize_schema(connection)
+        metrology_asset_tags.ensure_schema(connection)
+        from inspection_tools.reference_data import ensure_schema as ensure_lookup_schema
+
+        ensure_lookup_schema(connection)
+
+    def metrology_tool_or_404(connection, tool_id: UUID) -> InspectionTool:
+        tool = metrology_db.get_tool(connection, tool_id)
+        if tool is None:
+            raise HTTPException(404, {"error": "not_found", "message": "Metrology tool not found."})
+        return tool
+
+    def temporary_certificate(encoded: str | None) -> FilePath | None:
+        if encoded is None:
+            return None
+        try:
+            contents = base64.b64decode(encoded, validate=True)
+        except binascii.Error as error:
+            raise HTTPException(400, {"error": "invalid", "message": "The PDF upload is damaged."}) from error
+        if len(contents) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, {"error": "invalid", "message": "The PDF exceeds the 50 MB upload limit."})
+        with tempfile.NamedTemporaryFile(prefix="metrology-", suffix=".pdf", delete=False) as handle:
+            handle.write(contents)
+            return FilePath(handle.name)
+
+    @app.get("/v1/metrology/tools")
+    def metrology_tools() -> MetrologyToolList:
+        with metrology_db.open_connection() as connection:
+            ensure_metrology_schema(connection)
+            tools = metrology_db.list_tools(connection)
+        return MetrologyToolList(tools=[MetrologyToolOut.from_tool(tool) for tool in tools])
+
+    @app.get("/v1/metrology/tools/by-tag")
+    def metrology_tool_by_tag(tag: Annotated[str, Query(min_length=1, max_length=200)]) -> MetrologyToolOut:
+        with metrology_db.open_connection() as connection:
+            ensure_metrology_schema(connection)
+            tool = metrology_db.find_tool_by_asset_tag(connection, tag)
+        if tool is None:
+            raise HTTPException(404, {"error": "not_found", "message": "No Metrology tool has that asset tag."})
+        return MetrologyToolOut.from_tool(tool)
+
+    @app.post("/v1/metrology/tools", status_code=201)
+    def create_metrology_tool(payload: MetrologyToolIn) -> MetrologyToolOut:
+        try:
+            with metrology_db.open_connection() as connection:
+                begin_write(connection)
+                ensure_metrology_schema(connection)
+                tool = metrology_asset_tags.add_tool_with_new_tag(connection, payload.values())
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        except sqlite3.IntegrityError as error:
+            raise HTTPException(409, {"error": "conflict", "message": str(error)}) from error
+        return MetrologyToolOut.from_tool(tool)
+
+    @app.get("/v1/metrology/tools/{tool_id}")
+    def get_metrology_tool(tool_id: UUID) -> MetrologyToolOut:
+        with metrology_db.open_connection() as connection:
+            ensure_metrology_schema(connection)
+            tool = metrology_tool_or_404(connection, tool_id)
+        return MetrologyToolOut.from_tool(tool)
+
+    @app.put("/v1/metrology/tools/{tool_id}")
+    def update_metrology_tool(
+        payload: MetrologyToolIn, tool_id: UUID,
+        expected_updated_at: Annotated[datetime, Query()],
+    ) -> MetrologyToolOut:
+        try:
+            with metrology_db.open_connection() as connection:
+                begin_write(connection)
+                ensure_metrology_schema(connection)
+                current = metrology_tool_or_404(connection, tool_id)
+                if current.updated_at != expected_updated_at:
+                    raise HTTPException(
+                        409, {"error": "stale", "message": "This tool changed on another computer. Refresh and retry."},
+                    )
+                tool = metrology_db.update_tool(connection, tool_id, payload.values())
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        return MetrologyToolOut.from_tool(tool)
+
+    @app.get("/v1/metrology/tag-settings")
+    def metrology_tag_settings() -> MetrologyTagSettingsOut:
+        with metrology_db.open_connection() as connection:
+            ensure_metrology_schema(connection)
+            settings = metrology_asset_tags.get_settings(connection)
+        return MetrologyTagSettingsOut.from_settings(settings)
+
+    @app.get("/v1/metrology/tag-settings/preview")
+    def preview_metrology_asset_tag(
+        category: Annotated[str, Query(max_length=200)] = "",
+    ) -> MetrologyAssetTagPreviewOut:
+        with metrology_db.open_connection() as connection:
+            ensure_metrology_schema(connection)
+            return MetrologyAssetTagPreviewOut(tag=metrology_asset_tags.preview_asset_tag(connection, category))
+
+    @app.put("/v1/metrology/tag-settings/prefix")
+    def update_metrology_prefix(payload: MetrologyPrefixIn) -> MetrologyTagSettingsOut:
+        try:
+            with metrology_db.open_connection() as connection:
+                ensure_metrology_schema(connection)
+                prefix = metrology_asset_tags.set_prefix(connection, payload.prefix, expected=payload.expected)
+                settings = metrology_asset_tags.get_settings(connection)
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        except RuntimeError as error:
+            raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
+        return MetrologyTagSettingsOut(prefix=prefix, next_sequence=settings.next_sequence)
+
+    @app.get("/v1/metrology/type-codes")
+    def metrology_type_codes() -> MetrologyTypeCodeList:
+        categories = ReferenceData().get_categories()
+        with metrology_db.open_connection() as connection:
+            ensure_metrology_schema(connection)
+            rows = metrology_asset_tags.list_type_codes(connection, categories)
+        return MetrologyTypeCodeList(rows=[MetrologyTypeCodeOut.from_type_code(row) for row in rows])
+
+    @app.put("/v1/metrology/type-codes")
+    def update_metrology_type_code(payload: MetrologyTypeCodeIn) -> MetrologyTypeCodeList:
+        categories = ReferenceData().get_categories()
+        try:
+            with metrology_db.open_connection() as connection:
+                ensure_metrology_schema(connection)
+                metrology_asset_tags.set_type_code(
+                    connection, payload.category, payload.code, expected=payload.expected,
+                    known_categories=categories,
+                )
+                rows = metrology_asset_tags.list_type_codes(connection, categories)
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        except RuntimeError as error:
+            raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
+        return MetrologyTypeCodeList(rows=[MetrologyTypeCodeOut.from_type_code(row) for row in rows])
+
+    @app.get("/v1/metrology/lookup-lists")
+    def metrology_lookup_lists() -> MetrologyLookupListsOut:
+        reference = ReferenceData()
+        try:
+            return MetrologyLookupListsOut(**reference.load())
+        except RuntimeError as error:
+            raise HTTPException(503, {"error": "unavailable", "message": str(error)}) from error
+
+    @app.put("/v1/metrology/lookup-lists")
+    def update_metrology_lookup_list(payload: MetrologyLookupListIn) -> MetrologyLookupListsOut:
+        reference = ReferenceData()
+        try:
+            current = reference.load()
+            if current[payload.key] != payload.expected:
+                raise HTTPException(
+                    409, {"error": "stale", "message": f"The {payload.key} list changed on another computer."},
+                )
+            if payload.key == "categories":
+                reference.set_categories(payload.values)
+            else:
+                reference.set_manufacturers(payload.values)
+            return MetrologyLookupListsOut(**reference.load())
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        except RuntimeError as error:
+            raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
+
+    @app.post("/v1/metrology/retag-legacy")
+    def retag_metrology_tools(payload: MetrologyRetagIn) -> MetrologyRetagOut:
+        try:
+            with metrology_db.open_connection() as connection:
+                ensure_metrology_schema(connection)
+                result = metrology_asset_tags.retag_legacy_tools(connection, payload.expected)
+        except ValueError as error:
+            raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+        return MetrologyRetagOut(tags=result)
+
+    @app.get("/v1/metrology/tools/{tool_id}/calibrations")
+    def metrology_calibrations(tool_id: UUID) -> MetrologyCalibrationList:
+        with metrology_db.open_connection() as connection:
+            ensure_metrology_schema(connection)
+            metrology_tool_or_404(connection, tool_id)
+            events = metrology_db.list_calibration_events(connection, tool_id)
+        return MetrologyCalibrationList(events=[MetrologyCalibrationOut.from_event(event) for event in events])
+
+    @app.get("/v1/metrology/calibrations/{event_id}")
+    def get_metrology_calibration(event_id: UUID) -> MetrologyCalibrationOut:
+        with metrology_db.open_connection() as connection:
+            ensure_metrology_schema(connection)
+            event = metrology_db.get_calibration_event(connection, event_id)
+        if event is None:
+            raise HTTPException(
+                404, {"error": "not_found", "message": "Calibration event not found."},
+            )
+        return MetrologyCalibrationOut.from_event(event)
+
+    @app.post("/v1/metrology/tools/{tool_id}/calibrations", status_code=201)
+    def record_metrology_calibration(tool_id: UUID, payload: MetrologyCalibrationIn) -> MetrologyCalibrationOut:
+        with metrology_db.open_connection() as connection:
+            ensure_metrology_schema(connection)
+            metrology_tool_or_404(connection, tool_id)
+        temporary_path = temporary_certificate(payload.certificate_base64)
+        try:
+            event = metrology_certificates.record_calibration_event(
+                tool_id, payload.values(), temporary_path,
+            )
+        except DocumentStoreError as error:
+            raise HTTPException(409, {"error": "document", "message": str(error)}) from error
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
+        return MetrologyCalibrationOut.from_event(event)
+
+    @app.put("/v1/metrology/calibrations/{event_id}/certificate")
+    def attach_metrology_certificate(
+        event_id: UUID, payload: MetrologyCertificateIn,
+    ) -> MetrologyCalibrationOut:
+        try:
+            data = base64.b64decode(payload.pdf_base64, validate=True)
+        except binascii.Error as error:
+            raise HTTPException(400, {"error": "invalid", "message": "The PDF upload is damaged."}) from error
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, {"error": "invalid", "message": "The PDF exceeds the 50 MB upload limit."})
+        with tempfile.NamedTemporaryFile(prefix="metrology-", suffix=".pdf", delete=False) as handle:
+            handle.write(data)
+            temporary_path = FilePath(handle.name)
+        try:
+            event = metrology_certificates.attach_calibration_certificate(event_id, temporary_path)
+        except DocumentStoreError as error:
+            raise HTTPException(409, {"error": "document", "message": str(error)}) from error
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        finally:
+            temporary_path.unlink(missing_ok=True)
+        return MetrologyCalibrationOut.from_event(event)
 
     return app

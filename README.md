@@ -88,9 +88,12 @@ cost, then adds other charges to produce a Price Each. Part builds and quotes ar
 related records in the selected shared SQLite database; Metrology's inventory tables are also
 initialized in that database when the suite starts. PO Builder, Job Traveler, Contact Registry,
 Invoicing, Master Schedule, Crystal Ball, Expense Tracker and Finance are also real modules now
-(see their own READMEs). Finance shows invoice-date management P&L, source breakdowns,
-receivables and editable forecasts; it owns planning assumptions, not actual transactions.
+(see their own READMEs). Finance shows management P&L, source breakdowns, receivables and
+editable forecasts, and supports bank reconciliation, accounts payable and General Ledger.
 Every module in the sidebar is now a working module.
+With `OPEN_ERP_API=1`, the primary desktop workflows use the opt-in [ERP API](./packages/erp-api/README.md).
+All six Finance tabs switch together; reports and original bank files use the same API host,
+while exports are generated on the desktop. Without API mode, standalone behavior is unchanged.
 The startup **Example Database...** offers linked sample records covering costing,
 quotes, blanket/releases, board progress, machine capacity, employees/time and planning.
 Business data is fictional; the owner-approved collet/drill/reamer catalog is a bundled

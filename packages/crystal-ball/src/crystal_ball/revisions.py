@@ -18,7 +18,7 @@ from datetime import date, datetime, timezone
 from uuid import uuid4
 
 from qms_common.customer_links import customer_name_aliases
-from qms_common.database import open_connection, table_exists
+from qms_common.database import begin_write, open_connection, table_exists
 
 from .persistence import ensure_schema
 
@@ -37,46 +37,46 @@ class _Source:
 _SOURCES: tuple[_Source, ...] = (
     _Source(
         "Part builds", "part_builds",
-        "SELECT id, revision FROM part_builds WHERE TRIM(customer) = ? COLLATE NOCASE"
-        " AND TRIM(part_number) = ? COLLATE NOCASE",
+        "SELECT id, revision FROM part_builds WHERE LOWER(TRIM(customer)) = LOWER(?)"
+        " AND LOWER(TRIM(part_number)) = LOWER(?)",
     ),
     _Source(
         "Quotes", "quotes",
-        "SELECT id, revision FROM quotes WHERE TRIM(customer) = ? COLLATE NOCASE"
-        " AND TRIM(part_number) = ? COLLATE NOCASE",
+        "SELECT id, revision FROM quotes WHERE LOWER(TRIM(customer)) = LOWER(?)"
+        " AND LOWER(TRIM(part_number)) = LOWER(?)",
     ),
     _Source(
         "Quote lines", "quote_line_items",
         "SELECT li.id, li.revision FROM quote_line_items li JOIN quotes q ON q.id = li.quote_id"
-        " WHERE TRIM(q.customer) = ? COLLATE NOCASE AND TRIM(li.part_number) = ? COLLATE NOCASE",
+        " WHERE LOWER(TRIM(q.customer)) = LOWER(?) AND LOWER(TRIM(li.part_number)) = LOWER(?)",
     ),
     _Source(
         "PO lines", "purchase_order_line_items",
         "SELECT li.id, li.revision FROM purchase_order_line_items li"
         " JOIN purchase_orders po ON po.id = li.purchase_order_id"
-        " WHERE TRIM(po.customer) = ? COLLATE NOCASE AND TRIM(li.part_number) = ? COLLATE NOCASE",
+        " WHERE LOWER(TRIM(po.customer)) = LOWER(?) AND LOWER(TRIM(li.part_number)) = LOWER(?)",
     ),
     _Source(
         "Jobs", "jobs",
-        "SELECT id, revision FROM jobs WHERE TRIM(customer) = ? COLLATE NOCASE"
-        " AND TRIM(part_number) = ? COLLATE NOCASE",
+        "SELECT id, revision FROM jobs WHERE LOWER(TRIM(customer)) = LOWER(?)"
+        " AND LOWER(TRIM(part_number)) = LOWER(?)",
     ),
     _Source(
         "Travelers", "job_travelers",
-        "SELECT id, revision FROM job_travelers WHERE TRIM(customer) = ? COLLATE NOCASE"
-        " AND TRIM(part_number) = ? COLLATE NOCASE",
+        "SELECT id, revision FROM job_travelers WHERE LOWER(TRIM(customer)) = LOWER(?)"
+        " AND LOWER(TRIM(part_number)) = LOWER(?)",
     ),
     _Source(
         "Invoice lines", "invoice_line_items",
         "SELECT li.id, li.revision FROM invoice_line_items li JOIN invoices i ON i.id = li.invoice_id"
         " LEFT JOIN purchase_orders po ON po.id = i.purchase_order_id"
-        " WHERE TRIM(COALESCE(NULLIF(TRIM(i.customer), ''), po.customer, '')) = ? COLLATE NOCASE"
-        " AND TRIM(li.part_number) = ? COLLATE NOCASE",
+        " WHERE LOWER(TRIM(COALESCE(NULLIF(TRIM(i.customer), ''), po.customer, ''))) = LOWER(?)"
+        " AND LOWER(TRIM(li.part_number)) = LOWER(?)",
     ),
     _Source(
         "Crystal Ball", "crystal_ball_parts",
-        "SELECT id, revision FROM crystal_ball_parts WHERE TRIM(customer) = ? COLLATE NOCASE"
-        " AND TRIM(part_number) = ? COLLATE NOCASE",
+        "SELECT id, revision FROM crystal_ball_parts WHERE LOWER(TRIM(customer)) = LOWER(?)"
+        " AND LOWER(TRIM(part_number)) = LOWER(?)",
     ),
 )
 
@@ -129,7 +129,7 @@ def _prior_years(
         """
         SELECT p.revision, h.year FROM crystal_ball_history h
         JOIN crystal_ball_parts p ON p.id = h.part_id
-        WHERE TRIM(p.customer) = ? COLLATE NOCASE AND TRIM(p.part_number) = ? COLLATE NOCASE
+        WHERE LOWER(TRIM(p.customer)) = LOWER(?) AND LOWER(TRIM(p.part_number)) = LOWER(?)
           AND h.year < ? AND (h.quantity > 0 OR COALESCE(h.revenue, 0) > 0)
         """,
         params,
@@ -139,7 +139,7 @@ def _prior_years(
         """
         SELECT li.revision, CAST(SUBSTR(COALESCE(NULLIF(po.date_received, ''), po.created_at), 1, 4) AS INTEGER)
         FROM purchase_order_line_items li JOIN purchase_orders po ON po.id = li.purchase_order_id
-        WHERE TRIM(po.customer) = ? COLLATE NOCASE AND TRIM(li.part_number) = ? COLLATE NOCASE
+        WHERE LOWER(TRIM(po.customer)) = LOWER(?) AND LOWER(TRIM(li.part_number)) = LOWER(?)
           AND CAST(SUBSTR(COALESCE(NULLIF(po.date_received, ''), po.created_at), 1, 4) AS INTEGER) < ?
         """,
         params,
@@ -191,6 +191,7 @@ def combine_revisions(
     changed: dict[str, int] = {}
     with open_connection() as connection:
         ensure_schema(connection)
+        begin_write(connection)
         prior = _prior_years(connection, customer, part_number, current_year)
         for key in sources | {_norm(new_revision)}:
             if prior.get(key):
@@ -238,8 +239,8 @@ def _merge_crystal_ball_rows(
     rows = [
         row
         for row in connection.execute(
-            "SELECT * FROM crystal_ball_parts WHERE TRIM(customer) = ? COLLATE NOCASE"
-            " AND TRIM(part_number) = ? COLLATE NOCASE ORDER BY updated_at DESC",
+            "SELECT * FROM crystal_ball_parts WHERE LOWER(TRIM(customer)) = LOWER(?)"
+            " AND LOWER(TRIM(part_number)) = LOWER(?) ORDER BY updated_at DESC",
             (customer, part_number),
         )
         if _norm(row["revision"]) in keys

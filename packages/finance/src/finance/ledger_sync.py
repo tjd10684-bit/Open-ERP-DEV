@@ -13,7 +13,6 @@ from expense_tracker.reporting import ExpenseRow, expense_rows
 from invoicing.persistence import OWNER_ACCOUNT
 from ledger.persistence import (
     JournalLine,
-    ensure_schema as ensure_ledger_schema,
     ensure_source_mappings,
     post_journal_entry,
 )
@@ -71,7 +70,6 @@ def _ensure_finance(connection: sqlite3.Connection) -> None:
     from .persistence import ensure_schema as ensure_finance_schema
 
     ensure_finance_schema(connection)
-    ensure_ledger_schema(connection)
 
 
 def _role(connection: sqlite3.Connection, role: str) -> str:
@@ -318,7 +316,7 @@ def _build_preview(connection: sqlite3.Connection, start_date: str, end_date: st
                         dict(row) for row in connection.execute(
                             """SELECT r.id,r.match_text,r.account_id,a.account_type,a.active,a.is_group
                                FROM finance_bank_rules r JOIN gl_accounts a ON a.id=r.account_id
-                               WHERE r.active=1 ORDER BY r.match_text COLLATE NOCASE,r.id"""
+                               WHERE r.active=1 ORDER BY LOWER(r.match_text),r.id"""
                         )
                         if row["match_text"].casefold() in bank["description"].casefold()
                     ]
@@ -496,7 +494,7 @@ def preview_cash_postings(
     with open_connection() as connection:
         _ensure_finance(connection)
         connection.commit()
-        connection.execute("BEGIN")
+        begin_write(connection)
         return _build_preview(connection, start_date, end_date)
 
 

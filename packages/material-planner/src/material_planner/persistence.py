@@ -12,7 +12,7 @@ from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore, cancellation_states, ensure_schema as ensure_po_schema
 from qms_common.customer_links import ensure_customer_link
 from qms_common.database import (
-    begin_write,
+    begin_write, database_backend,
     initialize_database,
     open_connection,
     record_schema_version,
@@ -81,17 +81,31 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             bar_length_in REAL NOT NULL CHECK (bar_length_in > 0),
             PRIMARY KEY (plan_id, material)
         );
-
-        -- The material last assigned to a part, pre-filled the next time it is planned.
-        CREATE TABLE IF NOT EXISTS material_planner_part_materials (
-            part_number TEXT NOT NULL COLLATE NOCASE,
-            revision TEXT NOT NULL COLLATE NOCASE,
-            material TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY (part_number, revision)
-        );
         """
     )
+    if database_backend() == "postgresql":
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS material_planner_part_materials (
+                part_number TEXT NOT NULL,
+                revision TEXT NOT NULL,
+                material TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS material_planner_part_materials_identity_ci_idx
+            ON material_planner_part_materials (LOWER(part_number), LOWER(revision))
+        """)
+    else:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS material_planner_part_materials (
+                part_number TEXT NOT NULL COLLATE NOCASE,
+                revision TEXT NOT NULL COLLATE NOCASE,
+                material TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (part_number, revision)
+            )
+        """)
     # Version 2 added the Part Builder stock description and note to each line.
     columns = table_columns(connection, "material_plan_lines")
     for column in ("stock_description", "stock_note"):
@@ -113,7 +127,8 @@ class MaterialPlanStore:
         with open_connection() as connection:
             ensure_schema(connection)
             plans = connection.execute(
-                "SELECT id, name, notes, updated_at FROM material_plans ORDER BY updated_at DESC, name COLLATE NOCASE"
+                "SELECT id, name, notes, updated_at FROM material_plans "
+                "ORDER BY updated_at DESC, LOWER(name)"
             ).fetchall()
             summaries = []
             for plan in plans:
@@ -197,20 +212,24 @@ class MaterialPlanStore:
                     (line.entity_id, plan.entity_id, position, *values.values()),
                 )
                 if values["material"] and line.part_number.strip():
-                    connection.execute(
-                        """
-                        INSERT INTO material_planner_part_materials (part_number, revision, material, updated_at)
-                        VALUES (?, ?, ?, ?)
-                        ON CONFLICT(part_number, revision) DO UPDATE SET
-                            material=excluded.material, updated_at=excluded.updated_at
-                        """,
-                        (line.part_number.strip(), line.revision.strip(), values["material"], now),
+                    cursor = connection.execute(
+                        "UPDATE material_planner_part_materials SET material=?, updated_at=? "
+                        "WHERE LOWER(part_number)=LOWER(?) AND LOWER(revision)=LOWER(?)",
+                        (values["material"], now, line.part_number.strip(), line.revision.strip()),
                     )
+                    if cursor.rowcount == 0:
+                        connection.execute(
+                            "INSERT INTO material_planner_part_materials "
+                            "(part_number, revision, material, updated_at) VALUES (?, ?, ?, ?)",
+                            (line.part_number.strip(), line.revision.strip(), values["material"], now),
+                        )
 
     @staticmethod
     def delete(entity_id: str) -> None:
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             connection.execute("DELETE FROM material_plans WHERE id=?", (entity_id,))
 
     @staticmethod
@@ -218,7 +237,8 @@ class MaterialPlanStore:
         with open_connection() as connection:
             ensure_schema(connection)
             row = connection.execute(
-                "SELECT material FROM material_planner_part_materials WHERE part_number=? AND revision=?",
+                "SELECT material FROM material_planner_part_materials "
+                "WHERE LOWER(part_number)=LOWER(?) AND LOWER(revision)=LOWER(?)",
                 (part_number.strip(), revision.strip()),
             ).fetchone()
         return row["material"] if row else ""
@@ -279,12 +299,14 @@ def _stock_text(build: PartBuild, stock: ExpenseLine | None = None) -> tuple[str
     return steps[index].description.strip(), note
 
 
-def part_builder_stock(customer: str, part_number: str, revision: str, part_build_id: str = "") -> PartStock:
+def part_builder_stock(
+    customer: str, part_number: str, revision: str, part_build_id: str = "", *, part_build_store=PartBuildStore,
+) -> PartStock:
     """Lengths from the part's bar stock entry plus its stock operation's description and note."""
-    build = PartBuildStore.load(part_build_id) if part_build_id else None
+    build = part_build_store.load(part_build_id) if part_build_id else None
     if build is None:
-        build_id = PartBuildStore.find_id(customer, part_number, revision)
-        build = PartBuildStore.load(build_id) if build_id else None
+        build_id = part_build_store.find_id(customer, part_number, revision)
+        build = part_build_store.load(build_id) if build_id else None
     if build is None:
         return PartStock(note="No Part Builder record - enter max cut and bar length")
     stock = _bar_stock(build.expense_lines)
@@ -303,7 +325,7 @@ def part_builder_stock(customer: str, part_number: str, revision: str, part_buil
 _PART_BUILDER_FIELDS = ("max_cut_in", "bar_length_in", "part_build_id", "stock_description", "stock_note", "note")
 
 
-def refresh_from_part_builder(line: PlanLine) -> bool:
+def refresh_from_part_builder(line: PlanLine, *, part_build_store=PartBuildStore) -> bool:
     """Bring a line's lengths and stock text up to date with Part Builder; True if anything changed.
 
     A length typed by hand is kept while Part Builder still has none for the part.
@@ -311,7 +333,9 @@ def refresh_from_part_builder(line: PlanLine) -> bool:
     if not line.part_number.strip():
         return False
     before = tuple(getattr(line, name) for name in _PART_BUILDER_FIELDS)
-    stock = part_builder_stock(line.customer, line.part_number, line.revision, line.part_build_id)
+    stock = part_builder_stock(
+        line.customer, line.part_number, line.revision, line.part_build_id, part_build_store=part_build_store,
+    )
     if stock.max_cut_in > 0:
         line.max_cut_in = stock.max_cut_in
     if stock.bar_length_in > 0:
@@ -324,24 +348,29 @@ def refresh_from_part_builder(line: PlanLine) -> bool:
     return tuple(getattr(line, name) for name in _PART_BUILDER_FIELDS) != before
 
 
-def lines_from_purchase_order(purchase_order_id: str) -> list[PlanLine]:
+def lines_from_purchase_order(
+    purchase_order_id: str, *, purchase_order_store=PurchaseOrderStore,
+    part_build_store=PartBuildStore, plan_store=MaterialPlanStore,
+) -> list[PlanLine]:
     """Open lines of a PO, with lengths from Part Builder and remembered materials."""
-    order = PurchaseOrderStore.load(purchase_order_id)
+    order = purchase_order_store.load(purchase_order_id)
     if order is None:
         raise ValueError("The selected purchase order is no longer saved.")
-    closed = PurchaseOrderStore.closed_line_ids()
-    held = {entry.line_id for entry in PurchaseOrderStore.action_history(purchase_order_id)}
+    closed = purchase_order_store.closed_line_ids()
+    held = {entry.line_id for entry in purchase_order_store.action_history(purchase_order_id)}
     number = order.display_number if order.order_type == "Release" else order.po_number
     source = f"{order.order_type} PO {number}".strip()
     lines = []
     for item in order.line_items:
         if item.entity_id in closed or item.entity_id in held:
             continue
-        stock = part_builder_stock(order.customer, item.part_number, item.revision, item.part_build_id)
+        stock = part_builder_stock(
+            order.customer, item.part_number, item.revision, item.part_build_id, part_build_store=part_build_store,
+        )
         lines.append(PlanLine(
             part_number=item.part_number, revision=item.revision, customer=order.customer,
             quantity=item.quantity, max_cut_in=stock.max_cut_in, bar_length_in=stock.bar_length_in,
-            material=MaterialPlanStore.remembered_material(item.part_number, item.revision),
+            material=plan_store.remembered_material(item.part_number, item.revision),
             source=source, source_order_id=order.entity_id, source_line_id=item.entity_id,
             part_build_id=stock.part_build_id, note=stock.note,
             stock_description=stock.stock_description, stock_note=stock.stock_note,
@@ -369,7 +398,7 @@ def add_order_lines_to_plan(
     with open_connection() as connection:
         ensure_schema(connection)
         ids = [row["id"] for row in connection.execute(
-            "SELECT id FROM material_plans WHERE name = ? COLLATE NOCASE", (plan_name,)
+            "SELECT id FROM material_plans WHERE LOWER(name) = LOWER(?)", (plan_name,)
         ).fetchall()]
     if len(ids) > 1:
         raise ValueError(f"More than one saved plan is named {plan_name}; rename one in Material Planner first.")
@@ -420,7 +449,9 @@ def add_order_lines_to_plan(
     }
 
 
-def check_order_can_be_added(plan: MaterialPlan, summary: dict[str, str]) -> None:
+def check_order_can_be_added(
+    plan: MaterialPlan, summary: dict[str, str], *, purchase_order_store=PurchaseOrderStore,
+) -> None:
     """Refuse a PO already in the plan, or a blanket and its own release (double counting)."""
     order_id = summary["id"]
     number = summary.get("display_number") or summary["po_number"]
@@ -435,7 +466,7 @@ def check_order_can_be_added(plan: MaterialPlan, summary: dict[str, str]) -> Non
         )
     if summary.get("order_type") == "Blanket":
         releases = {
-            row["id"] for row in PurchaseOrderStore.list_summaries()
+            row["id"] for row in purchase_order_store.list_summaries()
             if row.get("blanket_order_id") == order_id
         }
         if releases & in_plan:

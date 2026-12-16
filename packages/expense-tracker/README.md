@@ -1,6 +1,6 @@
 # Expense Tracker
 
-Records actual supplier purchases and shop expenses in the selected shared SQLite database.
+Records actual supplier purchases and shop expenses in the selected Open ERP database.
 It does not turn estimated Part Builder / Quote Builder costs into expenses.
 
 **Status:** implemented. The legacy workbook was reconciled in a separate review copy, then
@@ -21,6 +21,9 @@ Select **Expense Tracker** under **Business Operations** in Open ERP, or launch 
 ```
 
 The standalone launcher uses the suite's database picker and saved theme.
+In the desktop shell's optional API mode, Expense Tracker loads and saves purchases, bills,
+supplier credits, suppliers/payees, and categories through the API. Receipts and CSV exports
+still use the desktop's Document Folder workflow; only the receipt link is stored by the API.
 
 ## Expense Entry
 

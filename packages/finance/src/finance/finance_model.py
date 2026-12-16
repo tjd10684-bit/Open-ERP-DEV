@@ -11,7 +11,7 @@ from uuid import uuid4
 from expense_tracker.expense_model import ZERO, iso_date, money, number
 from expense_tracker.reporting import ExpenseRow
 from invoicing.invoice_model import aging_bucket, invoice_due_date
-from master_schedule.schedule_model import ScheduleRow
+from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 
 REVENUE_BASES = ("Invoice Date", "PO Received Date", "PO Line Due Date",
                  "Expected Payment Date", "Invoice Payment Due Date", "Reconciled Cash")
@@ -228,6 +228,7 @@ class FinanceData:
         ]
         return list(dict.fromkeys(warnings))
 
+
     def historical_values(
         self, year: int, months: list[int], as_of: date, basis: str = "PO Received Date",
     ) -> list[TimedRevenue]:
@@ -387,6 +388,73 @@ class Forecast:
     @property
     def net(self) -> Decimal:
         return sum((month.net for month in self.months), ZERO)
+
+
+def scenario_from_dict(payload: dict) -> Scenario:
+    data = dict(payload)
+    data["tax_percent"] = Decimal(data["tax_percent"])
+    data["monthly_revenue"] = Decimal(data["monthly_revenue"])
+    data["monthly_purchases"] = Decimal(data["monthly_purchases"])
+    data["budgets"] = [
+        BudgetItem(
+            **{
+                **item,
+                "amount": Decimal(item["amount"]),
+                "hours_per_week": Decimal(item["hours_per_week"]),
+                "weeks_per_month": Decimal(item["weeks_per_month"]),
+            }
+        )
+        for item in data.get("budgets", [])
+    ]
+    data["adjustments"] = [
+        Adjustment(**{**item, "amount": Decimal(item["amount"])})
+        for item in data.get("adjustments", [])
+    ]
+    return Scenario(**data)
+
+
+def finance_data_from_dict(payload: dict) -> FinanceData:
+    return FinanceData(
+        revenues=[Revenue(**{**row, "amount": Decimal(row["amount"])}) for row in payload["revenues"]],
+        expenses=[
+            ExpenseRow(**{
+                **row,
+                "quantity": Decimal(row["quantity"]) if row.get("quantity") is not None else None,
+                "price": Decimal(row["price"]),
+                "amount": Decimal(row["amount"]),
+            })
+            for row in payload["expenses"]
+        ],
+        schedule=[
+            ScheduleRow(**{
+                **row,
+                "invoices": [InvoiceRef(**invoice) for invoice in row.get("invoices", [])],
+            })
+            for row in payload["schedule"]
+        ],
+        categories=payload["categories"],
+        orders=[
+            OrderRevenue(**{
+                **row,
+                "billed": Decimal(row["billed"]),
+                "planned": Decimal(row["planned"]) if row.get("planned") is not None else None,
+            })
+            for row in payload.get("orders", [])
+        ],
+        historical_orders=[
+            TimedRevenue(**{**row, "amount": Decimal(row["amount"])})
+            for row in payload.get("historical_orders", [])
+        ],
+        other_income=[
+            TimedRevenue(**{**row, "amount": Decimal(row["amount"])})
+            for row in payload.get("other_income", [])
+        ],
+        cash_entries=[
+            CashEntry(**{**row, "amount": Decimal(row["amount"])})
+            for row in payload.get("cash_entries", [])
+        ],
+        cash_warnings=[tuple(row) for row in payload.get("cash_warnings", [])],
+    )
 
 
 def forecast(data: FinanceData, scenario: Scenario, as_of: date | None = None) -> Forecast:

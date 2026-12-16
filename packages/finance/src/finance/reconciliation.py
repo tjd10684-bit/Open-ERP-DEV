@@ -20,6 +20,7 @@ from expense_tracker.expense_model import BUSINESS_FUNDS, OWNER_FUNDS, Purchase,
 from expense_tracker.persistence import ExpenseStore, _load, applied_credit, save_purchase
 from invoicing.persistence import OWNER_ACCOUNT
 from qms_common.database import open_connection, run_script, schema_setup, begin_write, table_columns
+from qms_common.database_adapter import PostgreSQLConnection
 from ledger.persistence import accounting_period_range_closed, is_accounting_period_closed
 
 from .bank_statement_pdf import StatementEvidence, read_pnc_statement
@@ -272,11 +273,15 @@ def _interim_overlap(rows, existing, *, verified: bool) -> set[str]:
 def ensure_schema(c) -> None:
     from expense_tracker.persistence import ensure_schema as expense_schema
     from invoicing.persistence import ensure_schema as invoice_schema
+    from ledger.persistence import ensure_schema as ledger_schema, ensure_tables as ledger_tables
+
     expense_schema(c)
     invoice_schema(c)
-    run_script(c, """
+    ledger_tables(c)
+    name_collation = "" if isinstance(c, PostgreSQLConnection) else " COLLATE NOCASE"
+    run_script(c, f"""
         CREATE TABLE IF NOT EXISTS finance_bank_accounts (
-            id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            id TEXT PRIMARY KEY, name TEXT NOT NULL{name_collation} UNIQUE,
             kind TEXT NOT NULL CHECK(kind IN ('Checking','Credit Card'))
         );
         CREATE TABLE IF NOT EXISTS finance_bank_periods (
@@ -309,7 +314,7 @@ def ensure_schema(c) -> None:
         );
         CREATE TABLE IF NOT EXISTS finance_bank_rules (
             id TEXT PRIMARY KEY,
-            match_text TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            match_text TEXT NOT NULL{name_collation} UNIQUE,
             account_id TEXT NOT NULL REFERENCES gl_accounts(id) ON DELETE RESTRICT,
             active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
             created_at TEXT NOT NULL,
@@ -320,7 +325,7 @@ def ensure_schema(c) -> None:
         -- party is an expense supplier id for Supplier rules and an invoice customer name for Customer rules.
         CREATE TABLE IF NOT EXISTS finance_bank_payee_rules (
             id TEXT PRIMARY KEY,
-            match_text TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            match_text TEXT NOT NULL{name_collation} UNIQUE,
             party_kind TEXT NOT NULL CHECK(party_kind IN ('Supplier','Customer')),
             party TEXT NOT NULL,
             active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
@@ -328,6 +333,14 @@ def ensure_schema(c) -> None:
             updated_at TEXT NOT NULL
         );
     """)
+    if isinstance(c, PostgreSQLConnection):
+        for table, index in (
+            ("finance_bank_accounts", "finance_bank_accounts_name_ci_idx"),
+            ("finance_bank_rules", "finance_bank_rules_match_ci_idx"),
+            ("finance_bank_payee_rules", "finance_bank_payee_rules_match_ci_idx"),
+        ):
+            column = "name" if table == "finance_bank_accounts" else "match_text"
+            c.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {index} ON {table} (LOWER({column}))")
     if "evidence_json" not in table_columns(c, "finance_bank_imports"):
         c.execute("ALTER TABLE finance_bank_imports ADD COLUMN evidence_json TEXT NOT NULL DEFAULT ''")
     if "csv_link" not in table_columns(c, "finance_bank_imports"):
@@ -336,6 +349,7 @@ def ensure_schema(c) -> None:
         c.execute("ALTER TABLE finance_bank_imports ADD COLUMN pdf_link TEXT NOT NULL DEFAULT ''")
     if "balance_kind" not in table_columns(c, "finance_bank_transactions"):
         c.execute("ALTER TABLE finance_bank_transactions ADD COLUMN balance_kind TEXT NOT NULL DEFAULT 'transaction'")
+    ledger_schema(c)
 
 
 @contextmanager
@@ -536,7 +550,7 @@ class ReconciliationStore:
             for row in c.execute(
                 """SELECT r.*,a.account_number,a.name AS account_name,a.account_type
                    FROM finance_bank_rules r JOIN gl_accounts a ON a.id=r.account_id
-                   ORDER BY r.match_text COLLATE NOCASE,r.id"""
+                   ORDER BY LOWER(r.match_text),r.id"""
             ):
                 record = {
                     key: row[key]
@@ -564,7 +578,7 @@ class ReconciliationStore:
             if not old and expected is not None:
                 raise ValueError("Bank rule no longer exists.")
             if c.execute(
-                "SELECT 1 FROM finance_bank_rules WHERE match_text=? COLLATE NOCASE AND id<>?",
+                "SELECT 1 FROM finance_bank_rules WHERE LOWER(match_text)=LOWER(?) AND id<>?",
                 (match_text, identity),
             ).fetchone():
                 raise ValueError("A bank rule already uses that matching text.")
@@ -605,10 +619,11 @@ class ReconciliationStore:
         """Active suppliers (id, name) and customer names already used on invoices."""
         with connection() as c:
             suppliers = [(row["id"], row["name"]) for row in c.execute(
-                "SELECT id,name FROM expense_suppliers WHERE active=1 ORDER BY name COLLATE NOCASE"
+                "SELECT id,name FROM expense_suppliers WHERE active=1 ORDER BY LOWER(name)"
             )]
             customers = [row[0] for row in c.execute(
-                "SELECT DISTINCT trim(customer) FROM invoices WHERE trim(customer)<>'' ORDER BY 1 COLLATE NOCASE"
+                "SELECT name FROM (SELECT DISTINCT trim(customer) AS name FROM invoices "
+                "WHERE trim(customer)<>'') AS names ORDER BY LOWER(name),name"
             )]
             return suppliers, customers
 
@@ -618,7 +633,7 @@ class ReconciliationStore:
             suppliers = dict(c.execute("SELECT id,name FROM expense_suppliers"))
             rules = []
             for row in c.execute(
-                "SELECT * FROM finance_bank_payee_rules ORDER BY match_text COLLATE NOCASE,id"
+                "SELECT * FROM finance_bank_payee_rules ORDER BY LOWER(match_text),id"
             ):
                 record = dict(row)
                 name = suppliers.get(row["party"], "Missing supplier") if row["party_kind"] == "Supplier" \
@@ -645,7 +660,7 @@ class ReconciliationStore:
             if not old and expected is not None:
                 raise ValueError("Payee hint no longer exists.")
             if c.execute(
-                "SELECT 1 FROM finance_bank_payee_rules WHERE match_text=? COLLATE NOCASE AND id<>?",
+                "SELECT 1 FROM finance_bank_payee_rules WHERE LOWER(match_text)=LOWER(?) AND id<>?",
                 (match_text, identity),
             ).fetchone():
                 raise ValueError("A payee hint already uses that matching text.")
@@ -691,7 +706,7 @@ class ReconciliationStore:
             old = c.execute("SELECT * FROM finance_bank_accounts WHERE id=?", (identity,)).fetchone()
             if old is None or digest(dict(old)) != expected:
                 raise ValueError("Account changed since preview. Refresh and try again.")
-            if c.execute("SELECT 1 FROM finance_bank_accounts WHERE name=? COLLATE NOCASE AND id<>?",
+            if c.execute("SELECT 1 FROM finance_bank_accounts WHERE LOWER(name)=LOWER(?) AND id<>?",
                          (name, identity)).fetchone():
                 raise ValueError("Another bank account already uses that name.")
             c.execute("UPDATE finance_bank_accounts SET name=? WHERE id=?", (name, identity))

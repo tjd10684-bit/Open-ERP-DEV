@@ -141,7 +141,21 @@ def _build_material_certificates(parent: Widget) -> None:
 def _build_material_planner(parent: Widget) -> None:
     from material_planner.gui import MaterialPlannerFrame
 
-    frame = MaterialPlannerFrame(parent, on_open_part=_open_in_part_builder)
+    stores = {}
+    if _api_client is not None:
+        from erp_api.client import (
+            RemoteCertificateStore, RemoteMaterialPlannerStore, RemotePartBuildStore, RemotePurchaseOrderStore,
+        )
+
+        plan_store = RemoteMaterialPlannerStore(_api_client)
+        stores = {
+            "store": plan_store,
+            "purchase_order_store": RemotePurchaseOrderStore(_api_client),
+            "part_build_store": RemotePartBuildStore(_api_client),
+            "certificate_store": RemoteCertificateStore(_api_client),
+            "line_loader": plan_store.lines_from_purchase_order,
+        }
+    frame = MaterialPlannerFrame(parent, on_open_part=_open_in_part_builder, **stores)
     _content["material_planner"] = frame
     frame.pack(fill="both", expand=True)
 
@@ -149,7 +163,13 @@ def _build_material_planner(parent: Widget) -> None:
 def _build_tooling_library(parent: Widget) -> None:
     from tooling_library.gui import ToolingLibraryFrame
 
-    ToolingLibraryFrame(parent).pack(fill="both", expand=True)
+    options = {}
+    if _api_client is not None:
+        from erp_api.client import RemoteCustomerStore, RemoteToolingStore
+
+        options["store"] = RemoteToolingStore(_api_client)
+        options["supplier_store"] = RemoteCustomerStore(_api_client)
+    ToolingLibraryFrame(parent, **options).pack(fill="both", expand=True)
 
 
 def _build_part_builder(parent: Widget) -> MenuBuilder:
@@ -157,12 +177,15 @@ def _build_part_builder(parent: Widget) -> MenuBuilder:
 
     options = {}
     if _api_client is not None:
-        from erp_api.client import RemoteOperationRates, RemotePartBuildDeletion, RemotePartBuildStore
+        from erp_api.client import (
+            RemoteOperationRates, RemotePartBuildDeletion, RemotePartBuildStore, RemoteToolingStore,
+        )
 
         options = {
             "store": RemotePartBuildStore(_api_client),
             "rates": RemoteOperationRates(_api_client),
             "deletion": RemotePartBuildDeletion(_api_client),
+            "tooling_store": RemoteToolingStore(_api_client),
         }
     frame = build_content(parent, **options)
     frame.pack(fill="both", expand=True)
@@ -380,7 +403,12 @@ def _build_sales(parent: Widget) -> None:
 def _build_expense_tracker(parent: Widget) -> MenuBuilder:
     from expense_tracker.app import add_menu, build_content
 
-    frame = build_content(parent)
+    store = None
+    if _api_client is not None:
+        from erp_api.client import RemoteExpenseStore
+
+        store = RemoteExpenseStore(_api_client)
+    frame = build_content(parent, store=store)
     frame.pack(fill="both", expand=True)
     _content["expense_tracker"] = frame
     return partial(add_menu, dialog_parent=parent, frame=frame)
@@ -389,9 +417,18 @@ def _build_expense_tracker(parent: Widget) -> MenuBuilder:
 def _build_finance(parent: Widget) -> MenuBuilder:
     from finance.app import add_menu, build_content
 
+    options = {}
+    if _api_client is not None:
+        from erp_api.client import RemoteExpenseStore, RemoteFinanceStore, RemoteReconciliationStore
+
+        options = {
+            "store": RemoteFinanceStore(_api_client),
+            "reconciliation_store": RemoteReconciliationStore(_api_client),
+            "expense_store": RemoteExpenseStore(_api_client),
+        }
     frame = build_content(
         parent, on_open_source=_open_finance_source, period_actor=_access.employee_name,
-        can_reopen_periods=_access.allows(ADMIN_PERMISSION),
+        can_reopen_periods=_access.allows(ADMIN_PERMISSION), **options,
     )
     frame.pack(fill="both", expand=True)
     return partial(add_menu, dialog_parent=parent, frame=frame)
@@ -572,7 +609,14 @@ def add_lines_to_material_plan(
         raise ValueError(
             f"Material Planner has unsaved changes to {plan_name}. Save or discard them there, then ask again."
         )
-    result = add_order_lines_to_plan(plan_name, line_refs, material=material, notes=notes)
+    if _api_client is None:
+        result = add_order_lines_to_plan(plan_name, line_refs, material=material, notes=notes)
+    else:
+        from erp_api.client import RemoteMaterialPlannerStore
+
+        result = RemoteMaterialPlannerStore(_api_client).add_order_lines_to_plan(
+            plan_name, line_refs, material=material, notes=notes,
+        )
     shown = False
     if result["saved"] and _jump("material_planner"):
         frame = _content.get("material_planner")
@@ -660,7 +704,12 @@ def _deliver_in_invoice_builder(purchase_order_id: str, line_id: str) -> None:
 def _build_crystal_ball(parent: Widget) -> MenuBuilder:
     from crystal_ball.app import add_menu, build_content
 
-    frame = build_content(parent)
+    store = None
+    if _api_client is not None:
+        from erp_api.client import RemoteCrystalBallStore
+
+        store = RemoteCrystalBallStore(_api_client)
+    frame = build_content(parent, store=store)
     _content["crystal_ball"] = frame
     frame.pack(fill="both", expand=True)
     return partial(add_menu, dialog_parent=parent, frame=frame)
@@ -696,13 +745,19 @@ def show_assistant_parts_in_crystal_ball(parts: list[tuple[str, str, str]], sour
 def _build_metrology(parent: Widget) -> Optional[MenuBuilder]:
     from inspection_tools import db
     from inspection_tools.app import MetrologyApplication
-    from qms_common.database import get_database_path, open_connection
+    from qms_common.database import get_database_target, open_connection
 
     try:
-        database_path = get_database_path()
-        with open_connection(database_path) as connection:
-            db.initialize_schema(connection)
-            db.has_inventory_schema(connection)
+        database_path = get_database_target()
+        store = None
+        if _api_client is not None:
+            from erp_api.client import RemoteMetrologyStore
+
+            store = RemoteMetrologyStore(_api_client)
+        else:
+            with open_connection(database_path) as connection:
+                db.initialize_schema(connection)
+                db.has_inventory_schema(connection)
     except RuntimeError as error:
         messagebox.showerror("Metrology startup failed", str(error), parent=parent)
         _build_placeholder(parent, "Metrology Library", "Metrology could not start - see the error dialog above.")
@@ -713,6 +768,7 @@ def _build_metrology(parent: Widget) -> Optional[MenuBuilder]:
         database_path,
         title_window=None,
         allow_database_switch=False,
+        store=store,
     )
     return app.build_menu
 

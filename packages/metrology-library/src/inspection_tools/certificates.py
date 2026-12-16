@@ -15,6 +15,7 @@ from qms_common.document_store import (
     to_absolute,
     to_relative,
 )
+from qms_common.database import begin_write
 from qms_common.documents import open_file
 
 from . import db
@@ -22,6 +23,11 @@ from .models import CalibrationEvent
 
 
 CALIBRATION_CERTIFICATES_FOLDER = PurePosixPath("400 QUALITY", "CALIBRATION CERTIFICATES")
+
+
+def _document_root() -> Path:
+    target = db.get_database_path()
+    return current_document_root(database_path=target if isinstance(target, Path) else None)
 
 
 def validate_certificate_pdf(path: str | Path) -> Path:
@@ -70,11 +76,12 @@ def record_calibration_event(
     tool_id: UUID, values: dict[str, object], certificate_source: str | Path | None = None
 ) -> CalibrationEvent:
     """Commit a calibration and optional PDF together; failures never save a partial event."""
-    root = current_document_root(database_path=db.get_database_path()) if certificate_source else None
+    root = _document_root() if certificate_source else None
     # The connection exits (including commit) before the copy context, allowing cleanup
     # even when SQLite rejects the commit.
     with ExitStack() as copies:
         with db.open_connection() as connection:
+            begin_write(connection)
             if db.get_tool(connection, tool_id) is None:
                 raise db.DatabaseError("The inspection tool no longer exists.")
             event = db.add_calibration_event(connection, tool_id, values)
@@ -88,9 +95,10 @@ def record_calibration_event(
 
 def attach_calibration_certificate(event_id: UUID, source: str | Path) -> CalibrationEvent:
     """Attach a first PDF to an existing event; never replace prior evidence."""
-    root = current_document_root(database_path=db.get_database_path())
+    root = _document_root()
     with ExitStack() as copies:
         with db.open_connection() as connection:
+            begin_write(connection)
             event = db.get_calibration_event(connection, event_id)
             if event is None:
                 raise db.DatabaseError("The calibration event no longer exists.")
@@ -104,7 +112,7 @@ def attach_calibration_certificate(event_id: UUID, source: str | Path) -> Calibr
 def resolve_calibration_certificate(event: CalibrationEvent) -> Path:
     if not event.certificate_path:
         raise DocumentStoreError("This calibration event has no attached PDF certificate.")
-    root = current_document_root(database_path=db.get_database_path())
+    root = _document_root()
     path = to_absolute(root, event.certificate_path)
     return validate_certificate_pdf(path)
 

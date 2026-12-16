@@ -4,6 +4,14 @@ Per-part order history by year, with projections. It replaces the
 `Crystal Ball Part Projections MK7_0.xlsx` workbook. A part is customer + part # + revision
 (case-insensitive).
 
+## API mode
+
+With `OPEN_ERP_API=1`, part history, stock and part-info edits, yearly history, pricing analysis,
+and revision usage are read from the API host. Combine / Set Revision is performed there as one
+transaction after a recovery snapshot is created on that host. Pricing PDFs and JSON reports,
+stock labels, and other generated files remain on the desktop. The API host supplies label
+settings and prepares the shared Part Builder folder before a pricing report is saved.
+
 Drag a column heading onto another heading to move it. Pause at either edge to reach
 off-screen columns, or press Escape to cancel. Right-click a heading and choose
 **Reset Column Order** to restore just that table's default. Layouts are remembered

@@ -17,7 +17,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from qms_common.database import begin_write, schema_setup, table_exists
+from qms_common.database import Connection, begin_write, schema_setup, table_exists
+from qms_common.database_adapter import PostgreSQLConnection
 
 from . import db
 from .models import InspectionTool
@@ -89,7 +90,7 @@ def format_tag(prefix: str, code: str, sequence: int) -> str:
 
 
 @schema_setup
-def ensure_schema(connection: sqlite3.Connection) -> None:
+def ensure_schema(connection: Connection) -> None:
     connection.execute(f"""
         CREATE TABLE IF NOT EXISTS {TAG_SETTINGS_TABLE} (
             id INTEGER PRIMARY KEY CHECK(id = 1),
@@ -99,44 +100,61 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
     """)
     connection.execute(f"""
         CREATE TABLE IF NOT EXISTS {TYPE_CODE_TABLE} (
-            category TEXT PRIMARY KEY COLLATE NOCASE,
-            code TEXT NOT NULL UNIQUE COLLATE NOCASE
+            category TEXT PRIMARY KEY,
+            code TEXT NOT NULL UNIQUE
         )
     """)
     connection.execute(f"""
         CREATE TABLE IF NOT EXISTS {TAG_ALIAS_TABLE} (
-            tag TEXT PRIMARY KEY COLLATE NOCASE,
+            tag TEXT PRIMARY KEY,
             tool_id TEXT NOT NULL REFERENCES inspection_tools(id)
         )
     """)
-    connection.execute(f"""
-        CREATE TRIGGER IF NOT EXISTS metrology_tag_alias_unique_insert
-        BEFORE INSERT ON {TAG_ALIAS_TABLE}
-        WHEN EXISTS (SELECT 1 FROM inspection_tools WHERE asset_tag = NEW.tag COLLATE NOCASE
-                     AND id <> NEW.tool_id)
-        BEGIN SELECT RAISE(ABORT, 'Asset tag alias belongs to another tool'); END
-    """)
-    connection.execute(f"""
-        CREATE TRIGGER IF NOT EXISTS metrology_tag_alias_unique_update
-        BEFORE UPDATE OF tag, tool_id ON {TAG_ALIAS_TABLE}
-        WHEN EXISTS (SELECT 1 FROM inspection_tools WHERE asset_tag = NEW.tag COLLATE NOCASE
-                     AND id <> NEW.tool_id)
-        BEGIN SELECT RAISE(ABORT, 'Asset tag alias belongs to another tool'); END
-    """)
-    connection.execute(f"""
-        CREATE TRIGGER IF NOT EXISTS metrology_current_tag_unique_insert
-        BEFORE INSERT ON inspection_tools
-        WHEN EXISTS (SELECT 1 FROM {TAG_ALIAS_TABLE} WHERE tag = NEW.asset_tag COLLATE NOCASE
-                     AND tool_id <> NEW.id)
-        BEGIN SELECT RAISE(ABORT, 'Asset tag is reserved for another tool'); END
-    """)
-    connection.execute(f"""
-        CREATE TRIGGER IF NOT EXISTS metrology_current_tag_unique_update
-        BEFORE UPDATE OF asset_tag ON inspection_tools
-        WHEN EXISTS (SELECT 1 FROM {TAG_ALIAS_TABLE} WHERE tag = NEW.asset_tag COLLATE NOCASE
-                     AND tool_id <> NEW.id)
-        BEGIN SELECT RAISE(ABORT, 'Asset tag is reserved for another tool'); END
-    """)
+    connection.execute(
+        f"CREATE UNIQUE INDEX IF NOT EXISTS metrology_type_category_ci_idx "
+        f"ON {TYPE_CODE_TABLE}(LOWER(category))"
+    )
+    connection.execute(
+        f"CREATE UNIQUE INDEX IF NOT EXISTS metrology_type_code_ci_idx "
+        f"ON {TYPE_CODE_TABLE}(LOWER(code))"
+    )
+    connection.execute(
+        f"CREATE UNIQUE INDEX IF NOT EXISTS metrology_alias_tag_ci_idx "
+        f"ON {TAG_ALIAS_TABLE}(LOWER(tag))"
+    )
+    connection.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS inspection_tools_asset_tag_ci_idx "
+        "ON inspection_tools(LOWER(asset_tag)) WHERE asset_tag IS NOT NULL AND asset_tag <> ''"
+    )
+    if not isinstance(connection, PostgreSQLConnection):
+        connection.execute(f"""
+            CREATE TRIGGER IF NOT EXISTS metrology_tag_alias_unique_insert
+            BEFORE INSERT ON {TAG_ALIAS_TABLE}
+            WHEN EXISTS (SELECT 1 FROM inspection_tools WHERE LOWER(asset_tag)=LOWER(NEW.tag)
+                         AND id <> NEW.tool_id)
+            BEGIN SELECT RAISE(ABORT, 'Asset tag alias belongs to another tool'); END
+        """)
+        connection.execute(f"""
+            CREATE TRIGGER IF NOT EXISTS metrology_tag_alias_unique_update
+            BEFORE UPDATE OF tag, tool_id ON {TAG_ALIAS_TABLE}
+            WHEN EXISTS (SELECT 1 FROM inspection_tools WHERE LOWER(asset_tag)=LOWER(NEW.tag)
+                         AND id <> NEW.tool_id)
+            BEGIN SELECT RAISE(ABORT, 'Asset tag alias belongs to another tool'); END
+        """)
+        connection.execute(f"""
+            CREATE TRIGGER IF NOT EXISTS metrology_current_tag_unique_insert
+            BEFORE INSERT ON inspection_tools
+            WHEN EXISTS (SELECT 1 FROM {TAG_ALIAS_TABLE} WHERE LOWER(tag)=LOWER(NEW.asset_tag)
+                         AND tool_id <> NEW.id)
+            BEGIN SELECT RAISE(ABORT, 'Asset tag is reserved for another tool'); END
+        """)
+        connection.execute(f"""
+            CREATE TRIGGER IF NOT EXISTS metrology_current_tag_unique_update
+            BEFORE UPDATE OF asset_tag ON inspection_tools
+            WHEN EXISTS (SELECT 1 FROM {TAG_ALIAS_TABLE} WHERE LOWER(tag)=LOWER(NEW.asset_tag)
+                         AND tool_id <> NEW.id)
+            BEGIN SELECT RAISE(ABORT, 'Asset tag is reserved for another tool'); END
+        """)
     if connection.execute(f"SELECT 1 FROM {TAG_SETTINGS_TABLE}").fetchone() is None:
         connection.execute(
             f"INSERT INTO {TAG_SETTINGS_TABLE}(id, prefix, next_sequence) VALUES (1, ?, ?)",
@@ -144,7 +162,7 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         )
 
 
-def _first_unused_after_existing_tags(connection: sqlite3.Connection) -> int:
+def _first_unused_after_existing_tags(connection: Connection) -> int:
     if not table_exists(connection, "inspection_tools"):
         return 1
     highest = 0
@@ -155,18 +173,18 @@ def _first_unused_after_existing_tags(connection: sqlite3.Connection) -> int:
     return highest + 1
 
 
-def _lock_for_writing(connection: sqlite3.Connection) -> None:
+def _lock_for_writing(connection: Connection) -> None:
     """Take the write lock now unless the caller's open transaction already holds it."""
     if not connection.in_transaction:
         begin_write(connection)
 
 
-def get_settings(connection: sqlite3.Connection) -> TagSettings:
+def get_settings(connection: Connection) -> TagSettings:
     ensure_schema(connection)
     return _read_settings(connection)
 
 
-def _read_settings(connection: sqlite3.Connection) -> TagSettings:
+def _read_settings(connection: Connection) -> TagSettings:
     row = connection.execute(f"SELECT prefix, next_sequence FROM {TAG_SETTINGS_TABLE} WHERE id = 1").fetchone()
     if row is None:
         raise RuntimeError("The shared asset tag settings are missing.")
@@ -177,7 +195,7 @@ def _read_settings(connection: sqlite3.Connection) -> TagSettings:
     return TagSettings(prefix, sequence)
 
 
-def set_prefix(connection: sqlite3.Connection, prefix: str, *, expected: str | None = None) -> str:
+def set_prefix(connection: Connection, prefix: str, *, expected: str | None = None) -> str:
     """Save the shared prefix; ``expected`` is the prefix the editor was showing, to refuse stale edits."""
     prefix = normalize_prefix(prefix)
     ensure_schema(connection)
@@ -217,14 +235,14 @@ def _unique_code(base: str, taken: set[str]) -> str:
     raise ValueError("No free type code is left for this category; choose one by hand.")
 
 
-def _stored_codes(connection: sqlite3.Connection) -> dict[str, tuple[str, str]]:
+def _stored_codes(connection: Connection) -> dict[str, tuple[str, str]]:
     return {
         category.casefold(): (category, code)
         for category, code in connection.execute(f"SELECT category, code FROM {TYPE_CODE_TABLE}")
     }
 
 
-def _effective_codes(connection: sqlite3.Connection, categories: Iterable[str]) -> list[TypeCode]:
+def _effective_codes(connection: Connection, categories: Iterable[str]) -> list[TypeCode]:
     stored = _stored_codes(connection)
     taken = {code.upper() for _category, code in stored.values()}
     rows: list[TypeCode] = []
@@ -243,18 +261,20 @@ def _effective_codes(connection: sqlite3.Connection, categories: Iterable[str]) 
     return rows
 
 
-def list_type_codes(connection: sqlite3.Connection, categories: Iterable[str]) -> list[TypeCode]:
+def list_type_codes(connection: Connection, categories: Iterable[str]) -> list[TypeCode]:
     """Every category with the code new tags will use, then stored codes of categories no longer listed."""
     ensure_schema(connection)
     return _effective_codes(connection, categories)
 
 
-def type_code_for(connection: sqlite3.Connection, category: str, *, persist: bool = False) -> str:
+def type_code_for(connection: Connection, category: str, *, persist: bool = False) -> str:
     category = category.strip()
     if not category:
         raise ValueError("Choose a category before assigning an asset tag.")
     ensure_schema(connection)
-    row = connection.execute(f"SELECT code FROM {TYPE_CODE_TABLE} WHERE category = ?", (category,)).fetchone()
+    row = connection.execute(
+        f"SELECT code FROM {TYPE_CODE_TABLE} WHERE LOWER(category)=LOWER(?)", (category,),
+    ).fetchone()
     if row is not None:
         return row[0].upper()
     taken = {code.upper() for _category, code in _stored_codes(connection).values()}
@@ -265,7 +285,7 @@ def type_code_for(connection: sqlite3.Connection, category: str, *, persist: boo
 
 
 def set_type_code(
-    connection: sqlite3.Connection, category: str, code: str, *,
+    connection: Connection, category: str, code: str, *,
     expected: str | None = None, known_categories: Iterable[str] = (),
 ) -> str:
     """Save one category's code; ``expected`` is the code the editor was showing, to refuse stale edits."""
@@ -285,15 +305,21 @@ def set_type_code(
     for row in rows:
         if row.category.casefold() != category.casefold() and row.code == code:
             raise ValueError(f'The code {code} is already used by "{row.category}".')
-    connection.execute(
-        f"INSERT INTO {TYPE_CODE_TABLE}(category, code) VALUES (?, ?) "
-        "ON CONFLICT(category) DO UPDATE SET code = excluded.code",
-        (category, code),
-    )
+    stored = connection.execute(
+        f"SELECT category FROM {TYPE_CODE_TABLE} WHERE LOWER(category)=LOWER(?)", (category,),
+    ).fetchone()
+    if stored is None:
+        connection.execute(
+            f"INSERT INTO {TYPE_CODE_TABLE}(category, code) VALUES (?, ?)", (category, code),
+        )
+    else:
+        connection.execute(
+            f"UPDATE {TYPE_CODE_TABLE} SET code=? WHERE category=?", (code, stored[0]),
+        )
     return code
 
 
-def _free_sequence(connection: sqlite3.Connection, start: int) -> int:
+def _free_sequence(connection: Connection, start: int) -> int:
     """The first number at or after ``start`` that no existing tag already ends with."""
     used = {
         int(match.group(1))
@@ -306,14 +332,14 @@ def _free_sequence(connection: sqlite3.Connection, start: int) -> int:
     return sequence
 
 
-def preview_asset_tag(connection: sqlite3.Connection, category: str) -> str:
+def preview_asset_tag(connection: Connection, category: str) -> str:
     """The tag a tool in ``category`` would get now; nothing is saved or reserved."""
     settings = get_settings(connection)
     code = type_code_for(connection, category) if category.strip() else UNKNOWN_TYPE
     return format_tag(settings.prefix, code, _free_sequence(connection, settings.next_sequence))
 
 
-def allocate_asset_tag(connection: sqlite3.Connection, category: str) -> str:
+def allocate_asset_tag(connection: Connection, category: str) -> str:
     """Take the next tag. Call inside the write transaction that also saves the tool."""
     if not connection.in_transaction:
         raise RuntimeError("Asset tags must be assigned inside a write transaction.")
@@ -324,7 +350,7 @@ def allocate_asset_tag(connection: sqlite3.Connection, category: str) -> str:
     return format_tag(settings.prefix, code, sequence)
 
 
-def add_tool_with_new_tag(connection: sqlite3.Connection, values: dict[str, object]) -> InspectionTool:
+def add_tool_with_new_tag(connection: Connection, values: dict[str, object]) -> InspectionTool:
     """Insert a tool and assign its tag in one transaction, so two PCs can never share a number."""
     db.validate_tool_values(values)
     ensure_schema(connection)
@@ -333,7 +359,7 @@ def add_tool_with_new_tag(connection: sqlite3.Connection, values: dict[str, obje
     return db.add_tool(connection, {**values, "asset_tag": tag})
 
 
-def retag_legacy_tools(connection: sqlite3.Connection, expected: dict[str, str]) -> dict[str, str]:
+def retag_legacy_tools(connection: Connection, expected: dict[str, str]) -> dict[str, str]:
     """Replace explicitly reviewed legacy tags, retaining them as aliases in the same transaction."""
     if not expected:
         raise ValueError("No tools were selected for retagging.")
@@ -367,10 +393,10 @@ def retag_legacy_tools(connection: sqlite3.Connection, expected: dict[str, str])
             code = type_code_for(connection, row[1], persist=True)
             new_tag = format_tag(settings.prefix, code, sequence)
             if connection.execute(
-                "SELECT 1 FROM inspection_tools WHERE asset_tag=? COLLATE NOCASE AND id<>?",
+                "SELECT 1 FROM inspection_tools WHERE LOWER(asset_tag)=LOWER(?) AND id<>?",
                 (new_tag, tool_id),
             ).fetchone() or connection.execute(
-                f"SELECT 1 FROM {TAG_ALIAS_TABLE} WHERE tag=? COLLATE NOCASE AND tool_id<>?",
+                f"SELECT 1 FROM {TAG_ALIAS_TABLE} WHERE LOWER(tag)=LOWER(?) AND tool_id<>?",
                 (new_tag, tool_id),
             ).fetchone():
                 raise ValueError(f"New asset tag {new_tag!r} is already in use.")
@@ -392,16 +418,18 @@ def retag_legacy_tools(connection: sqlite3.Connection, expected: dict[str, str])
         raise
 
 
-def align_sequence(connection: sqlite3.Connection) -> None:
+def align_sequence(connection: Connection) -> None:
     """Never let the counter lag behind a tag that already exists, e.g. after restoring an older snapshot."""
     ensure_schema(connection)
+    next_sequence = _first_unused_after_existing_tags(connection)
     connection.execute(
-        f"UPDATE {TAG_SETTINGS_TABLE} SET next_sequence = max(next_sequence, ?) WHERE id = 1",
-        (_first_unused_after_existing_tags(connection),),
+        f"UPDATE {TAG_SETTINGS_TABLE} SET next_sequence = CASE "
+        "WHEN next_sequence < ? THEN ? ELSE next_sequence END WHERE id = 1",
+        (next_sequence, next_sequence),
     )
 
 
-def validate_restored_settings(connection: sqlite3.Connection) -> None:
+def validate_restored_settings(connection: Connection) -> None:
     """Check restored data as it is; unlike normal reads this must not re-seed an empty table."""
     _read_settings(connection)
     for category, code in connection.execute(f"SELECT category, code FROM {TYPE_CODE_TABLE}"):
@@ -411,7 +439,7 @@ def validate_restored_settings(connection: sqlite3.Connection) -> None:
         if not isinstance(tag, str) or not tag.strip():
             raise RuntimeError("An asset tag alias is blank.")
         collision = connection.execute(
-            "SELECT id FROM inspection_tools WHERE asset_tag = ? COLLATE NOCASE", (tag,),
+            "SELECT id FROM inspection_tools WHERE LOWER(asset_tag)=LOWER(?)", (tag,),
         ).fetchone()
         if collision is not None and collision[0] != tool_id:
             raise RuntimeError(f"Asset tag alias {tag!r} belongs to another tool.")

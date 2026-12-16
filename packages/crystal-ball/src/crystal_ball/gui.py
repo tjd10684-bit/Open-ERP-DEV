@@ -5,10 +5,12 @@ from __future__ import annotations
 import tkinter as tk
 from calendar import month_abbr
 from datetime import date
+from pathlib import Path
 from tkinter import messagebox, ttk
+from typing import Protocol
 
 from qms_common.column_layout import ColumnLayout
-from qms_common.database import DatabaseError, create_recovery_snapshot
+from qms_common.database import DatabaseError
 from qms_common.generated_files import show_generated_files
 from qms_common.gui_helpers import center_window
 from qms_common.save_shortcut import SaveButton
@@ -20,7 +22,7 @@ from .customer_comparison import CustomerComparisonFrame
 from .ranking_trend import RankingTrendFrame
 from .persistence import CrystalBallStore
 from .pricing_gui import PricingFrame
-from .revisions import PAID_INVOICE_LINES_KEPT, RevisionUsage, combine_revisions, revision_usage
+from .revisions import PAID_INVOICE_LINES_KEPT, RevisionUsage
 from .stock_label import average_text, label_title, save_stock_label
 from .projection_model import (
     AVERAGE_YEARS,
@@ -33,11 +35,44 @@ from .projection_model import (
     rank_parts,
     summarize,
 )
+from .pricing import PricingAnalysis
+from qms_common.company_profile import CompanyProfile
+from quote_builder.margin import MarginLimits
 
 _ANY = "(All)"
 _YEAR_COLUMNS = 5
 _TAG_SHORT = "short"
 _TAG_INACTIVE = "inactive"
+
+
+class CrystalBallDataStore(Protocol):
+    def load_parts(self) -> list[PartRecord]: ...
+
+    def save_part_info(
+        self, customer: str, part_number: str, revision: str, treatment: str = "", notes: str = "",
+    ) -> None: ...
+
+    def set_stock(self, customer: str, part_number: str, revision: str, stock: int | None) -> None: ...
+
+    def set_history(
+        self, customer: str, part_number: str, revision: str, year: int, quantity: int, revenue: float | None,
+    ) -> None: ...
+
+    def delete_history(self, customer: str, part_number: str, revision: str, year: int) -> None: ...
+
+    def revision_usage(self, customer: str, part_number: str) -> list[RevisionUsage]: ...
+
+    def combine_revisions(
+        self, customer: str, part_number: str, revisions: list[str], new_revision: str,
+    ) -> dict[str, int]: ...
+
+    def load_analysis(self, customer: str, part_number: str, revision: str, year: int) -> PricingAnalysis: ...
+
+    def load_margin_limits(self) -> MarginLimits: ...
+
+    def load_stock_label_settings(self) -> CompanyProfile: ...
+
+    def prepare_pricing_folder(self, build_id: str) -> Path: ...
 
 # (column id, heading, width, anchor); year columns y0..y4 get their headings from the chosen year.
 _COLUMNS: tuple[tuple[str, str, int, str], ...] = (
@@ -84,8 +119,9 @@ class CrystalBallFrame(ttk.Frame):
     # Typing in Search redraws once this long after the last keystroke, not on every key.
     SEARCH_DELAY_MS = 250
 
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(self, parent: tk.Misc, store: CrystalBallDataStore | None = None) -> None:
         super().__init__(parent, padding=16)
+        self.store = store if store is not None else CrystalBallStore
         self._parts: list[PartRecord] = []
         self._schedule_keys: dict[tuple[str, str, str], str] = {}
         self._schedule_source = ""
@@ -155,7 +191,11 @@ class CrystalBallFrame(ttk.Frame):
         self.notebook.add(projections, text="Projections")
         self.notebook.add(rankings, text="Rankings")
         self.notebook.add(forecasting, text="Forecasting")
-        self.pricing = PricingFrame(self.notebook)
+        self.pricing = PricingFrame(
+            self.notebook, analysis_loader=self.store.load_analysis,
+            margin_limits_loader=self.store.load_margin_limits,
+            pricing_folder_loader=self.store.prepare_pricing_folder,
+        )
         self.notebook.add(self.pricing, text="Pricing")
         self._build_projections(projections)
         self._build_rankings(rankings)
@@ -669,7 +709,7 @@ class CrystalBallFrame(ttk.Frame):
 
     def refresh(self) -> None:
         try:
-            self._parts = CrystalBallStore.load_parts()
+            self._parts = self.store.load_parts()
             if self._schedule_keys:
                 self._parts = [part for part in self._parts if part.key in self._schedule_keys]
                 found = {part.key for part in self._parts}
@@ -948,6 +988,7 @@ class CrystalBallFrame(ttk.Frame):
         try:
             png, _pdf = save_stock_label(
                 part.customer, part.part_number, part.revision, year, part.average(year),
+                company=self.store.load_stock_label_settings(),
             )
         except (ValueError, RuntimeError, OSError) as error:
             messagebox.showerror("Print Stock Label", str(error), parent=self)
@@ -1162,16 +1203,16 @@ class CrystalBallFrame(ttk.Frame):
             except ValueError:
                 messagebox.showerror(title, "Enter a whole number.", parent=self)
                 return False
-            ok = self._run(title, lambda: CrystalBallStore.set_stock(key[0], key[1], key[2], stock))
+            ok = self._run(title, lambda: self.store.set_stock(key[0], key[1], key[2], stock))
         elif kind == "info":
             ok = self._run(
                 title,
-                lambda: CrystalBallStore.save_part_info(key[0], key[1], key[2], values["Treatment"], values["Notes"]),
+                lambda: self.store.save_part_info(key[0], key[1], key[2], values["Treatment"], values["Notes"]),
             )
         else:
             ok = self._run(
                 title,
-                lambda: CrystalBallStore.save_part_info(
+                lambda: self.store.save_part_info(
                     values["Customer"], values["Part #"], values["Rev"], values["Treatment"], values["Notes"]
                 ),
             )
@@ -1200,7 +1241,7 @@ class CrystalBallFrame(ttk.Frame):
             messagebox.showerror("Update Stock", "Enter a whole number.", parent=self)
             return
         self._run(
-            "Update Stock", lambda: CrystalBallStore.set_stock(part.customer, part.part_number, part.revision, stock)
+            "Update Stock", lambda: self.store.set_stock(part.customer, part.part_number, part.revision, stock)
         )
 
     def _edit_part_info(self) -> None:
@@ -1218,7 +1259,7 @@ class CrystalBallFrame(ttk.Frame):
             return
         self._run(
             "Edit Part Info",
-            lambda: CrystalBallStore.save_part_info(
+            lambda: self.store.save_part_info(
                 part.customer, part.part_number, part.revision, dialog.result["Treatment"], dialog.result["Notes"]
             ),
         )
@@ -1236,7 +1277,7 @@ class CrystalBallFrame(ttk.Frame):
         values = dialog.result
         if self._run(
             "Add Part",
-            lambda: CrystalBallStore.save_part_info(
+            lambda: self.store.save_part_info(
                 values["Customer"], values["Part #"], values["Rev"], values["Treatment"], values["Notes"]
             ),
         ):
@@ -1253,7 +1294,7 @@ class CrystalBallFrame(ttk.Frame):
         part = self._selected_part()
         if part is None:
             return
-        _HistoryDialog(self, part)
+        _HistoryDialog(self, part, self.store)
         self.refresh()
 
     def combine_revisions(self) -> None:
@@ -1264,7 +1305,7 @@ class CrystalBallFrame(ttk.Frame):
             messagebox.showinfo(title, "Select a part on the Projections tab first.", parent=self)
             return
         try:
-            usages = revision_usage(part.customer, part.part_number)
+            usages = self.store.revision_usage(part.customer, part.part_number)
         except (DatabaseError, RuntimeError, OSError) as error:
             messagebox.showerror(title, str(error), parent=self)
             return
@@ -1275,8 +1316,7 @@ class CrystalBallFrame(ttk.Frame):
         changed: dict[str, int] = {}
 
         def apply() -> None:
-            create_recovery_snapshot()
-            changed.update(combine_revisions(part.customer, part.part_number, revisions, new_revision))
+            changed.update(self.store.combine_revisions(part.customer, part.part_number, revisions, new_revision))
 
         if not self._run(title, apply):
             return
@@ -1470,8 +1510,11 @@ class _FormDialog:
 class _HistoryDialog:
     """Yearly totals stored for a part (years before PO Builder, or corrections), added to PO orders."""
 
-    def __init__(self, parent: tk.Misc, part: PartRecord) -> None:
+    def __init__(
+        self, parent: tk.Misc, part: PartRecord, store: CrystalBallDataStore | None = None,
+    ) -> None:
         self._part = part
+        self._store = store if store is not None else CrystalBallStore
         self._dialog = tk.Toplevel(parent)
         self._dialog.title("Edit History")
         self._dialog.transient(parent)
@@ -1562,7 +1605,7 @@ class _HistoryDialog:
             return
         part = self._part
         try:
-            CrystalBallStore.set_history(part.customer, part.part_number, part.revision, year, quantity, revenue)
+            self._store.set_history(part.customer, part.part_number, part.revision, year, quantity, revenue)
         except (DatabaseError, RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Edit History", str(error), parent=self._dialog)
             return
@@ -1580,7 +1623,7 @@ class _HistoryDialog:
         if not messagebox.askyesno("Edit History", f"Delete the stored {year} history?", parent=self._dialog):
             return
         try:
-            CrystalBallStore.delete_history(part.customer, part.part_number, part.revision, year)
+            self._store.delete_history(part.customer, part.part_number, part.revision, year)
         except (DatabaseError, RuntimeError, OSError) as error:
             messagebox.showerror("Edit History", str(error), parent=self._dialog)
             return

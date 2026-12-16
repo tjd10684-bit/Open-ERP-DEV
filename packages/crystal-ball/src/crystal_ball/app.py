@@ -5,12 +5,12 @@ from __future__ import annotations
 from tkinter import Menu, Widget
 from qms_common.cpi_updates import add_update_command
 
-from .gui import CrystalBallFrame
+from .gui import CrystalBallDataStore, CrystalBallFrame
 
 
-def build_content(parent: Widget) -> CrystalBallFrame:
+def build_content(parent: Widget, store: CrystalBallDataStore | None = None) -> CrystalBallFrame:
     """Build this module's screen inside ``parent``; callers pack/grid the returned frame."""
-    return CrystalBallFrame(parent)
+    return CrystalBallFrame(parent, store=store)
 
 
 def add_menu(menu_bar: Menu, dialog_parent: Widget, frame: CrystalBallFrame | None = None) -> None:

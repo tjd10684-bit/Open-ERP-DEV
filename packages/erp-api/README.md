@@ -7,8 +7,8 @@ call the API, and only the API reads or writes the database.
 - **Single-user:** the desktop app starts the API on this PC with
   `erp_api.local.LocalApiServer`. It listens only on `127.0.0.1`, on a free port, with a new
   random token each time.
-- **Multi-user (planned):** the same API runs on the shop server over PostgreSQL, and clients
-  connect to it through Tailscale.
+- **PostgreSQL pilot:** the same API can run against PostgreSQL for development and testing.
+  Separate-server multi-user operation is not yet production-ready.
 
 Clients use `erp_api.client.ApiClient`, which needs only the Python standard library. The same
 client works in both modes; only the base URL and token change.
@@ -93,6 +93,59 @@ Every request needs `Authorization: Bearer <token>`. Requests with any `Host` ot
 | POST | `/v1/job-review/orders/{po_id}/lines/{line_id}/preview` | Returns the reviewed line, saved traveler choices, and an unsaved job tree. Carries component date/receipt overrides and an optional selected traveler ID. Returns an opaque `version` for saving or refreshing the preview. |
 | POST | `/v1/job-review/orders/{po_id}/lines/{line_id}/save` | Creates or updates the reviewed job tree in one transaction. Requires `reviewed_version`; rejects stale reviews and cancellation holds. |
 | PUT | `/v1/job-review/orders/{po_id}/lines/{line_id}/build-link` | Repairs a missing or mismatched part-build link using `build_id` and `reviewed_version`. Does not update the saved traveler. |
+| GET | `/v1/metrology/tools` | Lists inspection tools. |
+| GET | `/v1/metrology/tools/by-tag` | Finds a tool by its current asset tag or legacy alias. |
+| POST | `/v1/metrology/tools` | Creates a tool and assigns its server-side asset tag. |
+| GET/PUT | `/v1/metrology/tools/{tool_id}` | Reads or saves a tool; saves include stale-edit protection. |
+| GET | `/v1/metrology/tag-settings` | Reads shared tag settings. |
+| GET | `/v1/metrology/tag-settings/preview` | Previews the next tag for an optional category. |
+| PUT | `/v1/metrology/tag-settings/prefix` | Changes the prefix with stale-edit protection. |
+| GET/PUT | `/v1/metrology/type-codes` | Lists or changes category type codes. |
+| GET/PUT | `/v1/metrology/lookup-lists` | Reads or saves shared categories and manufacturers. |
+| POST | `/v1/metrology/retag-legacy` | Retags reviewed legacy inventory while keeping the previous tag as an alias. |
+| GET/POST | `/v1/metrology/tools/{tool_id}/calibrations` | Lists or records calibration history; an optional PDF is uploaded to the API host. |
+| GET | `/v1/metrology/calibrations/{event_id}` | Reads one calibration event. |
+| PUT | `/v1/metrology/calibrations/{event_id}/certificate` | Attaches the first certificate to a calibration event. |
+| GET | `/v1/metrology/asset-options`, `/inspection-methods` | Quality Builder's Metrology asset and method lookups. |
+| POST | `/v1/metrology/asset-evidence` | Returns calibration and tag evidence for a tool. |
+| GET | `/v1/metrology/same-asset` | Checks whether two asset references identify the same tool. |
+| GET | `/v1/material-plans` | Lists saved Material Planner plans. |
+| GET | `/v1/material-plans/{plan_id}` | Reads a saved plan and its lines. |
+| PUT/DELETE | `/v1/material-plans/{plan_id}` | Saves or deletes a plan. |
+| GET | `/v1/material-plans/material-suggestions` | Lists previously assigned materials. |
+| GET | `/v1/material-plans/remembered-material` | Reads the material last assigned to a part/revision. |
+| GET | `/v1/material-plans/purchase-orders/{order_id}/lines` | Builds plan lines from the PO's open lines and Part Builder stock. |
+| POST | `/v1/material-plans/add-order-lines` | Adds selected PO lines to a saved plan, creating it if needed. |
+| GET | `/v1/tooling/items`, `/assemblies`, `/usage` | Lists the Tooling Library catalog, assemblies and item usage. |
+| PUT/DELETE | `/v1/tooling/items/{id}` | Saves or deletes a catalog item; deletion refuses items still used by assemblies. |
+| PUT/DELETE | `/v1/tooling/assemblies/{id}` | Saves or deletes a tool assembly. |
+| GET | `/v1/tooling/machines`, `/machines/by-name` | Lists shared machines or resolves current and former names. |
+| GET/POST/PUT/DELETE | `/v1/tooling/types`, `/series` | Reads or manages custom item types and series. |
+| GET/PUT/DELETE | `/v1/tooling/churn-profiles` | Lists, saves or deletes reusable tooling-wear profiles. |
+| POST | `/v1/tooling/fusion-import/preview`, `/apply` | Previews or applies a parsed Fusion library on the API host. |
+| GET | `/v1/crystal-ball/parts` | Loads Crystal Ball parts, PO history, stock and stored yearly history. |
+| PUT | `/v1/crystal-ball/part-info`, `/stock`, `/history` | Saves part info, stock counts and yearly history. |
+| DELETE | `/v1/crystal-ball/history` | Deletes a stored yearly history entry. |
+| GET | `/v1/crystal-ball/revision-usage`, `/pricing-analysis`, `/margin-limits` | Loads revision dependencies, pricing analysis and shared margin thresholds. |
+| GET | `/v1/crystal-ball/stock-label-settings` | Loads the shop color/monochrome settings for desktop-generated stock labels. |
+| POST | `/v1/crystal-ball/pricing-folder` | Prepares the Part Builder folder on the API host for a locally generated pricing report. |
+| POST | `/v1/crystal-ball/revisions/combine` | Takes a host-side recovery snapshot, then atomically combines revisions across modules. |
+| GET/PUT | `/v1/expenses/purchases` | Lists or saves expenses, bills, and supplier credits with their lines and allocations; monetary values use decimal strings. |
+| GET | `/v1/expenses/purchases/{id}`, `/v1/expenses/purchases/{id}/credit-status` | Loads a purchase or reads saved credit application, bank match, and remaining totals. |
+| POST | `/v1/expenses/purchases/duplicate-references` | Checks for other purchases with the same supplier and reference. |
+| GET/PUT | `/v1/expenses/references/{kind}` | Lists or saves suppliers/payees or categories. |
+| GET / POST | `/v1/expenses/supplier-choices`, `/v1/expenses/supplier-choices/resolve` | Lists active expense and Contact Registry suppliers, or resolves a selection into an accounting payee. |
+| GET | `/v1/finance/data`, `/v1/finance/accounts-payable` | Loads Finance report data and accounts-payable aging. |
+| GET/PUT | `/v1/finance/scenarios` | Lists, loads by ID, or saves planning scenarios. |
+| GET/PUT | `/v1/finance/tax-report`, `/v1/finance/tax-mapping` | Loads the accountant-preparation report or saves an expense-category mapping. |
+| POST | `/v1/finance/reconciliation/action` | Executes an allowlisted reconciliation-store read or write operation. |
+| POST | `/v1/finance/reconciliation/import`, `/v1/finance/reconciliation/attach-files` | Uploads bank originals for API-host import or attachment; verified files are stored in the API host's configured Document Folder. |
+| GET | `/v1/finance/document-root` | Identifies the shared Document Folder so the desktop can resolve it without database access. |
+| GET | `/v1/finance/ledger/report-accounts`, `/v1/finance/ledger/report`, `/v1/finance/ledger/accounts` | Reads ledger report context, report rows, or the chart of accounts. |
+| POST | `/v1/finance/ledger/journals`, `/v1/finance/ledger/journals/{id}/reverse` | Posts balanced manual journals or creates reversing entries. |
+| GET/POST | `/v1/finance/ledger/cash-postings` | Previews source postings or posts them with a matching preview signature. |
+| GET/POST | `/v1/finance/ledger/opening-accounts`, `/v1/finance/ledger/opening-balances` | Lists/adds opening-balance accounts, or reads/confirms balances. Confirmation requires the signature from `POST /v1/finance/ledger/opening-balances/preview`. |
+| GET/POST | `/v1/finance/ledger/periods/{year}/{month}`, `/v1/finance/ledger/periods/{year}/{month}/close`, `/v1/finance/ledger/periods/{starts}/reopen` | Checks month-end readiness, closes against a reviewed snapshot, or reopens with a current lock token and an audit reason. |
 
 Both PO actions require `employee_id`, `employee_name`, `reason`, and `confirmation`.
 The desktop supplies the employee from sign-in; direct API callers supply the attribution
@@ -133,7 +186,8 @@ Screens moved to the API so far:
 - **Part Builder:** part search, open, create, edit, status changes, assembly-component lookups and
   operation rates use the API. Deletion reference checks and recovery snapshots also use the API;
   the API host must be able to access the configured document root to scan inspection folders.
-  Other document-file operations remain local to the desktop.
+  Reusable Tooling Churn profiles and catalog price lookups also use the API. Other document-file
+  operations remain local to the desktop.
 - **Quote Builder:** quote list/open/create/edit, quote tiers and lines, stale-edit checks,
   historical pricing lookups, rounding and PDF-message settings, and follow-up records use the
   API. Salesperson choices come from the employee picker endpoint, and **Employee Registry...**
@@ -177,8 +231,37 @@ Screens moved to the API so far:
   them by content hash and copies them into `200 MATERIAL CERTS` (50 MB limit). A PDF already in
   that folder is sent as a relative path plus sha256 and registered in place; a hash mismatch
   means the desktop and API host are not using the same document folder. Opening certificate PDFs
-  and printing labels remain local. Material Planner's certificate picker still uses the local
-  store.
+  and printing labels remain local. Material Planner uses the API-backed certificate store when
+  API mode is enabled.
+
+- **Material Planner:** saved plans, remembered materials, PO line imports and certificate lookups
+  use the API. Part Builder stock reads also use API-backed builds. Cut-sheet PDFs are generated
+  locally.
+
+- **Tooling Library:** catalog items, assemblies, type/series settings and reusable churn profiles
+  use the API through `RemoteToolingStore`; Part Builder's profile picker uses the same store.
+  Supplier choices come from the API-backed Contact Registry. Fusion files are read locally before
+  the parsed import is previewed/applied on the API host; build-sheet PDFs remain local.
+
+- **Crystal Ball:** part history, stock and part-info edits, yearly history, pricing analysis and
+  revision usage use `RemoteCrystalBallStore`. Combine / Set Revision creates its recovery snapshot
+  on the API host and rewrites related module records in one transaction. Pricing reports and
+  stock labels are generated locally; the API supplies label settings and prepares the shared
+  Part Builder report folder before the desktop writes the files.
+
+- **Expense Tracker:** `RemoteExpenseStore` handles entry and overview data, including bills,
+  credit allocations and totals, duplicate references, supplier choices, and category management.
+  The desktop still handles receipt files and CSV exports.
+
+- **Finance:** All six tabs share the API data source in API mode. Staff still need the desktop
+  administrator permission to reopen a period. Like other privileged writes, direct API access
+  trusts the application token rather than authenticating the individual employee; keep that
+  token restricted to trusted clients. Bank-original uploads run on the API host; desktop
+  exports and report packets with supporting files use the shared Document Folder.
+
+- **Metrology:** inventory, asset-tag settings, shared lookup lists and calibration history use
+  the API through `RemoteMetrologyStore`. Calibration PDFs upload to the API host; certificate
+  viewing remains local and requires access to the shared Document Folder.
 
 - **Quality Builder:** `inspection_front_end.stores` holds the records Quality Builder reads. With
   the API on, the master shell swaps in the remote part-build, PO, certificate, customer and
@@ -186,7 +269,7 @@ Screens moved to the API so far:
   current travelers; `/v1/jobs/...`) and `RemoteMetrologyLookups` (`/v1/metrology/...` asset
   choices, inspection methods, calibration evidence on the measurement date and tag history).
   Inspection workbooks, plans, drawings and reports are still read and written on the local PC.
-  Metrology's own schema is not PostgreSQL-ready yet, so on PostgreSQL no assets are listed.
+  Metrology inventory lookups now work against PostgreSQL through the API.
 
 `ApiError` is a `qms_common.database.DatabaseError`, so screens report an unreachable or
 failing API with the same messages they use for database errors.

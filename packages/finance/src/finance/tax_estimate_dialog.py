@@ -15,8 +15,9 @@ from .tax_estimate import (
 
 
 class TaxEstimateDialog(tk.Toplevel):
-    def __init__(self, parent: tk.Misc, report: TaxReport):
+    def __init__(self, parent: tk.Misc, report: TaxReport, *, export_folder=finance_export_folder):
         super().__init__(parent)
+        self.export_folder = export_folder
         self.report = report
         self.title(f"{report.year} Tax Estimate - 2025 Rules Basis / Single / Chippewa Township")
         self.geometry("950x800")
@@ -142,7 +143,7 @@ class TaxEstimateDialog(tk.Toplevel):
             inputs, approvals = self.values()
             path = filedialog.asksaveasfilename(
                 parent=self, title=f"Export {self.report.year} Tax Estimate (2025 Rules Basis)",
-                defaultextension=".csv", initialdir=str(finance_export_folder()),
+                defaultextension=".csv", initialdir=str(self.export_folder()),
                 initialfile=f"tax-estimate-{self.report.year}.csv",
                 filetypes=[("CSV files", "*.csv")],
             )

@@ -16,13 +16,14 @@ from po_builder.persistence import historical_unit_prices
 from qms_common.customer_links import current_customer_names
 from qms_common.database import (
     DatabaseError,
+    begin_write,
     initialize_database,
     open_connection,
     run_script,
     schema_setup,
 )
+from qms_common.database_adapter import PostgreSQLConnection
 from ledger.persistence import TABLES as LEDGER_TABLES
-from ledger.persistence import ensure_schema as ensure_ledger_schema
 
 from .finance_model import Adjustment, BudgetItem, FinanceData, OrderRevenue, Revenue, Scenario, TimedRevenue
 from .reconciliation import TABLES as BANK_TABLES
@@ -37,14 +38,15 @@ TABLES = (
 def ensure_schema(connection: sqlite3.Connection, *, seed: bool = True) -> None:
     initialize_database(connection)
     ensure_expense_schema(connection)
-    run_script(connection, """
+    name_collation = "" if isinstance(connection, PostgreSQLConnection) else " COLLATE NOCASE"
+    run_script(connection, f"""
         CREATE TABLE IF NOT EXISTS finance_tax_mappings (
             category_id TEXT PRIMARY KEY REFERENCES expense_categories(id),
             tax_category TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS finance_scenarios (
-            id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            id TEXT PRIMARY KEY, name TEXT NOT NULL{name_collation} UNIQUE,
             year INTEGER NOT NULL, start_month INTEGER NOT NULL,
             tax_percent TEXT NOT NULL, monthly_revenue TEXT NOT NULL,
             monthly_purchases TEXT NOT NULL, include_schedule INTEGER NOT NULL,
@@ -65,6 +67,11 @@ def ensure_schema(connection: sqlite3.Connection, *, seed: bool = True) -> None:
             kind TEXT NOT NULL, amount TEXT NOT NULL
         );
     """)
+    if isinstance(connection, PostgreSQLConnection):
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS finance_scenarios_name_ci_idx "
+            "ON finance_scenarios (LOWER(name))"
+        )
     migrated = connection.execute("SELECT version FROM schema_migrations WHERE module='finance'").fetchone()
     if migrated is None and seed:
         if not connection.execute("SELECT 1 FROM finance_scenarios").fetchone():
@@ -93,13 +100,12 @@ def ensure_schema(connection: sqlite3.Connection, *, seed: bool = True) -> None:
         )
     from .reconciliation import ensure_schema as ensure_bank_schema
     ensure_bank_schema(connection)
-    ensure_ledger_schema(connection)
 
 
 def _save(connection: sqlite3.Connection, scenario: Scenario) -> None:
     scenario.validate()
     duplicate = connection.execute(
-        "SELECT 1 FROM finance_scenarios WHERE name=? COLLATE NOCASE AND id<>?",
+        "SELECT 1 FROM finance_scenarios WHERE LOWER(name)=LOWER(?) AND id<>?",
         (scenario.name.strip(), scenario.entity_id),
     ).fetchone()
     if duplicate:
@@ -142,7 +148,7 @@ class ScenarioStore:
         with open_connection() as connection:
             ensure_schema(connection)
             return [dict(row) for row in connection.execute(
-                "SELECT id,name,year FROM finance_scenarios ORDER BY name COLLATE NOCASE"
+                "SELECT id,name,year FROM finance_scenarios ORDER BY LOWER(name)"
             )]
 
     @staticmethod
@@ -177,6 +183,8 @@ class ScenarioStore:
         scenario.validate()
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             _save(connection, scenario)
 
 

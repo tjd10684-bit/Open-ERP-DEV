@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-14
+Last updated: 2026-12-16
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -42,6 +42,33 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   writes, payments and historical Quote/Part pricing lookups. PO Builder Part Builder lookups
   and exact Quote line-price lookups also use the API. Quote Builder quote reads/writes,
   stale-edit checks, pricing lookups, rounding/PDF settings and follow-up records use the API.
+  Metrology inventory, asset-tag settings, shared lookup lists and calibration history now use
+  the API through the remote Metrology store; the Metrology schema and tag operations support
+  PostgreSQL. Calibration PDF viewing remains local and needs access to the shared document root.
+  Material Planner saved plans, remembered materials, PO imports and certificate lookups now use
+  the API through remote stores. Its remembered-material schema and queries support PostgreSQL;
+  cut-sheet PDFs remain local.
+  Tooling Library catalog items, assemblies, type/series settings, Fusion imports and reusable
+  churn profiles now use the API through `RemoteToolingStore`; Part Builder's profile picker uses
+  the same API store and supplier choices use the API-backed Contact Registry. Fusion files and
+  build-sheet PDFs remain local. The Tooling Library's NOCASE schema/query paths now use
+  PostgreSQL-compatible indexes and `LOWER()` queries; its PostgreSQL end-to-end round-trip still
+  needs validation.
+  Crystal Ball part history, stock, yearly history, pricing analysis and revision usage now use
+  `RemoteCrystalBallStore` in API mode. Combine / Set Revision snapshots on the API host and applies
+  its cross-module rewrites atomically; PostgreSQL execution still needs live validation. Pricing
+  reports and stock labels remain local; the API supplies label settings and prepares the shared
+  Part Builder folder before a pricing report is saved. The focused Crystal Ball/API/shell coverage
+  passed **170 tests**.
+  Expense Tracker entry and overview use `RemoteExpenseStore` in API mode for purchases, bills,
+  supplier credits, and supplier/category reference data. Receipt files and CSV exports stay on
+  the desktop.
+  All six Finance tabs now switch together in API mode: reports, planning scenarios, tax
+  mappings, bank reconciliation and General Ledger (journals, reversals, source postings,
+  opening balances and period close/reopen). Bank-original uploads are handled on the API host;
+  desktop exports and linked evidence use the shared Document Folder. Standalone Finance still
+  uses its configured database directly. Finance HTTP and desktop coverage passed on SQLite and
+  a disposable PostgreSQL 17 instance.
   Part deletion now rechecks database and inspection-folder references and takes a pre-delete
   recovery snapshot through the API. PDFs, follow-up notes and other document-folder work remain
   local. The default SQLite workflow is unchanged.
@@ -49,14 +76,17 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   columns widen to `DOUBLE PRECISION` to match SQLite's floating-point precision.
   Invoice read/write and payment flows and a PO backup/restore drill were verified with
   disposable PostgreSQL training data. The sent-quote query now uses portable SQL, preserving
-  distinct parts in quote-line order. All 47 application API tests pass against disposable
-  PostgreSQL 17, including the Master Schedule payment and quote follow-up screens, Job Builder
-  review/save, Shop Board progress checks, Material Certificates upload, in-place
-  registration and stale-save checks, and Quality Builder's PO/job/traveler and Metrology lookups.
+  distinct parts in quote-line order. The previous full API run against disposable PostgreSQL 17
+  had 48 passes and one unrelated Sales screen failure when it tried to open a local database
+  path. An isolated Metrology inventory/calibration API round-trip also passed on PostgreSQL.
   Material Certificate registry registration, lookup and updates also pass on PostgreSQL, including
   concurrent PDF deduplication and the v3→v4 upgrade that drops the old unique PDF constraints so
-  separate material lines can share one PDF. Some other module schemas (including Material Planner, Tooling Library,
-  Users & Permissions and Metrology asset tags) still use SQLite-only `COLLATE NOCASE`.
+  separate material lines can share one PDF. Isolated Metrology and Material Planner API
+  round-trips also pass on PostgreSQL. The Tooling Library API round-trip was verified on SQLite;
+  PostgreSQL tooling validation was not run because no local PostgreSQL server tools were available.
+  Tooling Library: 106 focused tests passed; Part Builder tooling churn: 10 passed; API round-trip
+  and shell API-wiring tests: 1 passed each.
+  Users & Permissions still uses SQLite-only `COLLATE NOCASE`.
   On PostgreSQL, driver errors escaping `open_connection` stay
   `sqlite3.Error` rather than becoming `DatabaseError`, so some screens' error handling misses them.
   Other workflows still use direct access; separate-server
@@ -153,7 +183,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - [ ] **API / PostgreSQL:** verify API workflows and pre-delete snapshots on PostgreSQL, and
   continue schema-migration and read/write parity work. Invoicing historical Quote/Part pricing
   and Part Builder deletion are now API-backed; employee profile editing and local PDF/document
-  operations remain outside that boundary. Keep SQLite as the single-user path.
+  operations remain outside that boundary. Metrology has an isolated PostgreSQL API round-trip;
+  broader workflow coverage and production deployment readiness remain open. Keep SQLite as the
+  normal single-user path.
 - [ ] **Owner acceptance testing of assemblies** (shipped in 0.2.16): Part Builder Sub Component
   BOM and pricing policies, Quote Builder assembly price boxes, component jobs, travelers and Shop
   Board cards, Master Schedule hierarchy. Every PC must run 0.2.16 or later before using

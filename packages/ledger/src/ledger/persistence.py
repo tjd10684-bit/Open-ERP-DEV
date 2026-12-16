@@ -19,6 +19,9 @@ from qms_common.database import (
     schema_setup,
     table_exists,
 )
+from qms_common.database_adapter import PostgreSQLConnection
+
+from .guards import ensure_journal_guards, ensure_period_guards
 
 TABLES = (
     "gl_accounts",
@@ -71,13 +74,19 @@ class JournalLine:
 
 
 @schema_setup
-def ensure_schema(connection: sqlite3.Connection) -> None:
+def ensure_tables(connection: sqlite3.Connection) -> None:
     initialize_database(connection)
-    run_script(connection, """
+    postgres = isinstance(connection, PostgreSQLConnection)
+    collation = "" if postgres else " COLLATE NOCASE"
+    cents_type = "BIGINT" if postgres else "INTEGER"
+    debit_check = "" if postgres else "typeof(debit_cents)='integer' AND "
+    credit_check = "" if postgres else "typeof(credit_cents)='integer' AND "
+    opening_check = "" if postgres else "typeof(balance_cents)='integer' AND "
+    run_script(connection, f"""
         CREATE TABLE IF NOT EXISTS gl_accounts (
             id TEXT PRIMARY KEY,
             account_number INTEGER NOT NULL UNIQUE CHECK(account_number > 0),
-            name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            name TEXT NOT NULL{collation} UNIQUE,
             account_type TEXT NOT NULL CHECK(account_type IN ('Asset','Liability','Equity','Income','Expense')),
             normal_balance TEXT NOT NULL CHECK(normal_balance IN ('Debit','Credit')),
             is_group INTEGER NOT NULL DEFAULT 0 CHECK(is_group IN (0,1)),
@@ -129,25 +138,6 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS gl_period_events_starts_idx
             ON gl_period_events(starts,recorded_at);
-        CREATE TRIGGER IF NOT EXISTS gl_closed_period_entry_insert
-        BEFORE INSERT ON gl_journal_entries
-        WHEN EXISTS (
-            SELECT 1 FROM gl_accounting_periods
-            WHERE starts<=NEW.entry_date AND ends>=NEW.entry_date
-        )
-        BEGIN
-            SELECT RAISE(ABORT, 'This accounting period is closed.');
-        END;
-        CREATE TRIGGER IF NOT EXISTS gl_closed_period_entry_update
-        BEFORE UPDATE OF entry_date,status ON gl_journal_entries
-        WHEN EXISTS (
-            SELECT 1 FROM gl_accounting_periods
-            WHERE (starts<=OLD.entry_date AND ends>=OLD.entry_date)
-               OR (starts<=NEW.entry_date AND ends>=NEW.entry_date)
-        )
-        BEGIN
-            SELECT RAISE(ABORT, 'This accounting period is closed.');
-        END;
         CREATE UNIQUE INDEX IF NOT EXISTS gl_journal_entries_reversal_idx
             ON gl_journal_entries(reversal_of_entry_id)
             WHERE reversal_of_entry_id IS NOT NULL;
@@ -157,8 +147,8 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             position INTEGER NOT NULL CHECK(position >= 0),
             account_id TEXT NOT NULL REFERENCES gl_accounts(id) ON DELETE RESTRICT,
             description TEXT NOT NULL DEFAULT '',
-            debit_cents INTEGER NOT NULL DEFAULT 0 CHECK(typeof(debit_cents)='integer' AND debit_cents >= 0),
-            credit_cents INTEGER NOT NULL DEFAULT 0 CHECK(typeof(credit_cents)='integer' AND credit_cents >= 0),
+            debit_cents {cents_type} NOT NULL DEFAULT 0 CHECK({debit_check}debit_cents >= 0),
+            credit_cents {cents_type} NOT NULL DEFAULT 0 CHECK({credit_check}credit_cents >= 0),
             source_kind TEXT,
             source_id TEXT,
             CHECK((debit_cents > 0 AND credit_cents = 0) OR
@@ -168,8 +158,7 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS gl_opening_balance_records (
             starts TEXT NOT NULL,
             account_id TEXT NOT NULL REFERENCES gl_accounts(id) ON DELETE RESTRICT,
-            balance_cents INTEGER NOT NULL
-                CHECK(typeof(balance_cents)='integer' AND balance_cents >= 0),
+            balance_cents {cents_type} NOT NULL CHECK({opening_check}balance_cents >= 0),
             entry_id TEXT REFERENCES gl_journal_entries(id) ON DELETE RESTRICT,
             confirmed_by TEXT NOT NULL,
             confirmed_at TEXT NOT NULL,
@@ -178,339 +167,20 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS gl_journal_lines_account_idx
             ON gl_journal_lines(account_id, entry_id);
-        CREATE TRIGGER IF NOT EXISTS gl_posted_entry_balanced
-        BEFORE UPDATE OF status ON gl_journal_entries
-        WHEN OLD.status='DRAFT' AND NEW.status='POSTED'
-        BEGIN
-            SELECT CASE WHEN
-                (SELECT COUNT(*) FROM gl_journal_lines WHERE entry_id=NEW.id) < 2 OR
-                (SELECT COALESCE(SUM(debit_cents),0) FROM gl_journal_lines WHERE entry_id=NEW.id) <= 0 OR
-                (SELECT COALESCE(SUM(debit_cents),0) FROM gl_journal_lines WHERE entry_id=NEW.id) !=
-                (SELECT COALESCE(SUM(credit_cents),0) FROM gl_journal_lines WHERE entry_id=NEW.id)
-            THEN RAISE(ABORT, 'A posted journal entry must contain at least two balanced lines.') END;
-        END;
-        CREATE TRIGGER IF NOT EXISTS gl_posted_entry_immutable
-        BEFORE UPDATE ON gl_journal_entries
-        WHEN OLD.status='POSTED'
-        BEGIN
-            SELECT RAISE(ABORT, 'Posted journal entries are immutable; create a reversing entry.');
-        END;
-        CREATE TRIGGER IF NOT EXISTS gl_posted_entry_no_delete
-        BEFORE DELETE ON gl_journal_entries
-        WHEN OLD.status='POSTED'
-        BEGIN
-            SELECT RAISE(ABORT, 'Posted journal entries cannot be deleted; create a reversing entry.');
-        END;
-        CREATE TRIGGER IF NOT EXISTS gl_posted_lines_no_insert
-        BEFORE INSERT ON gl_journal_lines
-        WHEN (SELECT status FROM gl_journal_entries WHERE id=NEW.entry_id)='POSTED'
-        BEGIN
-            SELECT RAISE(ABORT, 'Lines cannot be added to a posted journal entry.');
-        END;
-        CREATE TRIGGER IF NOT EXISTS gl_posted_lines_no_update
-        BEFORE UPDATE ON gl_journal_lines
-        WHEN (SELECT status FROM gl_journal_entries WHERE id=OLD.entry_id)='POSTED'
-        BEGIN
-            SELECT RAISE(ABORT, 'Posted journal lines are immutable; create a reversing entry.');
-        END;
-        CREATE TRIGGER IF NOT EXISTS gl_posted_lines_no_delete
-        BEFORE DELETE ON gl_journal_lines
-        WHEN (SELECT status FROM gl_journal_entries WHERE id=OLD.entry_id)='POSTED'
-        BEGIN
-            SELECT RAISE(ABORT, 'Posted journal lines cannot be deleted; create a reversing entry.');
-        END;
-        CREATE TRIGGER IF NOT EXISTS gl_lines_postable_accounts
-        BEFORE INSERT ON gl_journal_lines
-        WHEN NOT EXISTS (
-            SELECT 1 FROM gl_accounts
-            WHERE id=NEW.account_id AND active=1 AND is_group=0
-        )
-        BEGIN
-            SELECT RAISE(ABORT, 'Journal lines require an active posting account.');
-        END;
     """)
-    _migrate_account_mappings(connection)
+    if postgres:
+        connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS gl_accounts_name_idx ON gl_accounts (LOWER(name))")
+    else:
+        _migrate_account_mappings(connection)
+    ensure_journal_guards(connection)
+
+
+@schema_setup
+def ensure_schema(connection: sqlite3.Connection) -> None:
+    ensure_tables(connection)
     _seed_accounts(connection)
-    _ensure_period_lock_triggers(connection)
+    ensure_period_guards(connection)
     record_schema_version(connection, "ledger", 4)
-
-
-def _ensure_period_lock_triggers(connection: sqlite3.Connection) -> None:
-    if not table_exists(connection, "finance_bank_transactions"):
-        return
-    run_script(connection, """
-            CREATE TRIGGER IF NOT EXISTS gl_closed_bank_transaction_insert
-            BEFORE INSERT ON finance_bank_transactions
-            WHEN EXISTS (
-                SELECT 1 FROM gl_accounting_periods
-                WHERE starts<=NEW.date AND ends>=NEW.date
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-            CREATE TRIGGER IF NOT EXISTS gl_closed_bank_transaction_update
-            BEFORE UPDATE ON finance_bank_transactions
-            WHEN EXISTS (
-                SELECT 1 FROM gl_accounting_periods
-                WHERE (starts<=OLD.date AND ends>=OLD.date)
-                   OR (starts<=NEW.date AND ends>=NEW.date)
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-            CREATE TRIGGER IF NOT EXISTS gl_closed_bank_transaction_delete
-            BEFORE DELETE ON finance_bank_transactions
-            WHEN EXISTS (
-                SELECT 1 FROM gl_accounting_periods
-                WHERE starts<=OLD.date AND ends>=OLD.date
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-        """)
-    if table_exists(connection, "finance_bank_allocations") and table_exists(
-        connection, "finance_bank_transactions"
-    ):
-        run_script(connection, """
-            CREATE TRIGGER IF NOT EXISTS gl_closed_bank_allocation_insert
-            BEFORE INSERT ON finance_bank_allocations
-            WHEN EXISTS (
-                SELECT 1 FROM finance_bank_transactions t
-                JOIN gl_accounting_periods p ON p.starts<=t.date AND p.ends>=t.date
-                WHERE t.id=NEW.transaction_id
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-            CREATE TRIGGER IF NOT EXISTS gl_closed_bank_allocation_update
-            BEFORE UPDATE ON finance_bank_allocations
-            WHEN EXISTS (
-                SELECT 1 FROM finance_bank_transactions t
-                JOIN gl_accounting_periods p ON p.starts<=t.date AND p.ends>=t.date
-                WHERE t.id=OLD.transaction_id OR t.id=NEW.transaction_id
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-            CREATE TRIGGER IF NOT EXISTS gl_closed_bank_allocation_delete
-            BEFORE DELETE ON finance_bank_allocations
-            WHEN EXISTS (
-                SELECT 1 FROM finance_bank_transactions t
-                JOIN gl_accounting_periods p ON p.starts<=t.date AND p.ends>=t.date
-                WHERE t.id=OLD.transaction_id
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-        """)
-    if table_exists(connection, "finance_bank_periods"):
-        run_script(connection, """
-            CREATE TRIGGER IF NOT EXISTS gl_closed_statement_insert
-            BEFORE INSERT ON finance_bank_periods
-            WHEN EXISTS (
-                SELECT 1 FROM gl_accounting_periods
-                WHERE starts<=NEW.ends AND ends>=NEW.starts
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-            CREATE TRIGGER IF NOT EXISTS gl_closed_statement_update
-            BEFORE UPDATE ON finance_bank_periods
-            WHEN EXISTS (
-                SELECT 1 FROM gl_accounting_periods
-                WHERE (starts<=OLD.ends AND ends>=OLD.starts)
-                   OR (starts<=NEW.ends AND ends>=NEW.starts)
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-            CREATE TRIGGER IF NOT EXISTS gl_closed_statement_delete
-            BEFORE DELETE ON finance_bank_periods
-            WHEN EXISTS (
-                SELECT 1 FROM gl_accounting_periods
-                WHERE starts<=OLD.ends AND ends>=OLD.starts
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-        """)
-    if table_exists(connection, "expense_purchases"):
-        run_script(connection, """
-            CREATE TRIGGER IF NOT EXISTS gl_closed_expense_insert
-            BEFORE INSERT ON expense_purchases
-            WHEN EXISTS (
-                SELECT 1 FROM gl_accounting_periods
-                WHERE starts<=NEW.expense_date AND ends>=NEW.expense_date
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-            CREATE TRIGGER IF NOT EXISTS gl_closed_expense_update
-            BEFORE UPDATE OF supplier_id,expense_date,reference,notes,tax,shipping,receipt,kind,paid_from
-            ON expense_purchases
-            WHEN EXISTS (
-                SELECT 1 FROM gl_accounting_periods
-                WHERE (starts<=OLD.expense_date AND ends>=OLD.expense_date)
-                   OR (starts<=NEW.expense_date AND ends>=NEW.expense_date)
-            ) OR EXISTS (
-                SELECT 1 FROM gl_journal_entries e
-                WHERE e.origin_kind='owner_expense' AND e.origin_id=OLD.id
-                  AND e.status='POSTED'
-                  AND EXISTS (SELECT 1 FROM gl_accounting_periods p
-                              WHERE p.starts<=e.entry_date AND p.ends>=e.entry_date)
-            ) OR EXISTS (
-                SELECT 1 FROM finance_bank_allocations a
-                JOIN finance_bank_transactions t ON t.id=a.transaction_id
-                JOIN gl_accounting_periods p ON p.starts<=t.date AND p.ends>=t.date
-                WHERE a.source='Expense' AND a.source_id=OLD.id
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-            CREATE TRIGGER IF NOT EXISTS gl_closed_expense_delete
-            BEFORE DELETE ON expense_purchases
-            WHEN EXISTS (
-                SELECT 1 FROM gl_accounting_periods
-                WHERE starts<=OLD.expense_date AND ends>=OLD.expense_date
-            ) OR EXISTS (
-                SELECT 1 FROM gl_journal_entries e
-                WHERE e.origin_kind='owner_expense' AND e.origin_id=OLD.id
-                  AND e.status='POSTED'
-                  AND EXISTS (SELECT 1 FROM gl_accounting_periods p
-                              WHERE p.starts<=e.entry_date AND p.ends>=e.entry_date)
-            ) OR EXISTS (
-                SELECT 1 FROM finance_bank_allocations a
-                JOIN finance_bank_transactions t ON t.id=a.transaction_id
-                JOIN gl_accounting_periods p ON p.starts<=t.date AND p.ends>=t.date
-                WHERE a.source='Expense' AND a.source_id=OLD.id
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-        """)
-        if table_exists(connection, "finance_bank_allocations") and table_exists(
-            connection, "finance_bank_transactions"
-        ):
-            run_script(connection, """
-                CREATE TRIGGER IF NOT EXISTS gl_closed_expense_line_insert
-                BEFORE INSERT ON expense_lines
-                WHEN EXISTS (
-                    SELECT 1 FROM expense_purchases p
-                    JOIN finance_bank_allocations a ON a.source='Expense' AND a.source_id=p.id
-                    JOIN finance_bank_transactions t ON t.id=a.transaction_id
-                    JOIN gl_accounting_periods g ON g.starts<=t.date AND g.ends>=t.date
-                    WHERE p.id=NEW.purchase_id
-                ) OR EXISTS (
-                    SELECT 1 FROM gl_journal_entries e
-                    WHERE e.origin_kind='owner_expense' AND e.origin_id=NEW.purchase_id
-                      AND e.status='POSTED'
-                      AND EXISTS (SELECT 1 FROM gl_accounting_periods g
-                                  WHERE g.starts<=e.entry_date AND g.ends>=e.entry_date)
-                )
-                BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-                CREATE TRIGGER IF NOT EXISTS gl_closed_expense_line_update
-                BEFORE UPDATE ON expense_lines
-                WHEN EXISTS (
-                    SELECT 1 FROM expense_purchases p
-                    JOIN finance_bank_allocations a ON a.source='Expense' AND a.source_id=p.id
-                    JOIN finance_bank_transactions t ON t.id=a.transaction_id
-                    JOIN gl_accounting_periods g ON g.starts<=t.date AND g.ends>=t.date
-                    WHERE p.id=OLD.purchase_id OR p.id=NEW.purchase_id
-                ) OR EXISTS (
-                    SELECT 1 FROM gl_journal_entries e
-                    WHERE e.origin_kind='owner_expense' AND e.origin_id IN (OLD.purchase_id,NEW.purchase_id)
-                      AND e.status='POSTED'
-                      AND EXISTS (SELECT 1 FROM gl_accounting_periods g
-                                  WHERE g.starts<=e.entry_date AND g.ends>=e.entry_date)
-                )
-                BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-                CREATE TRIGGER IF NOT EXISTS gl_closed_expense_line_delete
-                BEFORE DELETE ON expense_lines
-                WHEN EXISTS (
-                    SELECT 1 FROM expense_purchases p
-                    JOIN finance_bank_allocations a ON a.source='Expense' AND a.source_id=p.id
-                    JOIN finance_bank_transactions t ON t.id=a.transaction_id
-                    JOIN gl_accounting_periods g ON g.starts<=t.date AND g.ends>=t.date
-                    WHERE p.id=OLD.purchase_id
-                ) OR EXISTS (
-                    SELECT 1 FROM gl_journal_entries e
-                    WHERE e.origin_kind='owner_expense' AND e.origin_id=OLD.purchase_id
-                      AND e.status='POSTED'
-                      AND EXISTS (SELECT 1 FROM gl_accounting_periods g
-                                  WHERE g.starts<=e.entry_date AND g.ends>=e.entry_date)
-                )
-                BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-            """)
-    if table_exists(connection, "invoices"):
-        run_script(connection, """
-            CREATE TRIGGER IF NOT EXISTS gl_closed_invoice_insert
-            BEFORE INSERT ON invoices
-            WHEN NEW.paid_date<>'' AND EXISTS (
-                SELECT 1 FROM gl_accounting_periods
-                WHERE starts<=NEW.paid_date AND ends>=NEW.paid_date
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-            CREATE TRIGGER IF NOT EXISTS gl_closed_invoice_update
-            BEFORE UPDATE ON invoices
-            WHEN EXISTS (
-                SELECT 1 FROM gl_accounting_periods
-                WHERE (OLD.paid_date<>'' AND starts<=OLD.paid_date AND ends>=OLD.paid_date)
-                   OR (NEW.paid_date<>'' AND starts<=NEW.paid_date AND ends>=NEW.paid_date)
-            ) OR EXISTS (
-                SELECT 1 FROM gl_journal_entries e
-                WHERE e.origin_id=OLD.id AND e.status='POSTED'
-                  AND e.origin_kind IN ('owner_account_receipt','historical_invoice_receipt')
-                  AND EXISTS (SELECT 1 FROM gl_accounting_periods p
-                              WHERE p.starts<=e.entry_date AND p.ends>=e.entry_date)
-            ) OR EXISTS (
-                SELECT 1 FROM finance_bank_allocations a
-                JOIN finance_bank_transactions t ON t.id=a.transaction_id
-                JOIN gl_accounting_periods p ON p.starts<=t.date AND p.ends>=t.date
-                WHERE a.source='Invoice' AND a.source_id=OLD.id
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-            CREATE TRIGGER IF NOT EXISTS gl_closed_invoice_delete
-            BEFORE DELETE ON invoices
-            WHEN (OLD.paid_date<>'' AND EXISTS (
-                SELECT 1 FROM gl_accounting_periods
-                WHERE starts<=OLD.paid_date AND ends>=OLD.paid_date
-            )) OR EXISTS (
-                SELECT 1 FROM gl_journal_entries e
-                WHERE e.origin_id=OLD.id AND e.status='POSTED'
-                  AND e.origin_kind IN ('owner_account_receipt','historical_invoice_receipt')
-                  AND EXISTS (SELECT 1 FROM gl_accounting_periods p
-                              WHERE p.starts<=e.entry_date AND p.ends>=e.entry_date)
-            ) OR EXISTS (
-                SELECT 1 FROM finance_bank_allocations a
-                JOIN finance_bank_transactions t ON t.id=a.transaction_id
-                JOIN gl_accounting_periods p ON p.starts<=t.date AND p.ends>=t.date
-                WHERE a.source='Invoice' AND a.source_id=OLD.id
-            )
-            BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-        """)
-        if table_exists(connection, "invoice_line_items") and table_exists(
-            connection, "finance_bank_allocations"
-        ):
-            run_script(connection, """
-                CREATE TRIGGER IF NOT EXISTS gl_closed_invoice_line_insert
-                BEFORE INSERT ON invoice_line_items
-                WHEN EXISTS (
-                    SELECT 1 FROM invoices i
-                    LEFT JOIN finance_bank_allocations a ON a.source='Invoice' AND a.source_id=i.id
-                    LEFT JOIN finance_bank_transactions t ON t.id=a.transaction_id
-                    LEFT JOIN gl_accounting_periods p ON p.starts<=t.date AND p.ends>=t.date
-                    WHERE i.id=NEW.invoice_id AND (
-                        (i.paid_date<>'' AND EXISTS (SELECT 1 FROM gl_accounting_periods g
-                            WHERE g.starts<=i.paid_date AND g.ends>=i.paid_date))
-                        OR p.starts IS NOT NULL
-                    )
-                )
-                BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-                CREATE TRIGGER IF NOT EXISTS gl_closed_invoice_line_update
-                BEFORE UPDATE ON invoice_line_items
-                WHEN EXISTS (
-                    SELECT 1 FROM invoices i
-                    LEFT JOIN finance_bank_allocations a ON a.source='Invoice' AND a.source_id=i.id
-                    LEFT JOIN finance_bank_transactions t ON t.id=a.transaction_id
-                    LEFT JOIN gl_accounting_periods p ON p.starts<=t.date AND p.ends>=t.date
-                    WHERE (i.id=OLD.invoice_id OR i.id=NEW.invoice_id) AND (
-                        (i.paid_date<>'' AND EXISTS (SELECT 1 FROM gl_accounting_periods g
-                            WHERE g.starts<=i.paid_date AND g.ends>=i.paid_date))
-                        OR p.starts IS NOT NULL
-                    )
-                )
-                BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-                CREATE TRIGGER IF NOT EXISTS gl_closed_invoice_line_delete
-                BEFORE DELETE ON invoice_line_items
-                WHEN EXISTS (
-                    SELECT 1 FROM invoices i
-                    LEFT JOIN finance_bank_allocations a ON a.source='Invoice' AND a.source_id=i.id
-                    LEFT JOIN finance_bank_transactions t ON t.id=a.transaction_id
-                    LEFT JOIN gl_accounting_periods p ON p.starts<=t.date AND p.ends>=t.date
-                    WHERE i.id=OLD.invoice_id AND (
-                        (i.paid_date<>'' AND EXISTS (SELECT 1 FROM gl_accounting_periods g
-                            WHERE g.starts<=i.paid_date AND g.ends>=i.paid_date))
-                        OR p.starts IS NOT NULL
-                    )
-                )
-                BEGIN SELECT RAISE(ABORT, 'This accounting period is closed.'); END;
-            """)
 
 
 def accounting_period_bounds(year: int, month: int) -> tuple[str, str]:
@@ -623,9 +293,9 @@ def _migrate_account_mappings(connection: sqlite3.Connection) -> None:
 def _seed_accounts(connection: sqlite3.Connection) -> None:
     for number, name, account_type, normal_balance, is_group, role in _BASE_ACCOUNTS:
         connection.execute(
-            """INSERT OR IGNORE INTO gl_accounts
+            """INSERT INTO gl_accounts
             (id,account_number,name,account_type,normal_balance,is_group,system_role)
-            VALUES (?,?,?,?,?,?,?)""",
+            VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
             (str(uuid4()), number, name, account_type, normal_balance, is_group, role),
         )
     for role, parent_role in (
@@ -679,7 +349,7 @@ def _seed_accounts(connection: sqlite3.Connection) -> None:
             )
     if table_exists(connection, "expense_categories"):
         categories = connection.execute(
-            "SELECT id,name FROM expense_categories ORDER BY name COLLATE NOCASE,id"
+            "SELECT id,name FROM expense_categories ORDER BY LOWER(name),id"
         ).fetchall()
         for category in categories:
             if category["name"] == "UNRESOLVED BANK ADJUSTMENT":
@@ -710,7 +380,7 @@ def _seed_accounts(connection: sqlite3.Connection) -> None:
                 ).fetchone()["id"]
                 account_name = f"Expense - {category['name']}"
                 if connection.execute(
-                    "SELECT 1 FROM gl_accounts WHERE name=? COLLATE NOCASE", (account_name,)
+                    "SELECT 1 FROM gl_accounts WHERE LOWER(name)=LOWER(?)", (account_name,)
                 ).fetchone():
                     account_name = f"{account_name} ({number})"
                 connection.execute(
@@ -869,6 +539,7 @@ class JournalStore:
     def accounts() -> list[dict]:
         with open_connection() as connection:
             ensure_schema(connection)
+            begin_write(connection)
             ensure_source_mappings(connection)
             return [dict(row) for row in connection.execute(
                 "SELECT * FROM gl_accounts ORDER BY account_number"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import replace
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 from qms_common.database import (
     initialize_database,
@@ -14,6 +15,7 @@ from qms_common.database import (
     schema_setup,
     table_columns,
     begin_write,
+    database_backend,
 )
 from qms_common.machines import (
     MachineStore, ensure_schema as ensure_machine_schema, resolve_machine,
@@ -22,6 +24,10 @@ from qms_common.machines import (
 from .model import ITEM_TYPES, Component, SupplierPrice, ToolAssembly, ToolItem, is_builtin_type
 from .suppliers import match_supplier_name, registry_supplier_names
 from .churn_schema import ensure_churn_schema
+
+if TYPE_CHECKING:
+    from .churn import ChurnProfile
+    from .fusion import FusionTool, ImportResult
 
 _SCHEMA_VERSION = 7
 ITEM_FIELDS = (
@@ -38,9 +44,12 @@ ASSEMBLY_FIELDS = (
 @schema_setup
 def ensure_schema(connection: sqlite3.Connection) -> None:
     initialize_database(connection)
+    is_postgresql = database_backend() == "postgresql"
+    collation = "" if is_postgresql else " COLLATE NOCASE"
+    real_type = "DOUBLE PRECISION" if is_postgresql else "REAL"
     run_script(
         connection,
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS tooling_items (
             id TEXT PRIMARY KEY,
             item_type TEXT NOT NULL DEFAULT '',
@@ -52,16 +61,16 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             notes TEXT NOT NULL DEFAULT '',
             product_link TEXT NOT NULL DEFAULT '',
             is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-            diameter_in REAL CHECK (diameter_in >= 0),
-            shank_in REAL CHECK (shank_in >= 0),
+            diameter_in {real_type} CHECK (diameter_in >= 0),
+            shank_in {real_type} CHECK (shank_in >= 0),
             flutes INTEGER CHECK (flutes >= 0),
-            flute_length_in REAL CHECK (flute_length_in >= 0),
-            overall_length_in REAL CHECK (overall_length_in >= 0),
-            corner_radius_in REAL CHECK (corner_radius_in >= 0),
+            flute_length_in {real_type} CHECK (flute_length_in >= 0),
+            overall_length_in {real_type} CHECK (overall_length_in >= 0),
+            corner_radius_in {real_type} CHECK (corner_radius_in >= 0),
             grade TEXT NOT NULL DEFAULT '',
             taper TEXT NOT NULL DEFAULT '',
             collet_system TEXT NOT NULL DEFAULT '',
-            gauge_length_in REAL CHECK (gauge_length_in >= 0),
+            gauge_length_in {real_type} CHECK (gauge_length_in >= 0),
             fusion_type TEXT NOT NULL DEFAULT '',
             supplier_data_version INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
@@ -75,7 +84,7 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             position INTEGER NOT NULL CHECK (position >= 0),
             supplier TEXT NOT NULL DEFAULT '',
             supplier_part TEXT NOT NULL DEFAULT '',
-            price REAL CHECK (price >= 0),
+            price {real_type} CHECK (price >= 0),
             price_date TEXT NOT NULL DEFAULT '',
             is_preferred INTEGER NOT NULL DEFAULT 0 CHECK (is_preferred IN (0, 1)),
             pack_qty INTEGER CHECK (pack_qty >= 1),
@@ -88,17 +97,14 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
             name TEXT NOT NULL DEFAULT '',
             machine TEXT NOT NULL DEFAULT '',
             tool_number INTEGER CHECK (tool_number >= 0),
-            stick_out_in REAL CHECK (stick_out_in >= 0),
-            stick_out_override_in REAL CHECK (stick_out_override_in >= 0),
+            stick_out_in {real_type} CHECK (stick_out_in >= 0),
+            stick_out_override_in {real_type} CHECK (stick_out_override_in >= 0),
             notes TEXT NOT NULL DEFAULT '',
             fusion_guid TEXT NOT NULL DEFAULT '',
             fusion_missing INTEGER NOT NULL DEFAULT 0 CHECK (fusion_missing IN (0, 1)),
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
-        CREATE UNIQUE INDEX IF NOT EXISTS tooling_assemblies_fusion_idx
-            ON tooling_assemblies (machine COLLATE NOCASE, fusion_guid) WHERE fusion_guid <> '';
-
         -- A catalog item used in an assembly can't be deleted; mark it discontinued instead.
         CREATE TABLE IF NOT EXISTS tooling_assembly_components (
             id TEXT PRIMARY KEY,
@@ -117,28 +123,24 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
 
         -- User-added item types; the built-in types live in code because Fusion import and assemblies use them.
         CREATE TABLE IF NOT EXISTS tooling_types (
-            name TEXT PRIMARY KEY COLLATE NOCASE,
+            name TEXT PRIMARY KEY{collation},
             is_component INTEGER NOT NULL DEFAULT 0 CHECK (is_component IN (0, 1))
         );
 
         -- Series added ahead of any items; series typed on items are also offered.
         CREATE TABLE IF NOT EXISTS tooling_series (
-            item_type TEXT NOT NULL COLLATE NOCASE,
-            name TEXT NOT NULL COLLATE NOCASE,
+            item_type TEXT NOT NULL{collation},
+            name TEXT NOT NULL{collation},
             PRIMARY KEY (item_type, name)
         );
         """
     )
+    if is_postgresql:
+        connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS tooling_types_name_ci_idx "
+                           "ON tooling_types (LOWER(name))")
+        connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS tooling_series_name_ci_idx "
+                           "ON tooling_series (LOWER(item_type), LOWER(name))")
     _register_item_types(connection)
-    # Before schema 6 a Fusion GUID was unique across all machines. Same index name on purpose: older
-    # clients run CREATE ... IF NOT EXISTS with the old definition, which must stay a no-op.
-    fusion_index = [row["name"] for row in connection.execute("PRAGMA index_info(tooling_assemblies_fusion_idx)")]
-    if fusion_index == ["fusion_guid"]:
-        connection.execute("DROP INDEX tooling_assemblies_fusion_idx")
-        connection.execute(
-            "CREATE UNIQUE INDEX tooling_assemblies_fusion_idx"
-            " ON tooling_assemblies (machine COLLATE NOCASE, fusion_guid) WHERE fusion_guid <> ''"
-        )
     ensure_machine_schema(connection)
     columns = table_columns(connection, "tooling_items")
     if "supplier_data_version" not in columns:
@@ -189,10 +191,10 @@ def _register_item_types(connection: sqlite3.Connection, name: str | None = None
             f"""
             INSERT INTO tooling_types (name)
             SELECT DISTINCT item_type FROM tooling_items
-            WHERE item_type <> '' AND item_type COLLATE NOCASE NOT IN ({placeholders})
+            WHERE item_type <> '' AND LOWER(item_type) NOT IN ({placeholders})
             ON CONFLICT DO NOTHING
             """,
-            ITEM_TYPES,
+            tuple(item_type.lower() for item_type in ITEM_TYPES),
         )
     elif name.strip() and not is_builtin_type(name):
         connection.execute("INSERT INTO tooling_types (name) VALUES (?) ON CONFLICT DO NOTHING", (name,))
@@ -235,7 +237,7 @@ def load_items(connection: sqlite3.Connection) -> dict[str, ToolItem]:
     for row in connection.execute("SELECT * FROM tooling_item_suppliers ORDER BY item_id, position"):
         suppliers.setdefault(row["item_id"], []).append(row)
     rows = connection.execute(
-        "SELECT * FROM tooling_items ORDER BY item_type COLLATE NOCASE, description COLLATE NOCASE"
+        "SELECT * FROM tooling_items ORDER BY LOWER(item_type), LOWER(description)"
     ).fetchall()
     return {row["id"]: _item(row, suppliers.get(row["id"], [])) for row in rows}
 
@@ -248,7 +250,7 @@ def load_assemblies(connection: sqlite3.Connection) -> list[ToolAssembly]:
         """
         SELECT a.*, m.name AS machine_name FROM tooling_assemblies a
         LEFT JOIN shop_board_machines m ON m.id=a.machine_id
-        ORDER BY m.name COLLATE NOCASE, a.tool_number IS NULL, a.tool_number, a.name COLLATE NOCASE
+        ORDER BY LOWER(m.name), a.tool_number IS NULL, a.tool_number, LOWER(a.name)
         """
     ).fetchall()
     return [_assembly(row, components.get(row["id"], [])) for row in rows]
@@ -340,6 +342,14 @@ class ToolingStore:
         return sorted((machine.name for machine in MachineStore.load()), key=str.casefold)
 
     @staticmethod
+    def machine_records() -> list[Machine]:
+        return MachineStore.load()
+
+    @staticmethod
+    def find_machine(name: str) -> Machine | None:
+        return MachineStore.find(name)
+
+    @staticmethod
     def save_item(item: ToolItem) -> None:
         if not item.description and not any(supplier.supplier_part for supplier in item.suppliers):
             raise ValueError("Enter a description or supplier part # before saving.")
@@ -347,12 +357,16 @@ class ToolingStore:
             raise ValueError("Only one supplier can be preferred.")
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             write_item(connection, item)
 
     @staticmethod
     def delete_item(entity_id: str) -> None:
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             uses = connection.execute(
                 "SELECT COUNT(DISTINCT assembly_id) FROM tooling_assembly_components WHERE item_id=?", (entity_id,)
             ).fetchone()[0]
@@ -397,6 +411,8 @@ class ToolingStore:
     def delete_assembly(entity_id: str) -> None:
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             connection.execute("DELETE FROM tooling_assemblies WHERE id=?", (entity_id,))
 
     # ----- item types and series -----
@@ -405,7 +421,7 @@ class ToolingStore:
         """User-added item type -> is_component."""
         with open_connection() as connection:
             ensure_schema(connection)
-            rows = connection.execute("SELECT name, is_component FROM tooling_types ORDER BY name").fetchall()
+            rows = connection.execute("SELECT name, is_component FROM tooling_types ORDER BY LOWER(name)").fetchall()
         return {row["name"]: bool(row["is_component"]) for row in rows}
 
     @staticmethod
@@ -413,11 +429,43 @@ class ToolingStore:
         return {name for name, is_component in ToolingStore.custom_types().items() if is_component}
 
     @staticmethod
+    def profiles() -> list[ChurnProfile]:
+        from .churn_store import ChurnProfileStore
+
+        return ChurnProfileStore.profiles()
+
+    @staticmethod
+    def save_profile(profile: ChurnProfile) -> None:
+        from .churn_store import ChurnProfileStore
+
+        ChurnProfileStore.save(profile)
+
+    @staticmethod
+    def delete_profile(entity_id: str) -> None:
+        from .churn_store import ChurnProfileStore
+
+        ChurnProfileStore.delete(entity_id)
+
+    @staticmethod
+    def preview_import(tools: list[FusionTool], machine: str) -> ImportResult:
+        from .fusion import preview_import
+
+        return preview_import(tools, machine)
+
+    @staticmethod
+    def apply_import(tools: list[FusionTool], machine: str) -> ImportResult:
+        from .fusion import apply_import
+
+        return apply_import(tools, machine)
+
+    @staticmethod
     def stored_series() -> dict[str, list[str]]:
         """Series added in Types & Series, by item type (series typed on items aren't listed here)."""
         with open_connection() as connection:
             ensure_schema(connection)
-            rows = connection.execute("SELECT item_type, name FROM tooling_series ORDER BY item_type, name").fetchall()
+            rows = connection.execute(
+                "SELECT item_type, name FROM tooling_series ORDER BY LOWER(item_type), LOWER(name)"
+            ).fetchall()
         series: dict[str, list[str]] = {}
         for row in rows:
             series.setdefault(row["item_type"], []).append(row["name"])
@@ -430,7 +478,9 @@ class ToolingStore:
             raise ValueError(f"{name} is already a built-in type.")
         with open_connection() as connection:
             ensure_schema(connection)
-            if connection.execute("SELECT 1 FROM tooling_types WHERE name=?", (name,)).fetchone():
+            connection.commit()
+            begin_write(connection)
+            if connection.execute("SELECT 1 FROM tooling_types WHERE LOWER(name)=LOWER(?)", (name,)).fetchone():
                 raise ValueError(f"The type {name} already exists.")
             connection.execute("INSERT INTO tooling_types (name, is_component) VALUES (?, ?)",
                                (name, int(is_component)))
@@ -445,25 +495,27 @@ class ToolingStore:
             raise ValueError(f"{old} is a built-in type and can't be renamed or changed.")
         with open_connection() as connection:
             ensure_schema(connection)
-            if connection.execute("SELECT 1 FROM tooling_types WHERE name=?", (old,)).fetchone() is None:
+            connection.commit()
+            begin_write(connection)
+            if connection.execute("SELECT 1 FROM tooling_types WHERE LOWER(name)=LOWER(?)", (old,)).fetchone() is None:
                 raise ValueError(f"The type {old} no longer exists.")
             builtin = next((name for name in ITEM_TYPES if name.casefold() == new.casefold()), None)
             new = builtin or new
             count = connection.execute(
-                "UPDATE tooling_items SET item_type=?, updated_at=? WHERE item_type=? COLLATE NOCASE "
-                "AND item_type IS NOT ?",
+                "UPDATE tooling_items SET item_type=?, updated_at=? WHERE LOWER(item_type)=LOWER(?) "
+                "AND item_type <> ?",
                 (new, _now(), old, new),
             ).rowcount
             if new.casefold() != old.casefold():
                 connection.execute(
                     "INSERT INTO tooling_series (item_type, name) "
-                    "SELECT ?, name FROM tooling_series WHERE item_type=? ON CONFLICT DO NOTHING",
+                    "SELECT ?, name FROM tooling_series WHERE LOWER(item_type)=LOWER(?) ON CONFLICT DO NOTHING",
                     (new, old),
                 )
-                connection.execute("DELETE FROM tooling_series WHERE item_type=?", (old,))
+                connection.execute("DELETE FROM tooling_series WHERE LOWER(item_type)=LOWER(?)", (old,))
             else:
-                connection.execute("UPDATE tooling_series SET item_type=? WHERE item_type=?", (new, old))
-            connection.execute("DELETE FROM tooling_types WHERE name=?", (old,))
+                connection.execute("UPDATE tooling_series SET item_type=? WHERE LOWER(item_type)=LOWER(?)", (new, old))
+            connection.execute("DELETE FROM tooling_types WHERE LOWER(name)=LOWER(?)", (old,))
             if builtin is None:
                 connection.execute("INSERT INTO tooling_types (name, is_component) VALUES (?, ?) ON CONFLICT DO NOTHING",
                                    (new, int(is_component)))
@@ -475,14 +527,16 @@ class ToolingStore:
             raise ValueError(f"{name} is a built-in type and can't be removed.")
         with open_connection() as connection:
             ensure_schema(connection)
-            uses = connection.execute("SELECT COUNT(*) FROM tooling_items WHERE item_type=? COLLATE NOCASE",
+            connection.commit()
+            begin_write(connection)
+            uses = connection.execute("SELECT COUNT(*) FROM tooling_items WHERE LOWER(item_type)=LOWER(?)",
                                       (name,)).fetchone()[0]
             if uses:
                 raise ValueError(f"{uses} catalog item{'s use' if uses != 1 else ' uses'} {name}. Change "
                                  f"{'their' if uses != 1 else 'its'} type first, or rename {name} to another "
                                  "type to merge them.")
-            connection.execute("DELETE FROM tooling_series WHERE item_type=?", (name,))
-            connection.execute("DELETE FROM tooling_types WHERE name=?", (name,))
+            connection.execute("DELETE FROM tooling_series WHERE LOWER(item_type)=LOWER(?)", (name,))
+            connection.execute("DELETE FROM tooling_types WHERE LOWER(name)=LOWER(?)", (name,))
 
     @staticmethod
     def add_series(item_type: str, name: str) -> str:
@@ -491,9 +545,11 @@ class ToolingStore:
             raise ValueError("Choose a type for the series.")
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             exists = connection.execute(
-                "SELECT 1 FROM tooling_series WHERE item_type=? AND name=? UNION ALL "
-                "SELECT 1 FROM tooling_items WHERE item_type=? COLLATE NOCASE AND series=? COLLATE NOCASE",
+                "SELECT 1 FROM tooling_series WHERE LOWER(item_type)=LOWER(?) AND LOWER(name)=LOWER(?) UNION ALL "
+                "SELECT 1 FROM tooling_items WHERE LOWER(item_type)=LOWER(?) AND LOWER(series)=LOWER(?)",
                 (item_type, name, item_type, name),
             ).fetchone()
             if exists:
@@ -508,13 +564,17 @@ class ToolingStore:
         new = _clean_name(new, "series")
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             count = connection.execute(
                 "UPDATE tooling_items SET series=?, updated_at=? "
-                "WHERE item_type=? COLLATE NOCASE AND series=? COLLATE NOCASE AND series IS NOT ?",
+                "WHERE LOWER(item_type)=LOWER(?) AND LOWER(series)=LOWER(?) AND series <> ?",
                 (new, _now(), item_type, old, new),
             ).rowcount
-            stored = connection.execute("DELETE FROM tooling_series WHERE item_type=? AND name=?",
-                                        (item_type, old)).rowcount
+            stored = connection.execute(
+                "DELETE FROM tooling_series WHERE LOWER(item_type)=LOWER(?) AND LOWER(name)=LOWER(?)",
+                (item_type, old),
+            ).rowcount
             if stored:
                 connection.execute("INSERT INTO tooling_series (item_type, name) VALUES (?, ?) ON CONFLICT DO NOTHING",
                                    (item_type, new))
@@ -525,10 +585,15 @@ class ToolingStore:
         """Remove a series; its items stay in the type with no series. Returns the number of items changed."""
         with open_connection() as connection:
             ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
             count = connection.execute(
-                "UPDATE tooling_items SET series='', updated_at=? WHERE item_type=? COLLATE NOCASE "
-                "AND series=? COLLATE NOCASE",
+                "UPDATE tooling_items SET series='', updated_at=? WHERE LOWER(item_type)=LOWER(?) "
+                "AND LOWER(series)=LOWER(?)",
                 (_now(), item_type, name),
             ).rowcount
-            connection.execute("DELETE FROM tooling_series WHERE item_type=? AND name=?", (item_type, name))
+            connection.execute(
+                "DELETE FROM tooling_series WHERE LOWER(item_type)=LOWER(?) AND LOWER(name)=LOWER(?)",
+                (item_type, name),
+            )
         return count

@@ -8,24 +8,19 @@ from tkinter import messagebox, ttk
 from qms_common.database import DatabaseError
 from qms_common.gui_helpers import center_window
 
-from .opening_balances import (
-    OPENING_DATE,
-    add_opening_balance_account,
-    confirm_opening_balances,
-    confirmed_opening_balances,
-    opening_balance_accounts,
-    preview_opening_balances,
-)
 from .ledger_page import _format_cents, _parse_cents
+from .ledger_store import LocalLedgerStore
+from .opening_balances import OPENING_DATE
 
 
 class OpeningBalancesDialog:
-    def __init__(self, parent, *, actor: str = "", on_posted=None):
+    def __init__(self, parent, *, actor: str = "", on_posted=None, store=None):
         self.parent = parent
         self.on_posted = on_posted
         self.preview = None
-        self.accounts = opening_balance_accounts()
-        self.confirmed = confirmed_opening_balances()
+        self.store = store if store is not None else LocalLedgerStore()
+        self.accounts = self.store.opening_balance_accounts()
+        self.confirmed = self.store.confirmed_opening_balances()
         self.amount_vars = {row["id"]: tk.StringVar() for row in self.accounts}
         self.amount_entries = []
 
@@ -205,13 +200,13 @@ class OpeningBalancesDialog:
 
         def save() -> None:
             try:
-                identity = add_opening_balance_account(name_var.get(), type_var.get())
+                identity = self.store.add_opening_balance_account(name_var.get(), type_var.get())
             except (ValueError, DatabaseError) as error:
                 messagebox.showerror("Add Account Failed", str(error), parent=window)
                 return
             window.destroy()
             self._invalidate_preview()
-            self.accounts = opening_balance_accounts()
+            self.accounts = self.store.opening_balance_accounts()
             self.amount_vars[identity] = tk.StringVar()
             self.amount_vars[identity].trace_add("write", lambda *_args: self._invalidate_preview())
             self.account_outer.destroy()
@@ -232,7 +227,7 @@ class OpeningBalancesDialog:
     def _preview(self) -> None:
         try:
             balances = self._read_balances()
-            self.preview = preview_opening_balances(balances)
+            self.preview = self.store.preview_opening_balances(balances)
         except (ValueError, DatabaseError) as error:
             messagebox.showerror("Opening Balance Preview Failed", str(error), parent=self.window)
             return
@@ -305,7 +300,7 @@ class OpeningBalancesDialog:
         ):
             return
         try:
-            entry_id = confirm_opening_balances(
+            entry_id = self.store.confirm_opening_balances(
                 self._read_balances(), self.actor_var.get(), self.preview.signature,
             )
         except (ValueError, DatabaseError) as error:

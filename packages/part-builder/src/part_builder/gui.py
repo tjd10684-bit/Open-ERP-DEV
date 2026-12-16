@@ -1390,9 +1390,15 @@ class PartBuilderFrame(ttk.Frame):
 
     def __init__(
         self, parent: tk.Misc, *, store=PartBuildStore, rates: OperationRates | None = None, deletion=None,
+        tooling_store=None,
     ) -> None:
         super().__init__(parent, padding=16)
         self.store = store
+        if tooling_store is None:
+            from tooling_library.persistence import ToolingStore
+
+            tooling_store = ToolingStore
+        self.tooling_store = tooling_store
         self.rates = rates or OperationRates()
         self.deletion = deletion
         self.delete_enabled = store is PartBuildStore or deletion is not None
@@ -2163,7 +2169,7 @@ class PartBuilderFrame(ttk.Frame):
         from .tooling_churn_gui import ToolingChurnDialog
 
         try:
-            result = ToolingChurnDialog(self, self.part_build).show(self)
+            result = ToolingChurnDialog(self, self.part_build, self.tooling_store).show(self)
         except (DatabaseError, OSError, ValueError) as error:
             messagebox.showerror("Tooling Churn", str(error), parent=self)
             return

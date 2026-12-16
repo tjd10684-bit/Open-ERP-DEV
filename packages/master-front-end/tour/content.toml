@@ -902,7 +902,8 @@ intro = """
 Profit and loss by month from your own records: revenue from Invoice Builder, expenses from Expense Tracker. Choose the
 report year and period (year to date, full year or one month) at the top, and when revenue counts with Revenue Timing
 (invoice date, PO received, PO due, expected payment or invoice due date). Historical order value (imported from the
-old schedule) is shown separately and is not revenue.
+old schedule) is shown separately and is not revenue. In API mode, all six Finance tabs use the same API host;
+exports are created on your computer.
 """
 [page.items]
 "menu:Finance" = { label = "Finance menu", what = "Refresh Reports, New Planning Scenario..., Save Planning Scenario and Export Current Tab..." }

@@ -10,7 +10,6 @@ from qms_common.record_picker import RecordList
 from qms_common.save_shortcut import SaveButton
 
 from .churn import ChurnProfile, WearLine, checked_number, duration_minutes
-from .churn_store import ChurnProfileStore
 from .editor_helpers import _ERRORS, _EditorTab, _dialog, _price, _run, _scrolled_tree
 from .model import COMPONENT_TYPES, ToolItem
 from .persistence import ToolingStore
@@ -144,8 +143,12 @@ class WearLineDialog:
 
 
 class ChurnEditor(ttk.Frame):
-    def __init__(self, parent: tk.Misc, profile: ChurnProfile, *, operation_minutes: float | None = None) -> None:
+    def __init__(
+        self, parent: tk.Misc, profile: ChurnProfile, *, operation_minutes: float | None = None,
+        store=ToolingStore,
+    ) -> None:
         super().__init__(parent, padding=8)
+        self.store = store
         self.operation_minutes = operation_minutes
         self.profile = copy.deepcopy(profile)
         self.name = tk.StringVar(self)
@@ -266,8 +269,8 @@ class ChurnEditor(ttk.Frame):
 
     def add(self) -> None:
         try:
-            line = WearLineDialog(self, ToolingStore.items(),
-                                  component_types=ToolingStore.component_types()).show(self)
+            line = WearLineDialog(self, self.store.items(),
+                                  component_types=self.store.component_types()).show(self)
         except _ERRORS as error:
             messagebox.showerror("Tooling Churn", str(error), parent=self)
             return
@@ -281,8 +284,8 @@ class ChurnEditor(ttk.Frame):
             messagebox.showinfo("Tooling Churn", "Select a consumable first.", parent=self)
             return
         try:
-            updated = WearLineDialog(self, ToolingStore.items(), line,
-                                     component_types=ToolingStore.component_types()).show(self)
+            updated = WearLineDialog(self, self.store.items(), line,
+                                     component_types=self.store.component_types()).show(self)
         except _ERRORS as error:
             messagebox.showerror("Tooling Churn", str(error), parent=self)
             return
@@ -316,7 +319,7 @@ class ChurnEditor(ttk.Frame):
                                   parent=self):
             return
         try:
-            items = ToolingStore.items()
+            items = self.store.items()
             updates = []
             for line in self.profile.lines:
                 item = items.get(line.item_id)
@@ -355,7 +358,7 @@ class ChurnProfilesTab(_EditorTab):
             ("name", "Profile", 300), ("type", "Operation type", 140), ("tools", "Consumables", 100),
             ("percent", "Assigned %", 100),
         ), height=4, selectmode="browse")
-        self.editor = ChurnEditor(self, ChurnProfile())
+        self.editor = ChurnEditor(self, ChurnProfile(), store=library.store)
         self.editor.pack(fill=tk.BOTH, expand=True)
         self.tree.bind("<<TreeviewSelect>>", lambda _event: self._list_selected(
             self.tree, self.editor.profile.entity_id, self.load_profile,
@@ -368,7 +371,7 @@ class ChurnProfilesTab(_EditorTab):
 
     def refresh_profiles(self) -> None:
         try:
-            self.profiles = ChurnProfileStore.profiles()
+            self.profiles = self.library.store.profiles()
         except _ERRORS as error:
             messagebox.showerror("Tooling Churn", str(error), parent=self)
             return
@@ -395,7 +398,7 @@ class ChurnProfilesTab(_EditorTab):
     def save(self) -> bool:
         try:
             profile = self.editor.collect()
-            ChurnProfileStore.save(profile)
+            self.library.store.save_profile(profile)
         except _ERRORS as error:
             messagebox.showerror("Tooling Churn", str(error), parent=self)
             return False
@@ -426,7 +429,7 @@ class ChurnProfilesTab(_EditorTab):
         if self.persisted and messagebox.askyesno("Delete Profile",
                                                  "Delete this profile? Saved part copies will be kept.", parent=self):
             try:
-                ChurnProfileStore.delete(self.editor.profile.entity_id)
+                self.library.store.delete_profile(self.editor.profile.entity_id)
             except _ERRORS as error:
                 messagebox.showerror("Tooling Churn", str(error), parent=self)
                 return

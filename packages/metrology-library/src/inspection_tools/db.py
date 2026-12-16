@@ -9,54 +9,49 @@ from pathlib import Path
 from typing import Iterator
 from uuid import UUID, uuid4
 
+from qms_common import database as shared_database
+from qms_common.database import Connection, DatabaseError, begin_write, table_columns, table_exists
+from qms_common.database_targets import PostgreSQLTarget
+
 from .models import CalibrationEvent, InspectionTool
 
 
-class DatabaseError(RuntimeError):
-    """A SQLite connection or query failed."""
+_database_path: Path | PostgreSQLTarget | None = None
 
 
-_database_path: Path | None = None
-
-
-def configure_database(path: str | Path) -> None:
+def configure_database(path: str | Path | PostgreSQLTarget) -> None:
     global _database_path
-    _database_path = Path(path).expanduser().resolve()
+    _database_path = path if isinstance(path, PostgreSQLTarget) else Path(path).expanduser().resolve()
 
 
-def get_database_path() -> Path:
-    path = _database_path or os.environ.get("METROLOGY_DATABASE_PATH")
-    if path is None or not str(path).strip():
-        raise RuntimeError(
-            "No Metrology database is selected. Start Metrology_Main.py and choose a database."
-        )
-    return Path(path).expanduser().resolve()
+def get_database_path(*, allow_suite_default: bool = True) -> Path | PostgreSQLTarget:
+    target = _database_path or os.environ.get("METROLOGY_DATABASE_PATH")
+    if target is None or not str(target).strip():
+        message = "No Metrology database is selected. Start Metrology_Main.py and choose a database."
+        if not allow_suite_default:
+            raise RuntimeError(message)
+        try:
+            target = shared_database.get_database_target()
+        except (DatabaseError, OSError, RuntimeError) as error:
+            raise RuntimeError(message) from error
+    if isinstance(target, PostgreSQLTarget):
+        return target
+    return Path(target).expanduser().resolve()
 
 
 @contextmanager
-def open_connection() -> Iterator[sqlite3.Connection]:
-    path = get_database_path()
-    if not path.is_file():
-        raise RuntimeError(f"Metrology database file does not exist: {path}")
-
-    connection: sqlite3.Connection | None = None
-    try:
-        connection = sqlite3.connect(path)
-        connection.row_factory = sqlite3.Row
+def open_connection(*, allow_suite_default: bool = True) -> Iterator[Connection]:
+    with shared_database.open_connection(get_database_path(allow_suite_default=allow_suite_default)) as connection:
         yield connection
-        connection.commit()
-    except sqlite3.Error as error:
-        if connection is not None:
-            connection.rollback()
-        raise DatabaseError(str(error)) from error
-    finally:
-        if connection is not None:
-            connection.close()
 
 
-def initialize_schema(connection: sqlite3.Connection) -> None:
+def initialize_schema(connection: Connection) -> None:
+    if not connection.in_transaction:
+        begin_write(connection)
     schema = files("inspection_tools").joinpath("schema.sql").read_text(encoding="utf-8")
-    connection.executescript(schema)
+    for statement in schema.split(";"):
+        if statement.strip():
+            connection.execute(statement)
     has_inventory_schema(connection)
 
 
@@ -89,17 +84,11 @@ def validate_tool_values(values: dict[str, object]) -> None:
         raise ValueError("Range Min must be less than or equal to Range Max.")
 
 
-def has_inventory_schema(connection: sqlite3.Connection) -> bool:
-    record = connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'inspection_tools'"
-    ).fetchone()
-    if record is None:
+def has_inventory_schema(connection: Connection) -> bool:
+    if not table_exists(connection, "inspection_tools"):
         return False
 
-    columns = {
-        row[1]
-        for row in connection.execute("PRAGMA table_info(inspection_tools)").fetchall()
-    }
+    columns = table_columns(connection, "inspection_tools")
     required_columns = {
         "id",
         "name",
@@ -153,7 +142,7 @@ def has_inventory_schema(connection: sqlite3.Connection) -> bool:
         )
         """
     )
-    event_columns = {row[1] for row in connection.execute("PRAGMA table_info(calibration_events)")}
+    event_columns = table_columns(connection, "calibration_events")
     if "certificate_path" not in event_columns:
         connection.execute(
             "ALTER TABLE calibration_events ADD COLUMN certificate_path TEXT NOT NULL DEFAULT ''"
@@ -161,7 +150,7 @@ def has_inventory_schema(connection: sqlite3.Connection) -> bool:
     return True
 
 
-def list_tools(connection: sqlite3.Connection) -> list[InspectionTool]:
+def list_tools(connection: Connection) -> list[InspectionTool]:
     records = connection.execute(
         """
         SELECT id, name, category, manufacturer, model, serial_number, asset_tag,
@@ -175,7 +164,7 @@ def list_tools(connection: sqlite3.Connection) -> list[InspectionTool]:
     return [InspectionTool.from_record(dict(record)) for record in records]
 
 
-def get_tool(connection: sqlite3.Connection, tool_id: UUID) -> InspectionTool | None:
+def get_tool(connection: Connection, tool_id: UUID) -> InspectionTool | None:
     record = connection.execute(
         """
         SELECT id, name, category, manufacturer, model, serial_number, asset_tag,
@@ -190,7 +179,7 @@ def get_tool(connection: sqlite3.Connection, tool_id: UUID) -> InspectionTool | 
     return InspectionTool.from_record(dict(record)) if record is not None else None
 
 
-def find_tool_by_asset_tag(connection: sqlite3.Connection, asset_tag: str) -> InspectionTool | None:
+def find_tool_by_asset_tag(connection: Connection, asset_tag: str) -> InspectionTool | None:
     """Look up a current or previously assigned asset tag."""
     asset_tag = asset_tag.strip()
     if not asset_tag:
@@ -202,16 +191,14 @@ def find_tool_by_asset_tag(connection: sqlite3.Connection, asset_tag: str) -> In
                next_calibration_due_on, status, range_min, range_max, range_unit,
                created_at, updated_at
         FROM inspection_tools
-        WHERE asset_tag = ? COLLATE NOCASE
+        WHERE LOWER(asset_tag) = LOWER(?)
         """,
         (asset_tag,),
     ).fetchall()
-    if connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='metrology_tag_aliases'"
-    ).fetchone():
+    if table_exists(connection, "metrology_tag_aliases"):
         records += connection.execute(
             "SELECT t.* FROM metrology_tag_aliases a JOIN inspection_tools t ON t.id=a.tool_id "
-            "WHERE a.tag=? COLLATE NOCASE", (asset_tag,),
+            "WHERE LOWER(a.tag)=LOWER(?)", (asset_tag,),
         ).fetchall()
     unique = {record["id"]: record for record in records}
     if len(unique) > 1:
@@ -219,8 +206,18 @@ def find_tool_by_asset_tag(connection: sqlite3.Connection, asset_tag: str) -> In
     return InspectionTool.from_record(dict(next(iter(unique.values())))) if unique else None
 
 
-def add_tool(connection: sqlite3.Connection, values: dict[str, object]) -> InspectionTool:
+def add_tool(connection: Connection, values: dict[str, object]) -> InspectionTool:
     validate_tool_values(values)
+    asset_tag = str(values.get("asset_tag") or "").strip()
+    if asset_tag:
+        if connection.execute(
+            "SELECT 1 FROM inspection_tools WHERE LOWER(asset_tag)=LOWER(?)", (asset_tag,),
+        ).fetchone():
+            raise sqlite3.IntegrityError(f"Asset tag {asset_tag!r} is already assigned.")
+        if table_exists(connection, "metrology_tag_aliases") and connection.execute(
+            "SELECT 1 FROM metrology_tag_aliases WHERE LOWER(tag)=LOWER(?)", (asset_tag,),
+        ).fetchone():
+            raise sqlite3.IntegrityError(f"Asset tag {asset_tag!r} is reserved as a previous tag.")
     tool_id = uuid4()
     now = datetime.now(timezone.utc).isoformat()
     stored_values = {
@@ -265,7 +262,7 @@ def add_tool(connection: sqlite3.Connection, values: dict[str, object]) -> Inspe
     return tool
 
 
-def update_tool(connection: sqlite3.Connection, tool_id: UUID, values: dict[str, object]) -> InspectionTool:
+def update_tool(connection: Connection, tool_id: UUID, values: dict[str, object]) -> InspectionTool:
     """Update a tool's editable details.
 
     The asset tag and calibration dates are intentionally left untouched here:
@@ -310,7 +307,7 @@ def update_tool(connection: sqlite3.Connection, tool_id: UUID, values: dict[str,
 
 
 def add_calibration_event(
-    connection: sqlite3.Connection, tool_id: UUID, values: dict[str, object]
+    connection: Connection, tool_id: UUID, values: dict[str, object]
 ) -> CalibrationEvent:
     """Record a new calibration/qualification round for a tool.
 
@@ -371,7 +368,7 @@ def add_calibration_event(
     return event
 
 
-def get_calibration_event(connection: sqlite3.Connection, event_id: UUID) -> CalibrationEvent | None:
+def get_calibration_event(connection: Connection, event_id: UUID) -> CalibrationEvent | None:
     record = connection.execute(
         """
         SELECT id, tool_id, performed_on, next_due_on, performed_by,
@@ -384,7 +381,7 @@ def get_calibration_event(connection: sqlite3.Connection, event_id: UUID) -> Cal
     return CalibrationEvent.from_record(dict(record)) if record is not None else None
 
 
-def list_calibration_events(connection: sqlite3.Connection, tool_id: UUID) -> list[CalibrationEvent]:
+def list_calibration_events(connection: Connection, tool_id: UUID) -> list[CalibrationEvent]:
     """Return every calibration event for a tool, most recent first."""
     records = connection.execute(
         """
@@ -400,7 +397,7 @@ def list_calibration_events(connection: sqlite3.Connection, tool_id: UUID) -> li
 
 
 def set_calibration_certificate(
-    connection: sqlite3.Connection, event_id: UUID, certificate_path: str
+    connection: Connection, event_id: UUID, certificate_path: str
 ) -> CalibrationEvent:
     """Link a first certificate without editing any historical calibration details."""
     from qms_common.document_store import to_absolute

@@ -4,6 +4,7 @@ import argparse
 import json
 import sys
 from datetime import date
+from pathlib import Path
 from uuid import UUID
 
 from . import db
@@ -74,9 +75,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _handle_init_db(_args) -> int:
-    path = db.get_database_path()
-    if path.exists():
-        with db.open_connection() as connection:
+    path = db.get_database_path(allow_suite_default=False)
+    if not isinstance(path, Path) or path.exists():
+        with db.open_connection(allow_suite_default=False) as connection:
             db.initialize_schema(connection)
     else:
         path = db.create_database_file(path)
@@ -92,7 +93,7 @@ def _handle_gui(_args) -> int:
 
 
 def _handle_list(args) -> int:
-    with db.open_connection() as connection:
+    with db.open_connection(allow_suite_default=False) as connection:
         tools = db.list_tools(connection)
     _print_tools(tools, args.json)
     return 0
@@ -119,14 +120,14 @@ def _handle_add(args) -> int:
         "range_max": args.range_max,
         "range_unit": args.range_unit if args.range_min is not None else None,
     }
-    with db.open_connection() as connection:
+    with db.open_connection(allow_suite_default=False) as connection:
         tool = db.add_tool(connection, values)
     _print_tool(tool, args.json)
     return 0
 
 
 def _handle_show(args) -> int:
-    with db.open_connection() as connection:
+    with db.open_connection(allow_suite_default=False) as connection:
         tool = db.get_tool(connection, args.id)
     if tool is None:
         print(f"No inspection tool found with ID {args.id}.", file=sys.stderr)

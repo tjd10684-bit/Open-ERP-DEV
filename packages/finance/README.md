@@ -20,6 +20,18 @@ Install Finance before reinstalling Master Front End:
 .\.venv\Scripts\python.exe -m pip install --no-deps -e .\packages\finance -e .\packages\master-front-end
 ```
 
+### API migration status
+
+With `OPEN_ERP_API=1`, all six Finance tabs read and write through the same ERP API host. This
+includes planning scenarios, tax mappings, reconciliation, ledger reports, manual journals and
+reversals, reviewed cash postings, opening balances, and period close/reopen. Without API mode,
+Finance keeps its standalone database workflow.
+
+The API host stores and verifies original bank imports in its configured Document Folder.
+CSV/PDF exports are created on the desktop; interactive report packets and bank evidence copied
+from the desktop require access to that same shared Document Folder. Without access, interactive
+reports explain which supporting documents could not be included.
+
 ### General Ledger
 
 The General Ledger tab provides a chart of accounts, trial balance, cash-basis profit and

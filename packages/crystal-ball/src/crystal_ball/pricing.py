@@ -889,23 +889,28 @@ def write_pdf(analysis: PricingAnalysis, path: Path) -> None:
                       topMargin=30, bottomMargin=30).build(story)
 
 
-def save_analysis(analysis: PricingAnalysis) -> tuple[Path, Path]:
+def save_analysis(analysis: PricingAnalysis, *, part_folder: Path | None = None) -> tuple[Path, Path]:
     """Keep both files or report failure. Exclusive creation never overwrites earlier history."""
     if analysis.build_id is None or analysis.build_cost is None:
         raise ValueError("Pricing can only be saved for a part with a priced, saved Part Builder record.")
     saved_at = datetime.now().astimezone().isoformat()
     analysis = replace(analysis, saved_at=saved_at)
     root = current_document_root()
-    folder = locate_record_folder(root, PART_BUILD, analysis.build_id)
-    if folder is None:
-        from part_builder.folders import ensure_part_build_folder
-        with open_connection() as connection:
-            build = PartBuildStore.load(analysis.build_id, connection=connection, prepare=False)
-        if build is None or part_key(build.customer, build.part_number, build.revision) != part_key(
-            analysis.customer, analysis.part_number, analysis.revision
-        ):
-            raise DocumentStoreError("The analysis part no longer matches a saved Part Builder record.")
-        folder = ensure_part_build_folder(root, build)
+    if part_folder is None:
+        folder = locate_record_folder(root, PART_BUILD, analysis.build_id)
+        if folder is None:
+            from part_builder.folders import ensure_part_build_folder
+            with open_connection() as connection:
+                build = PartBuildStore.load(analysis.build_id, connection=connection, prepare=False)
+            if build is None or part_key(build.customer, build.part_number, build.revision) != part_key(
+                analysis.customer, analysis.part_number, analysis.revision
+            ):
+                raise DocumentStoreError("The analysis part no longer matches a saved Part Builder record.")
+            folder = ensure_part_build_folder(root, build)
+    else:
+        folder = Path(part_folder)
+        if not folder.is_dir():
+            raise DocumentStoreError("The Part Builder folder prepared by the API host is not available here.")
     destination = ensure_folder(root, relative_folder(root, folder) / PRICING_FOLDER)
     stamp = datetime.fromisoformat(saved_at).strftime("%Y.%m.%d")
     stem = sanitize_component(f"{analysis.part_number} ANALYSIS ({stamp})")

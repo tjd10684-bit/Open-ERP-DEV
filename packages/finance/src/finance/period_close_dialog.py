@@ -4,26 +4,24 @@ from __future__ import annotations
 
 import calendar
 from datetime import date
+from getpass import getuser
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
 from qms_common.database import DatabaseError
 from qms_common.gui_helpers import center_window
 
-from .period_close import (
-    close_period,
-    period_close_readiness,
-    period_lock_token,
-    reopen_period,
-)
+from .ledger_store import LocalLedgerStore
+from .period_close import period_lock_token
 
 MONTHS = tuple(calendar.month_name[1:])
 
 
 class PeriodCloseDialog:
-    def __init__(self, parent, *, actor: str, can_reopen: bool) -> None:
+    def __init__(self, parent, *, actor: str, can_reopen: bool, store=None) -> None:
+        self.store = store if store is not None else LocalLedgerStore()
         self.parent = parent
-        self.actor = actor
+        self.actor = actor or getuser()
         self.can_reopen = can_reopen
         self.window = tk.Toplevel(parent)
         self.window.title("Accounting Period Close")
@@ -76,7 +74,7 @@ class PeriodCloseDialog:
     def refresh(self) -> None:
         try:
             year, month = self._selection()
-            readiness = period_close_readiness(year, month)
+            readiness = self.store.period_close_readiness(year, month)
         except (ValueError, DatabaseError) as error:
             self.status_var.set("Unable to check period readiness.")
             self.close_button.configure(state="disabled")
@@ -128,7 +126,7 @@ class PeriodCloseDialog:
             return
         try:
             year, month = self._selection()
-            close_period(year, month, self.actor)
+            self.store.close_period(year, month, self.actor, expected_snapshot=self.readiness["snapshot_hash"])
         except (ValueError, DatabaseError) as error:
             messagebox.showerror("Period Close Failed", str(error), parent=self.window)
         self.refresh()
@@ -150,7 +148,7 @@ class PeriodCloseDialog:
         ):
             return
         try:
-            reopen_period(
+            self.store.reopen_period(
                 readiness["starts"], self.actor, reason, period_lock_token(readiness["closed"]),
             )
         except (ValueError, DatabaseError) as error:
@@ -158,7 +156,7 @@ class PeriodCloseDialog:
         self.refresh()
 
 
-def show_period_close(parent, *, actor: str, can_reopen: bool) -> PeriodCloseDialog:
-    dialog = PeriodCloseDialog(parent, actor=actor, can_reopen=can_reopen)
+def show_period_close(parent, *, actor: str, can_reopen: bool, store=None) -> PeriodCloseDialog:
+    dialog = PeriodCloseDialog(parent, actor=actor, can_reopen=can_reopen, store=store)
     dialog.refresh()
     return dialog

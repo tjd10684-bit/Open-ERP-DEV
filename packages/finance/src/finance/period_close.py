@@ -183,17 +183,21 @@ def _readiness(c, year: int, month: int) -> dict:
 
 
 def period_close_readiness(year: int, month: int) -> dict:
-    with connection() as c:
+    with connection(write=True) as c:
         return _readiness(c, year, month)
 
 
-def close_period(year: int, month: int, actor: str | None = None) -> dict:
+def close_period(
+    year: int, month: int, actor: str | None = None, *, expected_snapshot: str | None = None,
+) -> dict:
     with connection(write=True) as c:
         readiness = _readiness(c, year, month)
         if readiness["closed"]:
             raise ValueError(f"Accounting period {readiness['starts'][:7]} is already closed.")
         if not readiness["ready"]:
             raise ValueError("This period is not ready to close:\n" + "\n".join(readiness["blockers"]))
+        if expected_snapshot is not None and readiness["snapshot_hash"] != expected_snapshot:
+            raise ValueError("The period changed since review. Refresh before closing.")
         close_accounting_period(
             c, readiness["starts"], readiness["ends"], actor or getpass.getuser(),
             readiness["snapshot_hash"],

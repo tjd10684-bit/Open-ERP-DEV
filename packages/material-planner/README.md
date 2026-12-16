@@ -4,6 +4,11 @@ Plans bar stock purchases for blanket and release orders. It replaces the
 `BLANK ORDER CUT LIST.xlsx` workbook. Open it from **Planning & Reports > Material Planner**
 in Open ERP, or run `material-planner` on its own.
 
+When launched from Open ERP with API mode enabled, saved plans, remembered materials, purchase
+order imports and certificate lookups use the application API. Part Builder stock lookups use the
+same API-backed records. Cut-sheet PDFs are still generated on the local PC; standalone and
+direct local mode continue to use SQLite.
+
 ## How it works
 
 1. **Add parts.**

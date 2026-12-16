@@ -21,6 +21,7 @@ from po_builder.po_model import order_display_number
 from qms_common import part_stock
 from qms_common.customer_links import current_customer_names
 from qms_common.database import (
+    create_recovery_snapshot,
     initialize_database,
     open_connection,
     record_schema_version,
@@ -249,6 +250,48 @@ class CrystalBallStore:
                 """,
                 (year, customer.strip(), part_number.strip(), revision.strip()),
             )
+
+    @staticmethod
+    def revision_usage(customer: str, part_number: str):
+        from .revisions import revision_usage
+
+        return revision_usage(customer, part_number)
+
+    @staticmethod
+    def combine_revisions(customer: str, part_number: str, revisions: list[str], new_revision: str) -> dict[str, int]:
+        from .revisions import combine_revisions
+
+        create_recovery_snapshot()
+        return combine_revisions(customer, part_number, revisions, new_revision)
+
+    @staticmethod
+    def load_analysis(customer: str, part_number: str, revision: str, year: int):
+        from .pricing import load_analysis
+
+        return load_analysis(customer, part_number, revision, year)
+
+    @staticmethod
+    def load_margin_limits():
+        from quote_builder.margin import load_margin_limits
+
+        return load_margin_limits()
+
+    @staticmethod
+    def load_stock_label_settings():
+        from qms_common.company_profile import load_company_profile
+
+        return load_company_profile()
+
+    @staticmethod
+    def prepare_pricing_folder(build_id: str):
+        from part_builder.folders import ensure_part_build_folder
+        from part_builder.persistence import PartBuildStore
+        from qms_common.document_store import current_document_root
+
+        build = PartBuildStore.load(build_id)
+        if build is None:
+            raise ValueError("The Part Builder record for this pricing analysis no longer exists.")
+        return ensure_part_build_folder(current_document_root(), build)
 
 
 @contextmanager

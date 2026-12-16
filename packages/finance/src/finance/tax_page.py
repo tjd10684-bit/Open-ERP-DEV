@@ -23,9 +23,10 @@ from .tax_estimate import planning_federal_percent, planning_tax
 
 
 class TaxPage:
-    def __init__(self, body: ttk.Frame, on_open_source: Callable[[str, str], None] | None = None):
+    def __init__(self, body: ttk.Frame, on_open_source: Callable[[str, str], None] | None = None, *, store=None):
         self.body = body
         self.on_open_source = on_open_source
+        self.store = store
         self.report: TaxReport | None = None
         self.visible_rows: list[TaxRow] = []
         self.pnl_net: Decimal | None = None
@@ -149,7 +150,7 @@ class TaxPage:
         index = self.category_combo.current()
         selected_id = (self.report.categories[index]["id"]
                        if self.report is not None and 0 <= index < len(self.report.categories) else None)
-        self.report = load_report(year, today)
+        self.report = self.store.tax_report(year, today) if self.store is not None else load_report(year, today)
         self.category_combo.configure(values=[
             row["name"] + ("" if row["active"] else " (inactive)") for row in self.report.categories
         ])
@@ -194,7 +195,8 @@ class TaxPage:
             index = self.category_combo.current()
             if self.report is None or not 0 <= index < len(self.report.categories):
                 raise ValueError("Choose an expense category to map.")
-            save_mapping(self.report.categories[index]["id"], self.tax_combo.get())
+            save = self.store.save_tax_mapping if self.store is not None else save_mapping
+            save(self.report.categories[index]["id"], self.tax_combo.get())
             self.refresh(self.report.year, self.as_of)
         except (ValueError, DatabaseError) as error:
             messagebox.showerror("Tax Mapping Not Saved", str(error), parent=self.body)
@@ -214,7 +216,8 @@ class TaxPage:
             if self.report is None:
                 raise ValueError("Select a Report Year and Refresh / Apply before opening the estimate.")
             self.refresh(self.report.year, self.as_of)
-            TaxEstimateDialog(self.body, self.report)
+            options = {"export_folder": Path.home} if self.store is not None else {}
+            TaxEstimateDialog(self.body, self.report, **options)
         except (ValueError, DatabaseError) as error:
             messagebox.showerror("Tax Estimate Unavailable", str(error), parent=self.body)
 
@@ -227,7 +230,8 @@ class TaxPage:
             self.refresh(self.report.year, self.as_of)
             path = filedialog.asksaveasfilename(
                 parent=self.body, title="Export Tax Preparation Review", defaultextension=".csv",
-                initialdir=str(finance_export_folder()), initialfile=f"tax-review-{self.report.year}.csv",
+                initialdir=str(Path.home() if self.store is not None else finance_export_folder()),
+                initialfile=f"tax-review-{self.report.year}.csv",
                 filetypes=[("CSV files", "*.csv")],
             )
             if path:

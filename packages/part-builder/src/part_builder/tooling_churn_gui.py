@@ -9,17 +9,18 @@ from qms_common.search_field import searchable_combobox
 
 from tooling_library.churn import ChurnProfile
 from tooling_library.churn_gui import ChurnEditor
-from tooling_library.churn_store import ChurnProfileStore
 from tooling_library.gui import _ERRORS, _dialog, _run
+from tooling_library.persistence import ToolingStore
 
 from .part_model import PartBuild
 
 
 class ToolingChurnDialog:
-    def __init__(self, parent: tk.Misc, build: PartBuild) -> None:
+    def __init__(self, parent: tk.Misc, build: PartBuild, store=ToolingStore) -> None:
         self.result: list[ChurnProfile] | None = None
         self.build = build
-        self.profiles = ChurnProfileStore.profiles()
+        self.store = store
+        self.profiles = self.store.profiles()
         self.editors: list[ChurnEditor] = []
         self.window = _dialog(parent, "Part Tooling Churn")
         self.window.geometry("1200x700")
@@ -71,7 +72,9 @@ class ToolingChurnDialog:
         return next((editor for editor in self.editors if str(editor) == selected), None)
 
     def add_editor(self, profile: ChurnProfile) -> ChurnEditor:
-        editor = ChurnEditor(self.notebook, profile, operation_minutes=self.build.minutes_for_type(profile.op_type))
+        editor = ChurnEditor(
+            self.notebook, profile, operation_minutes=self.build.minutes_for_type(profile.op_type), store=self.store,
+        )
         self.editors.append(editor)
         self.notebook.add(editor, text=profile.op_type)
         self.notebook.select(editor)
@@ -110,7 +113,7 @@ class ToolingChurnDialog:
 
     def refresh_profiles(self) -> None:
         try:
-            self.profiles = ChurnProfileStore.profiles()
+            self.profiles = self.store.profiles()
         except _ERRORS as error:
             messagebox.showerror("Tooling Churn", str(error), parent=self.window)
             return

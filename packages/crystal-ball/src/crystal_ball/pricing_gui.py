@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import date
+from pathlib import Path
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import messagebox, ttk
@@ -14,7 +16,7 @@ from qms_common.document_store import DocumentStoreError
 from qms_common.generated_files import show_generated_files
 from qms_common.pill_switch import PillSwitch
 from qms_common.theme import add_theme_listener, palette
-from quote_builder.margin import load_margin_limits
+from quote_builder.margin import DEFAULT_LIMITS, MarginLimits, load_margin_limits
 from quote_builder.margin_settings import add_margin_limits_listener
 
 from .pricing import (
@@ -34,12 +36,19 @@ def _blend(color: str, background: str) -> str:
 
 
 class PricingFrame(ttk.Frame):
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(
+        self, parent: tk.Misc, analysis_loader: Callable[[str, str, str, int], PricingAnalysis] = load_analysis,
+        margin_limits_loader: Callable[[], MarginLimits] = load_margin_limits,
+        pricing_folder_loader: Callable[[str], Path] | None = None,
+    ) -> None:
         super().__init__(parent, padding=(0, 8, 0, 0))
+        self._analysis_loader = analysis_loader
+        self._margin_limits_loader = margin_limits_loader
+        self._pricing_folder_loader = pricing_folder_loader
         self.analysis: PricingAnalysis | None = None
         self._loaded: PricingAnalysis | None = None  # as charged; self.analysis is it in the chosen dollars
         self._scope: tuple[tuple[str, str, str], int] | None = None
-        self.margin_limits = load_margin_limits()  # the loaded analysis's limits once a part is shown
+        self.margin_limits = DEFAULT_LIMITS
         self.columnconfigure(0, weight=1)
         self.rowconfigure(3, weight=1)
         self.title = ttk.Label(self, text="Select a part on Projections, then open Pricing.")
@@ -171,7 +180,11 @@ class PricingFrame(ttk.Frame):
 
     def _reload_margin_limits(self) -> None:
         """An administrator saved new Margin Colors: recolor what is shown, keeping the chosen dollars."""
-        self.margin_limits = load_margin_limits()
+        try:
+            self.margin_limits = self._margin_limits_loader()
+        except (DatabaseError, OSError, RuntimeError, ValueError) as error:
+            self.notice.configure(text=f"Could not reload shared margin limits: {error}")
+            return
         self._show_key()
         if self._loaded is not None:
             self._loaded = replace(self._loaded, margin_limits=self.margin_limits)
@@ -209,7 +222,7 @@ class PricingFrame(ttk.Frame):
         if part is None:
             return
         try:
-            analysis = load_analysis(part.customer, part.part_number, part.revision, year)
+            analysis = self._analysis_loader(part.customer, part.part_number, part.revision, year)
         except (DatabaseError, OSError, RuntimeError, ValueError) as error:
             self.notice.configure(text=f"Pricing analysis unavailable: {error}")
             return
@@ -347,7 +360,12 @@ class PricingFrame(ttk.Frame):
             snapshot = replace(
                 self.analysis, proposed=proposed_price(self.proposed_var.get()),
             )
-            pdf, sidecar = save_analysis(snapshot)
+            part_folder = (
+                self._pricing_folder_loader(snapshot.build_id)
+                if self._pricing_folder_loader is not None and snapshot.build_id is not None
+                else None
+            )
+            pdf, sidecar = save_analysis(snapshot, part_folder=part_folder)
         except (DatabaseError, DocumentStoreError, OSError, RuntimeError, ValueError) as error:
             messagebox.showerror("Save Pricing Analysis", str(error), parent=self)
             return

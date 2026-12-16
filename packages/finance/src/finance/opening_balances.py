@@ -33,7 +33,7 @@ class OpeningBalancePreview:
 
 
 def opening_balance_accounts() -> list[dict]:
-    with connection() as c:
+    with connection(write=True) as c:
         ensure_source_mappings(c)
         return [
             dict(row) for row in c.execute(
@@ -67,7 +67,7 @@ def add_opening_balance_account(name: str, account_type: str) -> str:
         raise ValueError("Opening balance accounts must be Assets or Liabilities.")
     with connection(write=True) as c:
         ensure_source_mappings(c)
-        if c.execute("SELECT 1 FROM gl_accounts WHERE name=? COLLATE NOCASE", (name,)).fetchone():
+        if c.execute("SELECT 1 FROM gl_accounts WHERE LOWER(name)=LOWER(?)", (name,)).fetchone():
             raise ValueError("An account already uses that name.")
         first, last = (1100, 1490) if account_type == "Asset" else (2100, 2990)
         used = {
@@ -173,7 +173,7 @@ def _preview(c, balances: dict[str, int]) -> OpeningBalancePreview:
 
 
 def preview_opening_balances(balances: dict[str, int]) -> OpeningBalancePreview:
-    with connection() as c:
+    with connection(write=True) as c:
         if c.execute(
             "SELECT 1 FROM gl_opening_balance_records WHERE starts=? LIMIT 1", (OPENING_DATE,)
         ).fetchone():

@@ -10,9 +10,9 @@ from uuid import UUID
 from qms_common.gui_helpers import center_window
 from qms_common.save_shortcut import SaveButton
 
-from . import asset_tags, certificates, db
+from . import certificates, db
 from .models import InspectionTool
-from .reference_data import ReferenceData
+from .stores import MetrologyStore, active as active_store
 
 
 
@@ -148,8 +148,10 @@ def build_suggested_name(category: str, manufacturer: str, range_text: str) -> s
 
 def _make_field_widget(
     form: ttk.Frame, key: str, initial: str = "", *, lookup_lists: dict[str, list[str]],
+    store: MetrologyStore | None = None,
 ) -> tk.Widget:
     """Build the entry/combobox appropriate for a given tool form field."""
+    store = store or active_store()
     if key in ("category", "manufacturer"):
         list_key = "categories" if key == "category" else "manufacturers"
         widget = ttk.Combobox(
@@ -159,7 +161,7 @@ def _make_field_widget(
 
         def refresh() -> None:
             try:
-                values = ReferenceData(db.get_database_path()).load()[list_key]
+                values = store.load_lookup_lists()[list_key]
             except (RuntimeError, OSError) as error:
                 widget.configure(values=[])
                 messagebox.showerror("Unable to load lookup lists", str(error), parent=form)
@@ -286,13 +288,13 @@ class _LookupListEditor(ttk.Frame):
         self._persist(items, new_index)
 
 
-def open_manage_lookup_lists_dialog(parent: tk.Misc) -> None:
+def open_manage_lookup_lists_dialog(parent: tk.Misc, *, store: MetrologyStore | None = None) -> None:
     """Open a dialog for adding, renaming, removing, and reordering the Category
     and Manufacturer dropdown options, persisting every change to
     the selected database immediately."""
     try:
-        reference_data = ReferenceData(db.get_database_path())
-        lookup_lists = reference_data.load()
+        store = store or active_store()
+        lookup_lists = store.load_lookup_lists()
     except (RuntimeError, OSError) as error:
         messagebox.showerror("Unable to load lookup lists", str(error), parent=parent)
         return
@@ -318,13 +320,25 @@ def open_manage_lookup_lists_dialog(parent: tk.Misc) -> None:
     lists_frame = ttk.Frame(container)
     lists_frame.pack(fill=tk.BOTH, expand=True)
 
+    expected_categories = {"value": list(lookup_lists["categories"])}
+
+    def save_categories(items: list[str]) -> None:
+        store.set_lookup_list("categories", items, expected=expected_categories["value"])
+        expected_categories["value"] = list(items)
+
+    expected_manufacturers = {"value": list(lookup_lists["manufacturers"])}
+
+    def save_manufacturers(items: list[str]) -> None:
+        store.set_lookup_list("manufacturers", items, expected=expected_manufacturers["value"])
+        expected_manufacturers["value"] = list(items)
+
     category_editor = _LookupListEditor(
-        lists_frame, "Categories", lookup_lists["categories"], reference_data.set_categories,
+        lists_frame, "Categories", lookup_lists["categories"], save_categories,
     )
     category_editor.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
 
     manufacturer_editor = _LookupListEditor(
-        lists_frame, "Manufacturers", lookup_lists["manufacturers"], reference_data.set_manufacturers
+        lists_frame, "Manufacturers", lookup_lists["manufacturers"], save_manufacturers
     )
     manufacturer_editor.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 0))
 
@@ -338,15 +352,15 @@ def open_manage_lookup_lists_dialog(parent: tk.Misc) -> None:
     dialog.wait_window()
 
 
-def open_type_codes_dialog(parent: tk.Misc) -> None:
+def open_type_codes_dialog(parent: tk.Misc, *, store: MetrologyStore | None = None) -> None:
     """Show each Category's asset-tag type code and let an administrator change it.
 
     Codes only shape tags assigned from now on; tags already on equipment never change.
     """
     try:
-        categories = ReferenceData(db.get_database_path()).load()["categories"]
-        with db.open_connection() as connection:
-            rows = asset_tags.list_type_codes(connection, categories)
+        store = store or active_store()
+        categories = store.load_lookup_lists()["categories"]
+        rows = store.list_type_codes()
     except (RuntimeError, OSError) as error:
         messagebox.showerror("Unable to load type codes", str(error), parent=parent)
         return
@@ -399,10 +413,8 @@ def open_type_codes_dialog(parent: tk.Misc) -> None:
         if text is None:
             return
         try:
-            with db.open_connection() as connection:
-                asset_tags.set_type_code(connection, row.category, text, expected=row.code,
-                                         known_categories=categories)
-                current["rows"] = asset_tags.list_type_codes(connection, categories)
+            store.set_type_code(row.category, text, expected=row.code)
+            current["rows"] = store.list_type_codes()
         except (RuntimeError, OSError, ValueError) as error:
             messagebox.showerror("Asset Tag Type Codes", str(error), parent=dialog)
             return
@@ -421,8 +433,9 @@ def open_type_codes_dialog(parent: tk.Misc) -> None:
 
 
 class InspectionToolsTab(ttk.Frame):
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(self, parent: tk.Misc, *, store: MetrologyStore | None = None) -> None:
         super().__init__(parent, padding=16)
+        self.store = store or active_store()
         self.tools_by_id: dict[str, InspectionTool] = {}
         self._active_editor: dict[str, object] | None = None
         self.sort_column = "name"
@@ -494,8 +507,7 @@ class InspectionToolsTab(ttk.Frame):
 
     def refresh_tools(self) -> None:
         try:
-            with db.open_connection() as connection:
-                tools = db.list_tools(connection)
+            tools = self.store.list_tools()
         except (RuntimeError, OSError) as error:
             messagebox.showerror(
                 "Unable to load inventory",
@@ -549,8 +561,7 @@ class InspectionToolsTab(ttk.Frame):
         if not asset_tag:
             return
         try:
-            with db.open_connection() as connection:
-                tool = db.find_tool_by_asset_tag(connection, asset_tag)
+            tool = self.store.find_tool_by_asset_tag(asset_tag)
         except (RuntimeError, OSError) as error:
             messagebox.showerror("Unable to search inventory", str(error), parent=self)
             return
@@ -674,8 +685,7 @@ class InspectionToolsTab(ttk.Frame):
         fields = dict(draft.get("fields", {}))
         if mode == "edit" and draft.get("tool_id"):
             try:
-                with db.open_connection() as connection:
-                    tool = db.get_tool(connection, UUID(str(draft["tool_id"])))
+                tool = self.store.get_tool(UUID(str(draft["tool_id"])))
             except (RuntimeError, OSError, ValueError):
                 tool = None
             if tool is not None:
@@ -690,7 +700,7 @@ class InspectionToolsTab(ttk.Frame):
     def open_add_dialog(self, *, initial_fields: dict[str, object] | None = None, wait: bool = True) -> None:
         parent = self.winfo_toplevel()
         try:
-            lookup_lists = ReferenceData(db.get_database_path()).load()
+            lookup_lists = self.store.load_lookup_lists()
         except (RuntimeError, OSError) as error:
             messagebox.showerror("Unable to load lookup lists", str(error), parent=parent)
             return
@@ -722,14 +732,13 @@ class InspectionToolsTab(ttk.Frame):
                 entry = ttk.Entry(form, width=38)
                 entry.configure(state="readonly")
             else:
-                entry = _make_field_widget(form, key, lookup_lists=lookup_lists)
+                entry = _make_field_widget(form, key, lookup_lists=lookup_lists, store=self.store)
             entry.grid(row=row, column=1, sticky=tk.EW, pady=4)
             entries[key] = entry
 
         def refresh_tag_preview() -> None:
             try:
-                with db.open_connection() as connection:
-                    preview = asset_tags.preview_asset_tag(connection, entries["category"].get())
+                preview = self.store.preview_asset_tag(entries["category"].get())
             except (RuntimeError, OSError, ValueError):
                 preview = ""
             tag_entry = entries["asset_tag"]
@@ -790,8 +799,7 @@ class InspectionToolsTab(ttk.Frame):
             previewed_tag = values["asset_tag"]
             try:
                 tool_values = build_tool_values(values)
-                with db.open_connection() as connection:
-                    added = asset_tags.add_tool_with_new_tag(connection, tool_values)
+                added = self.store.add_tool(tool_values)
             except (RuntimeError, OSError, ValueError) as error:
                 messagebox.showerror("Unable to add tool", str(error), parent=dialog)
                 return
@@ -838,7 +846,7 @@ class InspectionToolsTab(ttk.Frame):
     ) -> None:
         parent = self.winfo_toplevel()
         try:
-            lookup_lists = ReferenceData(db.get_database_path()).load()
+            lookup_lists = self.store.load_lookup_lists()
         except (RuntimeError, OSError) as error:
             messagebox.showerror("Unable to load lookup lists", str(error), parent=parent)
             return
@@ -871,7 +879,9 @@ class InspectionToolsTab(ttk.Frame):
         entries: dict[str, tk.Widget] = {"asset_tag": asset_tag_entry}
         for offset, (label, key) in enumerate(fields, start=1):
             ttk.Label(form, text=label).grid(row=offset, column=0, sticky=tk.W, padx=(0, 12), pady=4)
-            widget = _make_field_widget(form, key, initial_values.get(key) or "", lookup_lists=lookup_lists)
+            widget = _make_field_widget(
+                form, key, initial_values.get(key) or "", lookup_lists=lookup_lists, store=self.store,
+            )
             widget.grid(row=offset, column=1, sticky=tk.EW, pady=4)
             entries[key] = widget
 
@@ -939,8 +949,7 @@ class InspectionToolsTab(ttk.Frame):
             for row in history_tree.get_children():
                 history_tree.delete(row)
             try:
-                with db.open_connection() as connection:
-                    events = db.list_calibration_events(connection, tool.id)
+                events = self.store.list_calibration_events(tool.id)
             except (RuntimeError, OSError) as error:
                 messagebox.showerror("Unable to load calibration history", str(error), parent=dialog)
                 return
@@ -989,12 +998,11 @@ class InspectionToolsTab(ttk.Frame):
                     )
                     if not source:
                         return
-                    certificates.attach_calibration_certificate(event_id, source)
+                    self.store.attach_calibration_certificate(event_id, source)
                     refresh_history()
                     history_tree.selection_set(str(event_id))
                 else:
-                    with db.open_connection() as connection:
-                        event = db.get_calibration_event(connection, event_id)
+                    event = self.store.get_calibration_event(event_id)
                     if event is None:
                         raise db.DatabaseError("The calibration event no longer exists.")
                     certificates.open_calibration_certificate(event)
@@ -1019,8 +1027,7 @@ class InspectionToolsTab(ttk.Frame):
             )
             try:
                 tool_values = build_tool_values(values)
-                with db.open_connection() as connection:
-                    db.update_tool(connection, tool.id, tool_values)
+                self.store.update_tool(tool.id, tool_values, expected_updated_at=tool.updated_at)
             except (RuntimeError, OSError, ValueError) as error:
                 messagebox.showerror("Unable to save tool", str(error), parent=dialog)
                 return
@@ -1157,7 +1164,7 @@ class InspectionToolsTab(ttk.Frame):
                 "notes": notes.get("1.0", tk.END).strip() or None,
             }
             try:
-                event = certificates.record_calibration_event(
+                event = self.store.record_calibration_event(
                     tool.id, values, certificate_source.get().strip() or None
                 )
                 updated_tool = replace(

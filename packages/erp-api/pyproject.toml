@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "AGPL-3.0-or-later"
 authors = [{ name = "TD Manufacturing" }]
-dependencies = ["customer-registry", "employee-registry", "inspection-front-end", "invoicing", "job-traveler", "master-schedule", "material-certificates", "part-builder", "po-builder", "qms-common", "quote-builder", "time-tracker", "fastapi>=0.115", "uvicorn>=0.30"]
+dependencies = ["crystal-ball", "customer-registry", "employee-registry", "expense-tracker", "finance", "inspection-front-end", "inspection-tools", "invoicing", "job-traveler", "master-schedule", "material-certificates", "material-planner", "part-builder", "po-builder", "qms-common", "quote-builder", "time-tracker", "tooling-library", "fastapi>=0.115", "uvicorn>=0.30"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

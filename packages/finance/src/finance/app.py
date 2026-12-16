@@ -11,10 +11,14 @@ def build_content(
     *,
     period_actor: str = "",
     can_reopen_periods: bool = True,
+    store=None,
+    reconciliation_store=None,
+    expense_store=None,
 ) -> FinanceFrame:
     return FinanceFrame(
         parent, on_open_source=on_open_source, period_actor=period_actor,
         can_reopen_periods=can_reopen_periods,
+        store=store, reconciliation_store=reconciliation_store, expense_store=expense_store,
     )
 
 

@@ -20,7 +20,7 @@ def trial_balance(connection: sqlite3.Connection, as_of: str) -> list[dict]:
     ).fetchall()
     result = []
     for row in rows:
-        debits, credits = row["debits"], row["credits"]
+        debits, credits = int(row["debits"]), int(row["credits"])
         result.append({
             "account_id": row["id"],
             "account_number": row["account_number"],
@@ -51,16 +51,19 @@ def _period_balances(connection: sqlite3.Connection, starts: str, ends: str, acc
             GROUP BY a.id ORDER BY a.account_number""",
         (starts, ends, *account_types),
     ).fetchall()
-    return [{
-        "account_id": row["id"],
-        "account_number": row["account_number"],
-        "name": row["name"],
-        "account_type": row["account_type"],
-        "debits_cents": row["debits"],
-        "credits_cents": row["credits"],
-        "balance_cents": row["debits"] - row["credits"]
-        if row["normal_balance"] == "Debit" else row["credits"] - row["debits"],
-    } for row in rows]
+    result = []
+    for row in rows:
+        debits, credits = int(row["debits"]), int(row["credits"])
+        result.append({
+            "account_id": row["id"],
+            "account_number": row["account_number"],
+            "name": row["name"],
+            "account_type": row["account_type"],
+            "debits_cents": debits,
+            "credits_cents": credits,
+            "balance_cents": debits - credits if row["normal_balance"] == "Debit" else credits - debits,
+        })
+    return result
 
 
 def balance_sheet(connection: sqlite3.Connection, as_of: str) -> list[dict]:
@@ -98,9 +101,9 @@ def cash_flow(connection: sqlite3.Connection, starts: str, ends: str) -> list[di
     if not cash_accounts:
         return []
     entries = connection.execute(
-        """SELECT DISTINCT e.id FROM gl_journal_entries e
-           JOIN gl_journal_lines l ON l.entry_id=e.id
+        """SELECT e.id FROM gl_journal_entries e
            WHERE e.status='POSTED' AND e.entry_date BETWEEN ? AND ?
+             AND EXISTS (SELECT 1 FROM gl_journal_lines l WHERE l.entry_id=e.id)
            ORDER BY e.entry_date,e.created_at,e.id""",
         (starts, ends),
     ).fetchall()
@@ -159,7 +162,7 @@ def general_ledger(
            WHERE l.account_id=? AND e.status='POSTED' AND e.entry_date<?""",
         (account_id, starts),
     ).fetchone()
-    running = opening["debits"] - opening["credits"]
+    running = int(opening["debits"]) - int(opening["credits"])
     if account["normal_balance"] == "Credit":
         running = -running
     rows = connection.execute(

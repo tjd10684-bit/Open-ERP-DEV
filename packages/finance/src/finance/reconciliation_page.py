@@ -11,7 +11,6 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from expense_tracker.expense_model import ExpenseLine, Purchase
 from expense_tracker.persistence import ExpenseStore
 from expense_tracker.supplier_picker import supplier_combobox
-from ledger.persistence import JournalStore
 from qms_common.database import DatabaseError
 from qms_common.document_store import (
     DocumentStoreError, copy_into_folder, current_document_root, ensure_folder, make_link, receipts_folder,
@@ -24,16 +23,17 @@ from qms_common.theme import theme_menu
 
 from .bank_files_dialog import BankFilesDialog
 from .reconciliation_board import ReconciliationBoard
-from .reconciliation_board_model import load_board
 from .reconciliation import (
-    CLASSIFICATIONS, ReconciliationStore as Store, amount, digest, export_review, balance_summary, is_interim,
+    CLASSIFICATIONS, amount, digest, export_review, balance_summary, is_interim,
 )
+from .reconciliation_store import LocalReconciliationStore
 
 
 class Fields(simpledialog.Dialog):
-    def __init__(self, parent, title, fields, *, supplier_field=None):
+    def __init__(self, parent, title, fields, *, supplier_field=None, load_suppliers=None):
         self.fields = fields
         self.supplier_field = supplier_field
+        self.load_suppliers = load_suppliers
         self.variables = {}
         self.result = None
         super().__init__(parent, title)
@@ -45,7 +45,7 @@ class Fields(simpledialog.Dialog):
             variable = tk.StringVar(value=value)
             self.variables[name] = variable
             if name == self.supplier_field:
-                widget = supplier_combobox(master, variable, width=65)
+                widget = supplier_combobox(master, variable, width=65, load_choices=self.load_suppliers)
             else:
                 widget = (ttk.Combobox(master, textvariable=variable, values=choices, state="readonly", width=65)
                           if choices else ttk.Entry(master, textvariable=variable, width=68))
@@ -58,11 +58,18 @@ class Fields(simpledialog.Dialog):
 
 
 class ReconciliationPage(ttk.Frame):
-    def __init__(self, parent, on_change, on_open_source=None, on_select_month=None):
+    def __init__(
+        self, parent, on_change, on_open_source=None, on_select_month=None, *,
+        store=None, expense_store=None, document_root=None,
+    ):
         super().__init__(parent)
         self.on_change = on_change
         self.on_open_source = on_open_source
         self.on_select_month = on_select_month
+        self.store = store if store is not None else LocalReconciliationStore
+        self.remote = store is not None
+        self.expense_store = expense_store if expense_store is not None else ExpenseStore
+        self.document_root = document_root
         self.calendar_selection = None
         self.report = None
         self.selected_bank_id = None
@@ -166,7 +173,7 @@ class ReconciliationPage(ttk.Frame):
         def refresh_rules():
             tree.delete(*tree.get_children())
             rules_by_id.clear()
-            for rule in Store.payee_rules():
+            for rule in self.store.payee_rules():
                 rules_by_id[rule["id"]] = rule
                 tree.insert("", "end", iid=rule["id"], values=(
                     rule["match_text"], rule["party_kind"], rule["party_name"],
@@ -180,7 +187,7 @@ class ReconciliationPage(ttk.Frame):
             return rules_by_id[selection[0]]
 
         def edit_rule(kind, rule=None):
-            suppliers, customers = Store.payee_choices()
+            suppliers, customers = self.store.payee_choices()
             if kind == "Supplier":
                 choices = {name: identity for identity, name in suppliers}
                 if rule and rule["party"] not in choices.values():
@@ -199,7 +206,7 @@ class ReconciliationPage(ttk.Frame):
             ]).result
             if not result:
                 return
-            Store.save_payee_rule(
+            self.store.save_payee_rule(
                 rule["id"] if rule else None, result["Description contains"], kind,
                 choices.get(result[kind], ""), result["Status"] == "Active", rule["token"] if rule else None,
             )
@@ -207,7 +214,7 @@ class ReconciliationPage(ttk.Frame):
 
         def toggle_rule():
             rule = selected_rule()
-            Store.save_payee_rule(rule["id"], rule["match_text"], rule["party_kind"], rule["party"],
+            self.store.save_payee_rule(rule["id"], rule["match_text"], rule["party_kind"], rule["party"],
                                   not bool(rule["active"]), rule["token"])
             refresh_rules()
 
@@ -215,7 +222,7 @@ class ReconciliationPage(ttk.Frame):
             rule = selected_rule()
             if messagebox.askyesno("Delete Payee Hint", f"Delete the payee hint for {rule['match_text']!r}?",
                                    parent=window):
-                Store.delete_payee_rule(rule["id"], rule["token"])
+                self.store.delete_payee_rule(rule["id"], rule["token"])
                 refresh_rules()
 
         def guarded(action):
@@ -238,7 +245,7 @@ class ReconciliationPage(ttk.Frame):
 
     def _posting_rule_tab(self, window, dialog):
         accounts = [
-            row for row in JournalStore.accounts()
+            row for row in self.store.journal_accounts()
             if row["active"] and not row["is_group"] and row["account_type"] in ("Income", "Expense")
         ]
         if not accounts:
@@ -272,7 +279,7 @@ class ReconciliationPage(ttk.Frame):
         def refresh_rules():
             tree.delete(*tree.get_children())
             rules_by_id.clear()
-            for rule in Store.bank_rules():
+            for rule in self.store.bank_rules():
                 identity = rule["id"]
                 rules_by_id[identity] = rule
                 tree.insert(
@@ -300,7 +307,7 @@ class ReconciliationPage(ttk.Frame):
             account_id = account_choices.get(result["Posting account"])
             if not account_id:
                 raise ValueError("Choose an active Expense or Income account.")
-            Store.save_bank_rule(
+            self.store.save_bank_rule(
                 rule["id"] if rule else None,
                 result["Description contains"],
                 account_id,
@@ -324,7 +331,7 @@ class ReconciliationPage(ttk.Frame):
 
         def toggle_rule():
             rule = selected_rule()
-            Store.save_bank_rule(
+            self.store.save_bank_rule(
                 rule["id"], rule["match_text"], rule["account_id"], not bool(rule["active"]), rule["token"],
             )
             refresh_rules()
@@ -339,7 +346,7 @@ class ReconciliationPage(ttk.Frame):
                 "Delete Bank Rule", f"Delete the rule for {rule['match_text']!r}?",
                 parent=dialog,
             ):
-                Store.delete_bank_rule(rule["id"], rule["token"])
+                self.store.delete_bank_rule(rule["id"], rule["token"])
                 refresh_rules()
 
         ttk.Button(
@@ -348,21 +355,21 @@ class ReconciliationPage(ttk.Frame):
         refresh_rules()
 
     def refresh(self):
-        self.accounts = Store.accounts()
+        self.accounts = self.store.accounts()
         self.account_combo["values"] = [f"{a['name']} ({a['kind']})" for a in self.accounts]
         if not self.account_id and self.accounts:
             self.account_id = self.accounts[0]["id"]
         if self.account_id:
             index = next(i for i, a in enumerate(self.accounts) if a["id"] == self.account_id)
             self.account_combo.current(index)
-            self.periods = Store.periods(self.account_id)
+            self.periods = self.store.periods(self.account_id)
             if self.period_id not in {p["id"] for p in self.periods}:
                 self.period_id = self.periods[0]["id"] if self.periods else ""
         if self.calendar_selection and self.account_id:
             year, month = self.calendar_selection
-            data = load_board(account_id=self.account_id, year=year, month=month)
+            data = self.store.load_board(account_id=self.account_id, year=year, month=month)
         else:
-            data = load_board(self.period_id) if self.period_id else None
+            data = self.store.load_board(self.period_id) if self.period_id else None
         self.report = data["report"] if data else None
         statements = self.report.get("statements", [self.report]) if self.report else []
         if self.calendar_selection:
@@ -480,7 +487,7 @@ class ReconciliationPage(ttk.Frame):
                 "method can be changed back in Invoice Builder.",
                 parent=self,
             ):
-                Store.mark_paid_to_owner(card["id"], card["hash"])
+                self.store.mark_paid_to_owner(card["id"], card["hash"])
                 self.changed()
             return
         if card["used"]:
@@ -495,18 +502,16 @@ class ReconciliationPage(ttk.Frame):
             "instead. Paid from can be changed back in Expense Tracker.",
             parent=self,
         ):
-            Store.mark_owner_paid(card["id"], card["hash"])
+            self.store.mark_owner_paid(card["id"], card["hash"])
             self.changed()
 
     def link_board(self, identity, source):
-        from .reconciliation import allocation_effect, connection
-
         self.select_bank(identity)
         entry = self.selected()
         if entry["status"] == "Changed source":
             raise ValueError("A linked source changed. Use Match Sources to review and reconfirm all allocations first.")
         kind, source_id = source
-        candidates = Store.candidates(identity, include_fees=True)
+        candidates = self.store.candidates(identity, include_fees=True)
         candidate = next((item for item in candidates if (item["source"], item["id"]) == source), None)
         if not candidate:
             raise ValueError("This source has no available amount or cannot be matched to the selected bank entry.")
@@ -522,10 +527,7 @@ class ReconciliationPage(ttk.Frame):
         available = candidate["remaining"] - current
         if available <= 0:
             raise ValueError("This source has no remaining amount to add.")
-        with connection() as c:
-            allocated = sum((allocation_effect(c, item["source"], item["source_id"],
-                                               amount(item["amount"]), amount(entry["amount"]))
-                             for item in entry["allocations"]), amount("0"))
+        allocated = self.store.allocated_amount(identity, entry["token"])
         remaining = abs(amount(entry["amount"])) - allocated
         offset = kind == "Expense" and ((amount(entry["amount"]) > 0) == (candidate["total"] >= 0))
         if not offset and remaining <= 0:
@@ -553,10 +555,10 @@ class ReconciliationPage(ttk.Frame):
             "Existing links are preserved. No invoice paid dates change. Confirm?", parent=self,
         ):
             return
-        Store.match(identity, allocations, entry["token"])
+        self.store.match(identity, allocations, entry["token"])
         self.changed()
         self.board.select_bank(identity, reveal=True)
-        if Store.invoice_payment_eligible(identity):
+        if self.store.invoice_payment_eligible(identity):
             self.pay()
 
     def select_account(self):
@@ -595,7 +597,7 @@ class ReconciliationPage(ttk.Frame):
             raise ValueError("Select an account first.")
         result = Fields(self, "Edit Bank Account Name", [("Name", account["name"], None)]).result
         if result:
-            Store.rename_account(account["id"], result["Name"], digest(account))
+            self.store.rename_account(account["id"], result["Name"], digest(account))
             self.changed()
 
     def add_account(self):
@@ -603,7 +605,7 @@ class ReconciliationPage(ttk.Frame):
             ("Name", "", None), ("Type", "Checking", ("Checking", "Credit Card")),
         ]).result
         if result:
-            self.account_id = Store.add_account(result["Name"], result["Type"])
+            self.account_id = self.store.add_account(result["Name"], result["Type"])
             self.refresh()
 
     def bank_files(self):
@@ -619,7 +621,7 @@ class ReconciliationPage(ttk.Frame):
             "Net Deposit?", "Include existing fee expenses as deductions from invoice allocations?\n"
             "Use only for documented fees withheld from this deposit, not unrelated expenses.", parent=self,
         )
-        candidates = Store.candidates(e["id"], include_fees=include_fees)
+        candidates = self.store.candidates(e["id"], include_fees=include_fees)
         if not candidates:
             raise ValueError("No available source records. Create missing records separately.")
         dialog = tk.Toplevel(self)
@@ -675,12 +677,12 @@ class ReconciliationPage(ttk.Frame):
                 if messagebox.askyesno("Confirm Matches", f"Bank {e['amount']}; unallocated {remaining}.\n"
                                        + "\n".join(f"{a[0]} {a[1]}: {a[2]}" for a in allocations) +
                                        "\nReplace existing matches? No expenses or invoice paid dates change.", parent=dialog):
-                    Store.match(e["id"], allocations, e["token"])
+                    self.store.match(e["id"], allocations, e["token"])
                     dialog.destroy()
                     self.changed()
                     self.select_bank(e["id"])
                     self.board.select_bank(e["id"], reveal=True)
-                    if Store.invoice_payment_eligible(e["id"]):
+                    if self.store.invoice_payment_eligible(e["id"]):
                         self.pay()
             except (ValueError, DatabaseError) as error:
                 messagebox.showerror("Match Failed", str(error), parent=dialog)
@@ -701,7 +703,7 @@ class ReconciliationPage(ttk.Frame):
                                          f"{e['amount']}: {result['Classification']}\n"
                                          "Existing matches will be cleared. Other Income enters Finance totals; "
                                          "owner funds/transfers/loans do not. Continue?", parent=self):
-            Store.classify(e["id"], *result.values(), e["token"])
+            self.store.classify(e["id"], *result.values(), e["token"])
             self.changed()
 
     def annotate(self):
@@ -710,35 +712,36 @@ class ReconciliationPage(ttk.Frame):
             ("Notes", e["notes"], None), ("Evidence link", e["evidence"], None),
         ]).result
         if result:
-            Store.annotate(e["id"], *result.values(), e["token"])
+            self.store.annotate(e["id"], *result.values(), e["token"])
             self.refresh()
 
     def attach(self):
         e = self.selected()
         path = filedialog.askopenfilename(parent=self)
         if path:
-            root = current_document_root()
+            root = (self.document_root or current_document_root)()
             copied = copy_into_folder(Path(path), ensure_folder(root, receipts_folder(e["date"])),
                                       f"{e['date']} - Bank evidence - {Path(path).name}")
-            Store.annotate(e["id"], e["notes"], make_link(copied.path, root), e["token"])
+            self.store.annotate(e["id"], e["notes"], make_link(copied.path, root), e["token"])
             self.refresh()
 
     def create_expense(self):
         e = self.selected()
         if amount(e["amount"]) >= 0:
             raise ValueError("Select a debit to create an expense.")
-        categories = [c for c in ExpenseStore.references("categories", active_only=True)
+        categories = [c for c in self.expense_store.references("categories", active_only=True)
                       if c["name"] not in ("TAX", "SHIPPING")]
+        supplier_options = {"load_suppliers": self.expense_store.supplier_choices} if self.remote else {}
         result = Fields(self, "New Expense - review existing candidates first", [
             ("Supplier", "", None),
             ("Category", "", [c["name"] for c in categories]),
             ("Expense date", e["date"], None), ("Reference", "", None),
             ("Description", e["description"], None),
             ("Notes", "Bank posting date is not necessarily purchase date.", None),
-        ], supplier_field="Supplier").result
+        ], supplier_field="Supplier", **supplier_options).result
         if not result:
             return
-        supplier = next((s for s in ExpenseStore.supplier_choices()
+        supplier = next((s for s in self.expense_store.supplier_choices()
                          if s["name"].casefold() == result["Supplier"].strip().casefold()), None)
         category = next((c for c in categories if c["name"] == result["Category"]), None)
         if not supplier:
@@ -755,28 +758,26 @@ class ReconciliationPage(ttk.Frame):
         )
         purchase.validate()
         # Include already fully allocated purchases in the duplicate-creation preview too.
-        existing = [p for p in ExpenseStore.all_purchases() if p.total == purchase.total]
+        existing = [p for p in self.expense_store.all_purchases() if p.total == purchase.total]
+        duplicate_hashes = self.store.duplicate_expense_hashes([p.entity_id for p in existing]) if existing else {}
         if existing and not messagebox.askyesno(
             "Possible Duplicate Expenses", "These expenses have the same total:\n" +
             "\n".join(f"{p.expense_date} {p.reference} {p.total} [{p.entity_id}]" for p in existing) +
             "\nConfirm this is a DIFFERENT purchase, not a second entry for any listed expense?", parent=self,
         ):
             return
-        from .reconciliation import connection, source_record
-        with connection() as c:
-            duplicate_hashes = {p.entity_id: source_record(c, "Expense", p.entity_id)[1] for p in existing}
         if messagebox.askyesno("Confirm Expense Creation",
                                f"{supplier['name']} / {result['Category']}\n{purchase.expense_date}: "
                                f"{purchase.total}\n{result['Description']}\n"
                                "Gross amount, no invented tax/shipping split. Create and match?", parent=self):
-            Store.create_expense(e["id"], purchase, e["token"], duplicate_hashes, supplier_name=supplier["name"])
+            self.store.create_expense(e["id"], purchase, e["token"], duplicate_hashes, supplier_name=supplier["name"])
             self.changed()
 
     def pay(self):
         e = self.selected()
         if not e["allocations"]:
             raise ValueError("Confirm invoice matches before recording payment.")
-        candidates = {(c["source"], c["id"]): c for c in Store.candidates(e["id"], include_fees=True)}
+        candidates = {(c["source"], c["id"]): c for c in self.store.candidates(e["id"], include_fees=True)}
         preview = []
         for allocation in e["allocations"]:
             candidate = candidates.get((allocation["source"], allocation["source_id"]))
@@ -790,7 +791,7 @@ class ReconciliationPage(ttk.Frame):
                                + "\n".join(preview) + "\n" +
                                "Only fully matched, previously unpaid invoices are eligible. "
                                "Partial payments stay reconciliation allocations only.\nRecord paid?", parent=self):
-            Store.record_invoice_payment(e["id"], e["token"])
+            self.store.record_invoice_payment(e["id"], e["token"])
             self.changed()
 
     def mark_reviewed(self):
@@ -803,7 +804,7 @@ class ReconciliationPage(ttk.Frame):
                                "Reviewed is not locked and not tax approval. Exceptions remain visible.\n" +
                                f"Whole statement: {report['period']['starts']} through {report['period']['ends']}.\n" +
                                "\n".join(report["warnings"]) + "\nMark reviewed?", parent=self):
-            Store.review(self.period_id, report["hash"])
+            self.store.review(self.period_id, report["hash"])
             self.refresh()
 
     def export(self):
@@ -839,18 +840,17 @@ class ReconciliationPage(ttk.Frame):
         if not folder:
             return
         from .reconciliation_html import create_reconciliation_report
-        path = create_reconciliation_report(self.period_id, Path(folder))
+        options = {"snapshot": self.store.reconciliation_snapshot, "document_root": self.document_root} if self.remote else {}
+        path = create_reconciliation_report(self.period_id, Path(folder), **options)
         if messagebox.askyesno("Report Created", f"Report and supporting documents saved in:\n{path.parent}\n\n"
                                "Open the report now?", parent=self):
             open_file(path)
 
     def open_transaction(self, identity):
-        items = Store.open_items()
+        items = self.store.open_items()
         found = next((e for e in items if e["id"] == identity), None)
         if found is None:
-            from .reconciliation import connection, transaction
-            with connection() as c:
-                found = transaction(c, identity)
+            found = self.store.transaction(identity)
         when = date.fromisoformat(found["date"])
         self.account_id = found["account_id"]
         if self.on_select_month:
@@ -861,7 +861,7 @@ class ReconciliationPage(ttk.Frame):
         self.board.select_bank(identity, reveal=True)
 
     def open_items(self):
-        items = Store.open_items()
+        items = self.store.open_items()
         dialog = tk.Toplevel(self)
         dialog.title("Open Items - all accounts and periods")
         table = ttk.Frame(dialog)

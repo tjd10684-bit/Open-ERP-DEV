@@ -8,26 +8,26 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from ledger.persistence import JournalLine, JournalStore, ensure_schema as ensure_ledger_schema
-from ledger.persistence import ensure_source_mappings
-from ledger.reporting import balance_sheet, cash_flow, general_ledger, income_statement, trial_balance
-from qms_common.database import DatabaseError, get_database_path, open_connection
+from ledger.persistence import JournalLine
+from qms_common.database import DatabaseError, get_database_path
 from qms_common.folder_actions import finance_export_folder
 from qms_common.gui_helpers import center_window
 
 from .ledger_pdf import export_ledger_pdf
-from .ledger_sync import PostingPreview, post_cash_postings, preview_cash_postings
-from .payables import accounts_payable
+from .ledger_store import LocalLedgerStore
+from .ledger_sync import PostingPreview
 from .period_close_dialog import show_period_close
 
 REPORTS = ("Trial Balance", "Profit & Loss", "Balance Sheet", "Cash Flow", "Accounts Payable", "General Ledger")
 
 
 class LedgerPage(ttk.Frame):
-    def __init__(self, parent, *, period_actor: str = "", can_reopen_periods: bool = True):
+    def __init__(self, parent, *, period_actor: str = "", can_reopen_periods: bool = True, store=None):
         super().__init__(parent, padding=12)
         self.period_actor = period_actor
         self.can_reopen_periods = can_reopen_periods
+        self.store = store if store is not None else LocalLedgerStore()
+        self.api_mode = store is not None
         self._account_ids: dict[str, str] = {}
         self._rows: list[list[str]] = []
         self._headers: tuple[str, ...] = ()
@@ -104,14 +104,14 @@ class LedgerPage(ttk.Frame):
 
     def period_close(self) -> None:
         show_period_close(
-            self, actor=self.period_actor, can_reopen=self.can_reopen_periods,
+            self, actor=self.period_actor, can_reopen=self.can_reopen_periods, store=self.store,
         )
 
     def opening_balances(self) -> None:
         from .opening_balances_dialog import OpeningBalancesDialog
 
         try:
-            OpeningBalancesDialog(self, actor=self.period_actor, on_posted=self.refresh)
+            OpeningBalancesDialog(self, actor=self.period_actor, on_posted=self.refresh, store=self.store)
         except (ValueError, DatabaseError) as error:
             messagebox.showerror("Opening Balances Failed", str(error), parent=self)
 
@@ -122,21 +122,10 @@ class LedgerPage(ttk.Frame):
                 raise ValueError("Choose dates in YYYY-MM-DD format.")
             if start > end:
                 raise ValueError("Choose a valid date range in YYYY-MM-DD format.")
-            self.database_var.set(f"Database: {Path(get_database_path()).name}")
-            with open_connection() as connection:
-                ensure_ledger_schema(connection)
-                ensure_source_mappings(connection)
-                connection.commit()
-                unknown_openings = [
-                    row["name"] for row in connection.execute(
-                        """SELECT a.name FROM gl_accounts a
-                           LEFT JOIN gl_opening_balance_records r
-                             ON r.account_id=a.id AND r.starts='2026-01-01'
-                           WHERE a.active=1 AND a.is_group=0
-                             AND a.account_type IN ('Asset','Liability') AND r.account_id IS NULL
-                           ORDER BY a.account_number,a.id"""
-                    )
-                ]
+            self.database_var.set("Database: ERP API" if self.api_mode else f"Database: {Path(get_database_path()).name}")
+            with self.store.reports() as reports:
+                context = reports.report_accounts()
+                unknown_openings = context["unknown_openings"]
                 if unknown_openings:
                     self.note_var.set(
                         "Cash-basis source postings. Unverified receipts use a clearing account; "
@@ -152,10 +141,13 @@ class LedgerPage(ttk.Frame):
                         "for all active Asset and Liability accounts. "
                         "This is not tax approval."
                     )
-                self._refresh_accounts(connection)
+                self._refresh_accounts(context["accounts"])
                 report = self.report_var.get()
+                account_id = self._account_ids.get(self.account_var.get(), "")
+                if report == "General Ledger" and not account_id:
+                    raise ValueError("Choose an account for the General Ledger report.")
+                rows = reports.report(report, start, end, account_id)
                 if report == "Trial Balance":
-                    rows = trial_balance(connection, end)
                     self._report_title = f"Trial Balance through {end}"
                     self._set_account_columns()
                     self._rows = [[
@@ -168,7 +160,6 @@ class LedgerPage(ttk.Frame):
                         f"Credits {_format_cents(sum(r['credits_cents'] for r in rows))}"
                     )
                 elif report == "Profit & Loss":
-                    rows = income_statement(connection, start, end)
                     self._report_title = f"Cash-Basis Profit & Loss: {start} through {end}"
                     self._set_account_columns()
                     self._rows = [[
@@ -183,7 +174,6 @@ class LedgerPage(ttk.Frame):
                         f"Net {_format_cents(revenue - expenses)}"
                     )
                 elif report == "Balance Sheet":
-                    rows = balance_sheet(connection, end)
                     self._report_title = f"Balance Sheet through {end}"
                     self._set_account_columns()
                     self._rows = [[
@@ -199,7 +189,6 @@ class LedgerPage(ttk.Frame):
                         f"Equity {_format_cents(equity)}"
                     )
                 elif report == "Cash Flow":
-                    rows = cash_flow(connection, start, end)
                     self._report_title = f"Cash Flow: {start} through {end}"
                     self._configure_columns(("Activity", "Account", "Net Cash Flow"), (210, 360, 150))
                     self.tree.column("2", anchor="e")
@@ -221,7 +210,6 @@ class LedgerPage(ttk.Frame):
                         + f"  |  Net change {_format_cents(sum(totals.values()))}"
                     )
                 elif report == "Accounts Payable":
-                    rows = accounts_payable(connection, end)
                     self._report_title = f"Accounts Payable Aging as of {end}"
                     self._configure_columns(
                         ("Supplier", "Bill Ref", "Bill Date", "Due Date", "Total", "Paid", "Balance", "Aging"),
@@ -252,10 +240,6 @@ class LedgerPage(ttk.Frame):
                         )
                     )
                 elif report == "General Ledger":
-                    account_id = self._account_ids.get(self.account_var.get())
-                    if not account_id:
-                        raise ValueError("Choose an account for the General Ledger report.")
-                    rows = general_ledger(connection, account_id, start, end)
                     account_name = self.account_var.get()
                     self._report_title = f"General Ledger: {account_name}, {start} through {end}"
                     self._set_detail_columns()
@@ -278,11 +262,7 @@ class LedgerPage(ttk.Frame):
             messagebox.showerror("Ledger Report Failed", str(error), parent=self)
             return False
 
-    def _refresh_accounts(self, connection) -> None:
-        accounts = connection.execute(
-            "SELECT id,account_number,name FROM gl_accounts WHERE active=1 AND is_group=0 "
-            "ORDER BY account_number"
-        ).fetchall()
+    def _refresh_accounts(self, accounts) -> None:
         selected_id = self._account_ids.get(self.account_var.get())
         self._account_ids = {
             f"{row['account_number']} - {row['name']}": row["id"] for row in accounts
@@ -319,7 +299,7 @@ class LedgerPage(ttk.Frame):
     def manual_journal(self) -> None:
         try:
             accounts = [
-                row for row in JournalStore.accounts()
+                row for row in self.store.accounts()
                 if row["active"] and not row["is_group"]
             ]
         except DatabaseError as error:
@@ -391,7 +371,7 @@ class LedgerPage(ttk.Frame):
                     account_id, debit_cents=debit_cents, credit_cents=credit_cents,
                     description=description.get().strip(),
                 ))
-            entry_id = JournalStore.post(date_var.get().strip(), memo_var.get(), lines)
+            entry_id = self.store.post(date_var.get().strip(), memo_var.get(), lines)
         except (ValueError, DatabaseError) as error:
             messagebox.showerror("Manual Journal Failed", str(error), parent=window)
             return
@@ -419,7 +399,7 @@ class LedgerPage(ttk.Frame):
         ):
             return
         try:
-            reversal_id = JournalStore.reverse(entry_id, date.today().isoformat(), memo)
+            reversal_id = self.store.reverse(entry_id, date.today().isoformat(), memo)
         except (ValueError, DatabaseError) as error:
             messagebox.showerror("Journal Reversal Failed", str(error), parent=self)
             return
@@ -428,7 +408,7 @@ class LedgerPage(ttk.Frame):
 
     def preview_postings(self) -> None:
         try:
-            preview = preview_cash_postings(self.start_var.get().strip(), self.end_var.get().strip())
+            preview = self.store.preview_cash_postings(self.start_var.get().strip(), self.end_var.get().strip())
             self._show_preview(preview)
         except (ValueError, DatabaseError) as error:
             messagebox.showerror("Cash Posting Preview Failed", str(error), parent=self)
@@ -526,7 +506,7 @@ class LedgerPage(ttk.Frame):
         ):
             return
         try:
-            result = post_cash_postings(
+            result = self.store.post_cash_postings(
                 self.start_var.get().strip(), self.end_var.get().strip(),
                 expected_signature=preview.signature(),
             )
@@ -547,7 +527,7 @@ class LedgerPage(ttk.Frame):
             return
         path = filedialog.asksaveasfilename(
             parent=self, title="Export Ledger Report as PDF", defaultextension=".pdf",
-            initialdir=str(finance_export_folder()),
+            initialdir=str(Path.home() if self.api_mode else finance_export_folder()),
             initialfile=f"ledger-{date.today().isoformat()}.pdf",
             filetypes=(("PDF files", "*.pdf"),),
         )

@@ -407,8 +407,10 @@ def test_shop_margin_limits_color_the_pricing_tab_and_the_saved_report(shop, tmp
 def test_pdf_json_pair_contents_history_and_partial_collision(shop, tmp_path):
     _, build, _ = shop
     root = document_store.setup_document_root(tmp_path / "Documents")
+    from part_builder.folders import ensure_part_build_folder
+
     report = replace(analysis_for(build), proposed=Decimal("13"))
-    pdf, sidecar = save_analysis(report)
+    pdf, sidecar = save_analysis(report, part_folder=ensure_part_build_folder(root, build))
     assert pdf.parent.name == "PRICING ANALYSIS"
     assert pdf.with_suffix(".json") == sidecar
     payload = json.loads(sidecar.read_text())

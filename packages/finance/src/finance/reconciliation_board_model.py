@@ -120,7 +120,7 @@ def load_board(period_id: str = "", *, account_id=None, year=None, month=None) -
             LEFT JOIN invoice_line_items i ON i.purchase_order_line_item_id=l.id
               AND i.invoice_id IN (SELECT id FROM invoices WHERE purchase_order_id=p.id)
             WHERE b.location='Delivered'
-            GROUP BY l.id
+            GROUP BY l.id,p.po_number,p.customer,l.part_number,l.quantity
             HAVING COALESCE(SUM(i.quantity_invoiced), 0) < l.quantity
         """)]
         by_amount = defaultdict(list)

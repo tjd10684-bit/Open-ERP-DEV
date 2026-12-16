@@ -7,9 +7,11 @@ import json
 import re
 import tkinter as tk
 from tkinter import messagebox, ttk
-from typing import Callable
+from typing import Callable, Protocol
 
-from material_certificates.persistence import CertificateStore
+from material_certificates.persistence import Certificate, CertificateStore
+from part_builder.part_model import PartBuild
+from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore
 from qms_common.database import DatabaseError
 from qms_common.document_store import PRODUCTION_FOLDER, DocumentStoreError, ensure_folder
@@ -34,6 +36,33 @@ from .report import write_plan_pdf
 _ERRORS = (DatabaseError, DocumentStoreError, OSError, ValueError)
 _TITLE = "Material Planner"
 OpenPart = Callable[[str, str, str, str], None]
+
+
+class MaterialPlanStoreLike(Protocol):
+    def list_summaries(self) -> list[dict[str, object]]: ...
+    def load(self, entity_id: str) -> MaterialPlan: ...
+    def save(self, plan: MaterialPlan) -> None: ...
+    def delete(self, entity_id: str) -> None: ...
+    def remembered_material(self, part_number: str, revision: str) -> str: ...
+    def material_suggestions(self) -> list[str]: ...
+
+
+class PurchaseOrderStoreLike(Protocol):
+    def list_summaries(
+        self, exclude_fully_closed: bool = False, exclude_blankets: bool = False,
+    ) -> list[dict[str, object]]: ...
+    def load(self, entity_id: str) -> object | None: ...
+    def closed_line_ids(self) -> set[str]: ...
+    def action_history(self, order_id: str) -> list[object]: ...
+
+
+class PartBuildStoreLike(Protocol):
+    def find_id(self, customer: str, part_number: str, revision: str) -> str | None: ...
+    def load(self, entity_id: str) -> PartBuild | None: ...
+
+
+class CertificateStoreLike(Protocol):
+    def list_records(self, *, available_only: bool = False) -> list[Certificate]: ...
 
 
 def _scrolled_tree(parent: tk.Misc, columns: tuple[tuple[str, str, int], ...], *, height: int) -> ttk.Treeview:
@@ -162,8 +191,14 @@ class LineDialog:
         ("material", "Material"),
     )
 
-    def __init__(self, parent: tk.Misc, line: PlanLine | None, suggestions: list[str]) -> None:
+    def __init__(
+        self, parent: tk.Misc, line: PlanLine | None, suggestions: list[str], *,
+        plan_store: MaterialPlanStoreLike = MaterialPlanStore,
+        part_build_store: PartBuildStoreLike = PartBuildStore,
+    ) -> None:
         self.original = line
+        self.plan_store = plan_store
+        self.part_build_store = part_build_store
         self.result: PlanLine | None = None
         self.part_build_id = line.part_build_id if line else ""
         self.stock_description = line.stock_description if line else ""
@@ -219,8 +254,11 @@ class LineDialog:
     def fill_from_part_builder(self) -> None:
         values = {name: variable.get().strip() for name, variable in self.variables.items()}
         try:
-            stock = part_builder_stock(values["customer"], values["part_number"], values["revision"])
-            material = "" if values["material"] else MaterialPlanStore.remembered_material(
+            stock = part_builder_stock(
+                values["customer"], values["part_number"], values["revision"],
+                part_build_store=self.part_build_store,
+            )
+            material = "" if values["material"] else self.plan_store.remembered_material(
                 values["part_number"], values["revision"]
             )
         except _ERRORS as error:
@@ -268,8 +306,25 @@ class LineDialog:
 class MaterialPlannerFrame(ttk.Frame):
     session_key = "material_planner.plan"
 
-    def __init__(self, parent: tk.Misc, on_open_part: OpenPart | None = None) -> None:
+    def __init__(
+        self, parent: tk.Misc, on_open_part: OpenPart | None = None, *,
+        store: MaterialPlanStoreLike = MaterialPlanStore,
+        purchase_order_store: PurchaseOrderStoreLike = PurchaseOrderStore,
+        part_build_store: PartBuildStoreLike = PartBuildStore,
+        certificate_store: CertificateStoreLike = CertificateStore,
+        line_loader: Callable[[str], list[PlanLine]] | None = None,
+    ) -> None:
         super().__init__(parent, padding=12)
+        self.store = store
+        self.purchase_order_store = purchase_order_store
+        self.part_build_store = part_build_store
+        self.certificate_store = certificate_store
+        self.line_loader = line_loader or (
+            lambda order_id: lines_from_purchase_order(
+                order_id, purchase_order_store=self.purchase_order_store,
+                part_build_store=self.part_build_store, plan_store=self.store,
+            )
+        )
         self.plan = MaterialPlan()
         self.persisted = False
         self.certificate_numbers: dict[str, str] = {}
@@ -409,7 +464,7 @@ class MaterialPlannerFrame(ttk.Frame):
     # ----- saved plans -----
     def refresh_plans(self) -> None:
         try:
-            summaries = MaterialPlanStore.list_summaries()
+            summaries = self.store.list_summaries()
         except _ERRORS as error:
             messagebox.showerror(_TITLE, str(error), parent=self)
             return
@@ -430,7 +485,7 @@ class MaterialPlannerFrame(ttk.Frame):
             self._reselect_current_plan()
             return
         try:
-            self.display(MaterialPlanStore.load(selected[0]), persisted=True)
+            self.display(self.store.load(selected[0]), persisted=True)
         except _ERRORS as error:
             messagebox.showerror(_TITLE, str(error), parent=self)
 
@@ -454,7 +509,7 @@ class MaterialPlannerFrame(ttk.Frame):
             return True
         if not self.persisted:
             return False
-        saved = next((row for row in MaterialPlanStore.list_summaries() if row["id"] == self.plan.entity_id), None)
+        saved = next((row for row in self.store.list_summaries() if row["id"] == self.plan.entity_id), None)
         return saved is not None and " ".join(str(saved["name"]).split()).casefold() == name
 
     def show_saved_plan(self, plan_id: str) -> bool:
@@ -462,14 +517,14 @@ class MaterialPlannerFrame(ttk.Frame):
         if self.has_unsaved_changes():
             self.refresh_plans()
             return False
-        self.display(MaterialPlanStore.load(plan_id), persisted=True)
+        self.display(self.store.load(plan_id), persisted=True)
         self.refresh_plans()
         return True
 
     def save(self) -> bool:
         plan = self.collect()
         try:
-            MaterialPlanStore.save(plan)
+            self.store.save(plan)
         except _ERRORS as error:
             messagebox.showerror(_TITLE, str(error), parent=self)
             return False
@@ -488,7 +543,7 @@ class MaterialPlannerFrame(ttk.Frame):
         ):
             return
         try:
-            MaterialPlanStore.delete(self.plan.entity_id)
+            self.store.delete(self.plan.entity_id)
         except _ERRORS as error:
             messagebox.showerror(_TITLE, str(error), parent=self)
             return
@@ -570,7 +625,7 @@ class MaterialPlannerFrame(ttk.Frame):
             return
         try:
             self.certificate_numbers = {
-                record.entity_id: record.cert_number for record in CertificateStore.list_records()
+                record.entity_id: record.cert_number for record in self.certificate_store.list_records()
             }
         except _ERRORS:
             self.certificate_numbers = {}
@@ -592,7 +647,7 @@ class MaterialPlannerFrame(ttk.Frame):
 
     def _suggestions(self) -> list[str]:
         try:
-            saved = MaterialPlanStore.material_suggestions()
+            saved = self.store.material_suggestions()
         except _ERRORS:
             saved = []
         current = [line.material for line in self.plan.lines if line.material]
@@ -600,7 +655,7 @@ class MaterialPlannerFrame(ttk.Frame):
 
     def add_purchase_orders(self, order_ids: list[str]) -> list[str]:
         """Add the open lines of each PO; returns one message per PO (added or refused)."""
-        summaries = {row["id"]: row for row in PurchaseOrderStore.list_summaries()}
+        summaries = {row["id"]: row for row in self.purchase_order_store.list_summaries()}
         messages = []
         for order_id in order_ids:
             summary = summaries.get(order_id)
@@ -608,8 +663,10 @@ class MaterialPlannerFrame(ttk.Frame):
                 messages.append("A selected PO is no longer saved.")
                 continue
             try:
-                check_order_can_be_added(self.plan, summary)
-                lines = lines_from_purchase_order(order_id)
+                check_order_can_be_added(
+                    self.plan, summary, purchase_order_store=self.purchase_order_store,
+                )
+                lines = self.line_loader(order_id)
             except _ERRORS as error:
                 messages.append(str(error))
                 continue
@@ -626,7 +683,7 @@ class MaterialPlannerFrame(ttk.Frame):
 
     def add_from_po(self) -> None:
         try:
-            summaries = PurchaseOrderStore.list_summaries(exclude_fully_closed=True)
+            summaries = self.purchase_order_store.list_summaries(exclude_fully_closed=True)
         except _ERRORS as error:
             messagebox.showerror(_TITLE, str(error), parent=self)
             return
@@ -647,7 +704,9 @@ class MaterialPlannerFrame(ttk.Frame):
         messagebox.showinfo(_TITLE, "\n".join(messages), parent=self)
 
     def add_line(self) -> None:
-        line = LineDialog(self, None, self._suggestions()).show(self)
+        line = LineDialog(
+            self, None, self._suggestions(), plan_store=self.store, part_build_store=self.part_build_store,
+        ).show(self)
         if line is not None:
             self.plan.lines.append(line)
             self.render()
@@ -658,7 +717,9 @@ class MaterialPlannerFrame(ttk.Frame):
         if len(lines) != 1:
             messagebox.showinfo(_TITLE, "Select one part line to edit.", parent=self)
             return
-        updated = LineDialog(self, lines[0], self._suggestions()).show(self)
+        updated = LineDialog(
+            self, lines[0], self._suggestions(), plan_store=self.store, part_build_store=self.part_build_store,
+        ).show(self)
         if updated is not None:
             self.replace_line(updated)
 
@@ -695,7 +756,7 @@ class MaterialPlannerFrame(ttk.Frame):
             return
         from material_certificates.gui import choose_certificate
 
-        record = choose_certificate(self)
+        record = choose_certificate(self, store=self.certificate_store)
         if record is not None:
             self.certificate_numbers[record.entity_id] = record.cert_number
             for line in lines:
@@ -727,7 +788,7 @@ class MaterialPlannerFrame(ttk.Frame):
         changed = []
         try:
             for line in targets:
-                if refresh_from_part_builder(line):
+                if refresh_from_part_builder(line, part_build_store=self.part_build_store):
                     changed.append(line)
         except (*_ERRORS, RuntimeError) as error:
             self.status.set(f"Could not read Part Builder: {error}")
