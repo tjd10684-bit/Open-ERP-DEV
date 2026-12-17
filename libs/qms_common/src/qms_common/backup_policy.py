@@ -18,11 +18,12 @@ import logging
 import re
 import shutil
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .database import DatabaseError, open_connection
+from .database import Connection, DatabaseError, begin_write, open_connection
 
 logger = logging.getLogger(__name__)
 
@@ -78,14 +79,16 @@ def _sanitize(policy: BackupPolicy) -> BackupPolicy:
     )
 
 
-def get_backup_policy(database_path: str | Path | None = None) -> BackupPolicy:
-    """The stored policy, or defaults when none is saved or it is unreadable."""
+def get_backup_policy(database_path: str | Path | None = None, *, strict: bool = False) -> BackupPolicy:
+    """The stored policy, with defaults on unreadable data only in non-strict mode."""
     try:
         with open_connection(database_path) as connection:
             row = connection.execute(
                 "SELECT value FROM suite_metadata WHERE key = ?", (_POLICY_KEY,)
             ).fetchone()
     except (DatabaseError, OSError):
+        if strict:
+            raise
         return BackupPolicy()
     if not row:
         return BackupPolicy()
@@ -94,9 +97,11 @@ def get_backup_policy(database_path: str | Path | None = None) -> BackupPolicy:
 
         data = json.loads(row[0])
         if not isinstance(data, dict):
-            return BackupPolicy()
+            raise ValueError("Expected a backup policy object.")
         return _sanitize(BackupPolicy(**{k: v for k, v in data.items() if k in BackupPolicy.__dataclass_fields__}))
-    except (ValueError, TypeError):
+    except (ValueError, TypeError) as error:
+        if strict:
+            raise DatabaseError("The saved backup policy is invalid.") from error
         return BackupPolicy()
 
 
@@ -105,18 +110,24 @@ def backups_enabled(database_path: str | Path | None = None) -> bool:
     return get_backup_policy(database_path).enabled
 
 
-def save_backup_policy(policy: BackupPolicy, database_path: str | Path | None = None) -> BackupPolicy:
+def save_backup_policy(
+    policy: BackupPolicy, database_path: str | Path | None = None,
+    *, before_commit: Callable[[Connection], None] | None = None,
+) -> BackupPolicy:
     """Validate and persist the policy; returns the sanitized copy that was stored."""
     import json
 
     clean = _sanitize(policy)
     _validate_locations(clean, database_path)
     with open_connection(database_path) as connection:
+        begin_write(connection)
         connection.execute(
             "INSERT INTO suite_metadata (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (_POLICY_KEY, json.dumps(clean.__dict__)),
         )
+        if before_commit is not None:
+            before_commit(connection)
     return clean
 
 

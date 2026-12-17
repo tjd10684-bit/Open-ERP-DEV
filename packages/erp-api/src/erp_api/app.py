@@ -16,7 +16,7 @@ from pathlib import Path as FilePath, PureWindowsPath
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StrictInt
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -220,6 +220,32 @@ class ScheduleRowsOut(BaseModel):
     rows: list[ScheduleRowOut]
 
 
+class PilotScheduleRowOut(BaseModel):
+    po_number: str
+    part_number: str
+    revision: str
+    quantity: int
+    due_date: str
+    quoted_price: str | None = None
+    po_unit_price: str | None = None
+
+    @classmethod
+    def from_row(cls, row: ScheduleRow, *, include_prices: bool) -> "PilotScheduleRowOut":
+        result = cls(
+            po_number=row.display_number, part_number=row.part_number, revision=row.revision,
+            quantity=row.quantity, due_date=row.due_date,
+        )
+        if include_prices:
+            result.quoted_price = _decimal_text(row.quoted_price) if row.quoted_price is not None else None
+            result.po_unit_price = _decimal_text(row.po_unit_price) if row.po_unit_price is not None else None
+        return result
+
+
+class PilotScheduleOut(BaseModel):
+    show_prices: bool
+    rows: list[PilotScheduleRowOut]
+
+
 class BoardStepModel(BaseModel):
     station: str
     op_type: str
@@ -311,7 +337,7 @@ class BoardAdvanceIn(BoardActionIn):
 
 
 class BoardAssignmentsIn(BoardActionIn):
-    choices: list[str]
+    choices: dict[int, str]
 
 
 class BoardStationIn(BaseModel):
@@ -1461,10 +1487,32 @@ def create_app(
             }
 
     if token is None:
-        from . import server_pilot
+        from . import server_pilot, server_schedule
+        from .accounts import AccessRole
 
         auth.register(app)
         server_pilot.register_setup(app)
+        server_schedule.register(app)
+
+        @app.get("/v1/pilot/schedule", response_model_exclude_unset=True)
+        def pilot_schedule(
+            response: Response, role: Annotated[AccessRole, Depends(auth.require_role)],
+        ) -> PilotScheduleOut:
+            show_prices = role.schedule_full
+            try:
+                rows = ScheduleStore.load_rows(
+                    prepare=False, include_financials=show_prices,
+                    include_comments=False, include_traveler_sync=False,
+                )
+            except (DatabaseError, sqlite3.Error) as error:
+                logger.exception("Could not load the server schedule preview")
+                raise HTTPException(503, "The server could not load the schedule. Check workspace setup.") from error
+            response.headers["Cache-Control"] = "no-store"
+            return PilotScheduleOut(show_prices=show_prices, rows=[
+                PilotScheduleRowOut.from_row(row, include_prices=show_prices)
+                for row in rows if not row.is_blanket_balance
+            ])
+
         return app
 
     from . import agent_reads, blankets, documents, maintenance, settings

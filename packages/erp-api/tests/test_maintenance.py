@@ -75,7 +75,9 @@ def test_postgresql_backup_is_server_managed_except_manual_dump(client, monkeypa
     target = PostgreSQLTarget("server", "shop", "operator")
     monkeypatch.setattr(database, "_database_path", target)
     calls = []
-    monkeypatch.setattr(maintenance, "create_postgresql_snapshot", lambda db: calls.append(db) or Path("shop.dump"))
+    monkeypatch.setattr(
+        maintenance, "create_postgresql_snapshot", lambda db, **_: calls.append(db) or Path("shop.dump"),
+    )
     remote = RemoteBackups(client)
     assert remote.policy() is None
     assert remote.snapshot(automatic=True) is None

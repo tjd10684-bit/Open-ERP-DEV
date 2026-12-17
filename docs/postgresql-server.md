@@ -1,15 +1,14 @@
 # PostgreSQL server setup for Open ERP (multi-user)
 
-> **Status: draft, not available for production.** Connection/credential/driver groundwork
-> exists, but the server picker, full schema/SQL support and verified migration are not
-> implemented. SQLite remains the supported backend (see
-> `docs/adr/0023-postgresql-multi-user-backend.md`). This document describes the planned setup and
-> administration guide for whoever runs the always-on server. It will be validated on a
-> reference setup with multiple clients and a real restore before the feature ships.
+> **Status: private pilot only; not available for production.** The server-workspace picker
+> and a restricted HTTPS API pilot exist, but business coverage, migration, multi-client
+> validation and deployment recovery are incomplete. SQLite remains supported for local
+> workspaces (see [ADR 0023](./adr/0023-postgresql-multi-user-backend.md)). Validate this
+> guide with a disposable workspace and a real restore before production use.
 
 This is for the **server administrator** - the one-time setup of the machine that holds the
-shared database. Day-to-day users do not do any of this; they connect from Open ERP's
-database picker (see "Connecting a client" at the end).
+shared database. Day-to-day users connect to the HTTPS API through **Server Workspaces...**;
+they do not need PostgreSQL credentials.
 
 ## What this gives you
 
@@ -88,10 +87,8 @@ Tailscale is for approved devices connecting from outside the shop. Shop devices
 LAN directly. Keep PostgreSQL and file shares off the Tailscale access path; remote users
 should reach the ERP application, which will enforce user permissions.
 
-The direct PostgreSQL client instructions below are for controlled LAN testing of the
-current database groundwork. The planned production architecture has clients connect to
-the ERP application/API, with PostgreSQL kept on the server and unavailable to remote
-devices.
+The API and PostgreSQL run on the server. Workstations connect to the API over verified
+HTTPS; PostgreSQL stays on the server and is not exposed to workstations.
 
 ### Product references discussed
 
@@ -137,25 +134,17 @@ CREATE DATABASE open_erp OWNER open_erp_app;
 password manager. The application stores it in the operating-system credential vault, not in
 its JSON connection registry.
 
-## 3. Allow the shop's network to connect
+## 3. Restrict database access and prepare the API
 
-By default PostgreSQL only listens on the server itself. To let other PCs connect:
-
-1. In `postgresql.conf`, set `listen_addresses` to the server's network address (or `*` to
-   listen on all interfaces).
-2. In `pg_hba.conf`, add a line allowing the shop's subnet to reach the `open_erp` database
-   with a password, for example:
-
-   ```
-   host  open_erp  open_erp_app  192.168.1.0/24  scram-sha-256
-   ```
-
-   Adjust the subnet to your network. Require `scram-sha-256` password authentication.
-3. Open TCP port **5432** in the server's firewall, restricted to the shop's subnet.
-4. Restart PostgreSQL for the changes to take effect.
-
-Only the shop's own network should be able to reach the database. Do not expose port 5432 to
-the internet.
+1. Keep PostgreSQL listening only on the server (`listen_addresses = 'localhost'`) and
+   configure `pg_hba.conf` for the host's local connection using appropriate authentication.
+   Do not open port 5432 to workstations or the internet.
+2. Save the PostgreSQL connection and credential in the host OS account that will run the
+   API. Use a disposable workspace for the pilot, not the live shop database.
+3. Follow the [private HTTPS pilot instructions](../packages/erp-api/README.md#start-a-private-https-setup-pilot)
+   to provision the initial administrator, configure a certificate trusted by clients, and
+   bind the API only to the intended private interface. Restrict the API port with the
+   firewall; do not disable certificate checks or expose the pilot publicly.
 
 ## 4. Set up server-side backups
 
@@ -187,6 +176,12 @@ as the server.
    scheduled task, mirror archives, or prune PostgreSQL backups. Nightly is a starting point
    if losing up to a day of changes is acceptable.
 
+Manual snapshots requested through the private API are staged on this host and published
+with an audit entry for the requesting administrator. If the API reports an audit failure,
+it will not keep the new archive. After an abrupt API-host shutdown during a manual backup,
+check for leftover staging folders or archives without matching creation events before
+relying on them. Scheduled backups run independently and should have their own job logs.
+
 **Before deleting a PO:** Open ERP waits for a new archive before removing any records. In
 API mode this runs on the API host (your PC in the loopback pilot). The required locks can
 briefly delay writes to PO-related tables, but reads can continue. If the backup fails, times
@@ -208,18 +203,25 @@ rather than to a saved archive, set up and test base backups with WAL archiving 
 
 ## 5. Connecting a client
 
-> **Planned change (ADR 0025):** clients will not connect to PostgreSQL directly. The Open ERP
-> API will run on this server next to PostgreSQL, and PostgreSQL will listen on the server
-> itself only (`listen_addresses = 'localhost'`). The steps below and the network access in
-> section 3 are for LAN testing only and will be replaced by API connection steps.
+1. On each workstation, trust the API certificate's issuer and open Open ERP's workspace
+   picker. Choose **Server Workspaces...**.
+2. Enter the API's HTTPS URL and the Open ERP account username and password. The URL must
+   match the certificate; do not enter PostgreSQL credentials.
+3. Confirm the workspace identity. Use host-granted Shop Floor or Office roles to test the
+   limited Schedule and Shop Board pilot described in the
+   [API guide](../packages/erp-api/README.md#grant-a-business-role).
 
-Each person connects from their own PC; no server access is needed.
+### Disposable pilot rehearsal
 
-1. Open Open ERP. In the database picker, choose **"Connect to a server database..."**.
-2. Enter the server's host (or IP), port **5432**, database `open_erp`, and the
-   `open_erp_app` username and password.
-3. Open ERP tests the connection and remembers it; after that it opens straight to the
-   server like a recent database.
+- [ ] Use a disposable PostgreSQL workspace and test accounts; confirm the target before
+  starting and leave live workspaces and credentials untouched.
+- [ ] Connect two clients and verify Shop Floor cannot view prices or comments or perform
+  Office-only actions, including through direct API requests.
+- [ ] Exercise simultaneous edits and confirm stale updates are rejected. Disconnect and
+  reconnect a client, revoke its session, and switch users on one workstation.
+- [ ] Create a backup, restore it into a separate empty scratch database, and verify
+  representative records, identities, audit history, and document recovery procedures.
+- [ ] Record any failures before considering a production rollout; recheck local SQLite.
 
 ## 6. Migrating an existing SQLite database
 
@@ -236,8 +238,8 @@ step, not something the app does silently:
 ## 7. Administration notes
 
 - **Upgrades:** apply Open ERP and PostgreSQL upgrades in a compatible order; back up first.
-- **Outages:** if clients cannot connect, check that the PostgreSQL service is running, the
-  firewall allows 5432 from the subnet, and `pg_hba.conf` still matches the network.
+- **Outages:** check the API and PostgreSQL services on the host, the API's private firewall
+  rule, server certificate and hostname, and PostgreSQL's local authentication.
 - **Backup/restore drills:** periodically restore a backup to a scratch database to confirm
   the backups are usable.
 

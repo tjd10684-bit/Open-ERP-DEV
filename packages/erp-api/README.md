@@ -11,14 +11,16 @@ yet API-enforced. The loopback application token identifies the local app, not a
   `erp_api.local.LocalApiServer`. It listens only on `127.0.0.1`, on a free port, with a new
   random token each time.
 - **Server setup pilot:** a restricted HTTPS API lets users sign in and administrators
-  prepare a workspace. Business routes are not registered in this mode. Keep the pilot
-  on a private interface; it is not the production multi-user server.
+  prepare a workspace. Its business routes are limited to the role-protected Master Schedule
+  and Shop Board slice. Keep the pilot on a private interface; it is not the production multi-user server.
 
 Server-hosted API mode (`create_app(None)`) accepts database-backed user sessions instead of a
 shared application token. Create a desktop client with `ApiClient.for_server(url)` before
 signing in. It verifies the HTTPS certificate and does not follow redirects. Sessions expire
 after eight hours and can be revoked with `logout()`. Accounts are independent of Employee
 Registry records and may optionally link to one. Passwords are stored as salted PBKDF2 hashes.
+The desktop locks server workspaces after the configured idle timeout, checks the active
+session every 30 seconds, and closes the Master Schedule when the session or role changes.
 
 ### Start a private HTTPS setup pilot
 
@@ -39,7 +41,8 @@ Registry records and may optionally link to one. Passwords are stored as salted 
    DNS name. Do not bind a public interface or turn off certificate verification.
 4. Open **Server Workspaces...** in the desktop workspace picker and sign in. The administrator
    panel provides company settings, document-folder status, backup settings/test backup, and
-   account onboarding. Other users can confirm they can sign in; no one opens business screens.
+   account onboarding. Accounts assigned a business role on the host can open the Schedule,
+   Calendar, and Board views described below.
 5. To initialize or locate the shared folder, run this on the API host with its workspace
    configuration, then check **Shared Documents** in the desktop:
 
@@ -60,7 +63,7 @@ Registry records and may optionally link to one. Passwords are stored as salted 
   under the same workspace configuration as the API. Verify the displayed database before
   entering credentials. Bootstrap succeeds only while no accounts exist.
 - A signed-in administrator can list and create accounts, disable or re-enable them, and
-  reset passwords. Use the `is_admin` flag at creation to provision a second administrator.
+  reset passwords for accounts without a business role. Use the `is_admin` flag at creation to provision a second administrator.
   The API refuses to disable the last active administrator. Disabling an account does not
   change Employee Registry records.
 - If no administrator can sign in, a trusted server operator can run
@@ -72,9 +75,44 @@ Registry records and may optionally link to one. Passwords are stored as salted 
   60-second window, including successful attempts. Limits are shared by API workers using
   the workspace database. A throttled request returns `429` with `Retry-After` in seconds.
 
-Clients use `erp_api.client.ApiClient`, which needs only the Python standard library. The same
-client works in both modes, but the normal business routes are available only in the loopback
-application-token mode until server-side business authorization is implemented.
+### Grant a business role
+
+Server accounts use the same built-in roles as desktop sign-in: Shop Floor, Office, and Admin.
+Use an already initialized test workspace with schedule data. On the trusted API host, confirm
+the database shown by the command and enter the username of an existing server account:
+
+```powershell
+python -m erp_api.auth_admin --role shop_floor
+python -m erp_api.auth_admin --role office
+python -m erp_api.auth_admin --role admin
+python -m erp_api.auth_admin --role none
+```
+
+The server workspace currently opens the Schedule, Calendar, and Board views. Shop Floor can
+read production data and update board progress, routing, and machine assignments; responses
+omit prices, invoice details, and comments. Office and Admin can also read schedule prices and
+invoice details, edit comments and statuses, and close or reopen lines. Changes are checked by
+the API on every request. Payments, Quotes, Blankets, and cross-module actions are not enabled
+in the server Master Schedule yet.
+The Admin role is business access only; it does not make an account a setup administrator, and
+setup administrators receive no role automatically. When granting a role or resetting a role
+holder's password, set a fresh password on the host using the corresponding command; it
+invalidates previous sessions. Desktop password resets are blocked while a role is present, so a
+setup administrator cannot take over a role holder's account. To remove access, select `none`;
+the API checks the current role on each request. Reopen or sign back into the desktop pilot to
+refresh the link and preview.
+
+The client uses `erp_api.client.ApiClient`. In server mode, only the explicitly role-protected
+schedule and board routes below are available; other business routes remain unregistered.
+Server Schedule, Shop Board, company-profile, and SQLite backup-policy writes commit in the
+same transaction as their audit entries. The API rolls back the edit if the actor no longer
+has access or the audit write fails. Retention cleanup starts only after the policy commits.
+Server-requested snapshots are staged on the host. The server rechecks the administrator
+session and inserts the audit entry before publishing the file or folder. If the rename
+fails, the entry is rolled back; if the audit commit fails, the server withdraws the snapshot
+before any SQLite mirroring or pruning runs. This compensates for reported failures; it is
+not a crash-atomic transaction across the database and filesystem. Host-scheduled PostgreSQL
+backups remain outside the API audit history.
 
 ## Endpoints (version 1, pilot)
 
@@ -85,11 +123,21 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | POST | `/v1/auth/login` | In server mode, exchanges a username/password for an eight-hour bearer session. |
-| GET | `/v1/auth/me` | Returns the account and session identity for a user session. |
+| GET | `/v1/auth/me` | Returns the account and session identity, including `role` (`shop_floor`, `office`, `admin`, or `null`). |
+| GET | `/v1/pilot/schedule` | Returns `show_prices` and `rows`; only registered in server mode. A host-granted role is required. Shop Floor responses omit `quoted_price` and `po_unit_price` entirely. |
+| GET | `/v1/master-schedule/rows` | Role-protected schedule data. Shop Floor receives no prices, invoice details, or comments. |
+| GET, POST, PUT, DELETE | `/v1/shop-board/*` | Role-protected Board reads, progress, routing, station, and machine operations. Shop Floor responses omit prices, invoice details, and comments. |
+| PUT | `/v1/master-schedule/rows/{line_id}/comment` | Office or Admin only. |
+| PUT | `/v1/master-schedule/rows/{line_id}/manual-status` | Office or Admin only. |
+| POST | `/v1/master-schedule/close` | Office or Admin only; closes confirmed eligible lines. |
+| POST | `/v1/master-schedule/rows/{line_id}/reopen` | Office or Admin only. |
 | POST | `/v1/auth/logout` | Revokes the current user session. |
 | GET, POST | `/v1/auth/accounts` | Administrator only. List accounts or create one with `username`, `password`, optional `employee_id` and optional `is_admin` (defaults to false). |
 | PUT | `/v1/auth/accounts/{id}/active` | Administrator only. Set `{"active": false}` or `{"active": true}`. Disabling the last active administrator returns 409. |
 | POST | `/v1/auth/accounts/{id}/reset-password` | Administrator only. Set a new `password` and revoke the account's existing sessions. |
+| GET | `/v1/auth/sessions` | Administrator only. Lists active sessions with account, start, expiry, and current-session details; never returns bearer tokens. |
+| DELETE | `/v1/auth/sessions/{id}` | Administrator only. Revokes another active session; revoking the current administrator session returns 409. |
+| GET | `/v1/auth/audit` | Administrator only. Returns the latest 100 account, company-profile, backup-policy, backup-snapshot, session, Master Schedule and Shop Board changes with server-recorded UTC times and actor identity. Passwords, bearer tokens, company-profile contents, and comment contents are never recorded. Trusted-host operations have a `trusted_host` actor rather than a user identity. |
 | GET | `/health` | Confirms the API is running and reports `api_version`. |
 | GET | `/v1/workspace` | Returns the stable workspace UUID, backend, and API version. |
 | GET | `/v1/setup/documents` | Server pilot administrator only. Reports whether the host can find the shared folder, without returning its full path. |

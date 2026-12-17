@@ -1,4 +1,4 @@
-"""Trusted server-local bootstrap and emergency administrator recovery."""
+"""Trusted server-local bootstrap, administrator recovery, and pilot access grants."""
 
 from __future__ import annotations
 
@@ -9,25 +9,43 @@ from warnings import catch_warnings, simplefilter
 from qms_common.database import DatabaseError, configure_database, get_database_target
 from qms_common.database_targets import PostgreSQLTarget
 
-from .accounts import AccountNotFound, create_first_admin, recover_admin
+from .accounts import AccessRole, AccountNotFound, create_first_admin, recover_admin, set_account_role
+
+
+def _read_password(prompt: str) -> str:
+    with catch_warnings():
+        simplefilter("error", GetPassWarning)
+        password = getpass(prompt)
+        confirmation = getpass("Confirm password: ")
+    if password != confirmation:
+        raise SystemExit("Passwords do not match.")
+    return password
 
 
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--recover", action="store_true", help="Reset an existing active administrator's password.")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--recover", action="store_true", help="Reset an existing active administrator's password.")
+    actions.add_argument(
+        "--role", choices=("none", *(role.value for role in AccessRole)),
+        help="Set the business role (same as desktop sign-in roles) for an existing account. "
+             "Grants require a new password.",
+    )
     args = parser.parse_args()
     try:
         target = get_database_target()
         configure_database(target)
         location = f"{target.database} on {target.host}:{target.port}" if isinstance(target, PostgreSQLTarget) else target
         print(f"Workspace database: {location}")
+        if args.role is not None:
+            username = input("Account username: ")
+            role = None if args.role == "none" else AccessRole(args.role)
+            password = _read_password("New account password (12+ characters): ") if role is not None else None
+            username = set_account_role(username, role, password=password)
+            print(f"Set the business role for '{username}' to {args.role}.")
+            return
         username = input("Administrator username: ")
-        with catch_warnings():
-            simplefilter("error", GetPassWarning)
-            password = getpass("Administrator password (12+ characters): ")
-            confirmation = getpass("Confirm administrator password: ")
-        if password != confirmation:
-            raise SystemExit("Passwords do not match.")
+        password = _read_password("Administrator password (12+ characters): ")
         if args.recover:
             recover_admin(username, password)
             print("Administrator password reset. Previous sessions were revoked.")

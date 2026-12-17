@@ -9,7 +9,7 @@ import logging
 from pathlib import PureWindowsPath
 import sqlite3
 
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field, StrictFloat
 
 from qms_common import inflation, session, todo_settings
@@ -18,6 +18,8 @@ from qms_common.database import DatabaseError, begin_write, open_connection
 from qms_common.document_store import DocumentRootSetting, load_root_setting, read_root_setting, write_root_setting
 from quote_builder.history import list_history
 from quote_builder.margin import MarginLimits, save_margin_limits
+
+from . import audit
 
 logger = logging.getLogger(__name__)
 
@@ -78,12 +80,15 @@ def register_company(app: FastAPI | APIRouter) -> None:
             return Profile(**data)
 
     @app.put("/v1/settings/company", status_code=204)
-    def save_company(profile: Profile) -> None:
+    def save_company(profile: Profile, request: Request) -> None:
         with _operation():
             data = profile.model_dump()
             for key in ("logo", "application_icon"):
                 data[key] = base64.b64decode(data[key], validate=True)
-            save_company_profile(CompanyProfile(**data))
+            save_company_profile(
+                CompanyProfile(**data),
+                before_commit=audit.setup_before_commit(request, "setup.company.update", "company_profile"),
+            )
 
 
 def register(app: FastAPI) -> None:

@@ -6,12 +6,12 @@ import functools
 import json
 import logging
 import os
-import shutil
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Callable, Iterator
 from urllib.parse import quote
 from uuid import UUID, uuid4
@@ -709,7 +709,31 @@ def create_database_file(path: str | Path) -> Path:
     return database_path
 
 
-def create_recovery_snapshot(path: str | Path | None = None) -> Path:
+SnapshotPublication = Callable[[str], AbstractContextManager[None]]
+
+
+def publish_snapshot(staged: Path, destination: Path, publication: SnapshotPublication | None) -> None:
+    """Publish a staged backup and withdraw it if the accompanying transaction fails."""
+    published = committed = False
+    try:
+        with publication(destination.name) if publication is not None else nullcontext():
+            if destination.exists() or destination.is_symlink():
+                raise FileExistsError(f"A snapshot already exists: {destination}")
+            staged.rename(destination)
+            published = True
+        committed = True
+    finally:
+        if published and not committed:
+            try:
+                destination.rename(staged)
+            except OSError as error:
+                logger.exception("Could not withdraw failed snapshot publication: %s", destination)
+                raise DatabaseError("Snapshot publication failed; check the host backup folder.") from error
+
+
+def create_recovery_snapshot(
+    path: str | Path | None = None, *, publication: SnapshotPublication | None = None,
+) -> Path:
     """Create a consistent database backup and JSON exports beside the selected database.
 
     After the local snapshot is written, the saved backup policy mirrors it to any
@@ -722,26 +746,21 @@ def create_recovery_snapshot(path: str | Path | None = None) -> Path:
         raise DatabaseError(f"Open ERP database file does not exist: {database_path}")
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     snapshot_dir = database_path.parent / f"{database_path.stem}_backups" / timestamp
-    snapshot_dir.mkdir(parents=True, exist_ok=False)
-    target_temp = snapshot_dir / "database.tmp"
-    target_path = snapshot_dir / database_path.name
     try:
-        source = connect_existing(database_path)
-        target = sqlite3.connect(target_temp)
-        try:
-            source.backup(target)
-            result = target.execute("PRAGMA integrity_check").fetchone()
-            if result is None or result[0] != "ok":
-                raise DatabaseError(f"Backup integrity check failed: {result[0] if result else 'no result'}")
-            target.commit()
-        finally:
-            target.close()
-            source.close()
-        target_temp.replace(target_path)
-        with open_connection(target_path) as connection:
-            _export_module_tables(connection, snapshot_dir)
+        snapshot_dir.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".staging-", dir=snapshot_dir.parent) as staging:
+            staged = Path(staging)
+            target_path = staged / database_path.name
+            with closing(connect_existing(database_path)) as source, closing(sqlite3.connect(target_path)) as target:
+                source.backup(target)
+                result = target.execute("PRAGMA integrity_check").fetchone()
+                if result is None or result[0] != "ok":
+                    raise DatabaseError(f"Backup integrity check failed: {result[0] if result else 'no result'}")
+                target.commit()
+            with open_connection(target_path) as connection:
+                _export_module_tables(connection, staged)
+            publish_snapshot(staged, snapshot_dir, publication)
     except (OSError, sqlite3.Error, DatabaseError) as error:
-        shutil.rmtree(snapshot_dir, ignore_errors=True)
         raise DatabaseError(f"Could not create recovery snapshot: {error}") from error
     _maintain_backups(database_path, snapshot_dir)
     return snapshot_dir

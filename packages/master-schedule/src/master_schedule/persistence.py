@@ -8,6 +8,7 @@ and marking an invoice paid write through the owning modules' stores so every mo
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 
@@ -18,6 +19,7 @@ from job_traveler.po_review import out_of_sync_lines
 from po_builder.persistence import PurchaseOrderStore, cancellation_states
 from qms_common.database import (
     DatabaseError,
+    Connection,
     StaleRecordError,
     database_backend,
     initialize_database,
@@ -75,7 +77,7 @@ def _ensure_tables(connection: sqlite3.Connection) -> None:
 
 
 @contextmanager
-def board_connection(*, write: bool = False):
+def board_connection(*, write: bool = False, before_commit: Callable[[Connection], None] | None = None):
     try:
         with open_connection() as connection:
             ensure_schema(connection)
@@ -85,8 +87,24 @@ def board_connection(*, write: bool = False):
             else:
                 connection.execute("BEGIN")
             yield connection
+            if before_commit is not None:
+                before_commit(connection)
     except sqlite3.Error as error:
         raise DatabaseError(f"Could not access shop board: {error}") from error
+
+
+@contextmanager
+def schedule_write_connection(
+    before_commit: Callable[[Connection], None] | None = None, *, prepare_postgresql: bool = False,
+):
+    with open_connection() as connection:
+        if database_backend() != "postgresql" or prepare_postgresql:
+            ensure_schema(connection)
+            connection.commit()
+        begin_write(connection)
+        yield connection
+        if before_commit is not None:
+            before_commit(connection)
 
 
 def component_schedule_rows(
@@ -373,14 +391,14 @@ class ScheduleStore:
         return rows
 
     @staticmethod
-    def set_manual_status(line_id: str, manual_status: str, *, expected: str | None = None) -> None:
+    def set_manual_status(
+        line_id: str, manual_status: str, *, expected: str | None = None,
+        before_commit: Callable[[Connection], None] | None = None,
+    ) -> None:
         """Set a manual status (one of ``MANUAL_STATUSES``) or ``""`` to go back to automatic."""
         if manual_status and manual_status not in MANUAL_STATUSES:
             raise ValueError(f"{manual_status!r} can't be set by hand.")
-        with open_connection() as connection:
-            begin_write(connection)
-            if database_backend() != "postgresql":
-                ensure_schema(connection)
+        with schedule_write_connection(before_commit) as connection:
             row = connection.execute(
                 """SELECT po.order_type, COALESCE(n.manual_status, '') AS manual_status,
                           EXISTS (SELECT 1 FROM invoice_line_items il JOIN invoices i ON i.id=il.invoice_id
@@ -400,9 +418,10 @@ class ScheduleStore:
             _upsert_note(connection, line_id, "manual_status", manual_status)
 
     @staticmethod
-    def set_comment(line_id: str, comment: str) -> None:
-        with open_connection() as connection:
-            ensure_schema(connection)
+    def set_comment(
+        line_id: str, comment: str, *, before_commit: Callable[[Connection], None] | None = None,
+    ) -> None:
+        with schedule_write_connection(before_commit, prepare_postgresql=True) as connection:
             _upsert_note(connection, line_id, "comment", comment.strip())
 
     @staticmethod
@@ -410,12 +429,13 @@ class ScheduleStore:
         PurchaseOrderStore.set_line_closed(line_id, closed)
 
     @staticmethod
-    def close_confirmed_lines(line_ids: list[str]) -> None:
+    def close_confirmed_lines(
+        line_ids: list[str], *, before_commit: Callable[[Connection], None] | None = None,
+    ) -> None:
         """Close only the confirmed set; a stale selection must be reviewed again."""
         if not line_ids:
             raise ValueError("Select at least one line to close.")
-        with open_connection() as connection:
-            begin_write(connection)
+        with schedule_write_connection(before_commit) as connection:
             rows = ScheduleStore.load_rows(
                 connection=connection, prepare=database_backend() != "postgresql", include_traveler_sync=False,
             )
@@ -426,11 +446,10 @@ class ScheduleStore:
             PurchaseOrderStore.close_lines(connection, line_ids)
 
     @staticmethod
-    def reopen_confirmed_line(line_id: str) -> None:
-        with open_connection() as connection:
-            begin_write(connection)
-            if database_backend() != "postgresql":
-                ensure_schema(connection)
+    def reopen_confirmed_line(
+        line_id: str, *, before_commit: Callable[[Connection], None] | None = None,
+    ) -> None:
+        with schedule_write_connection(before_commit) as connection:
             exists = connection.execute(
                 "SELECT 1 FROM purchase_order_line_items WHERE id = ?", (line_id,),
             ).fetchone()

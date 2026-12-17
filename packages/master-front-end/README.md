@@ -84,7 +84,22 @@ with your Open ERP username and password. Successful connections save only the U
 workspace ID, not your password or session. If the ID changes, verify the workspace with the
 administrator before forgetting its saved profile. Administrators can use the first-run panel
 to set the company profile, check shared documents, test backups, and onboard accounts.
-Business screens remain locked in this pilot. See [server setup](../erp-api/README.md#start-a-private-https-setup-pilot).
+An account given a role on the host (Shop Floor, Office, or Admin, as in local sign-in) can open
+the role-authorized **Master Schedule**. Shop Floor sees Calendar and Board, without prices,
+invoice details, or comments; Office and Admin also see the Schedule and can edit schedule
+status and comments or close/reopen lines. Board progress and routing actions are checked by the
+API. Quotes, Blankets, payments, and other business modules remain unavailable in this pilot.
+Setup administrator status alone does not grant a business role. See
+[server setup](../erp-api/README.md#start-a-private-https-setup-pilot).
+Server sessions lock after the configured idle timeout. **Lock / Switch User** signs out
+immediately; expired, revoked or changed-role sessions close the open Master Schedule.
+Administrators can view active sessions and revoke other users' sessions from **Manage Accounts...**.
+**Audit History...** in the same panel shows the latest 100 account changes and session
+revocations, with the verified actor and server UTC timestamp; host actions are labeled separately.
+The history also records server Master Schedule edits, Shop Board changes, company-profile
+and backup-policy changes, and server-requested snapshots without storing profile or comment
+contents. Database changes are saved with their audit entries. If the server cannot save
+the snapshot's audit entry, it does not keep or mirror the new snapshot.
 
 ## Optional assistant integration (training databases only)
 

@@ -614,7 +614,10 @@ def test_remote_shop_board_routes_progress_and_machine_capacity(server, sample_i
     machine = Machine("Remote Saw", "Saw", 8, (0, 1, 2, 3, 4))
     capacity.save(machine)
     assert machine in capacity.load()
-    assert capacity.assigned_operations(machine.entity_id) == 0
+    remote.assign_machines(current, {0: machine.entity_id})
+    assigned = next(card for card in remote.load_state([])[1] if card.row.line_id == line.entity_id)
+    assert assigned.steps[0].machine_id == machine.entity_id
+    assert capacity.assigned_operations(machine.entity_id) == 1
     capacity.delete(machine.entity_id)
     assert machine not in capacity.load()
 

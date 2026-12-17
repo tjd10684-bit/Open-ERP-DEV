@@ -6,11 +6,12 @@ import hashlib
 import json
 import math
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Protocol
 
-from qms_common.database import DatabaseError
+from qms_common.database import Connection, DatabaseError
 from job_traveler.po_review import out_of_sync_lines
 from part_builder.operation_rates import default_routing_minutes, validate_routing_minutes
 from part_builder.part_model import SUB_COMPONENT_OP_TYPE
@@ -36,7 +37,7 @@ class BoardStoreActions(Protocol):
     def advance(self, card: BoardCard, through: int | None = None) -> None: ...
     def relocate(self, card: BoardCard, station: str) -> None: ...
     def undo(self, card: BoardCard) -> None: ...
-    def assign_machines(self, card: BoardCard, choices: list[str]) -> None: ...
+    def assign_machines(self, card: BoardCard, choices: dict[int, str]) -> None: ...
     def add_station(self, name: str) -> None: ...
     def history(self, card: BoardCard) -> list[str]: ...
 
@@ -563,8 +564,11 @@ class BoardStore:
             return _source(connection, card.row.line_id)
 
     @staticmethod
-    def review(card: BoardCard, source: str, steps: list[BoardStep]) -> None:
-        with _connection(write=True) as connection:
+    def review(
+        card: BoardCard, source: str, steps: list[BoardStep], *,
+        before_commit: Callable[[Connection], None] | None = None,
+    ) -> None:
+        with _connection(write=True, before_commit=before_commit) as connection:
             _check(connection, card)
             actual_source, operations, warning = _source(connection, card.row.line_id)
             if actual_source != source or warning:
@@ -576,8 +580,11 @@ class BoardStore:
             _save_route(connection, card, source, steps)
 
     @staticmethod
-    def advance(card: BoardCard, through: int | None = None) -> None:
-        with _connection(write=True) as connection:
+    def advance(
+        card: BoardCard, through: int | None = None, *,
+        before_commit: Callable[[Connection], None] | None = None,
+    ) -> None:
+        with _connection(write=True, before_commit=before_commit) as connection:
             current = _check(connection, card)
             if not current.can_advance:
                 raise ValueError(current.warning or "No unfinished operation with a complete route.")
@@ -605,8 +612,10 @@ class BoardStore:
                     f"Op {current.steps[index].operation_number} through {current.steps[last].operation_number}; moved to {location}")
 
     @staticmethod
-    def relocate(card: BoardCard, station: str) -> None:
-        with _connection(write=True) as connection:
+    def relocate(
+        card: BoardCard, station: str, *, before_commit: Callable[[Connection], None] | None = None,
+    ) -> None:
+        with _connection(write=True, before_commit=before_commit) as connection:
             current = _check(connection, card)
             if card.row.is_component_job and station == "Delivered":
                 raise ValueError("Component jobs are not customer PO lines and cannot be marked Delivered.")
@@ -642,8 +651,8 @@ class BoardStore:
                     f"{current.location} -> {station}; operation completion unchanged")
 
     @staticmethod
-    def undo(card: BoardCard) -> None:
-        with _connection(write=True) as connection:
+    def undo(card: BoardCard, *, before_commit: Callable[[Connection], None] | None = None) -> None:
+        with _connection(write=True, before_commit=before_commit) as connection:
             current = _check(connection, card)
             if current.warning:
                 raise ValueError(current.warning)
@@ -660,9 +669,11 @@ class BoardStore:
             _record(connection, card.row.line_id, "Reopen operation", f"Op {current.steps[index].operation_number}")
 
     @staticmethod
-    def assign_machines(card: BoardCard, choices: dict[int, str]) -> None:
+    def assign_machines(
+        card: BoardCard, choices: dict[int, str], *, before_commit: Callable[[Connection], None] | None = None,
+    ) -> None:
         """Set machines ({step index: machine id or ""}) on unfinished steps without resetting progress."""
-        with _connection(write=True) as connection:
+        with _connection(write=True, before_commit=before_commit) as connection:
             current = _check(connection, card)
             if not current.route_ready:
                 raise ValueError(current.warning or "Review Route before assigning machines.")
@@ -691,13 +702,13 @@ class BoardStore:
             ))
 
     @staticmethod
-    def add_station(name: str) -> None:
+    def add_station(name: str, *, before_commit: Callable[[Connection], None] | None = None) -> None:
         name = name.strip()
         if not name or len(name) > 40:
             raise ValueError("Enter a work center name between 1 and 40 characters.")
         if name.casefold() in ("not started", "shipped"):
             raise ValueError("That name is a legacy board status, not a work center. Use New or Delivered.")
-        with _connection(write=True) as connection:
+        with _connection(write=True, before_commit=before_commit) as connection:
             if any(stage.casefold() == name.casefold() for stage in _stages(connection)):
                 raise ValueError("That column already exists.")
             end = connection.execute("SELECT position FROM shop_board_stages WHERE name='Complete'").fetchone()[0]

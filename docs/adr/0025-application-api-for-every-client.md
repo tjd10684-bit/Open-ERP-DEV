@@ -81,8 +81,9 @@ that module, so they give the same answer.
    desktop. Local file selection, employee-number sign-in and Users & Permissions still use
    direct SQLite access. The [workspace and access roadmap](../workspace-and-access-roadmap.md)
    separates workspace selection, identity and permissions. Its private HTTPS setup pilot
-   verifies workspace identity and uses account sessions; business routes stay disabled there
-   until Phase 3 enforces per-user permissions.
+   verifies workspace identity and uses account sessions. It exposes role-protected Schedule,
+   Calendar, and Board views with server-side field and action checks; other business routes
+   stay disabled until they have matching authorization.
    From 0.3.0 the desktop uses the local API by default; `OPEN_ERP_API=0` falls back to the
    existing direct database access. Shared writes take `qms_common.database.begin_write`, which uses a transaction
    advisory lock on PostgreSQL.

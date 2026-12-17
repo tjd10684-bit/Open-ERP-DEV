@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from enum import Enum
 from sqlite3 import Row
 from time import time
 from uuid import uuid4
@@ -47,6 +48,19 @@ class LoginThrottled(Exception):
         self.retry_after = retry_after
 
 
+class AccessRole(str, Enum):
+    """Built-in desktop sign-in roles, granted to server accounts on the trusted host."""
+
+    SHOP_FLOOR = "shop_floor"
+    OFFICE = "office"
+    ADMIN = "admin"
+
+    @property
+    def schedule_full(self) -> bool:
+        """Matches the desktop's master_schedule_full permission: prices, billing, and edits."""
+        return self is not AccessRole.SHOP_FLOOR
+
+
 @dataclass(frozen=True)
 class UserAccount:
     account_id: str
@@ -60,6 +74,51 @@ class UserAccount:
 class UserSession:
     session_id: str
     account: UserAccount
+    role: AccessRole | None = None
+
+
+@dataclass(frozen=True)
+class ActiveUserSession:
+    session_id: str
+    account_id: str
+    username: str
+    created_at: str
+    expires_at: str
+    is_current: bool
+
+
+@dataclass(frozen=True)
+class AuditEvent:
+    event_id: str
+    occurred_at: str
+    actor_id: str | None
+    actor_name: str
+    actor_session_id: str | None
+    action: str
+    target_id: str
+
+
+def _record_audit(
+    connection: Connection, actor_session_id: str | None, action: str, target_id: str,
+) -> None:
+    if actor_session_id is None:
+        actor_id, actor_name = None, "trusted_host"
+    else:
+        actor = connection.execute(
+            "SELECT a.id, a.username FROM erp_user_sessions s "
+            "JOIN erp_user_accounts a ON a.id=s.account_id WHERE s.id=?",
+            (actor_session_id,),
+        ).fetchone()
+        if actor is None:
+            raise AdminRequired("The acting session is no longer active.")
+        actor_id, actor_name = actor[0], actor[1]
+    connection.execute(
+        "INSERT INTO erp_auth_audit "
+        "(id, occurred_at, actor_id, actor_name, actor_session_id, action, target_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (str(uuid4()), datetime.now(timezone.utc).isoformat(), actor_id, actor_name,
+         actor_session_id, action, target_id),
+    )
 
 
 def _normalize_username(username: str) -> str:
@@ -108,6 +167,9 @@ def _verify_password(password: str, encoded: str) -> bool:
 @schema_setup
 def ensure_auth_schema(connection: Connection) -> None:
     initialize_database(connection)
+    auth_version = connection.execute(
+        "SELECT version FROM schema_migrations WHERE module='erp_auth'"
+    ).fetchone()
     connection.execute(
         "CREATE TABLE IF NOT EXISTS erp_user_accounts ("
         "id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, "
@@ -127,7 +189,28 @@ def ensure_auth_schema(connection: Connection) -> None:
         "bucket TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires_at BIGINT NOT NULL)"
     )
     connection.execute("CREATE INDEX IF NOT EXISTS erp_login_attempts_expiry_idx ON erp_login_attempts (expires_at)")
-    record_schema_version(connection, "erp_auth", 2)
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS erp_account_roles ("
+        "account_id TEXT PRIMARY KEY REFERENCES erp_user_accounts(id) ON DELETE CASCADE, "
+        "role TEXT NOT NULL CHECK (role IN ('shop_floor', 'office', 'admin')))"
+    )
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS erp_auth_audit ("
+        "id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, actor_id TEXT, actor_name TEXT NOT NULL, "
+        "actor_session_id TEXT, action TEXT NOT NULL, target_id TEXT NOT NULL)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS erp_auth_audit_time_idx ON erp_auth_audit (occurred_at)"
+    )
+    if (auth_version is None or auth_version[0] < 4) and table_exists(connection, "erp_schedule_access"):
+        previous_roles = connection.execute(
+            "SELECT account_id, role FROM erp_schedule_access WHERE role IN ('shop_floor', 'office')"
+        ).fetchall()
+        connection.executemany(
+            "INSERT INTO erp_account_roles (account_id, role) VALUES (?, ?) ON CONFLICT(account_id) DO NOTHING",
+            [(row[0], row[1]) for row in previous_roles],
+        )
+    record_schema_version(connection, "erp_auth", 4)
 
 
 def _insert_account(
@@ -155,7 +238,9 @@ def create_first_admin(username: str, password: str) -> UserAccount:
         begin_write(connection)
         if connection.execute("SELECT 1 FROM erp_user_accounts LIMIT 1").fetchone() is not None:
             raise AccountConflict("An account already exists; first-administrator setup is no longer available.")
-        return _insert_account(connection, username, password_hash, employee_id=None, is_admin=True)
+        account = _insert_account(connection, username, password_hash, employee_id=None, is_admin=True)
+        _record_audit(connection, None, "account.create_first_admin", account.account_id)
+        return account
 
 
 @contextmanager
@@ -165,13 +250,17 @@ def _admin_connection(session_id: str, *, write: bool = False) -> Iterator[Conne
         if write:
             # Recheck the actor under the same lock used to disable accounts and revoke sessions.
             begin_write(connection)
-        if connection.execute(
-            "SELECT 1 FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id=s.account_id "
-            "WHERE s.id=? AND s.expires_at>? AND a.active=1 AND a.is_admin=1",
-            (session_id, datetime.now(timezone.utc).isoformat()),
-        ).fetchone() is None:
-            raise AdminRequired("An active administrator session is required.")
+        _require_active_admin(connection, session_id)
         yield connection
+
+
+def _require_active_admin(connection: Connection, session_id: str) -> None:
+    if connection.execute(
+        "SELECT 1 FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id=s.account_id "
+        "WHERE s.id=? AND s.expires_at>? AND a.active=1 AND a.is_admin=1",
+        (session_id, datetime.now(timezone.utc).isoformat()),
+    ).fetchone() is None:
+        raise AdminRequired("An active administrator session is required.")
 
 
 def _account(row: Row | HybridRow) -> UserAccount:
@@ -183,6 +272,69 @@ def list_accounts(session_id: str) -> list[UserAccount]:
         return [_account(row) for row in connection.execute(
             f"SELECT {_ACCOUNT_COLUMNS} FROM erp_user_accounts ORDER BY username"
         )]
+
+
+def list_active_sessions(session_id: str) -> list[ActiveUserSession]:
+    with _admin_connection(session_id) as connection:
+        rows = connection.execute(
+            "SELECT s.id, a.id AS account_id, a.username, s.created_at, s.expires_at "
+            "FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id=s.account_id "
+            "WHERE s.expires_at>? AND a.active=1 ORDER BY a.username, s.created_at",
+            (datetime.now(timezone.utc).isoformat(),),
+        )
+        return [
+            ActiveUserSession(row["id"], row["account_id"], row["username"], row["created_at"],
+                              row["expires_at"], row["id"] == session_id)
+            for row in rows
+        ]
+
+
+def list_audit_events(session_id: str, *, limit: int = 100) -> list[AuditEvent]:
+    with _admin_connection(session_id) as connection:
+        return [
+            AuditEvent(row["id"], row["occurred_at"], row["actor_id"], row["actor_name"],
+                       row["actor_session_id"], row["action"], row["target_id"])
+            for row in connection.execute(
+                "SELECT id, occurred_at, actor_id, actor_name, actor_session_id, action, target_id "
+                "FROM erp_auth_audit ORDER BY occurred_at DESC, id DESC LIMIT ?",
+                (limit,),
+            )
+        ]
+
+
+def audit_setup_transaction(connection: Connection, session_id: str, action: str, target_id: str) -> None:
+    _require_active_admin(connection, session_id)
+    _record_audit(connection, session_id, action, target_id)
+
+
+def audit_business_transaction(
+    connection: Connection, session_id: str, role: AccessRole, action: str, target_ids: list[str],
+) -> None:
+    current = connection.execute(
+        "SELECT p.role FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id=s.account_id "
+        "JOIN erp_account_roles p ON p.account_id=a.id "
+        "WHERE s.id=? AND s.expires_at>? AND a.active=1",
+        (session_id, datetime.now(timezone.utc).isoformat()),
+    ).fetchone()
+    if current is None or current["role"] != role.value:
+        raise AdminRequired("The session or business role changed; sign in or refresh before retrying.")
+    for target_id in target_ids:
+        _record_audit(connection, session_id, action, target_id)
+
+
+def revoke_user_session(admin_session_id: str, target_session_id: str) -> None:
+    with _admin_connection(admin_session_id, write=True) as connection:
+        if target_session_id == admin_session_id:
+            raise AccountConflict("Sign out or lock your own session instead of revoking it here.")
+        active = connection.execute(
+            "SELECT s.id FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id=s.account_id "
+            "WHERE s.id=? AND s.expires_at>? AND a.active=1",
+            (target_session_id, datetime.now(timezone.utc).isoformat()),
+        ).fetchone()
+        if active is None:
+            raise AccountNotFound("Active session not found.")
+        connection.execute("DELETE FROM erp_user_sessions WHERE id=?", (target_session_id,))
+        _record_audit(connection, admin_session_id, "session.revoke", target_session_id)
 
 
 def create_account(
@@ -199,7 +351,9 @@ def create_account(
                 "SELECT 1 FROM employees WHERE id=?", (employee_id,),
             ).fetchone() is None:
                 raise ValueError("Choose an existing employee to link to this account.")
-        return _insert_account(connection, username, password_hash, employee_id=employee_id, is_admin=is_admin)
+        account = _insert_account(connection, username, password_hash, employee_id=employee_id, is_admin=is_admin)
+        _record_audit(connection, session_id, "account.create", account.account_id)
+        return account
 
 
 def set_account_active(session_id: str, account_id: str, active: bool) -> None:
@@ -217,6 +371,7 @@ def set_account_active(session_id: str, account_id: str, active: bool) -> None:
         ).fetchone() is None:
             raise AccountConflict("The workspace must keep at least one active administrator.")
         connection.execute("UPDATE erp_user_accounts SET active=? WHERE id=?", (int(active), account_id))
+        _record_audit(connection, session_id, "account.enable" if active else "account.disable", account_id)
         if not active:
             _revoke_account_sessions(connection, account_id)
 
@@ -236,7 +391,40 @@ def _replace_password(connection: Connection, account_id: str, password_hash: st
 def reset_password(session_id: str, account_id: str, password: str) -> None:
     password_hash = _hash_password(password)
     with _admin_connection(session_id, write=True) as connection:
+        if connection.execute(
+            "SELECT 1 FROM erp_account_roles WHERE account_id=?", (account_id,),
+        ).fetchone():
+            raise AccountConflict("Reset passwords for accounts with a business role on the trusted server.")
+        _record_audit(connection, session_id, "account.reset_password", account_id)
         _replace_password(connection, account_id, password_hash)
+
+
+def set_account_role(username: str, role: AccessRole | None, *, password: str | None = None) -> str:
+    """Grant a business role from the trusted host, independent of setup administration."""
+    username = _normalize_username(username)
+    if role is not None and password is None:
+        raise ValueError("Set a new password on the server when granting a role.")
+    password_hash = _hash_password(password) if role is not None and password is not None else None
+    with open_connection() as connection:
+        ensure_auth_schema(connection)
+        begin_write(connection)
+        target = connection.execute("SELECT id FROM erp_user_accounts WHERE username=?", (username,)).fetchone()
+        if target is None:
+            raise AccountNotFound("Account not found.")
+        account_id = target[0]
+        if role is None:
+            connection.execute("DELETE FROM erp_account_roles WHERE account_id=?", (account_id,))
+        else:
+            connection.execute(
+                "INSERT INTO erp_account_roles (account_id, role) VALUES (?, ?) "
+                "ON CONFLICT(account_id) DO UPDATE SET role=excluded.role",
+                (account_id, role.value),
+            )
+        if password_hash is not None:
+            # Existing passwords and sessions may have come from desktop account administration.
+            _replace_password(connection, account_id, password_hash)
+        _record_audit(connection, None, "account.role." + (role.value if role is not None else "none"), account_id)
+    return username
 
 
 def recover_admin(username: str, password: str) -> None:
@@ -252,6 +440,7 @@ def recover_admin(username: str, password: str) -> None:
         if target is None:
             raise AccountNotFound("No active administrator has that username.")
         _replace_password(connection, target[0], password_hash)
+        _record_audit(connection, None, "account.recover_admin", target[0])
 
 
 def _reserve_login_attempt(connection: Connection, username: str, peer: str) -> None:
@@ -317,14 +506,16 @@ def resolve_session(token: str) -> UserSession | None:
     with open_connection() as connection:
         ensure_auth_schema(connection)
         row = connection.execute(
-            "SELECT s.id AS session_id, a.id, a.username, a.employee_id, a.is_admin, a.active "
+            "SELECT s.id AS session_id, a.id, a.username, a.employee_id, a.is_admin, a.active, p.role "
             "FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id=s.account_id "
+            "LEFT JOIN erp_account_roles p ON p.account_id=a.id "
             "WHERE s.token_hash=? AND s.expires_at>? AND a.active=1",
             (token_hash, now),
         ).fetchone()
     if row is None:
         return None
-    return UserSession(row["session_id"], _account(row))
+    role = AccessRole(row["role"]) if row["role"] is not None else None
+    return UserSession(row["session_id"], _account(row), role)
 
 
 def revoke_session(session_id: str) -> None:

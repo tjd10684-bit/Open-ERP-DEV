@@ -1,4 +1,4 @@
-"""Restricted server setup pilot. Business routes are not registered in this mode."""
+"""Restricted HTTPS pilot for workspace setup and permission-checked previews."""
 
 from __future__ import annotations
 

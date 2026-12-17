@@ -52,10 +52,26 @@ file untouched. Keep using the employee number prompt if your local workspace
 requires it.
 
 Server Workspaces... is a private HTTPS setup pilot. Sign in with the username
-and password issued by the administrator, not your employee number. Only the
+and password issued for your account, not your employee number. Only the
 server URL and workspace ID are remembered on this PC. Administrators can set up
 the company profile, check shared documents, test backups and manage accounts.
-Business screens are not available in the server pilot.
+If the server operator gives your account a role (Shop Floor, Office or Admin,
+the same roles as local sign-in), Master Schedule opens the views allowed for
+that role. Shop Floor sees Calendar and Board without prices, invoice details
+or comments. Office and Admin also see Schedule and can edit statuses/comments
+or close and reopen lines. Board actions are checked by the server. Quotes,
+Blankets, payments and other business screens remain unavailable in this pilot.
+Open ERP locks the server session after the configured idle timeout and checks the
+server session periodically. Use Lock / Switch User to sign out sooner or change
+users; an expired, revoked or role-changed session closes the open Master Schedule.
+Workspace administrators can view active sessions and sign out another user's
+session from Manage Accounts. The administrator's current session is protected.
+Audit History in Manage Accounts shows recent account, session, company-profile,
+backup-policy, server-requested snapshot, Master Schedule and Shop Board actions
+with server timestamps; trusted-host changes are identified separately. Profile
+and comment contents are not stored in the audit history. If the server cannot
+audit a settings change or a new snapshot, it does not save the change or keep
+the new snapshot.
 
 Keyboard shortcuts and foot pedals
 ---------------------------------

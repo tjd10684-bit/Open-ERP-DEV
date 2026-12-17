@@ -12,6 +12,8 @@ from uuid import UUID
 from erp_api.client import ApiClient, ApiError, server_origin
 from qms_common.database import DatabaseError, get_config_dir
 
+from .access import BUILT_IN_ROLE_IDS, Access, built_in_role_access
+
 logger = logging.getLogger(__name__)
 API_VERSION = "1"
 
@@ -74,6 +76,12 @@ class ServerSession:
     account_id: str
     username: str
     is_admin: bool
+    role: str | None = None
+
+    @property
+    def access(self) -> Access | None:
+        """The built-in role's desktop access, or None when the account has no business role."""
+        return built_in_role_access(self.role, self.username) if self.role is not None else None
 
 
 def connect_server(profiles: ServerProfiles, url: str, username: str, password: str) -> ServerSession:
@@ -89,12 +97,14 @@ def connect_server(profiles: ServerProfiles, url: str, username: str, password: 
         if workspace["api_version"] != API_VERSION or workspace["backend"] not in ("sqlite", "postgresql"):
             raise ApiError("The server returned an incompatible workspace.")
         identity = client.current_user()
-        if not isinstance(identity.get("username"), str) or not isinstance(identity.get("is_admin"), bool):
+        role = identity.get("role")
+        if (not isinstance(identity.get("username"), str) or not isinstance(identity.get("is_admin"), bool)
+                or (role is not None and role not in BUILT_IN_ROLE_IDS)):
             raise ApiError("The server returned an invalid account identity.")
         workspace_id = str(UUID(workspace["workspace_id"]))
         profiles.remember(client.base_url, workspace_id)
         return ServerSession(client, workspace_id, workspace["backend"], identity["id"], identity["username"],
-                             identity["is_admin"])
+                             identity["is_admin"], role)
     except (DatabaseError, OSError, ValueError):
         try:
             client.logout()

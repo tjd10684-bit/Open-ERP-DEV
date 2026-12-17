@@ -2,13 +2,15 @@
 
 import logging
 import re
+import sqlite3
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from qms_common import sync_guard
@@ -18,6 +20,8 @@ from qms_common.backup_policy import (
 from qms_common.database import DatabaseError, create_recovery_snapshot, get_database_target
 from qms_common.database_targets import PostgreSQLTarget
 from qms_common.postgresql_backup import PostgreSQLBackupError, create_postgresql_snapshot
+
+from . import audit
 
 logger = logging.getLogger(__name__)
 _SNAPSHOT_ID = r"[0-9]{8}-[0-9]{6}-[0-9]{6}"
@@ -56,7 +60,7 @@ def _maintenance():
         except PostgreSQLBackupError as error:
             logger.exception("PostgreSQL backup failed")
             raise HTTPException(503, "PostgreSQL backup failed. Check pg_dump and the host backup folder.") from error
-        except (OSError, DatabaseError, ValueError) as error:
+        except (OSError, DatabaseError, sqlite3.Error, ValueError) as error:
             logger.exception("Backup maintenance failed")
             raise HTTPException(503, "Backup operation failed. Check the API host log for details.") from error
 
@@ -81,16 +85,20 @@ def register_backup_setup(app: FastAPI | APIRouter) -> None:
             target = get_database_target()
             if isinstance(target, PostgreSQLTarget):
                 return None
-            return Retention.from_policy(get_backup_policy(target))
+            return Retention.from_policy(get_backup_policy(target, strict=True))
 
     @app.put("/v1/backups/policy")
-    def save_policy(body: Retention, cleanup: bool = False) -> dict:
+    def save_policy(body: Retention, request: Request, cleanup: bool = False) -> dict:
         with _maintenance():
             target = get_database_target()
             folder = _folder(target)
             # Mirror destinations are configured on the host, not by a remote desktop.
-            updated = replace(get_backup_policy(target), **body.model_dump())
-            saved = save_backup_policy(updated, target)
+            updated = replace(get_backup_policy(target, strict=True), **body.model_dump())
+            saved = save_backup_policy(
+                updated, target, before_commit=audit.setup_before_commit(
+                    request, "setup.backup_policy.update", "backup_policy",
+                ),
+            )
             removed = 0
             if cleanup:
                 removed = prune_snapshots(folder, saved)
@@ -98,19 +106,20 @@ def register_backup_setup(app: FastAPI | APIRouter) -> None:
             return {"policy": Retention.from_policy(saved), "removed": removed}
 
     @app.post("/v1/backups/snapshots")
-    def snapshot(body: SnapshotRequest) -> dict:
+    def snapshot(body: SnapshotRequest, request: Request) -> dict:
         with _maintenance():
             target = get_database_target()
+            publication = partial(audit.snapshot_publication, request, target)
             if isinstance(target, PostgreSQLTarget):
                 # Scheduled PostgreSQL backups are managed by the server administrator.
-                name = None if body.automatic else create_postgresql_snapshot(target).name
+                name = None if body.automatic else create_postgresql_snapshot(target, publication=publication).name
             else:
                 if body.automatic:
                     sync_guard.stamp_if_changed()
                     if not backups_enabled(target):
                         return {"snapshot": None}
                 _folder(target)
-                name = create_recovery_snapshot(target).name
+                name = create_recovery_snapshot(target, publication=publication).name
             return {"snapshot": name}
 
 

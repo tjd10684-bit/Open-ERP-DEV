@@ -92,10 +92,16 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Local SQLite file selection, legacy employee-number sign-in and Users & Permissions still
   use direct access. Phases 1 (local workspaces) and 2 (identity and setup) now have stable
   workspace IDs, a copy action, and a private HTTPS server setup pilot. The server pilot uses
-  its own user accounts and revocable sessions; it never exposes business routes or opens
-  the business shell. Next is Phase 3, server-side business permissions. See the
+  its own user accounts and revocable sessions. The first Phase 3 slice provides role-gated
+  Schedule, Calendar, and Board views; server accounts get the built-in Shop Floor, Office,
+  or Admin role from the trusted host. Other business routes and modules remain closed. See the
   [workspace and access roadmap](./docs/workspace-and-access-roadmap.md) and
   [API pilot](./packages/erp-api/README.md#start-a-private-https-setup-pilot).
+  Phase 4 has server-workspace idle/manual locking, user switching, and periodic session/role
+  revalidation, administrator session listing/revocation, and audit history. Enabled Schedule,
+  Board, company-profile, and SQLite backup-policy writes commit with their audit entries.
+  Manual API backups are staged and withdrawn if their audit commit fails. Audit additional
+  business actions as their server routes are enabled.
   Shop Board's focused SQLite tests and API/shell wiring pass; a disposable PostgreSQL API
   round trip also passed for snapshot, proposal, review, advance, stale-action rejection and
   machine capacity. Shop-floor document files remain local to the desktop.

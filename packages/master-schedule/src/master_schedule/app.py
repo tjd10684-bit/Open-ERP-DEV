@@ -38,6 +38,7 @@ def build_content(
     blanket_actions: BlanketActions | None = None,
     order_loader: Callable[[str], PurchaseOrder | None] | None = None,
     job_loader: Callable[[str], Job | None] | None = None,
+    server_workspace: bool = False,
 ) -> MasterScheduleFrame:
     """Build this module's screen inside ``parent``; callers pack/grid the returned frame.
 
@@ -63,7 +64,8 @@ def build_content(
                                board_store=board_store, capacity_store=capacity_store,
                                quote_store=quote_store, quote_follow_up_store=quote_follow_up_store,
                                stock_store=stock_store, blanket_actions=blanket_actions,
-                               order_loader=order_loader, job_loader=job_loader)
+                               order_loader=order_loader, job_loader=job_loader,
+                               server_workspace=server_workspace)
 
 
 def add_menu(menu_bar: Menu, dialog_parent: Widget) -> None:

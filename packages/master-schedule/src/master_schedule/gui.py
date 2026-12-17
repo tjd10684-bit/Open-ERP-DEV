@@ -228,6 +228,7 @@ class MasterScheduleFrame(ttk.Frame):
         schedule_store: ScheduleActions | None = None,
         invoice_store: ScheduleInvoices | None = None,
         api_preview: bool = False,
+        server_workspace: bool = False,
         board_store: BoardStoreActions | None = None,
         capacity_store: MachineCapacityActions | None = None,
         quote_store: FollowUpQuoteLookup | None = None,
@@ -260,6 +261,7 @@ class MasterScheduleFrame(ttk.Frame):
         self._schedule_store = schedule_store if schedule_store is not None else ScheduleStore
         self._invoice_store = invoice_store if invoice_store is not None else InvoiceStore
         self._api_preview = api_preview
+        self._server_workspace = server_workspace
         self._board_store = board_store
         self._capacity_store = capacity_store
         self._quote_store = quote_store
@@ -336,7 +338,8 @@ class MasterScheduleFrame(ttk.Frame):
             blankets_tab = ttk.Frame(self.notebook, padding=(0, 8, 0, 0))
             self.notebook.add(blankets_tab, text="Blankets")
             self.notebook.bind("<<NotebookTabChanged>>", self._tab_changed)
-            self._build_blankets(blankets_tab)
+            if not self._server_workspace:
+                self._build_blankets(blankets_tab)
 
         views = ttk.Frame(schedule_tab)
         views.pack(fill=tk.X, pady=(0, 6))
@@ -421,6 +424,9 @@ class MasterScheduleFrame(ttk.Frame):
         ]
         for index, button in enumerate(buttons):
             button.pack(side=tk.LEFT, padx=(0 if index == 0 else 8, 0))
+        if self._server_workspace:
+            self.open_button.pack_forget()
+            self.payment_button.pack_forget()
         ttk.Label(
             actions,
             text="Red = late or invoice past due   Amber = due within 5 days   Gray = production finished   "
@@ -434,7 +440,7 @@ class MasterScheduleFrame(ttk.Frame):
         )
         self.notebook.add(self.quotes_view, text="Quotes")
         self.calendar_view = ScheduleCalendar(
-            self.notebook, self._show_calendar_context, show_quotes=not self._limited,
+            self.notebook, self._show_calendar_context, show_quotes=not self._limited and not self._server_workspace,
         )
         self.notebook.add(self.calendar_view, text="Calendar")
         self.calendar_view.mode_var.trace_add("write", lambda *_: self._update_summary(date.today()))
@@ -443,6 +449,9 @@ class MasterScheduleFrame(ttk.Frame):
             board_store=self._board_store, capacity_store=self._capacity_store,
         )
         self.notebook.add(self.board_view, text="Board")
+        if self._server_workspace:
+            self.notebook.hide(blankets_tab)
+            self.notebook.hide(self.quotes_view)
         if self._limited:
             self.notebook.hide(schedule_tab)
             self.notebook.hide(blankets_tab)
@@ -604,15 +613,17 @@ class MasterScheduleFrame(ttk.Frame):
             self._update_customer_choices()
             self._populate()
             return
-        self._blankets = blanket_lines(self._all_rows)
-        self._stock_error = False
-        try:
-            apply_stock(self._blankets, self._stock_store.stock_counts())
-        except (RuntimeError, OSError, DatabaseError):
-            self._stock_error = True
-            pass  # Stock columns stay blank; the rest of the tab still works.
-        if not self._limited:
-            self.quotes_view.refresh()
+        if not self._server_workspace:
+            self._blankets = blanket_lines(self._all_rows)
+            self._stock_error = False
+            try:
+                apply_stock(self._blankets, self._stock_store.stock_counts())
+            except (RuntimeError, OSError, DatabaseError):
+                self._stock_error = True
+            if not self._limited:
+                self.quotes_view.refresh()
+            else:
+                self._update_customer_choices()
         else:
             self._update_customer_choices()
         self._populate()
@@ -839,6 +850,16 @@ class MasterScheduleFrame(ttk.Frame):
                 text=f"{len(rows):,} matching lines   |   {len(rows) - closed - held_or_cancelled:,} open   |   "
                      f"{closed:,} closed{action_summary}"
             )
+            self._update_buttons()
+            return
+        if self._server_workspace:
+            invoice_rows = [row for row in rows if row.invoices]
+            self.calendar_view.set_rows(rows, invoice_rows=invoice_rows, quote_records=[])
+            if self.notebook.select() == str(self.board_view) or (
+                self.board_view._display is not None and self.board_view._display.winfo_exists()
+            ):
+                self.board_view.set_rows(rows, reload=False, source_rows=self._rows)
+            self._update_summary(today)
             self._update_buttons()
             return
         self._populate_blankets()
@@ -1192,6 +1213,8 @@ class MasterScheduleFrame(ttk.Frame):
         enable(self.reopen_button, row is not None and row.closed and not row.is_component_job)
 
     def _open_entries(self, invoices: list[InvoiceRef] | None = None) -> list[tuple[str, Callable[[], None], bool] | None]:
+        if self._server_workspace:
+            return []
         if (order_id := self._selected_order_id()) is not None:
             entries = []
             if self._on_open_po is not None:
@@ -1347,11 +1370,14 @@ class MasterScheduleFrame(ttk.Frame):
         entries = [
             ("Set Status...", self.set_status_button, self._set_status),
             ("Edit Comment...", self.comment_button, self._edit_comment),
-            ("Record Payment...", self.payment_button, self._mark_paid),
+        ]
+        if not self._server_workspace:
+            entries.append(("Record Payment...", self.payment_button, self._mark_paid))
+        entries.extend([
             None,
             ("Close Line", self.close_button, self._close_line),
             ("Reopen Line", self.reopen_button, self._reopen_line),
-        ]
+        ])
         for entry in entries:
             if entry is None:
                 menu.add_separator()

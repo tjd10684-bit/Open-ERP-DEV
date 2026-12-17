@@ -137,6 +137,20 @@ def _default_roles() -> list[Role]:
     ]
 
 
+BUILT_IN_ROLE_IDS = (ADMIN_ROLE, OFFICE_ROLE, SHOP_FLOOR_ROLE)
+
+
+def built_in_role_access(role_id: str, employee_name: str = "") -> Access:
+    """Desktop access for a built-in role, as granted to a server account.
+
+    This only shapes the desktop; the server enforces the same role on every request.
+    """
+    role = next((role for role in _default_roles() if role.role_id == role_id), None)
+    if role is None:
+        raise ValueError(f"Unknown role: {role_id}")
+    return Access(employee_name, frozenset(role.permissions))
+
+
 @schema_setup
 def ensure_schema(connection: sqlite3.Connection) -> None:
     initialize_database(connection)

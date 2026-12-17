@@ -1,10 +1,14 @@
 import json
+import tkinter as tk
+from concurrent.futures import Future
 from unittest.mock import Mock
 
 import pytest
 
-from erp_api.client import ApiError, server_origin
+from erp_api.client import ApiError, AuthAuditEntry, UserSessionSummary, server_origin
+from master_front_end.server_workspace_dialog import ServerAccountsDialog, ServerSessionsDialog, ServerWorkspaceDialog
 from master_front_end.workspace_connection import ServerProfiles, connect_server
+from master_schedule.schedule_model import ScheduleRow
 from qms_common.database import DatabaseError
 
 URL = "https://shop.example:9443"
@@ -39,6 +43,7 @@ def test_profile_remembers_only_the_verified_server_and_workspace(tmp_path, clie
     assert session.username == "operator"
     assert session.client is client
     assert not session.is_admin
+    assert session.role is None and session.access is None
     assert json.loads(profiles.path.read_text()) == {URL: WORKSPACE_ID}
     profiles.forget(URL)
     assert profiles.load() == {}
@@ -46,6 +51,14 @@ def test_profile_remembers_only_the_verified_server_and_workspace(tmp_path, clie
 
 def test_unready_or_replaced_server_revokes_session_without_updating_profile(tmp_path, client):
     profiles = ServerProfiles(tmp_path / "servers.json")
+    client.current_user.return_value["role"] = "superuser"
+    with pytest.raises(ApiError, match="invalid account identity"):
+        connect_server(profiles, URL, "operator", "an in-memory password")
+    client.logout.assert_called_once()
+    del client.current_user.return_value["role"]
+    client.logout.reset_mock()
+    client.workspace.reset_mock()
+
     client.health.return_value = {"status": "ok", "api_version": "99"}
     with pytest.raises(ApiError, match="incompatible"):
         connect_server(profiles, URL, "operator", "an in-memory password")
@@ -60,3 +73,243 @@ def test_unready_or_replaced_server_revokes_session_without_updating_profile(tmp
         connect_server(profiles, URL, "operator", "an in-memory password")
     assert client.logout.call_count == 2
     assert profiles.load() == {URL: WORKSPACE_ID}
+
+
+@pytest.mark.parametrize(("role", "expected_tabs"), [
+    ("shop_floor", ["Calendar", "Board"]),
+    ("office", ["Schedule", "Calendar", "Board"]),
+])
+def test_server_workspace_opens_role_limited_master_schedule(tmp_path, client, monkeypatch, role, expected_tabs):
+    profiles = ServerProfiles(tmp_path / "servers.json")
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        dialog = ServerWorkspaceDialog(root, profiles)
+        client.current_user.return_value["role"] = role
+        session = connect_server(profiles, URL, "operator", "an in-memory password")
+        assert session.access.schedule_limited is (role == "shop_floor")
+        client.master_schedule_rows.return_value = [
+            ScheduleRow("line1", "po1", "PO1", "Sampleton", "PART", "A", 4, "2026-12-17",
+                        po_unit_price=75.25, quoted_price=52.5),
+        ]
+        visible_tabs = []
+
+        def capture(window):
+            frame = next(child for child in window.winfo_children() if hasattr(child, "notebook"))
+            visible_tabs.extend(
+                frame.notebook.tab(tab, "text")
+                for tab in frame.notebook.tabs()
+                if frame.notebook.tab(tab, "state") != "hidden"
+            )
+            window.destroy()
+
+        monkeypatch.setattr(dialog.window, "wait_window", capture)
+        dialog.show_schedule(session)
+        assert visible_tabs == expected_tabs
+        client.master_schedule_rows.assert_called_once_with()
+    finally:
+        root.destroy()
+
+
+def test_manual_lock_closes_schedule_and_returns_to_sign_in(tmp_path, client):
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        dialog = ServerWorkspaceDialog(root, ServerProfiles(tmp_path / "servers.json"))
+        session = connect_server(dialog.profiles, URL, "operator", "an in-memory password")
+        dialog.session = session
+        dialog._show_setup(session)
+        schedule = tk.Toplevel(dialog.window)
+        dialog.schedule_window = schedule
+
+        dialog.lock_and_switch()
+
+        assert dialog.session is None
+        assert not schedule.winfo_exists()
+        assert dialog.username.get() == dialog.password.get() == ""
+        assert dialog.status.get().startswith("Signed out.")
+        client.logout.assert_called_once()
+        dialog.close()
+    finally:
+        root.destroy()
+
+
+def test_session_role_change_closes_open_schedule_and_updates_access(tmp_path, client):
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        dialog = ServerWorkspaceDialog(root, ServerProfiles(tmp_path / "servers.json"))
+        client.current_user.return_value["role"] = "office"
+        session = connect_server(dialog.profiles, URL, "operator", "an in-memory password")
+        dialog.session = session
+        dialog._show_setup(session)
+        schedule = tk.Toplevel(dialog.window)
+        dialog.schedule_window = schedule
+
+        client.current_user.return_value["role"] = "shop_floor"
+        dialog._apply_session_identity(client.current_user())
+
+        assert dialog.session.role == "shop_floor"
+        assert dialog.session.access.schedule_limited
+        assert not schedule.winfo_exists()
+        dialog.close()
+    finally:
+        root.destroy()
+
+
+def test_switching_accounts_rebuilds_schedule_without_previous_user_view_state(tmp_path, client, monkeypatch):
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        dialog = ServerWorkspaceDialog(root, ServerProfiles(tmp_path / "servers.json"))
+        client.current_user.return_value.update({"id": "office-id", "username": "office", "role": "office"})
+        office_session = connect_server(dialog.profiles, URL, "office", "in-memory password")
+        dialog.session = office_session
+        private_row = ScheduleRow(
+            "line1", "po1", "PO1", "Sampleton", "PART", "A", 4, "2026-12-17",
+            po_unit_price=75.25, quoted_price=52.5, comment="office-only note",
+        )
+        shop_row = ScheduleRow("line1", "po1", "PO1", "Sampleton", "PART", "A", 4, "2026-12-17")
+        client.master_schedule_rows.side_effect = [[private_row], [shop_row]]
+        captured = []
+
+        def capture(window):
+            frame = next(child for child in window.winfo_children() if hasattr(child, "_all_rows"))
+            if not captured:
+                frame.search_var.set("private search")
+            tabs = [
+                frame.notebook.tab(tab, "text")
+                for tab in frame.notebook.tabs()
+                if frame.notebook.tab(tab, "state") != "hidden"
+            ]
+            captured.append((
+                window, frame, tabs, frame.search_var.get(),
+                tuple((row.comment, row.po_unit_price, row.quoted_price) for row in frame._all_rows),
+            ))
+            window.destroy()
+
+        monkeypatch.setattr(dialog.window, "wait_window", capture)
+        dialog.show_schedule(office_session)
+        old_window, old_frame = captured[-1][:2]
+        assert captured[-1][3] == "private search"
+        assert captured[-1][4][0] == ("office-only note", 75.25, 52.5)
+        assert not old_window.winfo_exists()
+
+        dialog.lock_and_switch()
+        client.current_user.return_value.update({"id": "shop-id", "username": "shop", "role": "shop_floor"})
+        shop_session = connect_server(dialog.profiles, URL, "shop", "in-memory password")
+        dialog.session = shop_session
+        dialog.show_schedule(shop_session)
+
+        new_window, new_frame, visible_tabs, search, rows = captured[-1]
+        assert new_frame is not old_frame
+        assert search == ""
+        assert visible_tabs == ["Calendar", "Board"]
+        assert rows[0] == ("", None, None)
+        assert not new_window.winfo_exists()
+        dialog.close()
+    finally:
+        root.destroy()
+
+
+def test_idle_timeout_locks_server_session(tmp_path, client, monkeypatch):
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        dialog = ServerWorkspaceDialog(root, ServerProfiles(tmp_path / "servers.json"))
+        session = connect_server(dialog.profiles, URL, "operator", "an in-memory password")
+        dialog.session = session
+        dialog._show_setup(session)
+        dialog._idle_timeout_seconds = 1
+        monkeypatch.setattr("master_front_end.server_workspace_dialog.monotonic", lambda: 10)
+        dialog._last_activity = 0
+
+        dialog._monitor_session()
+
+        assert dialog.session is None
+        assert dialog.status.get().startswith("Server session locked after inactivity.")
+        client.logout.assert_called_once()
+        dialog.close()
+    finally:
+        root.destroy()
+
+
+def test_revoked_server_session_closes_schedule_and_requires_sign_in(tmp_path, client):
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        dialog = ServerWorkspaceDialog(root, ServerProfiles(tmp_path / "servers.json"))
+        session = connect_server(dialog.profiles, URL, "operator", "an in-memory password")
+        dialog.session = session
+        dialog._show_setup(session)
+        schedule = tk.Toplevel(dialog.window)
+        dialog.schedule_window = schedule
+        check = Future()
+        check.set_exception(ApiError("Session expired.", status=401))
+        dialog.session_check = check
+
+        dialog._monitor_session()
+
+        assert dialog.session is None
+        assert not schedule.winfo_exists()
+        assert dialog.status.get().startswith("Server session ended")
+        client.logout.assert_called_once()
+        dialog.close()
+    finally:
+        root.destroy()
+
+
+def test_admin_session_dialog_blocks_current_session_and_revokes_selected_other(tmp_path, client, monkeypatch):
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        session = connect_server(ServerProfiles(tmp_path / "servers.json"), URL, "operator", "an in-memory password")
+        client.user_sessions.return_value = [
+            UserSessionSummary("current", "account1", "operator", "2026-12-17T10:00:00+00:00",
+                               "2026-12-17T18:00:00+00:00", True),
+            UserSessionSummary("other", "account2", "another", "2026-12-17T10:01:00+00:00",
+                               "2026-12-17T18:01:00+00:00", False),
+        ]
+        dialog = ServerSessionsDialog(root, session)
+        showinfo = Mock()
+        monkeypatch.setattr("master_front_end.server_workspace_dialog.messagebox.showinfo", showinfo)
+        dialog.listbox.selection_set(0)
+        dialog.revoke()
+        showinfo.assert_called_once()
+        client.revoke_user_session.assert_not_called()
+
+        dialog.listbox.selection_clear(0, tk.END)
+        dialog.listbox.selection_set(1)
+        monkeypatch.setattr("master_front_end.server_workspace_dialog.messagebox.askyesno", Mock(return_value=True))
+        dialog.revoke()
+        client.revoke_user_session.assert_called_once_with("other")
+        assert client.user_sessions.call_count == 2
+        dialog.window.destroy()
+    finally:
+        root.destroy()
+
+
+def test_admin_can_view_account_audit_history(tmp_path, client, monkeypatch):
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        session = connect_server(ServerProfiles(tmp_path / "servers.json"), URL, "operator", "password")
+        client.user_accounts.return_value = []
+        client.auth_audit_history.return_value = [
+            AuthAuditEntry("event1", "2026-12-17T10:00:00+00:00", "account-id",
+                           "operator", "account.disable", "account1"),
+        ]
+        dialog = ServerAccountsDialog(root, session)
+        seen = []
+
+        def capture(window):
+            listing = next(child for child in window.winfo_children()[0].winfo_children() if isinstance(child, tk.Listbox))
+            seen.extend(listing.get(0, tk.END))
+            window.destroy()
+
+        monkeypatch.setattr(tk.Toplevel, "wait_window", capture)
+        dialog.open_audit()
+        assert seen == ["2026-12-17T10:00:00+00:00 | operator | account.disable | account1"]
+        dialog.window.destroy()
+    finally:
+        root.destroy()

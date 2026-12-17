@@ -1,11 +1,13 @@
 import os
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 from psycopg.conninfo import conninfo_to_dict
 
 from qms_common import postgresql_backup as backup
+from qms_common.database import DatabaseError
 from qms_common.database_targets import PostgreSQLTarget
 
 
@@ -23,7 +25,8 @@ def configured_backup(tmp_path, monkeypatch):
     return executable, destination
 
 
-def test_dump_uses_selected_target_and_only_publishes_completed_archive(configured_backup, monkeypatch):
+@pytest.mark.parametrize("commit", [True, False])
+def test_dump_uses_selected_target_and_only_keeps_committed_archive(configured_backup, monkeypatch, commit):
     executable, destination = configured_backup
     target = PostgreSQLTarget("erp-host", "weird db='name'", "backup_account", 55432, "require")
 
@@ -44,10 +47,22 @@ def test_dump_uses_selected_target_and_only_publishes_completed_archive(configur
         return subprocess.CompletedProcess(args, 0, stderr="")
 
     monkeypatch.setattr(backup.subprocess, "run", run)
-    archive = backup.create_postgresql_snapshot(target)
 
-    assert archive.read_bytes() == b"PGDMP custom archive"
-    assert list(destination.iterdir()) == [archive]
+    @contextmanager
+    def publication(name):
+        assert not list(destination.glob("*.dump"))
+        yield
+        assert (destination / name).read_bytes() == b"PGDMP custom archive"
+        if not commit:
+            raise DatabaseError("test audit commit failure")
+
+    if commit:
+        archive = backup.create_postgresql_snapshot(target, publication=publication)
+        assert list(destination.iterdir()) == [archive]
+    else:
+        with pytest.raises(DatabaseError, match="test audit commit failure"):
+            backup.create_postgresql_snapshot(target, publication=publication)
+        assert list(destination.iterdir()) == []
     assert os.environ["PGPASSWORD"] == "parent-value"
 
 

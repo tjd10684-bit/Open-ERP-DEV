@@ -12,13 +12,14 @@ import binascii
 import logging
 import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 from . import desktop_api
-from .database import begin_write, open_connection, schema_setup, table_columns, table_exists
+from .database import Connection, DatabaseTarget, begin_write, open_connection, schema_setup, table_columns, table_exists
 
 logger = logging.getLogger(__name__)
 MAX_LOGO_BYTES = 5 * 1024 * 1024
@@ -186,7 +187,10 @@ def load_company_profile(database_path: str | Path | None = None, *, strict: boo
     return profile
 
 
-def save_company_profile(profile: CompanyProfile, database_path: str | Path | None = None) -> None:
+def save_company_profile(
+    profile: CompanyProfile, database_path: str | DatabaseTarget | None = None,
+    *, before_commit: Callable[[Connection], None] | None = None,
+) -> None:
     profile.validate_print_settings()
     validate_application_icon(profile.application_icon)
     if profile.logo and not logo_kind(profile.logo):
@@ -194,7 +198,7 @@ def save_company_profile(profile: CompanyProfile, database_path: str | Path | No
     if len(profile.logo) > MAX_LOGO_BYTES:
         raise ValueError(f"The logo must be smaller than {MAX_LOGO_BYTES // (1024 * 1024)} MB.")
     client = desktop_api.current()
-    if client is not None and database_path is None:
+    if client is not None and database_path is None and before_commit is None:
         client.save_company_profile(profile)
         return
     values = (
@@ -216,6 +220,8 @@ def save_company_profile(profile: CompanyProfile, database_path: str | Path | No
                 application_icon = excluded.application_icon""",
             values,
         )
+        if before_commit is not None:
+            before_commit(connection)
 
 
 def logo_flowable(profile: CompanyProfile, width: float, height: float):

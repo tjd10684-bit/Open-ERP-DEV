@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from .database import DatabaseError, DatabaseRegistry
+from .database import DatabaseError, DatabaseRegistry, SnapshotPublication, publish_snapshot
 from .database_targets import CredentialStoreError, PostgreSQLCredentialStore, PostgreSQLTarget
 
 PO_SNAPSHOT_TIMEOUT = 120
@@ -34,7 +34,9 @@ def _pg_dump() -> str:
     return executable
 
 
-def create_postgresql_snapshot(target: PostgreSQLTarget, *, timeout: int = PO_SNAPSHOT_TIMEOUT) -> Path:
+def create_postgresql_snapshot(
+    target: PostgreSQLTarget, *, timeout: int = PO_SNAPSHOT_TIMEOUT, publication: SnapshotPublication | None = None,
+) -> Path:
     """Dump the selected database to the configured backup folder on this host."""
     location = Path(os.environ.get("OPEN_ERP_POSTGRES_BACKUP_DIR", "")).expanduser()
     if not location.is_absolute() or not location.is_dir():
@@ -74,7 +76,7 @@ def create_postgresql_snapshot(target: PostgreSQLTarget, *, timeout: int = PO_SN
                 if output.read(5) != b"PGDMP" or output.seek(0, os.SEEK_END) <= 5:
                     raise PostgreSQLBackupError("pg_dump did not write a valid custom archive.")
                 os.fsync(output.fileno())
-            partial.replace(archive)
+            publish_snapshot(partial, archive, publication)
     except subprocess.TimeoutExpired as error:
         raise PostgreSQLBackupError(f"pg_dump did not finish within {timeout} seconds.") from error
     except OSError as error:

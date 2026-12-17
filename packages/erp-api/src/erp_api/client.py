@@ -134,6 +134,48 @@ class AccountSummary:
 
 
 @dataclass(frozen=True)
+class UserSessionSummary:
+    session_id: str
+    account_id: str
+    username: str
+    created_at: str
+    expires_at: str
+    is_current: bool
+
+    @classmethod
+    def from_response(cls, data: object) -> UserSessionSummary:
+        if (
+            not isinstance(data, dict)
+            or any(not isinstance(data.get(key), str) for key in ("id", "account_id", "username", "created_at", "expires_at"))
+            or not isinstance(data.get("is_current"), bool)
+        ):
+            raise ApiError("The Open ERP API returned an invalid session.")
+        return cls(data["id"], data["account_id"], data["username"], data["created_at"],
+                   data["expires_at"], data["is_current"])
+
+
+@dataclass(frozen=True)
+class AuthAuditEntry:
+    event_id: str
+    occurred_at: str
+    actor_id: str | None
+    actor_name: str
+    action: str
+    target_id: str
+
+    @classmethod
+    def from_response(cls, data: object) -> AuthAuditEntry:
+        if (
+            not isinstance(data, dict)
+            or any(not isinstance(data.get(key), str) for key in ("id", "occurred_at", "actor_name", "action", "target_id"))
+            or (data.get("actor_id") is not None and not isinstance(data.get("actor_id"), str))
+        ):
+            raise ApiError("The Open ERP API returned an invalid audit entry.")
+        return cls(data["id"], data["occurred_at"], data.get("actor_id"), data["actor_name"],
+                   data["action"], data["target_id"])
+
+
+@dataclass(frozen=True)
 class RemoteInvoiceStatus:
     id: str
     invoice_number: str
@@ -148,6 +190,36 @@ class RemoteInvoiceStatus:
     outstanding: bool
     aging: str
     days_overdue: int
+
+
+@dataclass(frozen=True)
+class PilotScheduleRow:
+    po_number: str
+    part_number: str
+    revision: str
+    quantity: int
+    due_date: str
+    quoted_price: str | None = None
+    po_unit_price: str | None = None
+
+    @classmethod
+    def from_response(cls, data: object, *, show_prices: bool) -> PilotScheduleRow:
+        if (
+            not isinstance(data, dict)
+            or not all(isinstance(data.get(key), str) for key in ("po_number", "part_number", "revision", "due_date"))
+            or type(data.get("quantity")) is not int
+        ):
+            raise ApiError("The server returned an invalid schedule row.")
+        price_fields = ("quoted_price", "po_unit_price")
+        if show_prices:
+            if any(key not in data or (data[key] is not None and not isinstance(data[key], str)) for key in price_fields):
+                raise ApiError("The server returned invalid schedule prices.")
+        elif any(key in data for key in price_fields):
+            raise ApiError("The server returned prices in a production-only schedule.")
+        return cls(
+            data["po_number"], data["part_number"], data["revision"], data["quantity"], data["due_date"],
+            data.get("quoted_price"), data.get("po_unit_price"),
+        )
 
 
 class ApiClient:
@@ -239,6 +311,16 @@ class ApiClient:
             raise ApiError("The Open ERP API returned an invalid user identity.")
         return data
 
+    def pilot_schedule(self) -> tuple[bool, list[PilotScheduleRow]]:
+        data = self._get("/v1/pilot/schedule")
+        if (
+            not isinstance(data, dict) or not isinstance(data.get("show_prices"), bool)
+            or not isinstance(data.get("rows"), list)
+        ):
+            raise ApiError("The server returned an invalid schedule preview.")
+        show_prices = data["show_prices"]
+        return show_prices, [PilotScheduleRow.from_response(row, show_prices=show_prices) for row in data["rows"]]
+
     def logout(self) -> None:
         try:
             if self._request("POST", "/v1/auth/logout") is not None:
@@ -251,6 +333,22 @@ class ApiClient:
         if not isinstance(data, list):
             raise ApiError("The Open ERP API returned an invalid accounts list.")
         return [AccountSummary.from_response(account) for account in data]
+
+    def user_sessions(self) -> list[UserSessionSummary]:
+        data = self._request("GET", "/v1/auth/sessions")
+        if not isinstance(data, list):
+            raise ApiError("The Open ERP API returned an invalid sessions list.")
+        return [UserSessionSummary.from_response(item) for item in data]
+
+    def auth_audit_history(self) -> list[AuthAuditEntry]:
+        data = self._request("GET", "/v1/auth/audit")
+        if not isinstance(data, list):
+            raise ApiError("The Open ERP API returned an invalid audit history.")
+        return [AuthAuditEntry.from_response(item) for item in data]
+
+    def revoke_user_session(self, session_id: str) -> None:
+        if self._request("DELETE", f"/v1/auth/sessions/{quote(session_id, safe='')}") is not None:
+            raise ApiError("The Open ERP API returned an unexpected response.")
 
     def create_user_account(self, username: str, password: str, *, is_admin: bool) -> AccountSummary:
         return AccountSummary.from_response(self._request(
@@ -1601,7 +1699,7 @@ class RemoteBoardStore:
     def undo(self, card: BoardCard) -> None:
         self._request("POST", "/v1/shop-board/undo", {"card": _board_card_to_json(card)})
 
-    def assign_machines(self, card: BoardCard, choices: list[str]) -> None:
+    def assign_machines(self, card: BoardCard, choices: dict[int, str]) -> None:
         self._request("POST", "/v1/shop-board/assign-machines", {
             "card": _board_card_to_json(card), "choices": choices,
         })

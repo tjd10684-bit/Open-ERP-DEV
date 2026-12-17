@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from typing import Protocol
 
+from qms_common.database import Connection
 from qms_common.machines import (
     Machine, delete_machine, load_machines, save_machine,
 )
@@ -32,8 +34,8 @@ class CapacityStore:
             return load_machines(connection)
 
     @staticmethod
-    def save(machine: Machine) -> None:
-        with board_connection(write=True) as connection:
+    def save(machine: Machine, *, before_commit: Callable[[Connection], None] | None = None) -> None:
+        with board_connection(write=True, before_commit=before_commit) as connection:
             save_machine(connection, machine)
 
     @staticmethod
@@ -47,8 +49,8 @@ class CapacityStore:
             """, (entity_id,)).fetchone()[0]
 
     @staticmethod
-    def delete(entity_id: str) -> None:
-        with board_connection(write=True) as connection:
+    def delete(entity_id: str, *, before_commit: Callable[[Connection], None] | None = None) -> None:
+        with board_connection(write=True, before_commit=before_commit) as connection:
             delete_machine(connection, entity_id)
 
 

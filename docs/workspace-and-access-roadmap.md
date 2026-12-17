@@ -51,30 +51,64 @@ of shipped features. Mark items complete after their acceptance checks pass.
   an active administrator or accidentally open access.
 - [x] Integrate desktop server sign-in and first-run administrator setup for company,
   host-managed shared documents and backups, and user onboarding.
-- [x] Keep business API routes and the desktop business shell unavailable in the server
-  pilot until server-side permissions are in place. Preserve local and example workspaces.
+- [x] Keep other business API routes unavailable in the server pilot. Only the role-protected
+  Master Schedule and Shop Board routes are exposed; preserve local and example workspaces.
 
 ## 3. Server-side permissions
 
-- [ ] Carry forward Administrator, Office, Shop Floor, and custom roles, plus individual
-  overrides. Separate system administration from access to sensitive business data.
-- [ ] Make the API the authority for reads and writes. Derive identity and effective
+- [x] Expose the Master Schedule's Schedule, Calendar, and Board views to role-authorized
+  server users. Enforce reads and writes on every API request; omit financial and comment
+  fields from Shop Floor data.
+- [x] Grant server accounts the built-in Admin, Office, and Shop Floor roles from the trusted host.
+  The desktop builds its usual access from the role; setup administration stays separate.
+- [ ] Carry forward custom roles and individual overrides.
+- [x] Make the API the authority for the enabled schedule and board reads and writes. Derive identity and effective
   permissions from the session, not desktop-supplied flags. Keep the desktop's menus
   and controls in sync with what the user can do.
-- [ ] Enforce record and field restrictions at the API boundary. For example, shop-floor
-  schedule responses must omit financial fields, and own-time access must be scoped to
-  the signed-in employee.
-- [ ] Test allowed and denied operations through the desktop and direct API requests.
+- [x] Enforce record and field restrictions at the API boundary. Shop Floor schedule and
+  board responses omit financial fields, comments, and invoice records.
+- [x] Test allowed and denied schedule and board operations through the desktop and direct API requests.
   Do not allow the pilot's shared application token to bypass employee permissions.
+
+Master Schedule follows the local roles; refine it later if needed:
+
+| Area | Shop Floor (`master_schedule`) | Office and Admin (`master_schedule_full`) |
+| --- | --- | --- |
+| Tabs currently enabled on server | Calendar and Board | Schedule, Calendar, Board |
+| Schedule prices, billing, invoice details | Hidden | Visible |
+| Board moves, routing, machines | Allowed | Allowed |
+| Schedule status, comments, close/reopen | Not available | Allowed |
+| Payments, Blankets, Quotes, cross-module actions | Not available | Not yet enabled |
+
+Blankets, Quotes, payment recording, and cross-module actions remain outside the server
+Master Schedule until their supporting APIs are explicitly authorized. Local SQLite behavior
+is unchanged.
 
 ## 4. Sessions and audit history
 
-- [ ] Support sign-out, automatic and manual lock, and switching users. Keep drafts
-  isolated by workspace and user, and clear the previous user's data on switch.
-- [ ] Allow administrators to view and revoke sessions. Verify that role changes,
-  account deactivation, and revocation take effect without restarting the desktop.
-- [ ] Record server-verified actors and timestamps for sensitive actions such as stock
-  changes, PO due-date edits, invoice deletion, permission changes, and journal posting.
+- [x] Support server-workspace sign-out, configurable idle lock with a two-minute warning,
+  manual lock, and user switching. Close the Master Schedule and clear the client session
+  when locked.
+- [x] Recheck the active account and role while connected. Close the Master Schedule and
+  update available screens when the session is revoked or its role changes.
+- [x] Rebuild the server Master Schedule when switching users; verify the new view starts
+  with clean filters/selections and only data and tabs permitted for the new role.
+- [ ] Keep any future drafts or other module state isolated by workspace and user.
+- [x] Allow administrators to view active sessions and revoke another user's session.
+  Account deactivation and password changes also revoke sessions; keep the current
+  administrator session protected from revocation in this panel.
+- [x] Record server-verified actors and UTC timestamps for server account changes and
+  administrator session revocations, company-profile/backup-policy changes, and backup
+  snapshots; show recent history to administrators. Mark trusted-host role and recovery
+  actions as host actions rather than attributing them to a user. Commit setup database
+  edits with their audit entries; stage snapshots, recheck the administrator session
+  at publication, and withdraw the new snapshot on audit commit failure.
+- [x] Audit server-enabled Master Schedule comments/status/close/reopen and Shop Board
+  route, progress, station, and machine changes with the verified actor and server timestamp.
+  Commit these database edits and their audit records together; reject the edit if the
+  session, role, or audit write fails before commit.
+- [ ] Audit additional sensitive business changes as their server routes become available:
+  stock changes, PO due-date edits, invoice deletion, journal posting, and other permissioned writes.
 
 ## 5. Granular permissions and migration
 
@@ -94,9 +128,12 @@ of shipped features. Mark items complete after their acceptance checks pass.
   API authorization, and session handling are verified. A working login screen
   is not sufficient.
 
-**Current stage:** Phase 2 is complete for the private setup pilot. Phase 3 is server-side
-business permissions. Production rollout, including scheduled backup and restore validation
-at the deployment site, remains gated.
+**Current stage:** Phase 2 is complete for the private setup pilot. Phase 3 has a
+role-protected Schedule, Calendar, and Board slice using the built-in Admin, Office, and
+Shop Floor roles. Phase 4 includes server-session locking, switching, revalidation, and
+administrator session revocation and account/business audit history for enabled server routes.
+Remaining Master Schedule workflows, custom roles, broader business permissions, and
+production rollout remain gated.
 
 Related: [Application API ADR](./adr/0025-application-api-for-every-client.md) and
 [ERP API documentation](../packages/erp-api/README.md).

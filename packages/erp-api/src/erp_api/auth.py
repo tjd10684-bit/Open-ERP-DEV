@@ -70,6 +70,20 @@ def require_admin(request: Request) -> None:
     _session(request, admin=True)
 
 
+def require_role(request: Request) -> accounts.AccessRole:
+    role = _session(request).role
+    if role is None:
+        raise HTTPException(403, "This account does not have a business role on this server.")
+    return role
+
+
+def require_schedule_full(request: Request) -> accounts.AccessRole:
+    role = require_role(request)
+    if not role.schedule_full:
+        raise HTTPException(403, "This action requires the Office or Admin business role.")
+    return role
+
+
 def _identity(account: accounts.UserAccount) -> dict[str, object]:
     return {
         "id": account.account_id,
@@ -108,7 +122,10 @@ def register(app: FastAPI) -> None:
     @app.get("/v1/auth/me")
     def current_user(request: Request) -> dict[str, object]:
         session = _session(request)
-        return {**_identity(session.account), "session_id": session.session_id}
+        return {
+            **_identity(session.account), "session_id": session.session_id,
+            "role": session.role.value if session.role is not None else None,
+        }
 
     @app.post("/v1/auth/logout", status_code=204)
     def logout(request: Request) -> Response:
@@ -123,6 +140,46 @@ def register(app: FastAPI) -> None:
         with account_errors():
             users = accounts.list_accounts(session.session_id)
         return [{**_identity(account), "active": account.active} for account in users]
+
+    @app.get("/v1/auth/sessions")
+    def list_sessions(request: Request) -> list[dict[str, object]]:
+        session = _session(request, admin=True)
+        with account_errors():
+            active_sessions = accounts.list_active_sessions(session.session_id)
+        return [
+            {
+                "id": item.session_id,
+                "account_id": item.account_id,
+                "username": item.username,
+                "created_at": item.created_at,
+                "expires_at": item.expires_at,
+                "is_current": item.is_current,
+            }
+            for item in active_sessions
+        ]
+
+    @app.get("/v1/auth/audit")
+    def audit_history(request: Request, response: Response) -> list[dict[str, object]]:
+        session = _session(request, admin=True)
+        with account_errors():
+            events = accounts.list_audit_events(session.session_id)
+        response.headers["Cache-Control"] = "no-store"
+        return [
+            {
+                "id": item.event_id, "occurred_at": item.occurred_at,
+                "actor_id": item.actor_id, "actor_name": item.actor_name,
+                "actor_session_id": item.actor_session_id, "action": item.action,
+                "target_id": item.target_id,
+            }
+            for item in events
+        ]
+
+    @app.delete("/v1/auth/sessions/{session_id}", status_code=204)
+    def revoke_session(session_id: UUID, request: Request) -> Response:
+        actor = _session(request, admin=True)
+        with account_errors():
+            accounts.revoke_user_session(actor.session_id, str(session_id))
+        return Response(status_code=204)
 
     @app.post("/v1/auth/accounts", status_code=201)
     def create_account(payload: CreateAccountRequest, request: Request) -> dict[str, object]:
