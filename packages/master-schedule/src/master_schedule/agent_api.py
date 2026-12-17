@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,7 +32,7 @@ from .schedule_model import blanket_lines
 API_VERSION = "1"
 CAPABILITIES = [
     "jobs.query", "parts.operations", "contacts.query", "parts.ordered_together", "crystal_ball.parts",
-    "records.timestamps", "blankets.query", "contacts.identities",
+    "records.timestamps", "blankets.query", "contacts.identities", "orders.materials",
 ]
 MAX_BODY_BYTES = 16 * 1024
 PAIRING_TTL_SECONDS = 10 * 60
@@ -1013,7 +1013,7 @@ def _order_choice(row) -> str:
     return f"{kind} for {row['customer']}"
 
 
-def _resolve_record(database_path, access, request, *, expected_identity):
+def _resolve_record(database_path, access, request, *, expected_identity, connection=None):
     if not isinstance(request, dict) or request.get("kind") not in _RECORD_KINDS:
         raise ValueError(f"kind must be one of: {', '.join(_RECORD_KINDS)}.")
     kind = request["kind"]
@@ -1045,7 +1045,8 @@ def _resolve_record(database_path, access, request, *, expected_identity):
         if not number and "record_ref" not in request:
             raise ValueError("number is required.")
         customer = _text_filter(request, "customer")
-        with _read_only_connection(database_path, expected_identity) as connection:
+        with (nullcontext(connection) if connection is not None
+              else _read_only_connection(database_path, expected_identity)) as connection:
             rows = [
                 row for row in (_order_lines(connection) if kind == "job" else _orders(connection))
                 if _normalized(row["po_number"]) == number
@@ -1084,6 +1085,113 @@ def _resolve_record(database_path, access, request, *, expected_identity):
         if kind == "job":
             result.update(line_number=row["line_number"], part_number=row["part_number"], revision=row["revision"])
     return {"action": action, "result": result}
+
+
+_MCMASTER_CATALOG_NOTE = re.compile(
+    r"(?:MMC|McMaster-Carr)[ \t]+([A-Z0-9][A-Z0-9._/-]{0,63})", re.IGNORECASE | re.ASCII,
+)
+
+
+def _material_purchase_steps(steps: list[dict], material_types: set[str]) -> list[dict]:
+    operations = []
+    for index, step in enumerate(steps):
+        if _normalized(step["op_type"]) not in material_types:
+            continue
+        operation = {field: step[field] for field in ("position", "op_type", "description")}
+        sources = [step]
+        if index + 1 < len(steps) and steps[index + 1]["kind"] == "note":
+            sources.append(steps[index + 1])
+        references = {}
+        for source in sources:
+            prefix = source["description"].partition(">>")[0].strip()
+            match = _MCMASTER_CATALOG_NOTE.fullmatch(prefix)
+            if match and any(char.isdigit() for char in match[1]):
+                references.setdefault(match[1].casefold(), {
+                    "supplier": "MMC", "supplier_part": match[1], "source_position": source["position"],
+                })
+        if references:
+            operation["supplier_references"] = list(references.values())
+        operations.append(operation)
+    return operations
+
+
+def query_order_materials(
+    database_path: DatabaseTarget, access, request: dict, *, expected_identity=None,
+) -> dict:
+    """List saved PO lines and their top-level Part Builder material evidence."""
+    from part_builder.operation_rates import PURCHASE_COMPONENT_OP_TYPE, PURCHASE_STOCK_OP_TYPE
+
+    if not access.module_allowed("po_builder") or not access.module_allowed("part_builder"):
+        raise PermissionError("Reading PO materials requires PO Builder and Part Builder access.")
+    if not isinstance(request, dict) or set(request) - {"number", "customer", "release_number", "offset"}:
+        raise ValueError("Provide number and optionally customer, release_number and offset.")
+    offset = request.get("offset", 0)
+    if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 2_147_483_647:
+        raise ValueError("offset must be a nonnegative whole number within the supported range.")
+    material_types = {
+        _normalized(PURCHASE_COMPONENT_OP_TYPE), _normalized(PURCHASE_STOCK_OP_TYPE), "purchase material",
+    }
+    with _read_only_connection(database_path, expected_identity) as connection:
+        resolved = _resolve_record(database_path, access, {
+            "kind": "po", **{key: value for key, value in request.items() if key != "offset"},
+        }, expected_identity=expected_identity, connection=connection)
+        order = resolved["result"]
+        order_id = resolved["action"]["record_id"]
+        total = connection.execute(
+            "SELECT COUNT(*) AS total FROM purchase_order_line_items WHERE purchase_order_id = ?", (order_id,),
+        ).fetchone()["total"]
+        lines = connection.execute("""
+            SELECT position + 1 AS line_number, part_number, revision, quantity, part_build_id
+            FROM purchase_order_line_items WHERE purchase_order_id = ?
+            ORDER BY position, id LIMIT ? OFFSET ?
+        """, (order_id, MAX_RECORDS, offset)).fetchall()
+        results = []
+        builds = {}
+        build_summaries = None
+        for line in lines:
+            identity = tuple(_normalized(value) for value in (order["customer"], line["part_number"], line["revision"]))
+            key = (line["part_build_id"], identity)
+            if key not in builds:
+                status = "missing_build"
+                build = None
+                if line["part_build_id"]:
+                    build = PartBuildStore.load(line["part_build_id"], connection=connection, prepare=False)
+                    if build is None or tuple(map(_normalized, (build.customer, build.part_number, build.revision))) != identity:
+                        build, status = None, "linked_build_mismatch"
+                else:
+                    if build_summaries is None:
+                        build_summaries = {}
+                        for row in connection.execute("SELECT id, customer, part_number, revision, status FROM part_builds"):
+                            saved_key = tuple(_normalized(row[field]) for field in ("customer", "part_number", "revision"))
+                            build_summaries.setdefault(saved_key, []).append(row)
+                    candidates = build_summaries.get(identity, [])
+                    candidates = [row for row in candidates if row["status"] == "Active"] or candidates
+                    if len(candidates) == 1:
+                        build = PartBuildStore.load(candidates[0]["id"], connection=connection, prepare=False)
+                    elif candidates:
+                        status = "ambiguous_build"
+                stock, operations = [], []
+                if build is not None:
+                    routing = _safe_part_build(build)
+                    stock = routing["stock"]
+                    operations = _material_purchase_steps(routing["steps"], material_types)
+                    status = "recorded" if stock or operations else "no_material_recorded"
+                builds[key] = {
+                    "material_status": status, "stock": stock, "material_operations": operations,
+                    "build_ref": build.entity_id if build is not None else None,
+                    "build_status": build.status if build is not None else None,
+                }
+            results.append({
+                **{field: line[field] for field in ("line_number", "part_number", "revision", "quantity")},
+                **builds[key],
+            })
+    return {
+        "api_version": API_VERSION, **order, "lines": results, "total": total, "offset": offset,
+        "truncated": offset + len(results) < total,
+        "scope": "Saved PO lines, including closed lines, with current top-level Part Builder stock and "
+                 "purchase material steps. Not verified consumption, an expanded bill of materials, or a "
+                 "combined list across blanket releases. Structured prices and costs are omitted.",
+    }
 
 
 def open_saved_record(
@@ -1581,6 +1689,7 @@ def _order_lines(connection: Connection):
 QUERY_ROUTES = {
     "/v1/jobs/query": "jobs",
     "/v1/blankets/query": "blankets",
+    "/v1/orders/materials": "order_materials",
     "/v1/parts/operations": "operations",
     "/v1/contacts/query": "contacts",
     "/v1/parts/ordered-together": "ordered_together",
@@ -1590,6 +1699,7 @@ QUERY_ROUTES = {
 AGENT_READS = {
     "jobs": query_jobs,
     "blankets": query_blankets,
+    "order_materials": query_order_materials,
     "operations": query_part_operations,
     "contacts": query_contacts,
     "ordered_together": query_ordered_together,

@@ -50,6 +50,12 @@ calculation. It returns invoiced quantities, not prices or invoice amounts.
 Its results are not an independent check against customer documents or unsaved
 screen changes; retrieve all indicated pages and heed any warnings.
 
+The read-only `orders.materials` capability lists saved PO lines, including
+closed lines, and the stock and material purchase steps from the matching
+current Part Builder revision. It requires PO Builder and Part Builder access.
+It can return McMaster-Carr catalog references from a purchase step or its
+following note. It does not show actual material consumption or change the PO.
+
 The read-only `records.timestamps` capability searches saved creation, update and other event
 times for supported records, including parts, quotes, invoices, POs and jobs. Each source requires
 its module permission. Time Tracker returns only the signed-in employee's sessions unless they

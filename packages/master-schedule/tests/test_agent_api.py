@@ -22,7 +22,7 @@ from master_schedule.agent_api import (
     AgentApiServer, CAPABILITIES, RemoteAgentReads, SESSION_IDLE_SECONDS, add_material_plan_lines, list_record_documents,
     open_erp_module, open_part_build, open_record_document, open_saved_record, propose_part_step_edit, query_contacts,
     query_crystal_ball_parts, query_jobs, query_ordered_together, query_blankets, query_part_operations,
-    query_record_timestamps, show_crystal_ball_parts, show_saved_document,
+    query_order_materials, query_record_timestamps, show_crystal_ball_parts, show_saved_document,
 )
 from master_schedule.record_timestamps import SOURCES, search_timestamps
 
@@ -726,6 +726,7 @@ def test_connected_agent_schedule_and_plan_resolution_match_local(schedule_datab
     for operation, local, query in (
         ("jobs", query_jobs, {}),
         ("blankets", query_blankets, {"po_number": "9001"}),
+        ("order_materials", query_order_materials, {"number": "9001", "release_number": 2}),
         ("ordered_together", query_ordered_together, {}),
         ("crystal_ball_parts", query_crystal_ball_parts, {"parts": [{"part_number": "SAW-100"}]}),
         ("contacts", query_contacts, {"name": "Sampleton"}),
@@ -1194,6 +1195,87 @@ def _plan_orders():
     standard.add_line_item("OTHER", "A", 2, "2026-12-20")
     PurchaseOrderStore.save(standard)
     PurchaseOrderStore.set_line_closed(standard.line_items[1].entity_id, True)
+
+
+def test_order_materials_reads_closed_lines_and_preserves_blanket_release_scope(schedule_database, monkeypatch):
+    _plan_orders()
+    before = schedule_database.read_bytes()
+    monkeypatch.setattr("master_schedule.agent_api.MAX_RECORDS", 1)
+    first = query_order_materials(schedule_database, Access(), {"number": "9002"})
+    assert first["total"] == 2 and first["truncated"]
+    line = first["lines"][0]
+    assert (line["line_number"], line["part_number"], line["revision"], line["quantity"]) == (1, "SAW-100", "B", 3)
+    assert line["stock"][0]["name"] == "1.0 in. 6061 bar"
+    assert "123.45" not in json.dumps(first)
+    second = query_order_materials(schedule_database, Access(), {"number": "9002", "offset": 1})
+    assert not second["truncated"]
+    assert [(line["line_number"], line["part_number"], line["material_status"]) for line in second["lines"]] == [
+        (2, "OTHER", "missing_build"),
+    ]
+    blanket = query_order_materials(schedule_database, Access(), {"number": "9001"})
+    release = query_order_materials(schedule_database, Access(), {"number": "9001", "release_number": 2})
+    assert blanket["order_type"] == "Blanket" and blanket["lines"][0]["quantity"] == 40
+    assert release["release_number"] == 2 and release["lines"][0]["quantity"] == 6
+    assert schedule_database.read_bytes() == before
+
+
+def test_order_materials_paired_route_requires_both_module_permissions(schedule_database):
+    from part_builder.operation_rates import PURCHASE_COMPONENT_OP_TYPE
+
+    build = PartBuild(part_number="Ż-10", revision="A", customer="Sampleton", operation_lines=[
+        OperationLine(op_type=PURCHASE_COMPONENT_OP_TYPE, description="MMC 9083K47", line_charge=891.23),
+        OperationLine(op_type="Mill", description="Cut flats"),
+    ])
+    build_ref = PartBuildStore.save(build)
+    order = PurchaseOrder(po_number="M-1", customer="Sampleton")
+    order.add_line_item("ż-10", "A", 4, "2026-12-20", unit_price=654.32)
+    order.add_line_item("ż-10", "B", 2, "2026-12-20", part_build_id=build_ref)
+    PurchaseOrderStore.save(order)
+    request = {"number": "M-1"}
+    for module in ("po_builder", "part_builder"):
+        with pytest.raises(PermissionError, match="requires PO Builder and Part Builder"):
+            query_order_materials(schedule_database, Access(permissions=frozenset({module})), request)
+    server = AgentApiServer(schedule_database, Access())
+    try:
+        with pytest.raises(HTTPError) as error:
+            _post(server, "/v1/orders/materials", request)
+        assert error.value.code == 401
+        _, pairing = _post(server, "/v1/pair", {"code": server.pairing_code})
+        assert "orders.materials" in pairing["capabilities"]
+        _, result = _post(server, "/v1/orders/materials", request, pairing["access_token"])
+        assert result["lines"][0]["material_operations"] == [
+            {"position": 1, "op_type": PURCHASE_COMPONENT_OP_TYPE, "description": "MMC 9083K47",
+             "supplier_references": [{"supplier": "MMC", "supplier_part": "9083K47", "source_position": 1}]},
+        ]
+        assert result["lines"][1]["material_status"] == "linked_build_mismatch"
+        assert all(value not in json.dumps(result) for value in ("891.23", "654.32"))
+        PartBuildStore.save(build, as_new=True)
+        _, ambiguous = _post(server, "/v1/orders/materials", request, pairing["access_token"])
+        assert ambiguous["lines"][0]["material_status"] == "ambiguous_build"
+        assert ambiguous["lines"][0]["material_operations"] == []
+    finally:
+        server.stop()
+
+
+def test_order_materials_reads_catalog_reference_only_from_adjacent_purchase_note(schedule_database):
+    build = PartBuild(part_number="A-10", revision="A", customer="Sampleton", operation_lines=[
+        OperationLine(op_type="Mill", description="Cut flats"),
+        OperationLine(description="MMC 1000A1 >> 12FT"),
+        OperationLine(op_type="Purchase Stock", description="6061 bar"),
+        OperationLine(description="McMaster-Carr 2000A1 >> 6FT >> 123.45"),
+        OperationLine(op_type="Purchase Stock", description="Steel plate"),
+        OperationLine(description="MMC 3000A1 or 3000A2 >> 12FT"),
+    ])
+    PartBuildStore.save(build)
+    order = PurchaseOrder(po_number="M-2", customer="Sampleton")
+    order.add_line_item("A-10", "A", 4, "2026-12-20")
+    PurchaseOrderStore.save(order)
+    result = query_order_materials(schedule_database, Access(), {"number": "M-2"})
+    assert result["lines"][0]["material_operations"] == [
+        {"position": 3, "op_type": "Purchase Stock", "description": "6061 bar",
+         "supplier_references": [{"supplier": "MMC", "supplier_part": "2000A1", "source_position": 4}]},
+        {"position": 5, "op_type": "Purchase Stock", "description": "Steel plate"},
+    ]
 
 
 def _save_plan_lines(request):
