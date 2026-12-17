@@ -1,5 +1,6 @@
 """Tests for the version, error log, Help menu and packaged-build self-test."""
 
+import logging
 import sys
 import tkinter as tk
 from tkinter import messagebox
@@ -15,12 +16,27 @@ from master_front_end.shell import MasterShell
 def isolated_log(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
     monkeypatch.setattr(sys, "excepthook", sys.excepthook)
-    before = list(diagnostics.logger.handlers)
+    loggers = [diagnostics.logger, logging.getLogger("asyncio"), logging.getLogger("uvicorn")]
+    before = {id(each): list(each.handlers) for each in loggers}
     yield diagnostics.log_path()
-    for handler in diagnostics.logger.handlers[:]:
-        if handler not in before:
-            diagnostics.logger.removeHandler(handler)
-            handler.close()
+    for each in loggers:
+        for handler in each.handlers[:]:
+            if handler not in before[id(each)]:
+                each.removeHandler(handler)
+                handler.close()
+
+
+def test_local_api_and_client_failures_reach_the_log(isolated_log):
+    diagnostics.setup_logging()
+    logging.getLogger("asyncio").error("Accept failed on a socket")
+    logging.getLogger("uvicorn.error").error("uvicorn stopped")
+    logging.getLogger("open_erp.api").warning("GET /health to the Open ERP API failed")
+    for handler in diagnostics.logger.handlers:
+        handler.flush()
+    log_text = isolated_log.read_text(encoding="utf-8")
+    assert "Accept failed on a socket" in log_text
+    assert "uvicorn stopped" in log_text
+    assert "GET /health to the Open ERP API failed" in log_text
 
 
 def test_error_handler_logs_details_and_tells_user_where(isolated_log, monkeypatch):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import socket
 import threading
@@ -29,12 +30,11 @@ class LocalApiServer:
         config = uvicorn.Config(
             create_app(self.token, workspace_preparer=workspace_preparer),
             log_level="warning", access_log=False, lifespan="off",
+            # Leave logging to the host app; uvicorn's own config would replace its handlers.
+            log_config=None,
         )
         self._server = uvicorn.Server(config)
-        self._thread = threading.Thread(
-            target=self._server.run, kwargs={"sockets": [self._socket]},
-            name="open-erp-local-api", daemon=True,
-        )
+        self._thread = threading.Thread(target=self._serve, name="open-erp-local-api", daemon=True)
         self._thread.start()
         deadline = time.monotonic() + start_timeout
         while not self._server.started:
@@ -42,6 +42,16 @@ class LocalApiServer:
                 self.stop()
                 raise RuntimeError("The local Open ERP API did not start.")
             time.sleep(0.01)
+
+    def _serve(self) -> None:
+        # uvicorn picks Windows' Proactor loop, which closes the listening socket for good after a
+        # single failed accept (seen after sleep or network changes). The selector loop logs the
+        # failure and keeps listening.
+        loop = asyncio.SelectorEventLoop()
+        try:
+            loop.run_until_complete(self._server.serve(sockets=[self._socket]))
+        finally:
+            loop.close()
 
     @property
     def base_url(self) -> str:

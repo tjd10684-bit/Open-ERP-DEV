@@ -254,6 +254,11 @@ Open ERP starts the local API and runs its screens through it by default, both f
 checkout (including F5 in VS Code) and in installed builds from 0.3.0. Set `OPEN_ERP_API=0`
 before launching to fall back to direct local database access; `OPEN_ERP_API=1` forces the API.
 
+On Windows, a transient failure to accept a connection no longer stops the local API from
+listening. If the desktop still cannot connect, check `%APPDATA%\Open ERP\logs\open-erp.log`.
+The error distinguishes a refused connection from a timeout; a timeout can also mean the
+database is busy or slow to reach.
+
 For a source checkout in PowerShell, to compare against direct access:
 
 ```powershell

@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
@@ -74,6 +75,9 @@ from tooling_library.model import (
 )
 from qms_common.machines import Machine as SharedMachine
 from qms_common.session import jsonable
+
+# A child of the desktop's "open_erp" logger, so failures land in open-erp.log.
+logger = logging.getLogger("open_erp.api")
 
 
 class ApiError(DatabaseError):
@@ -198,6 +202,15 @@ class ApiClient:
             if isinstance(error, URLError) and isinstance(error.reason, SSLCertVerificationError):
                 raise ApiError("The server's HTTPS certificate could not be verified. "
                                "Check the server URL and trusted certificates.") from error
+            cause = error.reason if isinstance(error, URLError) else error
+            logger.warning("%s %s to the Open ERP API failed: %r", method, path, cause)
+            if isinstance(cause, ConnectionRefusedError):
+                raise ApiError(f"The Open ERP API at {self.base_url} is not running or refused the "
+                               "connection. Restart Open ERP to start it again.") from error
+            if isinstance(cause, TimeoutError):
+                seconds = self.timeout if timeout is None else timeout
+                raise ApiError(f"The Open ERP API at {self.base_url} did not answer within "
+                               f"{seconds:g} seconds. The database may be busy or slow to reach.") from error
             raise ApiError(f"Could not reach the Open ERP API at {self.base_url}.") from error
 
     def _get(self, path: str, params: dict[str, str] | None = None) -> dict:

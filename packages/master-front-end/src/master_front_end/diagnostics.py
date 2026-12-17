@@ -43,14 +43,20 @@ def is_packaged() -> bool:
 def setup_logging() -> Path:
     """Start the rotating error log and capture stray output and uncaught errors."""
     path = log_path()
-    if not any(
-        isinstance(handler, RotatingFileHandler) and Path(handler.baseFilename) == path
-        for handler in logger.handlers
-    ):
+    handler = next((
+        existing for existing in logger.handlers
+        if isinstance(existing, RotatingFileHandler) and Path(existing.baseFilename) == path
+    ), None)
+    if handler is None:
         handler = RotatingFileHandler(path, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         logger.addHandler(handler)
         logger.setLevel(logging.INFO)
+    # The local API runs on asyncio and uvicorn; their failures belong in the same log.
+    for name in ("asyncio", "uvicorn"):
+        library_logger = logging.getLogger(name)
+        if handler not in library_logger.handlers:
+            library_logger.addHandler(handler)
     # A windowed build has no console; libraries that write to stdout/stderr would fail.
     if sys.stdout is None or sys.stderr is None:
         stream = open(path.with_name(OUTPUT_FILE_NAME), "a", encoding="utf-8", buffering=1)
