@@ -1112,6 +1112,181 @@ def open_saved_record(
     }
 
 
+_FOLDER_KINDS = {
+    "part": ("part_build", "Part Builder"),
+    "po": ("purchase_order", "PO Builder"),
+    "job": ("job", "Job Builder"),
+    "customer": ("customer", "Contact Registry"),
+}
+MAX_DOCUMENT_PATH = 400
+
+
+def _resolve_job_folder(database_path, access, request, expected_identity) -> tuple[str, dict]:
+    """The saved job on one PO line, or the job ``job_ref`` names when its PO matches."""
+    if "job_ref" not in request:
+        line = _resolve_record(database_path, access, {**request, "kind": "job"}, expected_identity=expected_identity)
+        with _read_only_connection(database_path, expected_identity) as connection:
+            jobs = connection.execute(
+                "SELECT id, status, due_date, quantity FROM jobs "
+                "WHERE purchase_order_line_item_id = ? AND parent_job_id = '' ORDER BY created_at, id",
+                (line["action"]["line_id"],),
+            ).fetchall()
+        wanted = f"PO {request['number']!r} line {line['result']['line_number']}"
+        if not jobs:
+            raise ValueError(f"{wanted} has no saved job yet; create it in Job Builder first.")
+        if len(jobs) > 1:
+            choices = "; ".join(
+                f"job_ref {job['id']} ({job['status']}, quantity {job['quantity']}, due {job['due_date']})"
+                for job in jobs[:10]
+            )
+            raise ValueError(f"{wanted} has {len(jobs)} saved jobs ({choices}); include job_ref.")
+        return jobs[0]["id"], line["result"]
+
+    allowed = {"number", "customer", "part_number", "revision", "job_ref"}
+    if "number" not in request or set(request) - allowed:
+        raise ValueError(f"With job_ref, a job request must contain number and may contain "
+                         f"{', '.join(sorted(allowed - {'number', 'job_ref'}))}.")
+    job_ref = request["job_ref"]
+    if not isinstance(job_ref, str) or not job_ref.strip() or len(job_ref) > 200:
+        raise ValueError("job_ref must be a non-empty job reference of at most 200 characters.")
+    if not access.module_allowed("job_traveler"):
+        raise PermissionError("Your Open ERP permissions do not allow Job Builder access.")
+    with _read_only_connection(database_path, expected_identity) as connection:
+        row = connection.execute("""
+            SELECT j.id, j.customer, j.part_number, j.revision, po.order_type, po.release_number,
+                   CASE WHEN po.order_type = 'Release'
+                        THEN COALESCE(NULLIF(parent.po_number, ''), j.po_number)
+                        ELSE j.po_number END AS po_number
+            FROM jobs j LEFT JOIN purchase_orders po ON po.id = j.purchase_order_id
+            LEFT JOIN purchase_orders parent ON parent.id = po.blanket_order_id
+            WHERE j.id = ?
+        """, (job_ref,)).fetchone()
+    if row is None or any(
+        _normalized(row[column]) != _text_filter(request, key)
+        for key, column in (("number", "po_number"), ("customer", "customer"),
+                            ("part_number", "part_number"), ("revision", "revision"))
+        if key in request
+    ):
+        raise ValueError(f"No saved job with that job_ref is on PO {request['number']!r}"
+                         + (" with those details." if set(request) - {"number", "job_ref"} else "."))
+    return row["id"], {
+        "number": row["po_number"], "customer": row["customer"], "order_type": row["order_type"],
+        "release_number": row["release_number"] or None, "part_number": row["part_number"],
+        "revision": row["revision"],
+    }
+
+
+def _resolve_customer_folder(database_path, access, request, expected_identity) -> tuple[str, dict]:
+    if set(request) != {"customer"}:
+        raise ValueError("A customer request must contain only customer: a Contact Registry name or contact code.")
+    if not access.module_allowed("customer_registry"):
+        raise PermissionError("Your Open ERP permissions do not allow Contact Registry access.")
+    name = _text_filter(request, "customer")
+    if not name:
+        raise ValueError("customer is required.")
+    with _read_only_connection(database_path, expected_identity) as connection:
+        companies = connection.execute(
+            "SELECT id, name, customer_code, is_customer, is_supplier, inactive FROM customers ORDER BY lower(name), id"
+        ).fetchall()
+    identities = _company_identities(companies, name, None, include_inactive=True)
+    resolved = identities["resolution"]["customer"]
+    if resolved is None:
+        choices = ", ".join(f"{company['company']} ({company['contact_code']})" for company in identities["companies"])
+        raise ValueError(f"No single Contact Registry company is named {request['customer']!r}"
+                         + (f"; matches: {choices}." if choices else ".")
+                         + " Use the exact company name or contact code.")
+    company = next(row for row in companies if _normalized(row["name"]) == _normalized(resolved))
+    return company["id"], {"customer": company["name"], "contact_code": company["customer_code"]}
+
+
+def _resolve_document_folder(database_path, access, request, *, expected_identity):
+    """The saved part build, PO, job or contact whose document folder a request names."""
+    if not isinstance(request, dict) or request.get("kind") not in _FOLDER_KINDS:
+        raise ValueError(f"kind must be one of: {', '.join(_FOLDER_KINDS)}.")
+    kind = request["kind"]
+    identity = {key: value for key, value in request.items() if key != "kind"}
+    if kind == "part":
+        part = _resolve_part(database_path, access, identity, expected_identity=expected_identity)
+        record_id, result = part["part_build_id"], {
+            key: part[key] for key in ("customer", "part_number", "revision")
+        }
+    elif kind == "po":
+        order = _resolve_record(database_path, access, {**identity, "kind": "po"}, expected_identity=expected_identity)
+        record_id, result = order["action"]["record_id"], order["result"]
+    elif kind == "job":
+        record_id, result = _resolve_job_folder(database_path, access, identity, expected_identity)
+    else:
+        record_id, result = _resolve_customer_folder(database_path, access, identity, expected_identity)
+    return {"action": {"record_type": _FOLDER_KINDS[kind][0], "record_id": record_id}, "result": result}
+
+
+def _document_folder_request(request: dict, key: str, required: bool) -> tuple[dict, str]:
+    if not isinstance(request, dict):
+        raise ValueError("The request body must be an object.")
+    value = request.get(key, "")
+    if not isinstance(value, str) or len(value) > MAX_DOCUMENT_PATH or (required and not value.strip()):
+        raise ValueError(f"{key} must be a path inside the record's folder, as listed, "
+                         f"of at most {MAX_DOCUMENT_PATH} characters.")
+    return {name: item for name, item in request.items() if name != key}, value
+
+
+def list_record_documents(
+    database_path: Path | RemoteAgentReads,
+    access,
+    request: dict,
+    list_documents: Callable[[dict], dict],
+    *,
+    expected_identity: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """List the files in a saved part, PO, job or contact's document folder; never creates the folder."""
+    identity, subfolder = _document_folder_request(request, "subfolder", required=False)
+    resolved = _read(database_path, "resolve_document_folder", access, identity, expected_identity)
+    label = _FOLDER_KINDS[request["kind"]][1]
+    listing = list_documents({**resolved["action"], "subfolder": subfolder.strip()})
+    found = bool(listing.get("found"))
+    truncated = bool(listing.get("truncated"))
+    if not found:
+        next_step = (f"This record has no document folder yet. {label} creates it the first time someone "
+                     "opens the record's Documents window.")
+    elif truncated:
+        next_step = "Not every file is listed; ask again with subfolder set to one of the folders shown."
+    else:
+        next_step = "To open a file marked openable, ask to open it by its path."
+    return {
+        "kind": request["kind"],
+        **resolved["result"],
+        "folder_found": found,
+        "folder": listing.get("folder", "") if found else "",
+        "subfolder": subfolder.strip(),
+        "files": list(listing.get("files", [])) if found else [],
+        "other_record_folders": list(listing.get("other_record_folders", [])) if found else [],
+        "truncated": truncated,
+        "next_step": next_step,
+    }
+
+
+def open_record_document(
+    database_path: Path | RemoteAgentReads,
+    access,
+    request: dict,
+    open_document: Callable[[dict], dict],
+    *,
+    expected_identity: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """Open one listed file from a saved record's document folder with the computer's default program."""
+    identity, path = _document_folder_request(request, "path", required=True)
+    resolved = _read(database_path, "resolve_document_folder", access, identity, expected_identity)
+    opened = open_document({**resolved["action"], "path": path})
+    return {
+        "kind": request["kind"],
+        **resolved["result"],
+        "opened": True,
+        "file_name": opened["file_name"],
+        "path": opened["path"],
+        "next_step": "The file is open in its default program on this computer.",
+    }
+
+
 MAX_ORDERED_TOGETHER = 50
 
 
@@ -1425,6 +1600,7 @@ AGENT_READS = {
     "resolve_plan_lines": _resolve_plan_lines,
     "resolve_document": _resolve_document,
     "resolve_record": _resolve_record,
+    "resolve_document_folder": _resolve_document_folder,
 }
 
 
@@ -1468,6 +1644,8 @@ class AgentApiServer:
         modules: dict[str, str] | None = None,
         open_record: Callable[[dict], bool] | None = None,
         show_crystal_ball: Callable[[dict], dict] | None = None,
+        list_documents: Callable[[dict], dict] | None = None,
+        open_document: Callable[[dict], dict] | None = None,
         clock=time.monotonic,
     ):
         if not access.module_allowed("master_schedule"):
@@ -1492,6 +1670,8 @@ class AgentApiServer:
         self._modules = dict(modules or {})
         self._open_record = open_record
         self._show_crystal_ball = show_crystal_ball
+        self._list_documents = list_documents
+        self._open_document = open_document
         self.capabilities = [*CAPABILITIES]
         if open_part is not None:
             self.capabilities.append("parts.open")
@@ -1507,6 +1687,10 @@ class AgentApiServer:
             self.capabilities.append("records.open")
         if show_crystal_ball is not None:
             self.capabilities.append("crystal_ball.show_parts")
+        if list_documents is not None:
+            self.capabilities.append("documents.list")
+        if open_document is not None:
+            self.capabilities.append("documents.open")
         self.pairing_code = secrets.token_urlsafe(16)
         self._clock = clock
         self._pairing_expires = clock() + PAIRING_TTL_SECONDS
@@ -1581,9 +1765,11 @@ class AgentApiServer:
                     is_record = self.path == "/v1/records/open" and owner._open_record is not None
                     is_crystal_ball = (self.path == "/v1/crystal-ball/show-parts"
                                        and owner._show_crystal_ball is not None)
+                    is_list_documents = self.path == "/v1/documents/list" and owner._list_documents is not None
+                    is_open_document = self.path == "/v1/documents/open" and owner._open_document is not None
                     if operation is None and not (
                         is_open_part or is_edit_step or is_plan_lines or is_document or is_module or is_record
-                        or is_crystal_ball
+                        or is_crystal_ball or is_list_documents or is_open_document
                     ):
                         self._respond(404, {"error": {"code": "not_found", "message": "Unknown API route."}})
                         return
@@ -1619,6 +1805,16 @@ class AgentApiServer:
                         )
                     elif is_crystal_ball:
                         response = show_crystal_ball_parts(access, payload, owner._show_crystal_ball)
+                    elif is_list_documents:
+                        response = list_record_documents(
+                            owner.database_path, access, payload, owner._list_documents,
+                            expected_identity=owner._database_identity,
+                        )
+                    elif is_open_document:
+                        response = open_record_document(
+                            owner.database_path, access, payload, owner._open_document,
+                            expected_identity=owner._database_identity,
+                        )
                     else:
                         response = _read(owner.database_path, operation, access, payload, owner._database_identity)
                     self._respond(200, response)

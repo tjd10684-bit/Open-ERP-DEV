@@ -689,6 +689,79 @@ def show_saved_document_pdf(kind: str, record_id: str) -> dict:
     return {"found": True, "file_name": path.name, "path": str(path), "other_copies": len(matches) - 1}
 
 
+_DOCUMENT_FOLDER_MODULES = {
+    "part_build": ("part_builder", "Part Builder"),
+    "purchase_order": ("po_builder", "PO Builder"),
+    "job": ("job_traveler", "Job Builder"),
+    "customer": ("customer_registry", "Contact Registry"),
+}
+
+
+def _assistant_record_folder(record_type: str, record_id: str):
+    """The record's existing document folder, or None; never creates one."""
+    from qms_common.document_store import DocumentStoreError, current_document_root
+    from qms_common.record_folders import locate_record_folder
+
+    module_id, label = _DOCUMENT_FOLDER_MODULES[record_type]
+    if not _access.module_allowed(module_id):
+        raise PermissionError(f"You don't have access to {label}.")
+    try:
+        folder = locate_record_folder(current_document_root().resolve(), record_type, record_id)
+    except DocumentStoreError as error:
+        raise ValueError(str(error)) from error
+    return folder if folder is not None and folder.is_dir() else None
+
+
+def list_record_folder_documents(record_type: str, record_id: str, subfolder: str = "") -> dict:
+    """The files in a saved record's document folder, as the assistant may list them."""
+    from qms_common.document_store import DocumentStoreError
+    from qms_common.documents import record_documents
+
+    folder = _assistant_record_folder(record_type, record_id)
+    if folder is None:
+        return {"found": False}
+    try:
+        listing = record_documents(folder, record_type, record_id, subfolder)
+    except DocumentStoreError as error:
+        raise ValueError(str(error)) from error
+    return {
+        "found": True,
+        "folder": str(folder),
+        "files": [
+            {
+                "path": document.path.as_posix(),
+                "modified": document.modified.isoformat(timespec="seconds") if document.modified else None,
+                "size": document.size,
+                "openable": document.openable,
+            }
+            for document in listing.documents
+        ],
+        "other_record_folders": [
+            {"path": linked.path.as_posix(), "record_type": linked.record_type} for linked in listing.linked_folders
+        ],
+        "truncated": listing.truncated,
+    }
+
+
+def open_record_folder_document(record_type: str, record_id: str, path: str) -> dict:
+    """Open one file from a saved record's document folder with this computer's default program."""
+    from qms_common.document_store import DocumentStoreError
+    from qms_common.documents import open_file, record_document_file
+
+    folder = _assistant_record_folder(record_type, record_id)
+    if folder is None:
+        raise ValueError("This record does not have a document folder yet.")
+    try:
+        file = record_document_file(folder, record_type, record_id, path)
+    except DocumentStoreError as error:
+        raise ValueError(str(error)) from error
+    try:
+        open_file(file)
+    except OSError as error:
+        raise ValueError(f"This computer could not open {file.name}: {error}") from error
+    return {"file_name": file.name, "path": file.relative_to(folder).as_posix()}
+
+
 def _open_in_part_builder(
     customer: str,
     part_number: str,

@@ -19,9 +19,10 @@ from qms_common.database import configure_database, create_database_file, open_c
 
 from master_schedule.persistence import ScheduleStore, ensure_schema
 from master_schedule.agent_api import (
-    AgentApiServer, CAPABILITIES, RemoteAgentReads, SESSION_IDLE_SECONDS, add_material_plan_lines, open_erp_module, open_part_build,
-    open_saved_record, propose_part_step_edit, query_contacts, query_crystal_ball_parts, query_jobs, query_ordered_together,
-    query_blankets, query_part_operations, query_record_timestamps, show_crystal_ball_parts, show_saved_document,
+    AgentApiServer, CAPABILITIES, RemoteAgentReads, SESSION_IDLE_SECONDS, add_material_plan_lines, list_record_documents,
+    open_erp_module, open_part_build, open_record_document, open_saved_record, propose_part_step_edit, query_contacts,
+    query_crystal_ball_parts, query_jobs, query_ordered_together, query_blankets, query_part_operations,
+    query_record_timestamps, show_crystal_ball_parts, show_saved_document,
 )
 from master_schedule.record_timestamps import SOURCES, search_timestamps
 
@@ -1427,6 +1428,124 @@ def test_contact_and_document_routes_are_authenticated_and_advertised(schedule_d
         assert contacts["companies"][0]["contacts"][0]["email"] == "jane@acme.test"
         _, document = _post(server, "/v1/documents/show", {"kind": "quote", "number": "Q-8"}, paired["access_token"])
         assert document["shown_in_file_explorer"] and document["file_name"] == "QUOTE Q-8.pdf"
+    finally:
+        server.stop()
+
+
+def _document_folder_records(path):
+    """Saved part, POs, contacts and jobs: one job on 9002 line 1, two on release 1's line."""
+    _plan_orders()
+    _save_contacts()
+    with open_connection(path) as connection:
+        orders = {
+            (row["po_number"], row["release_number"]): (row["id"], row["line_id"])
+            for row in connection.execute(
+                "SELECT po.id, po.po_number, po.release_number, li.id AS line_id FROM purchase_orders po "
+                "JOIN purchase_order_line_items li ON li.purchase_order_id = po.id AND li.position = 0"
+            )
+        }
+        for job_id, key, created in (("job-9002", ("9002", 0), "1"), ("job-r1a", ("9001", 1), "1"),
+                                     ("job-r1b", ("9001", 1), "2")):
+            order_id, line_id = orders[key]
+            connection.execute(
+                "INSERT INTO jobs (id, purchase_order_id, purchase_order_line_item_id, part_number, revision, "
+                "quantity, due_date, customer, po_number, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'SAW-100', 'B', 4, '2026-12-20', 'Sampleton', ?, 'Open', ?, ?)",
+                (job_id, order_id, line_id, key[0], created, created),
+            )
+        customer_id = connection.execute("SELECT id FROM customers WHERE customer_code = 'ACM'").fetchone()[0]
+    return orders, customer_id
+
+
+def _listed_folder(request):
+    return {"found": True, "folder": "C:/ERP/folder", "truncated": False, "other_record_folders": [],
+            "files": [{"path": "DRAWINGS/print.pdf", "modified": None, "size": 4, "openable": True}]}
+
+
+def test_document_folders_resolve_parts_pos_jobs_and_contacts_without_guessing(schedule_database):
+    orders, customer_id = _document_folder_records(schedule_database)
+    build_ref = PartBuildStore.list_summaries()[0]["id"]
+    listed = []
+
+    def list_documents(request):
+        listed.append(request)
+        return _listed_folder(request)
+
+    def resolve(request, access=Access()):
+        list_record_documents(schedule_database, access, request, list_documents)
+        return listed[-1]
+
+    part = {"kind": "part", "build_ref": build_ref, "part_number": "SAW-100", "revision": "B", "customer": "Sampleton"}
+    assert resolve({**part, "subfolder": " DRAWINGS "}) == {
+        "record_type": "part_build", "record_id": build_ref, "subfolder": "DRAWINGS",
+    }
+    assert resolve({"kind": "po", "number": "9001", "release_number": 2})["record_id"] == orders["9001", 2][0]
+    assert resolve({"kind": "po", "number": "9001"})["record_id"] == orders["9001", 0][0]
+    assert resolve({"kind": "job", "number": "9002", "line_number": 1})["record_id"] == "job-9002"
+    assert resolve({"kind": "job", "number": "9001", "job_ref": "job-r1b"})["record_id"] == "job-r1b"
+    assert resolve({"kind": "customer", "customer": "acm"}) == {
+        "record_type": "customer", "record_id": customer_id, "subfolder": "",
+    }
+    result = list_record_documents(schedule_database, Access(), {"kind": "customer", "customer": "Acme Tooling"},
+                                   list_documents)
+    assert (result["customer"], result["contact_code"], result["folder_found"]) == ("Acme Tooling", "ACM", True)
+    assert result["files"][0]["path"] == "DRAWINGS/print.pdf"
+
+    for request, message in (
+        ({"kind": "job", "number": "9001", "release_number": 1}, "2 saved jobs.*job_ref job-r1a.*job_ref job-r1b"),
+        ({"kind": "job", "number": "9002", "line_number": 2}, "no saved job yet"),
+        ({"kind": "job", "number": "9002", "job_ref": "job-r1a"}, "No saved job with that job_ref"),
+        ({"kind": "job", "number": "9001", "job_ref": "job-r1a", "line_number": 1}, "With job_ref"),
+        ({"kind": "customer", "customer": "acme"}, "No single Contact Registry company.*Acme Tooling \\(ACM\\)"),
+        ({**part, "revision": "A"}, "do not match"),
+        ({"kind": "employee", "number": "1"}, "kind must be one of"),
+        ({"kind": "customer", "customer": "ACM", "subfolder": 5}, "subfolder must be"),
+        ({"kind": "customer", "customer": "ACM", "path": "a.pdf"}, "only customer"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            resolve(request)
+    limited = Access(permissions=frozenset({"master_schedule"}))
+    for request in (part, {"kind": "po", "number": "9002"}, {"kind": "job", "number": "9002", "line_number": 1},
+                    {"kind": "job", "number": "9001", "job_ref": "job-r1a"}, {"kind": "customer", "customer": "ACM"}):
+        with pytest.raises(PermissionError):
+            resolve(request, limited)
+
+    missing = list_record_documents(schedule_database, Access(), {"kind": "po", "number": "9002"},
+                                    lambda _request: {"found": False})
+    assert not missing["folder_found"] and missing["files"] == [] and "no document folder yet" in missing["next_step"]
+
+
+def test_document_routes_list_and_open_listed_files_and_are_authenticated(schedule_database, erp_server):
+    from erp_api.client import ApiClient
+
+    _document_folder_records(schedule_database)
+    opened = []
+
+    def open_document(request):
+        opened.append(request)
+        return {"file_name": "print.pdf", "path": "DRAWINGS/print.pdf"}
+
+    request = {"kind": "job", "number": "9002", "line_number": 1}
+    remote = RemoteAgentReads(ApiClient(erp_server.base_url, erp_server.token))
+    assert remote.read("resolve_document_folder", Access(), request)["action"] == {
+        "record_type": "job", "record_id": "job-9002",
+    }
+    server = AgentApiServer(schedule_database, Access(), list_documents=_listed_folder, open_document=open_document)
+    try:
+        with pytest.raises(HTTPError) as error:
+            _post(server, "/v1/documents/list", request)
+        assert error.value.code == 401
+        _, paired = _post(server, "/v1/pair", {"code": server.pairing_code})
+        assert {"documents.list", "documents.open"} <= set(paired["capabilities"])
+        token = paired["access_token"]
+        _, listing = _post(server, "/v1/documents/list", request, token)
+        assert listing["line_number"] == 1 and listing["files"][0]["openable"]
+        _, result = _post(server, "/v1/documents/open", {**request, "path": "DRAWINGS/print.pdf"}, token)
+        assert result["opened"] and result["file_name"] == "print.pdf"
+        assert opened == [{"record_type": "job", "record_id": "job-9002", "path": "DRAWINGS/print.pdf"}]
+        with pytest.raises(HTTPError) as missing_path:
+            _post(server, "/v1/documents/open", request, token)
+        assert missing_path.value.code == 400 and len(opened) == 1
     finally:
         server.stop()
 

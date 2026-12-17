@@ -745,6 +745,9 @@ class MasterShell:
                 "limit Crystal Ball's Projections to a list of parts. "
                 "It may also read record identifiers and timestamps from modules you can access, "
                 "including Time Tracker employee names and session times within your permissions. "
+                "It may list the files in a saved part, PO, job or contact's document folder and, after "
+                "you approve each one in the assistant's chat, open a document, drawing, program, "
+                "spreadsheet or picture from that folder in its default program. "
                 "Billing fields are not exposed.\n\n"
                 f"Current database:\n{database_label}\n\n"
                 "Open ERP cannot verify that this is a training snapshot. Continue only if this is "
@@ -766,6 +769,8 @@ class MasterShell:
                     modules=self._agent_api_modules(),
                     open_record=self._queue_agent_api_record_open,
                     show_crystal_ball=self._queue_agent_api_crystal_ball,
+                    list_documents=self._queue_agent_api_document_list,
+                    open_document=self._queue_agent_api_document_open,
                 )
                 self._schedule_agent_api_action_poll()
             except (OSError, sqlite3.Error, RuntimeError, ValueError) as error:
@@ -801,6 +806,12 @@ class MasterShell:
 
     def _queue_agent_api_crystal_ball(self, request: dict) -> dict:
         return dict(self._run_agent_api_ui_action({**request, "action": "show_crystal_ball"}, 120)["crystal_ball"])
+
+    def _queue_agent_api_document_list(self, request: dict) -> dict:
+        return dict(self._run_agent_api_ui_action({**request, "action": "list_documents"}, 120)["listing"])
+
+    def _queue_agent_api_document_open(self, request: dict) -> dict:
+        return dict(self._run_agent_api_ui_action({**request, "action": "open_document"}, 120)["opened_document"])
 
     def _run_agent_api_ui_action(self, request: dict, timeout: float) -> dict[str, object]:
         actions = self._agent_api_actions
@@ -851,7 +862,8 @@ class MasterShell:
                 from qms_common.database import get_database_target
 
                 from .module_registry import (
-                    add_lines_to_material_plan, open_part_build, open_saved_record, review_part_build_step_edit,
+                    add_lines_to_material_plan, list_record_folder_documents, open_part_build,
+                    open_record_folder_document, open_saved_record, review_part_build_step_edit,
                     show_assistant_parts_in_crystal_ball, show_saved_document_pdf,
                 )
 
@@ -863,7 +875,10 @@ class MasterShell:
                     if source.client is not self._api_client:
                         raise ValueError("Open ERP's connection changed; restart the Agent API.")
                     source.check_target()
-                elif request.get("action") in ("add_plan_lines", "show_document", "open_record", "show_crystal_ball"):
+                elif request.get("action") in (
+                    "add_plan_lines", "show_document", "open_record", "show_crystal_ball", "list_documents",
+                    "open_document",
+                ):
                     target = get_database_target()
                     if server is None or not isinstance(target, Path) or target.resolve() != server.database_path:
                         raise ValueError("Open ERP's database changed after the Agent API started; restart the API.")
@@ -879,6 +894,14 @@ class MasterShell:
                     )
                 elif request.get("action") == "show_document":
                     result["document"] = show_saved_document_pdf(request["kind"], request["record_id"])
+                elif request.get("action") == "list_documents":
+                    result["listing"] = list_record_folder_documents(
+                        request["record_type"], request["record_id"], request["subfolder"],
+                    )
+                elif request.get("action") == "open_document":
+                    result["opened_document"] = open_record_folder_document(
+                        request["record_type"], request["record_id"], request["path"],
+                    )
                 elif request.get("action") == "add_plan_lines":
                     result["plan"] = add_lines_to_material_plan(
                         request["week_of"], request["line_refs"], request["material"], request["notes"],

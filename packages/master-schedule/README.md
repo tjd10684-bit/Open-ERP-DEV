@@ -101,6 +101,18 @@ Builder, through the same helpers the To Do window and Master Schedule drill-dow
 resolves the number read-only and rejects ambiguous matches with the choices; the builder's
 permission is checked and it still asks before discarding unsaved work. Nothing is changed.
 
+Edgar can also **list and open the files in a saved record's document folder**: a Part Builder
+build, customer PO, job or Contact Registry company (`documents.list` and `documents.open`; that
+builder's permission). Open ERP finds the record's existing folder with the same lookup the
+Documents window uses and never creates one. A listing returns names, dates and sizes, not
+contents; subfolders that belong to another record, such as a part revision's job folders, are
+named instead of listed. Opening a listed file runs `open_file`, as a double-click in the
+Documents window does, so the computer's default program for that type opens it. Only document
+types are allowed (PDFs, Office and OpenDocument files, text and CSV, pictures, saved emails, and
+Part Builder's drawing, CNC program and inspection plan types); programs, scripts, shortcuts,
+hidden or temporary files, and paths outside the record's own folder are refused. Edgar asks for
+approval of each file.
+
 For forecasting questions, Edgar can find **parts ordered together**: groups of one customer's parts
 that recur on the same PO (or are due the same day) at least a few times within recent years,
 computed read-only by `crystal_ball.ordered_together`. He can then **show a list of parts in Crystal

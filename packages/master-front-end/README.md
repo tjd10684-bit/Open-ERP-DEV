@@ -100,8 +100,9 @@ and `OPEN_ERP_AGENT_PAIRING_CODE` from its environment; they are not command-lin
 The assistant itself and any model subscription are not included in the ERP installer.
 
 Depending on module permissions, the assistant can query saved production data, contacts,
-record timestamps and Crystal Ball; open modules or saved records; and select saved quote or
-invoice PDFs in Explorer. It can propose an existing Part Builder step for human review:
+record timestamps and Crystal Ball; open modules or saved records; select saved quote or
+invoice PDFs in Explorer; and list a saved part, PO, job or customer's document folder and open
+a listed document in its default program. It can propose an existing Part Builder step for human review:
 dialog Save stages the edit, and Part Builder Save persists it. Adding PO lines to a weekly
 Material Planner plan **does save directly** after approval in the assistant's chat.
 API UI actions wait while a modal editor or an open drop-down list is active and retain their

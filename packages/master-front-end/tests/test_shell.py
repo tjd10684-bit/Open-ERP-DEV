@@ -1691,6 +1691,71 @@ def test_saved_quote_pdf_is_selected_in_file_explorer_without_creating_folders(t
         module_registry.show_saved_document_pdf("quote", "missing")
 
 
+def test_agent_api_lists_and_opens_only_allowed_files_in_a_saved_po_folder(tmp_path, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from master_front_end import module_registry
+    from master_front_end.access import Access
+    from po_builder.persistence import PurchaseOrderStore
+    from po_builder.po_model import PurchaseOrder
+    from qms_common import documents
+    from qms_common.database import get_database_target
+    from qms_common.document_store import setup_document_root
+    from qms_common.record_folders import ensure_record_folder
+
+    opened = []
+    monkeypatch.setattr(documents, "open_file", opened.append)
+    root = setup_document_root(tmp_path / "ERP")
+    orders = []
+    for number in ("9005", "9006"):
+        order = PurchaseOrder(po_number=number, customer="Acme")
+        order.add_line_item("P-10", "B", 3, "2026-12-20")
+        PurchaseOrderStore.save(order)
+        orders.append(order)
+    folder = ensure_record_folder(root, "purchase_order", orders[0].entity_id, "ORDERS/PO 9005")
+    (folder / "PO 9005.pdf").write_bytes(b"%PDF")
+    (folder / "setup.exe").write_bytes(b"MZ")
+    tk_root = tk.Tk()
+    try:
+        shell = object.__new__(MasterShell)
+        shell.root = tk_root
+        shell._agent_api_actions = queue.Queue(maxsize=10)
+        shell._agent_api_server = SimpleNamespace(database_path=get_database_target().resolve())
+        shell._agent_api_poll_id = None
+        shell._agent_api_review_open = False
+
+        def run(action, order, **request):
+            completed, result = threading.Event(), {}
+            request = {"action": action, "record_type": "purchase_order", "record_id": order.entity_id, **request}
+            shell._agent_api_actions.put((request, completed, result))
+            shell._process_agent_api_actions()
+            tk_root.after_cancel(shell._agent_api_poll_id)
+            shell._agent_api_poll_id = None
+            assert completed.is_set()
+            return result
+
+        listing = run("list_documents", orders[0], subfolder="")["listing"]
+        assert {file["path"]: file["openable"] for file in listing["files"]} == {"PO 9005.pdf": True, "setup.exe": False}
+        assert listing["found"] and Path(listing["folder"]).samefile(folder)
+        assert run("open_document", orders[0], path="PO 9005.pdf")["opened_document"] == {
+            "file_name": "PO 9005.pdf", "path": "PO 9005.pdf",
+        }
+        assert [path.name for path in opened] == ["PO 9005.pdf"]
+        assert run("list_documents", orders[1], subfolder="")["listing"] == {"found": False}
+        for order, path, message in ((orders[0], "setup.exe", "not a document type"),
+                                     (orders[1], "PO 9006.pdf", "does not have a document folder")):
+            error = run("open_document", order, path=path)["error"]
+            assert isinstance(error, ValueError) and message in str(error)
+        monkeypatch.setattr(module_registry, "_access", Access(permissions=frozenset({"master_schedule"})))
+        assert isinstance(run("open_document", orders[0], path="PO 9005.pdf")["error"], PermissionError)
+        shell._agent_api_server = SimpleNamespace(database_path=tmp_path / "other.sqlite3")
+        assert "database changed" in str(run("list_documents", orders[0], subfolder="")["error"])
+        assert len(opened) == 1
+    finally:
+        tk_root.destroy()
+
+
 def test_material_planner_opens_part_in_part_builder_and_picks_up_the_fix(tmp_path, monkeypatch):
     from part_builder.part_model import ExpenseLine, PartBuild
     from part_builder.persistence import PartBuildStore

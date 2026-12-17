@@ -1,8 +1,10 @@
 import tkinter as tk
+from pathlib import PurePosixPath
 
 import pytest
 
 from qms_common import document_window, documents, folder_actions
+from qms_common.document_store import DocumentStoreError, write_folder_tag
 
 
 @pytest.fixture
@@ -67,6 +69,58 @@ def test_folder_entries_lists_folders_first_without_system_files(record):
     assert documents.size_text(None) == ""
     assert documents.size_text(4) == "4 B"
     assert documents.size_text(2048) == "2 KB"
+
+
+def _tagged_part(record):
+    write_folder_tag(record, "part_build", "build-1")
+    write(record / "DRAWINGS" / "print.pdf")
+    write(record / "PROGRAMS" / "O1000.nc")
+    write(record / "run.bat")
+    write(record / "~$plan.xlsx")
+    write(record / "temp" / "scratch.pdf")
+    job = record / "JOBS" / "PART PO 1"
+    write(job / "traveler.pdf")
+    write_folder_tag(job, "job", "job-1")
+
+
+def test_record_documents_list_own_files_and_report_other_records_folders(record):
+    _tagged_part(record)
+
+    listing = documents.record_documents(record, "part_build", "build-1")
+
+    assert [(document.path.as_posix(), document.openable) for document in listing.documents] == [
+        ("run.bat", False), ("DRAWINGS/print.pdf", True), ("PROGRAMS/O1000.nc", True),
+    ]
+    assert listing.linked_folders == [documents.LinkedFolder(PurePosixPath("JOBS/PART PO 1"), "job")]
+    assert not listing.truncated
+    programs = documents.record_documents(record, "part_build", "build-1", "PROGRAMS")
+    assert [document.path.as_posix() for document in programs.documents] == ["PROGRAMS/O1000.nc"]
+    capped = documents.record_documents(record, "part_build", "build-1", limit=2)
+    assert len(capped.documents) == 2 and capped.truncated
+    for subfolder in ("JOBS/PART PO 1", "../..", "MISSING"):
+        with pytest.raises(DocumentStoreError):
+            documents.record_documents(record, "part_build", "build-1", subfolder)
+
+
+def test_record_document_file_opens_only_allowed_files_inside_the_records_own_folder(record, tmp_path):
+    _tagged_part(record)
+    write(tmp_path / "ERP" / "PART" / "outside.pdf")
+
+    assert documents.record_document_file(record, "part_build", "build-1", "DRAWINGS\\print.pdf") == (
+        record / "DRAWINGS" / "print.pdf"
+    )
+    for path, message in (
+        ("run.bat", "not a document type"),
+        ("JOBS/PART PO 1/traveler.pdf", "another record's folder"),
+        ("../outside.pdf", "not a path inside"),
+        (str(record / "DRAWINGS" / "print.pdf"), "not a path inside"),
+        ("DRAWINGS/print.pdf:stream", "not a path inside"),
+        ("temp/scratch.pdf", "not a path inside"),
+        ("DRAWINGS", "not a file"),
+        ("", "not a path inside"),
+    ):
+        with pytest.raises(DocumentStoreError, match=message):
+            documents.record_document_file(record, "part_build", "build-1", path)
 
 
 def test_documents_window_adds_and_reveals_files(record, tmp_path, tk_root, monkeypatch):

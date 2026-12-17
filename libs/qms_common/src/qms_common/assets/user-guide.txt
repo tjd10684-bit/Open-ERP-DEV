@@ -145,6 +145,10 @@ Timestamp searches are not an audit history. Time Tracker names and session time
 the signed-in employee's permissions. Prices, costs, pay and billing fields are omitted.
 It can select an existing quote or invoice PDF in Explorer for you to attach; it does not
 send email. PDFs may contain financial details, and showing one returns its file path.
+It can also list the files in a saved part, PO, job or customer's document folder (names,
+dates and sizes) and, after you approve each one, open a listed document in its default
+program, as Open in a Documents window does. Only document types open; programs, scripts
+and shortcuts are refused, and the assistant never receives a file's contents.
 
 Edgar can reconcile saved blanket and release quantities, including closed releases,
 using the same calculation as Master Schedule. This does not independently verify the
