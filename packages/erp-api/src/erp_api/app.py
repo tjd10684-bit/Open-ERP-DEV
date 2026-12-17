@@ -1051,6 +1051,19 @@ class PurchaseOrderLineUsageOut(BaseModel):
     usage: dict[str, str]
 
 
+class PurchaseOrderLineDateChange(BaseModel):
+    line_id: str = Field(min_length=1, max_length=128)
+    change: DueDateChange
+
+
+class PurchaseOrderDateChangesIn(BaseModel):
+    lines: list[PurchaseOrderLineDateChange] = Field(min_length=1, max_length=1000)
+
+
+class PurchaseOrderDateChangesOut(BaseModel):
+    skipped_line_ids: list[str]
+
+
 class PurchaseOrderDeletionCheck(BaseModel):
     blockers: list[str]
     updated_at: str
@@ -2095,6 +2108,18 @@ def create_app(
             PurchaseOrderStore.change_due_date(entity_id, line_id, payload)
         except ValueError as error:
             raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
+    @app.post("/v1/purchase-orders/{entity_id}/date-changes")
+    def change_purchase_order_dates(
+        entity_id: customer_id, payload: PurchaseOrderDateChangesIn,
+    ) -> PurchaseOrderDateChangesOut:
+        try:
+            skipped = PurchaseOrderStore.change_due_dates(
+                entity_id, [(item.line_id, item.change) for item in payload.lines],
+            )
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        return PurchaseOrderDateChangesOut(skipped_line_ids=skipped)
 
     @app.get("/v1/purchase-orders/{entity_id}/deletion-check")
     def purchase_order_deletion_check(entity_id: customer_id) -> PurchaseOrderDeletionCheck:

@@ -800,6 +800,33 @@ def test_remote_date_change_preserves_history_and_rejects_stale_writes(server, s
     ]
 
 
+def test_remote_multi_line_date_change_is_all_or_nothing_and_skips_cancelled(server, sample_invoice):
+    client = ApiClient(server.base_url, server.token)
+    store = RemotePurchaseOrderStore(client)
+    order = PurchaseOrder(po_number="API-DATES", customer="Sampleton")
+    for part in ("P1", "P2", "P3"):
+        order.add_line_item(part, "A", 4, "2026-12-31")
+    store.save(order, as_new=True)
+    first, second, third = order.line_items
+    _, version = RemotePurchaseOrderDeletion(client).references(order.entity_id)
+    store.cancel_line(order.entity_id, third.entity_id, version, OrderAction("E1", "", "Withdrawn", "CANCEL"))
+
+    def changes(*lines, old="2026-12-31"):
+        return [(line.entity_id, DueDateChange(old, "2027-03-01", "E1", "Employee One", ["ext.pdf"]))
+                for line in lines]
+
+    with pytest.raises(ValueError, match="Reopen"):
+        store.change_due_dates(order.entity_id, changes(first) + changes(second, old="2026-12-30"))
+    with pytest.raises(ValueError, match="has been cancelled"):
+        store.change_due_dates(order.entity_id, changes(third))
+    assert [line.due_date for line in store.load(order.entity_id).line_items] == ["2026-12-31"] * 3
+    assert store.change_due_dates(order.entity_id, changes(first, second, third)) == [third.entity_id]
+    assert [line.due_date for line in store.load(order.entity_id).line_items] == [
+        "2027-03-01", "2027-03-01", "2026-12-31"]
+    assert [[(item.new_date, item.documents) for item in store.date_history(order.entity_id, line.entity_id)]
+            for line in order.line_items] == [[("2027-03-01", ["ext.pdf"])]] * 2 + [[]]
+
+
 def test_job_builder_screen_reviews_rescheduled_traveler_and_saves_through_api(server, sample_invoice, monkeypatch):
     import tkinter as tk
     from erp_api.client import RemoteProductionLookups

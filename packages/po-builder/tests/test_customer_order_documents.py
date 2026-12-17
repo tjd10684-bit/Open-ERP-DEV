@@ -88,6 +88,45 @@ def test_date_dialog_files_evidence_and_records_signed_in_employee(frame, order_
     assert stored.read_bytes() == order_pdf.read_bytes()
 
 
+def test_date_dialog_changes_selected_lines_together_and_reports_skipped(frame, monkeypatch):
+    from po_builder import deletion
+    from po_builder.persistence import OrderAction
+
+    order = PurchaseOrder(po_number="4410", customer="Acme Co")
+    lines = [order.add_line_item(part, "A", 2, due) for part, due in (
+        ("A1", "2026-12-31"), ("A2", "2026-12-31"), ("A3", "2027-03-01"), ("A4", "2026-12-31"))]
+    PurchaseOrderStore.save(order)
+    _, version = deletion.references(order.entity_id)
+    PurchaseOrderStore.cancel_line(order.entity_id, lines[3].entity_id, version,
+                                   OrderAction("E1", "Employee One", "Withdrawn", "CANCEL"))
+    assert frame.open_po_id(order.entity_id)
+    set_signed_in_employee(frame, "E123", "Test Employee")
+    notices = []
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda title, text, **kwargs: notices.append(text))
+    frame.line_items_tree.selection_set(("0", "1"))
+    frame._remove_line_item()
+    frame._edit_unit_price()
+    assert notices == ["Select only one PO line for this action."] * 2
+    assert len(frame.purchase_order.line_items) == 4
+
+    def submit(dialog, *args):
+        dialog.new_date.set("2027-03-01")
+        dialog.ok()
+
+    monkeypatch.setattr(gui._DueDateDialog, "wait_window", submit)
+    frame.line_items_tree.selection_set(("0", "1", "2", "3"))
+    frame._change_due_date()
+    assert [frame.line_items_tree.set(str(row), "due_date") for row in range(4)] == [
+        "2027-03-01", "2027-03-01", "2027-03-01", "2026-12-31"]
+    assert frame.line_items_tree.selection() == ("0", "1", "2", "3")
+    assert not frame.has_unsaved_changes()
+    assert "Changed 2 of 4 lines to 2027-03-01" in notices[-1]
+    assert "A3 Rev A - already due 2027-03-01" in notices[-1] and "A4 Rev A - cancelled" in notices[-1]
+    assert [[(entry.old_date, entry.new_date, entry.employee_id)
+             for entry in PurchaseOrderStore.date_history(order.entity_id, line.entity_id)] for line in lines] == [
+        [("2026-12-31", "2027-03-01", "E123")]] * 2 + [[], []]
+
+
 def test_date_dialog_rejects_missing_login_invalid_date_and_failed_copy(frame, order_pdf, monkeypatch):
     order = PurchaseOrder(po_number="4410", customer="Acme Co")
     line = order.add_line_item("A1", "A", 2, "2026-10-01")

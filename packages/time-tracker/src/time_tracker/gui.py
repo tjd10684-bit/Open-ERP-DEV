@@ -320,10 +320,14 @@ class TimeTrackerFrame(ttk.Frame):
                 if self.totals.get(day):
                     self.calendar.create_text(x + 7, y + row_height - 6, anchor=tk.SW,
                                                text=hours_text(self.totals[day]), fill=foreground)
-            self.calendar.create_text(7 * column_width + 7, y + 4, anchor=tk.NW,
+            x = 7 * column_width
+            middle = y + row_height / 2
+            self.calendar.create_rectangle(x, y, x + column_width, y + row_height,
+                                           fill=colors["field"], outline=colors["border"])
+            self.calendar.create_text(x + column_width / 2, middle - 1, anchor=tk.S,
                                       text=week_text(week[0], self.month.year),
                                       fill=colors["hint"], tags=("week_number",))
-            self.calendar.create_text(7 * column_width + 7, y + row_height - 6, anchor=tk.SW,
+            self.calendar.create_text(x + column_width / 2, middle + 1, anchor=tk.N,
                                       text=hours_text(sum(self.totals.get(day, 0) for day in week)),
                                       fill=colors["fg"], tags=("week_total", f"week_{row}"))
 

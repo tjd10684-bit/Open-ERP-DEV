@@ -506,29 +506,49 @@ class PurchaseOrderStore:
 
     @staticmethod
     def change_due_date(order_id: str, line_id: str, change: DueDateChange) -> None:
-        change.validate()
+        PurchaseOrderStore.change_due_dates(order_id, [(line_id, change)])
+
+    @staticmethod
+    def change_due_dates(order_id: str, changes: list[tuple[str, DueDateChange]]) -> list[str]:
+        """Reschedule several lines of one PO together; all of them change or none do.
+
+        Lines that are cancelled or on cancellation hold are skipped and their IDs returned.
+        """
+        if not changes:
+            raise ValueError("Select at least one PO line.")
+        if len({line_id for line_id, _ in changes}) != len(changes):
+            raise ValueError("Each PO line can only be listed once.")
+        for _, change in changes:
+            change.validate()
         with open_connection() as connection:
             ensure_schema(connection)
             connection.commit()
             begin_write(connection)
-            require_active_line(connection, line_id)
+            skipped = [line_id for line_id, _ in changes if cancellation_states(connection, line_id)]
+            if len(skipped) == len(changes):
+                raise ValueError("This PO line is on cancellation hold or has been cancelled." if len(changes) == 1
+                                 else "Every selected PO line is on cancellation hold or has been cancelled.")
             now = datetime.now(timezone.utc).isoformat()
-            updated = connection.execute(
-                """UPDATE purchase_order_line_items SET due_date=?
-                WHERE purchase_order_id=? AND id=? AND due_date=?""",
-                (change.new_date, order_id, line_id, change.old_date),
-            )
-            if updated.rowcount != 1:
-                raise ValueError("The PO line changed or was removed. Reopen the PO before changing its date.")
-            connection.execute(
-                """INSERT INTO purchase_order_date_changes
-                (id, purchase_order_id, purchase_order_line_item_id, old_date, new_date,
-                 employee_id, employee_name, documents, changed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (str(uuid4()), order_id, line_id, change.old_date, change.new_date,
-                 change.employee_id, change.employee_name, json.dumps(change.documents), now),
-            )
+            for line_id, change in changes:
+                if line_id in skipped:
+                    continue
+                updated = connection.execute(
+                    """UPDATE purchase_order_line_items SET due_date=?
+                    WHERE purchase_order_id=? AND id=? AND due_date=?""",
+                    (change.new_date, order_id, line_id, change.old_date),
+                )
+                if updated.rowcount != 1:
+                    raise ValueError("The PO line changed or was removed. Reopen the PO before changing its date.")
+                connection.execute(
+                    """INSERT INTO purchase_order_date_changes
+                    (id, purchase_order_id, purchase_order_line_item_id, old_date, new_date,
+                     employee_id, employee_name, documents, changed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (str(uuid4()), order_id, line_id, change.old_date, change.new_date,
+                     change.employee_id, change.employee_name, json.dumps(change.documents), now),
+                )
             connection.execute("UPDATE purchase_orders SET updated_at=? WHERE id=?", (now, order_id))
+        return skipped
 
     @staticmethod
     def save(purchase_order: PurchaseOrder, as_new: bool = False) -> str:

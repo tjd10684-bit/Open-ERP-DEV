@@ -1285,6 +1285,20 @@ class ApiClient:
                 raise ValueError(error.detail["message"]) from error
             raise
 
+    def change_purchase_order_dates(self, order_id: str, changes: list[tuple[str, DueDateChange]]) -> list[str]:
+        path = f"/v1/purchase-orders/{quote(order_id, safe='')}/date-changes"
+        payload = {"lines": [{"line_id": line_id, "change": asdict(change)} for line_id, change in changes]}
+        try:
+            result = self._request("POST", path, payload=payload)
+        except ApiError as error:
+            if error.status == 400 and _error_kind(error) == "invalid":
+                raise ValueError(error.detail["message"]) from error
+            raise
+        try:
+            return [str(line_id) for line_id in result["skipped_line_ids"]]
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned invalid PO date change results.") from error
+
     def purchase_order_deletion_references(self, entity_id: str) -> tuple[list[str], str]:
         try:
             result = self._get(
@@ -2452,6 +2466,9 @@ class RemotePurchaseOrderStore:
 
     def change_due_date(self, order_id: str, line_id: str, change: DueDateChange) -> None:
         self._client.change_purchase_order_date(order_id, line_id, change)
+
+    def change_due_dates(self, order_id: str, changes: list[tuple[str, DueDateChange]]) -> list[str]:
+        return self._client.change_purchase_order_dates(order_id, changes)
 
     def action_history(self, order_id: str) -> list[OrderActionEntry]:
         try:

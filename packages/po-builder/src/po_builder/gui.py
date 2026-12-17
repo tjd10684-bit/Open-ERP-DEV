@@ -66,7 +66,7 @@ class _PurchaseOrderStore(Protocol):
 
     def date_history(self, order_id: str, line_id: str) -> list[DueDateHistoryEntry]: ...
 
-    def change_due_date(self, order_id: str, line_id: str, change: DueDateChange) -> None: ...
+    def change_due_dates(self, order_id: str, changes: list[tuple[str, DueDateChange]]) -> list[str]: ...
 
     def action_history(self, order_id: str) -> list[OrderActionEntry]: ...
 
@@ -121,9 +121,10 @@ def _blanket_unit_price(
 
 
 class _DueDateDialog(simpledialog.Dialog):
-    def __init__(self, frame: POBuilderFrame, line: PurchaseOrderLineItem, history: list[DueDateHistoryEntry]):
+    def __init__(self, frame: POBuilderFrame, lines: list[PurchaseOrderLineItem],
+                 history: list[tuple[PurchaseOrderLineItem, DueDateHistoryEntry]]):
         self.frame = frame
-        self.line = line
+        self.lines = lines
         self.history = history
         self.employee = signed_in_employee(frame)
         self.files: list[Path] = []
@@ -131,8 +132,18 @@ class _DueDateDialog(simpledialog.Dialog):
 
     def body(self, master):
         order = self.frame.purchase_order
-        ttk.Label(master, text=f"PO {order.display_number}  |  {self.line.part_number} Rev {self.line.revision}"
-                  f"  |  Current due date: {self.line.due_date}").pack(anchor=tk.W)
+        if len(self.lines) == 1:
+            line = self.lines[0]
+            ttk.Label(master, text=f"PO {order.display_number}  |  {line.part_number} Rev {line.revision}"
+                      f"  |  Current due date: {line.due_date}").pack(anchor=tk.W)
+        else:
+            ttk.Label(master, text=f"PO {order.display_number}  |  {len(self.lines)} lines selected"
+                      ).pack(anchor=tk.W)
+            selected = tk.Listbox(master, height=min(len(self.lines), 6), width=75, exportselection=False)
+            selected.pack(fill=tk.X)
+            for line in self.lines:
+                selected.insert(tk.END, f"{line.part_number} Rev {line.revision}  |  Qty {line.quantity}"
+                                f"  |  Current due date: {line.due_date}")
         actor = self.employee.name or self.employee.employee_id
         ttk.Label(master, text=f"Employee: {actor}" if self.employee.employee_id
                   else "Sign in as an employee to change the due date.").pack(anchor=tk.W)
@@ -158,9 +169,10 @@ class _DueDateDialog(simpledialog.Dialog):
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
         history.configure(yscrollcommand=scroll.set)
         history.pack(fill=tk.BOTH, expand=True)
-        for item in self.history:
+        for line, item in self.history:
             when = datetime.fromisoformat(item.changed_at).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
-            history.insert(tk.END, f"{when}  |  {item.employee_name or item.employee_id}  |  "
+            part = f"{line.part_number} Rev {line.revision}  |  " if len(self.lines) > 1 else ""
+            history.insert(tk.END, f"{when}  |  {part}{item.employee_name or item.employee_id}  |  "
                            f"{item.old_date} -> {item.new_date}\n")
             if item.documents:
                 history.insert(tk.END, f"    Files: {', '.join(item.documents)}\n")
@@ -179,7 +191,7 @@ class _DueDateDialog(simpledialog.Dialog):
         self.bind("<Escape>", self.cancel)
 
     def _choose(self):
-        _DatePicker(self, self.new_date.get() or self.line.due_date, self.new_date.set, title="Choose Due Date")
+        _DatePicker(self, self.new_date.get() or self.lines[0].due_date, self.new_date.set, title="Choose Due Date")
         self.grab_set()
 
     def _browse(self):
@@ -201,12 +213,18 @@ class _DueDateDialog(simpledialog.Dialog):
 
     def validate(self):
         order_id = self.frame.current_po_id
-        change = DueDateChange(self.line.due_date, self.new_date.get().strip(),
-                               self.employee.employee_id, self.employee.name, [])
+        new_date = self.new_date.get().strip()
+        # Lines already on the new date are left alone; if none need a change, report it.
+        pending = [line for line in self.lines if line.due_date != new_date] or self.lines
+        changes = [(line.entity_id, DueDateChange(line.due_date, new_date,
+                                                  self.employee.employee_id, self.employee.name, []))
+                   for line in pending]
+        documents = []
         try:
-            change.validate()
+            for _, change in changes:
+                change.validate()
             if (not order_id or order_id != self.frame.purchase_order.entity_id
-                    or self.line not in self.frame.purchase_order.line_items
+                    or any(line not in self.frame.purchase_order.line_items for line in self.lines)
                     or signed_in_employee(self.frame) != self.employee):
                 raise ValueError("The PO or signed-in employee changed. Reopen this dialog.")
             if self.files:
@@ -216,13 +234,18 @@ class _DueDateDialog(simpledialog.Dialog):
                 results = add_documents(folder, self.files, folder)
                 if any(item.result is None for item in results):
                     raise ValueError("Date not changed. Check the supporting files:\n" + describe_added(results, folder))
-                change = replace(change, documents=[item.result.path.name for item in results if item.result])
-            self.frame._store.change_due_date(order_id, self.line.entity_id, change)
+                documents = [item.result.path.name for item in results if item.result]
+                changes = [(line_id, replace(change, documents=documents)) for line_id, change in changes]
+            skipped = set(self.frame._store.change_due_dates(order_id, changes))
         except (DatabaseError, sqlite3.Error, OSError, ValueError) as error:
-            note = "\nSupporting files already filed remain in PO Documents." if change.documents else ""
+            note = "\nSupporting files already filed remain in PO Documents." if documents else ""
             messagebox.showerror("Change Due Date", f"{error}{note}", parent=self)
             return False
-        self.result = change.new_date
+        changed = [line for line in pending if line.entity_id not in skipped]
+        unchanged = [(line, "cancelled or on cancellation hold") for line in pending if line.entity_id in skipped]
+        unchanged += [(line, f"already due {new_date}") for line in self.lines
+                      if all(line is not other for other in pending)]
+        self.result = new_date, changed, unchanged
         return True
 
 
@@ -432,7 +455,7 @@ class POBuilderFrame(ttk.Frame):
 
         line_columns = ("part_number", "revision", "quantity", "unit_price", "due_date")
         self.line_items_tree = ttk.Treeview(
-            lines_frame, columns=line_columns, show="headings", height=10, selectmode="browse"
+            lines_frame, columns=line_columns, show="headings", height=10, selectmode="extended"
         )
         line_headings = {
             "part_number": "Part #",
@@ -577,12 +600,18 @@ class POBuilderFrame(ttk.Frame):
         if price is not None:
             self.line_unit_price_var.set(price)
 
-    def _edit_unit_price(self) -> None:
+    def _one_selected_line(self, title: str, prompt: str) -> str | None:
         selection = self.line_items_tree.selection()
-        if not selection:
-            messagebox.showinfo("Edit Unit Price", "Select a PO line first.", parent=self)
+        if len(selection) == 1:
+            return selection[0]
+        messagebox.showinfo(title, "Select only one PO line for this action." if selection else prompt, parent=self)
+        return None
+
+    def _edit_unit_price(self) -> None:
+        selected = self._one_selected_line("Edit Unit Price", "Select a PO line first.")
+        if selected is None:
             return
-        line = self.purchase_order.line_items[int(selection[0])]
+        line = self.purchase_order.line_items[int(selected)]
         value = simpledialog.askstring(
             "Edit Unit Price", "Unit price per piece (leave blank to omit):",
             initialvalue="" if line.unit_price is None else str(line.unit_price), parent=self,
@@ -595,29 +624,38 @@ class POBuilderFrame(ttk.Frame):
             messagebox.showerror("Edit Unit Price", str(error), parent=self)
             return
         self._refresh_line_items()
-        self.line_items_tree.selection_set(selection[0])
+        self.line_items_tree.selection_set(selected)
 
     def _change_due_date(self) -> None:
         title = "Change Due Date"
         selection = self.line_items_tree.selection()
         if not selection:
-            messagebox.showinfo(title, "Select a PO line first.", parent=self)
+            messagebox.showinfo(title, "Select one or more PO lines first (Ctrl/Shift-click to select several).",
+                                parent=self)
             return
         if not self.current_po_id or self.has_unsaved_changes():
             messagebox.showinfo(title, "Save the PO and any pending edits first.", parent=self)
             return
-        line = self.purchase_order.line_items[int(selection[0])]
+        lines = [self.purchase_order.line_items[int(item)] for item in selection]
         try:
-            history = self._store.date_history(self.current_po_id, line.entity_id)
+            history = [(line, entry) for line in lines
+                       for entry in self._store.date_history(self.current_po_id, line.entity_id)]
         except (DatabaseError, sqlite3.Error, OSError, ValueError) as error:
             messagebox.showerror(title, f"Could not load due date history:\n{error}", parent=self)
             return
-        dialog = _DueDateDialog(self, line, history)
+        history.sort(key=lambda item: item[1].changed_at, reverse=True)
+        dialog = _DueDateDialog(self, lines, history)
         if dialog.result:
-            line.due_date = dialog.result
+            new_date, changed, unchanged = dialog.result
+            for line in changed:
+                line.due_date = new_date
             self._refresh_line_items()
-            self.line_items_tree.selection_set(selection[0])
+            self.line_items_tree.selection_set(selection)
             self._saved_snapshot = self._current_snapshot()
+            if unchanged:
+                messagebox.showinfo(title, f"Changed {len(changed)} of {len(lines)} lines to {new_date}.\n\nNot changed:\n"
+                                    + "\n".join(f"{line.part_number} Rev {line.revision} - {reason}"
+                                                for line, reason in unchanged), parent=self)
             if self.purchase_order.order_type == "Release":
                 offer_folder_move(self, title, PURCHASE_ORDER, self.current_po_id,
                                   lambda root: purchase_order_target(root, self.purchase_order))
@@ -649,12 +687,14 @@ class POBuilderFrame(ttk.Frame):
 
     def _cancel_line(self) -> None:
         title = "Cancel / Review PO Line"
-        selection = self.line_items_tree.selection()
         order_id = self.current_po_id
-        if not selection or not order_id or self.has_unsaved_changes():
+        if not order_id or self.has_unsaved_changes():
             messagebox.showinfo(title, "Save the PO and select a line first.", parent=self)
             return
-        line = self.purchase_order.line_items[int(selection[0])]
+        selected = self._one_selected_line(title, "Save the PO and select a line first.")
+        if selected is None:
+            return
+        line = self.purchase_order.line_items[int(selected)]
         documents = []
         try:
             _, version = self._deletion.references(order_id)
@@ -813,11 +853,10 @@ class POBuilderFrame(ttk.Frame):
             )
 
     def _remove_line_item(self) -> None:
-        selection = self.line_items_tree.selection()
-        if not selection:
-            messagebox.showinfo("Remove Line", "Select a PO line to remove first.", parent=self)
+        selected = self._one_selected_line("Remove Line", "Select a PO line to remove first.")
+        if selected is None:
             return
-        index = int(selection[0])
+        index = int(selected)
         line_id = self.purchase_order.line_items[index].entity_id
         if self.current_po_id:
             try:
