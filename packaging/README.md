@@ -64,6 +64,20 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.3.1
+
+- **Private server pilot.** Shop Floor accounts see Calendar and Shop Board without prices
+  or comments. Office and Admin accounts can also update Schedule status and comments and
+  close or reopen lines. Other business screens remain unavailable in the server pilot.
+- **Server sessions and audit history.** Lock or switch users from the workspace. Setup
+  administrators can revoke other sessions and review recent changes. Supported database
+  edits commit with their audit entries; server-requested backups are withdrawn if audit
+  recording fails. This is still a private pilot, not a production multi-user rollout.
+- **Local workflows.** Change due dates on several PO lines at once, keep the API responsive
+  through transient connection errors and open menus, and use the optional local assistant
+  to list and open supported files in saved record folders on training workspaces.
+- Take a Recovery snapshot and test the update on an example or training workspace first.
+
 ### Version 0.3.0
 
 - **Screens now run through the Open ERP API.** Open ERP starts a private API on this PC
