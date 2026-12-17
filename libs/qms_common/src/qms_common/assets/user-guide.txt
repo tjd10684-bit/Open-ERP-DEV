@@ -907,6 +907,17 @@ Invoice Builder still allows
 Edit Price Each. Changing a PO never changes an existing invoice. Older orders
 start with blank PO prices.
 
+Changing due dates
+When a customer moves a date on a saved PO, select the line and use Change Due
+Date... while signed in. It records the old and new dates, your name and any
+supporting files, such as the customer's email. To move several lines together,
+for example every line of an extended blanket, Ctrl-click or Shift-click them
+first: one new date and one set of files apply to all of them, and each line keeps
+its own history. Cancelled or on-hold lines and lines already on that date are
+skipped and listed. Remove, Edit Unit Price and Cancel / Review Line work on one
+line at a time. Existing jobs and travelers keep their dates until reviewed in
+Job Builder.
+
 Customer documents before saving
 Drop the customer's emailed/faxed PO onto Customer Documents, or use Add
 Documents..., before entering the order. Open or double-click the file to read
@@ -2250,10 +2261,10 @@ remain available for historical entries. Refresh reloads employees and saved hou
 The month calendar starts on Sunday and shows daily hours, Sunday-Saturday week
 totals and the month's total. Week totals include adjacent-month days, while the
 month total includes only the displayed month. An asterisk marks today.
-Each week total also shows its week number, counted like Excel's WEEKNUM and Outlook:
-weeks run Sunday to Saturday and week 1 is the week containing January 1, so the week
-spanning New Year is week 1 of the new year (shown with that year, for example
-"Week 1 (2027)"). The selected-day line also names the week.
+Each week total also shows its week number just above it, counted like Excel's
+WEEKNUM and Outlook: weeks run Sunday to Saturday and week 1 is the week containing
+January 1, so the week spanning New Year is week 1 of the new year (shown with that
+year, for example "Week 1 (2027)"). The selected-day line also names the week.
 
 Select a day and click New Session. In Session Entry, enter start and end dates
 (YYYY-MM-DD) and use the large hour/minute/AM-PM controls. Type numbers, click

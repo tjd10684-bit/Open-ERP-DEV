@@ -214,7 +214,7 @@ Shown: example PO EX-PO-002.
 "button:Load Part Build..." = { what = "Pick the part for a new line. A release checks its parent blanket for the price first; otherwise Unit Price looks for a quote at the quantity you enter.", links = "Part Builder, Quote Builder." }
 "button:Choose...#2" = { label = "Line due date", what = "Due date for the new line. Required." }
 "button:Add to PO" = { what = "Add the loaded part as a PO line." }
-"list:Part #" = { label = "PO lines", what = "The order's lines: part, quantity, price and due date.", links = "Each line is one job on the Master Schedule and in Job Builder." }
+"list:Part #" = { label = "PO lines", what = "The order's lines: part, quantity, price and due date. Ctrl/Shift-click to select several lines for Change Due Date...", links = "Each line is one job on the Master Schedule and in Job Builder." }
 "button:Remove" = { what = "Remove the selected line." }
 "button:Edit Unit Price..." = { what = "Enter, change or clear the selected line's price without changing its source blanket or quote." }
 
