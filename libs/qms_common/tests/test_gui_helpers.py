@@ -1,9 +1,10 @@
 import tkinter as tk
+from tkinter import ttk
 
 import pytest
 
 from qms_common import window_geometry as gui_helpers
-from qms_common.gui_helpers import bind_within, center_window
+from qms_common.gui_helpers import bind_within, center_window, input_grabbed
 from qms_common.theme import DARK, apply_theme
 
 
@@ -50,6 +51,32 @@ def test_bind_within_ignores_keys_from_elsewhere_in_the_window(root):
 
     assert calls == [str(inside), tk_only_inside]
     assert errors == []
+
+
+def test_input_grabbed_reports_an_open_combobox_list_and_dialogs(root):
+    combo = ttk.Combobox(root, values=("A", "B"), state="readonly")
+    combo.pack()
+    root.update()
+    assert not input_grabbed(root)
+
+    combo.tk.call("ttk::combobox::Post", str(combo))
+    root.update()
+    try:
+        with pytest.raises(KeyError):
+            root.grab_current()
+        assert input_grabbed(root)
+    finally:
+        combo.tk.call("ttk::combobox::Unpost", str(combo))
+    root.update()
+    assert not input_grabbed(root)
+
+    dialog = tk.Toplevel(root)
+    try:
+        dialog.grab_set()
+        assert input_grabbed(root)
+    finally:
+        dialog.destroy()
+    assert not input_grabbed(root)
 
 
 def test_dialog_from_embedded_frame_centers_on_its_window(root):

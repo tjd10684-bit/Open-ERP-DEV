@@ -36,3 +36,15 @@ def bind_within(widget: tk.Misc, sequence: str, callback, window: tk.Misc | None
 def application_has_focus(widget: tk.Misc) -> bool:
     """Whether this program has keyboard focus at all; safe while a combobox list is open."""
     return str(widget.tk.call("focus")) not in ("", "none")
+
+
+def input_grabbed(widget: tk.Misc) -> bool:
+    """Whether a dialog, prompt or open ttk.Combobox list holds this display's input grab.
+
+    Background work should wait while this is true. An open combobox list is a Tk-only window,
+    so ``grab_current()`` raises KeyError('popdown') while it holds the grab.
+    """
+    try:
+        return widget.grab_current() is not None
+    except KeyError:
+        return True

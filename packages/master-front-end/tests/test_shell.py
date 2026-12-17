@@ -185,6 +185,43 @@ def test_agent_api_part_navigation_runs_on_the_ui_thread(monkeypatch):
     assert calls == [(ui_thread_id, ("Acme", "P-10", "B", "build-1"))]
 
 
+def test_agent_api_actions_wait_while_a_combobox_list_is_open():
+    from tkinter import ttk
+
+    root = tk.Tk()
+    try:
+        combo = ttk.Combobox(root, values=("A", "B"), state="readonly")
+        combo.pack()
+        root.update()
+        shell = object.__new__(MasterShell)
+        shell.root = root
+        shell._agent_api_actions = queue.Queue(maxsize=10)
+        shell._agent_api_server = object()
+        shell._agent_api_poll_id = None
+        shell._agent_api_review_open = False
+        opened = []
+        shell.open_module = lambda module: opened.append(module) or True
+        completed, result = threading.Event(), {}
+        shell._agent_api_actions.put(({"action": "open_module", "module": "crystal_ball"}, completed, result))
+
+        combo.tk.call("ttk::combobox::Post", str(combo))
+        root.update()
+        try:
+            shell._process_agent_api_actions()
+            assert not completed.is_set() and shell._agent_api_poll_id is not None
+        finally:
+            combo.tk.call("ttk::combobox::Unpost", str(combo))
+        root.update()
+
+        root.after_cancel(shell._agent_api_poll_id)
+        shell._agent_api_poll_id = None
+        shell._process_agent_api_actions()
+        assert completed.is_set() and result == {"opened": True} and opened == ["crystal_ball"]
+        root.after_cancel(shell._agent_api_poll_id)
+    finally:
+        root.destroy()
+
+
 def test_agent_api_part_navigation_waits_until_user_editor_closes(monkeypatch):
     from part_builder import gui as part_builder_gui
     from part_builder.part_model import OperationLine, PartBuild

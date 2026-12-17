@@ -16,6 +16,7 @@ from tkinter import messagebox
 from urllib.error import URLError
 
 from .database import DatabaseError
+from .gui_helpers import input_grabbed
 from .inflation import CPI_ANNUAL, claim_cpi_check, fetch_annual_cpi, save_cpi_update
 
 _logger = logging.getLogger(__name__)
@@ -78,7 +79,7 @@ class CPIUpdater:
         self._after_id = None
         if self._stopped:
             return
-        if self.root.grab_current() is not None:
+        if input_grabbed(self.root):
             self._after_id = self.root.after(150, self._poll)
             return
         try:

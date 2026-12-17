@@ -43,6 +43,7 @@ from .user_guide import open_guided_tour, show_user_guide
 from qms_common.database import DatabaseRegistry, create_recovery_snapshot, get_database_path
 from qms_common.document_store import DocumentRootNotConfigured, DocumentRootUnavailable, current_document_root
 from qms_common.document_cleanup import acknowledge_reminder, reminder_due
+from qms_common.gui_helpers import input_grabbed
 from qms_common.report_widgets import ScrollableTab
 from qms_common.session import DraftRecord, DraftStore, find_participants
 from qms_common.theme import (
@@ -293,7 +294,7 @@ class MasterShell:
         self._refresh_menu(module_id)
 
     def _navigate(self, stack: list[str], other: list[str]) -> bool:
-        if not stack or self._active_module_id is None or self.root.grab_current() is not None:
+        if not stack or self._active_module_id is None or input_grabbed(self.root):
             return False
         target = stack.pop()
         other.append(self._active_module_id)
@@ -836,7 +837,7 @@ class MasterShell:
         actions = self._agent_api_actions
         if actions is None:
             return
-        if self.root.grab_current() is not None:
+        if input_grabbed(self.root):
             self._schedule_agent_api_action_poll()
             return
         for _ in range(10):

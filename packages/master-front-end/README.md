@@ -104,7 +104,8 @@ record timestamps and Crystal Ball; open modules or saved records; and select sa
 invoice PDFs in Explorer. It can propose an existing Part Builder step for human review:
 dialog Save stages the edit, and Part Builder Save persists it. Adding PO lines to a weekly
 Material Planner plan **does save directly** after approval in the assistant's chat.
-API UI actions wait while a modal editor is open and retain their normal request timeout.
+API UI actions wait while a modal editor or an open drop-down list is active and retain their
+normal request timeout.
 
 The pairing code lasts 10 minutes and can be used once; paired access expires after 30 idle
 minutes. Stop it in **Agent API...** or close Open ERP. Closing only the pairing window does
@@ -129,8 +130,8 @@ The top toolbar's **Help > Check for Updates...** checks immediately, bypassing 
 limit, and reports up-to-date/no-release/network-error results. Automatic network failures
 are logged without interrupting work, and count as that day's attempt. The timestamp is kept
 in local `update-check.json` next to the user's other settings, not in the shop database.
-New-release prompts wait while another modal dialog is active; checks stop polling when
-the app closes or times out. Self-tests do not schedule network checks.
+New-release prompts wait while another modal dialog or an open drop-down list is active; checks
+stop polling when the app closes or times out. Self-tests do not schedule network checks.
 
 The first public release containing this feature is **0.1.9**. Older installed builds
 need that installer once before they can notify users about later releases.
@@ -155,7 +156,7 @@ by cross-module actions such as Master Schedule's "Open in Part Builder...". Bec
 screens stay alive when hidden, going back returns to the screen exactly as it was left -
 the same record, scroll position and any unsaved edits - rather than a snapshot. Visiting a
 new module clears the Forward stack, history is capped at 50 entries, and the buttons are
-disabled (and shortcuts ignored) while a modal dialog is open.
+disabled (and shortcuts ignored) while a modal dialog or drop-down list is open.
 
 ## To Do summary
 

@@ -22,6 +22,7 @@ from urllib.request import Request, urlopen
 import webbrowser
 
 from qms_common.database import get_config_dir
+from qms_common.gui_helpers import input_grabbed
 
 from . import __version__
 from .diagnostics import logger
@@ -309,8 +310,8 @@ class UpdateChecker:
         self._after_id = None
         if self._stopped:
             return
-        # Do not interrupt a database/settings/file dialog or an unsaved-work prompt.
-        if self.root.grab_current() is not None:
+        # Do not interrupt a database/settings/file dialog, an unsaved-work prompt or an open list.
+        if input_grabbed(self.root):
             self._after_id = self.root.after(150, self._poll)
             return
         try:
