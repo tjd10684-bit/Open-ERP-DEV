@@ -206,7 +206,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | PUT/DELETE | `/v1/tooling/items/{id}` | Saves or deletes a catalog item; deletion refuses items still used by assemblies. |
 | PUT/DELETE | `/v1/tooling/assemblies/{id}` | Saves or deletes a tool assembly. |
 | GET | `/v1/tooling/machines`, `/machines/by-name` | Lists shared machines or resolves current and former names. |
-| GET/POST/PUT/DELETE | `/v1/tooling/types`, `/series` | Reads or manages custom item types and series. |
+| GET/POST/PUT/DELETE | `/v1/tooling/types`, `/series` | Reads or manages custom item types and series. Types are renamed or removed at `/types/{name}` (names may contain `/`); series renames send `item_type`, `old_name` and `new_name` in the body, and removals pass `item_type` and `name` as query values. |
 | GET/PUT/DELETE | `/v1/tooling/churn-profiles` | Lists, saves or deletes reusable tooling-wear profiles. |
 | POST | `/v1/tooling/fusion-import/preview`, `/apply` | Previews or applies a parsed Fusion library on the API host. |
 | GET | `/v1/crystal-ball/parts` | Loads Crystal Ball parts, PO history, stock and stored yearly history. |

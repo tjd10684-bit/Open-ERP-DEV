@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from pathlib import Path as FilePath, PurePosixPath
+from pathlib import Path as FilePath, PureWindowsPath
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -589,6 +589,8 @@ class ToolingSeriesIn(BaseModel):
 
 
 class ToolingSeriesUpdateIn(BaseModel):
+    item_type: str
+    old_name: str
     new_name: str
 
 
@@ -1388,9 +1390,10 @@ def _finance_upload_bytes(encoded: str) -> bytes:
 
 
 def _finance_filename(name: str) -> str:
-    safe = PurePosixPath(name.replace("\\", "/")).name
-    if not safe or safe in (".", ".."):
-        raise ValueError("Choose a bank file with a valid filename.")
+    """The plain filename of a bank file upload, so it is always written inside the temporary folder."""
+    safe = PureWindowsPath(name).name
+    if not safe or safe in (".", "..") or ":" in safe:
+        raise HTTPException(400, {"error": "invalid", "message": "Choose a bank file with a valid filename."})
     return safe
 
 
@@ -2331,7 +2334,8 @@ def create_app(
         except ValueError as error:
             raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
 
-    @app.put("/v1/tooling/types/{old_name}")
+    # Type and series names may contain "/" (such as "1/4 Shank"), so they can't be single URL segments.
+    @app.put("/v1/tooling/types/{old_name:path}")
     def update_tooling_type(old_name: str, payload: ToolingTypeUpdateIn) -> dict[str, int]:
         try:
             count = ToolingStore.update_type(old_name, payload.new_name, payload.is_component)
@@ -2339,7 +2343,7 @@ def create_app(
         except ValueError as error:
             raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
 
-    @app.delete("/v1/tooling/types/{name}", status_code=204)
+    @app.delete("/v1/tooling/types/{name:path}", status_code=204)
     def remove_tooling_type(name: str) -> None:
         try:
             ToolingStore.remove_type(name)
@@ -2357,15 +2361,15 @@ def create_app(
         except ValueError as error:
             raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
 
-    @app.put("/v1/tooling/series/{item_type}/{old_name}")
-    def rename_tooling_series(item_type: str, old_name: str, payload: ToolingSeriesUpdateIn) -> dict[str, int]:
+    @app.put("/v1/tooling/series")
+    def rename_tooling_series(payload: ToolingSeriesUpdateIn) -> dict[str, int]:
         try:
-            count = ToolingStore.rename_series(item_type, old_name, payload.new_name)
+            count = ToolingStore.rename_series(payload.item_type, payload.old_name, payload.new_name)
             return {"items_changed": count}
         except ValueError as error:
             raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
 
-    @app.delete("/v1/tooling/series/{item_type}/{name}")
+    @app.delete("/v1/tooling/series")
     def remove_tooling_series(item_type: str, name: str) -> dict[str, int]:
         try:
             count = ToolingStore.remove_series(item_type, name)

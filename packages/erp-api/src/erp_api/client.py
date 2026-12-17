@@ -1105,9 +1105,9 @@ class ApiClient:
         except (KeyError, TypeError) as error:
             raise ApiError("The Open ERP API returned an invalid Fusion import preview.") from error
 
-    def _tooling_write(self, method: str, path: str, payload: Any = None) -> Any:
+    def _tooling_write(self, method: str, path: str, payload: Any = None, *, params: dict[str, str] | None = None) -> Any:
         try:
-            return self._request(method, path, payload=payload)
+            return self._request(method, path, params=params, payload=payload)
         except ApiError as error:
             if error.status in (400, 404, 409) and _error_kind(error) in ("invalid", "not_found"):
                 raise ValueError(_error_message(error)) from error
@@ -1146,12 +1146,14 @@ class ApiClient:
         })["name"]
 
     def rename_tooling_series(self, item_type: str, old: str, new: str) -> int:
-        path = f"/v1/tooling/series/{quote(item_type, safe='')}/{quote(old, safe='')}"
-        return self._tooling_write("PUT", path, {"new_name": new})["items_changed"]
+        return self._tooling_write("PUT", "/v1/tooling/series", {
+            "item_type": item_type, "old_name": old, "new_name": new,
+        })["items_changed"]
 
     def remove_tooling_series(self, item_type: str, name: str) -> int:
-        path = f"/v1/tooling/series/{quote(item_type, safe='')}/{quote(name, safe='')}"
-        return self._tooling_write("DELETE", path)["items_changed"]
+        return self._tooling_write(
+            "DELETE", "/v1/tooling/series", params={"item_type": item_type, "name": name},
+        )["items_changed"]
 
     def save_tooling_churn_profile(self, profile: ChurnProfile) -> None:
         self._tooling_write(

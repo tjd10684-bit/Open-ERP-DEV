@@ -2244,3 +2244,35 @@ def test_tooling_library_crud_and_fusion_import_round_trip_through_api(server, s
     store.delete_assembly(imported_assembly.entity_id)
     store.delete_assembly(assembly.entity_id)
     store.delete_item(item.entity_id)
+
+
+def test_tooling_type_and_series_names_with_slashes_can_be_renamed_and_removed(server, sample_invoice):
+    from erp_api.client import RemoteToolingStore
+
+    store = RemoteToolingStore(ApiClient(server.base_url, server.token))
+    store.add_type("1/4 Shank", False)
+    store.add_series("1/4 Shank", "Drill/Mill")
+    store.update_type("1/4 Shank", "3/8 Shank", False)
+    store.rename_series("3/8 Shank", "Drill/Mill", "Mill/Drill")
+    assert store.stored_series()["3/8 Shank"] == ["Mill/Drill"]
+    store.remove_series("3/8 Shank", "Mill/Drill")
+    store.remove_type("3/8 Shank")
+    assert "3/8 Shank" not in store.custom_types()
+
+
+def test_bank_upload_filenames_stay_inside_the_temporary_folder(server, sample_invoice):
+    from fastapi import HTTPException
+
+    from erp_api.app import _finance_filename
+
+    assert _finance_filename(r"C:\Users\me\statement.csv") == "statement.csv"
+    assert _finance_filename("D:statement.csv") == "statement.csv"
+    for name in ("..", "a\\..", "C:", "statement.csv:hidden"):
+        with pytest.raises(HTTPException) as caught:
+            _finance_filename(name)
+        assert caught.value.status_code == 400
+    with pytest.raises(ApiError) as rejected:
+        ApiClient(server.base_url, server.token)._request("POST", "/v1/finance/reconciliation/import", payload={
+            "account_id": "checking", "preview": {}, "csv_filename": "..", "csv_base64": "eA==",
+        })
+    assert rejected.value.status == 400
