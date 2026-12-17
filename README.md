@@ -31,6 +31,10 @@ particular purpose. See [LICENSE](./LICENSE) for the full text.
 
 ## Layout
 
+The incremental [Qt desktop client](./packages/master-qt/README.md) is under development on
+`feature/qt-client-rework`. It currently provides workspace sign-in, light/dark navigation,
+and read-only Part Builder and Quote Builder screens. Keep using the Tk client for production.
+
 ```
 Open_ERP/
 ├── packages/               # one folder per application module
