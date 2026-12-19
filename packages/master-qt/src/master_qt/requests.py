@@ -2,14 +2,33 @@
 
 import logging
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from typing import Generic, TypeVar
 
 from PySide6.QtCore import QObject, QTimer
 
+from erp_api.client import ApiClient
+from qms_common import desktop_api
+
 T = TypeVar("T")
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def api_context(client: ApiClient | None) -> Iterator[None]:
+    """Point shared helpers on this thread (such as the CPI refresh) at the session's API client.
+
+    desktop_api is per thread and the Qt client never configures it globally, so without this those
+    helpers would read this PC's default database instead of the workspace the user signed in to.
+    """
+    previous = desktop_api.current()
+    desktop_api.configure(client)
+    try:
+        yield
+    finally:
+        desktop_api.configure(previous)
 
 
 class Request(Generic[T], QObject):

@@ -215,7 +215,8 @@ def reconcile_machine_links(connection: sqlite3.Connection) -> None:
 
 def save_machine(connection: sqlite3.Connection, machine: Machine) -> None:
     if machine.station and (
-        not table_exists(connection, "shop_board_stages") or machine.station in ("New", "Complete", "Delivered")
+        not table_exists(connection, "shop_board_stages")
+        or machine.station in ("New", "Complete", "Invoiced", "Delivered")
         or connection.execute("SELECT 1 FROM shop_board_stages WHERE name=?", (machine.station,)).fetchone() is None
     ):
         raise ValueError("Select an existing work-center type for the machine.")

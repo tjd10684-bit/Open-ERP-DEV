@@ -9,9 +9,9 @@ from tkinter import messagebox, ttk
 from qms_common.record_picker import RecordList
 from qms_common.save_shortcut import SaveButton
 
-from .churn import ChurnProfile, WearLine, checked_number, duration_minutes
+from .churn import ChurnProfile, WearLine, consumables, duration_minutes
 from .editor_helpers import _ERRORS, _EditorTab, _dialog, _price, _run, _scrolled_tree
-from .model import COMPONENT_TYPES, ToolItem
+from .model import ToolItem
 from .persistence import ToolingStore
 
 
@@ -20,8 +20,7 @@ class WearLineDialog:
                  component_types: set[str] | frozenset[str] = frozenset()) -> None:
         self.result: WearLine | None = None
         self.line = copy.deepcopy(line) if line else WearLine()
-        self.items = items
-        self.excluded_types = ({*COMPONENT_TYPES, *component_types} - {"Insert"}) | {"Probe", ""}
+        self.items = consumables(items, component_types)
         self.window = _dialog(parent, "Consumable Wear")
         body = ttk.Frame(self.window, padding=12)
         body.pack(fill=tk.BOTH, expand=True)
@@ -79,8 +78,6 @@ class WearLineDialog:
     def render_items(self) -> None:
         records = []
         for item in self.items.values():
-            if not item.is_active or item.item_type in self.excluded_types:
-                continue
             haystack = " ".join((item.label(), item.size_text(),
                                  *(f"{s.supplier} {s.supplier_part}" for s in item.suppliers))).casefold()
             supplier = item.preferred_supplier()
@@ -242,8 +239,7 @@ class ChurnEditor(ttk.Frame):
                     summary += "    No matching timed steps; this breakdown currently contributes $0."
             self.summary.set(summary)
         for line in profile.lines:
-            manual = (profile.fusion_total_minutes and line.fusion_minutes is not None
-                      and abs(line.usage_percent - line.fusion_minutes / profile.fusion_total_minutes * 100) > 1e-6)
+            manual = line.adjusted_usage(profile.fusion_total_minutes)
             try:
                 line.validate()
                 cost = f"${line.cost(self.operation_minutes):.4f}" if self.operation_minutes is not None else "-"
@@ -319,20 +315,7 @@ class ChurnEditor(ttk.Frame):
                                   parent=self):
             return
         try:
-            items = self.store.items()
-            updates = []
-            for line in self.profile.lines:
-                item = items.get(line.item_id)
-                if item is None or item.unit_price() is None:
-                    raise ValueError(f"{line.description}: no catalog item or price; edit this estimate manually.")
-                price = item.unit_price()
-                assert price is not None
-                checked_number(price, "Catalog price")
-                updates.append((line, WearLine.from_item(item)))
-            for line, snapshot in updates:
-                line.unit_cost, line.supplier, line.supplier_part = (
-                    snapshot.unit_cost, snapshot.supplier, snapshot.supplier_part,
-                )
+            self.profile.update_prices(self.store.items())
         except _ERRORS as error:
             messagebox.showerror("Update Prices", str(error), parent=self)
             return
@@ -409,18 +392,12 @@ class ChurnProfilesTab(_EditorTab):
         return True
 
     def duplicate(self) -> None:
-        from .model import new_id
-
         try:
             profile = self.editor.collect()
         except ValueError as error:
             messagebox.showerror("Tooling Churn", str(error), parent=self)
             return
-        profile.entity_id = new_id()
-        profile.name += " (copy)"
-        for line in profile.lines:
-            line.entity_id = new_id()
-        self.editor.display(profile)
+        self.editor.display(profile.duplicate())
         self.persisted = False
         self.saved = ""
         self.tree.selection_remove(*self.tree.selection())

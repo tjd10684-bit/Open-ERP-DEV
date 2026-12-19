@@ -132,6 +132,18 @@ def test_cut_sheet_pdf_lists_materials_and_cuts(tmp_path):
         assert expected in text
 
 
+def test_cut_sheet_pdf_splits_long_lists_of_missing_lengths(tmp_path):
+    lines = [PlanLine(part_number=f"A{index:03}") for index in range(60)]
+    path = write_plan_pdf(MaterialPlan(name="Weekly", lines=lines), tmp_path / "weekly.pdf")
+    with fitz.open(path) as document:
+        text = " ".join(page.get_text() for page in document)
+    summary, details = text.split("Cut List by Material")
+    assert summary.count("missing") == 2 * len(lines)
+    for line in lines:
+        assert summary.count(line.part_number) == 2
+        assert details.count(line.part_number) == 1
+
+
 def test_cut_sheet_is_saved_in_production_and_downloads(screen, tmp_path, monkeypatch):
     from qms_common import generated_files
     from qms_common.document_store import current_document_root

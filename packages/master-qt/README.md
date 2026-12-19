@@ -6,11 +6,11 @@ This is not a release-ready replacement.
 
 ## Run from source
 
-Use an existing Open ERP development environment with the repository's dependencies and
-PySide6 installed. If PySide6 is missing, install it in that environment:
+Use an existing Open ERP development environment with the repository's dependencies,
+PySide6 and QtAwesome installed. If either is missing, install it in that environment:
 
 ```powershell
-python -m pip install "PySide6>=6.8"
+python -m pip install "PySide6>=6.8" "QtAwesome>=1.4"
 ```
 
 From the repository root, with the environment activated:
@@ -37,33 +37,223 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
 
 ## Current screens
 
-- **Shell:** existing module groups and access rules, lazy pages, Back/Forward navigation.
-- **Appearance:** Light/Dark selector; dark by default. The Qt preference is stored separately
+- **Shell:** existing module groups and access rules, lazy pages, and Back/Forward navigation.
+  The sidebar's « button folds it to an icon rail and back; the active screen resizes smoothly
+  alongside it. Groups open as an accordion: opening one closes the others, and the open page's
+  group opens automatically. Double-click a group header to keep it always open (a pin marks
+  it); double-click again to release it. On the rail, clicking a group icon unfolds the sidebar
+  to that group. The folded state and always-open groups are saved separately from Tk. Icons
+  come from QtAwesome's Material Design Icons.
+- **Menu ribbon:** replicates Tk's top ribbon as a stopgap: Back/Forward, Database, View, the
+  active module's menu (Part Builder, Quote Builder, PO Builder, Job Builder, Invoice Builder, Master Schedule,
+  Material Planner, Crystal Ball or Quality Builder) and Help, with To Do at the
+  right for Master Schedule users. Items follow Tk's permission rules. Current Database...,
+  Dark Mode, About Open ERP... and Open Error Log Folder work; other commands are listed but
+  disabled until migrated. The connected workspace appears in the window title.
+- **Appearance:** View > Dark Mode; dark by default. The Qt preference is stored separately
   from Tk using `QSettings("OpenERP", "QtClient")`. Both use the existing shared color palettes.
+  In both modes, selected rows, text and autocomplete suggestions use the same blue and white
+  as the active sidebar item and primary buttons, independent of the system accent color.
+  Use the shared `master_qt.toggle_switch.ToggleSwitch` for on/off settings.
 - **Workspace chooser:** local existing SQLite files and employee-number access, or private
   HTTPS server username/password sign-in. Reuses Tk's local preparation, saved workspace list,
   verified server profiles, and business-role mapping.
-- **Part Builder:** familiar header/drawings, ordered operations, additional expenses, and
-  computed build costs. Open saved parts through the API; include obsolete parts optionally.
-- **Quote Builder:** customer/quote header, part snapshot, quantity-tier pricing/margins,
-  and saved quote lines, including overrides and No Quote reasons. Uses saved cost snapshots,
-  not current Part Builder costs, and the API's rounding settings.
+- **Part Builder:** create, edit, save or copy builds, change lifecycle status and optionally
+  include obsolete parts in searches. Edit and reorder steps, select components and enter flat
+  expenses. Costs are recalculated with workspace rates.
+- **Quote Builder:** start a draft or open a saved quote. Choose an active customer and contact
+  or type a one-off name, select a salesperson, load a part and save with **Ctrl+S**. Settings
+  controls workspace rounding and closing messages.
+  - **Quantity & Pricing:** right-click a tier to add, edit or remove it. Right-click an empty
+    table to add the first tier. Select a row or type directly in **Qty** to preview markup,
+    unit price and total. **Markup Reference** compares prices for the selected tier.
+    **Apply Preset** replaces the tier list. **Add to Quote** freezes a line's price; later
+    tier or rounding changes do not reprice it. Override a price, record a No Quote reason
+    or use **Restore Calculated** to return to the frozen calculation.
+  - **Assembly Breakdown** compares component costs and pricing policies. **Quote History**
+    filters saved prices by customer, revision and quantity, with nominal and CPI-adjusted
+    charts. Only administrators can refresh CPI data from the Quote Builder menu.
+  - **Generate Quote** writes a PDF and a Downloads copy, or offers a local Save As if the
+    managed folder is unavailable. Successful generation marks a saved quote sent. For a
+    draft, save the quote to record the reminder. Regenerating preserves existing reminders.
+    **Follow-up** edits or clears the reminder.
+- **PO Builder:** customer/PO header, order type and parent Blanket, plus ordered part/quantity/
+  unit-price/due-date lines. Opens the newest non-INT PO on entry or another saved PO from the API;
+  create Standard, Blanket or Release orders, add or remove lines, look up quoted prices, edit
+  unit prices and save or reschedule orders.
+- **Job Builder:** PO-driven traveler review. Opens the newest open PO on entry, or another one
+  via Find PO / Choose PO...; lists its lines with shelf stock and traveler status (Saved
+  traveler, Not created, OUT OF SYNC); shows the selected line's job info, saved or previewed
+  operation steps and assembly components. Previews do not save. Create or update a traveler
+  after review, relink a build, edit component due dates or Received status, and update stock
+  with Crystal Ball access. Traveler saves attempt to sync inspections from existing plans.
+- **Invoice Builder:** open a saved invoice, select a PO or scan a traveler. Review the remaining
+  quantity and add partial or full shipments. Pricing uses the PO price, a matching quote, or a
+  pricing preview from a quote or build. Edit prices, shipped quantities and header details;
+  Save assigns the invoice number. Generate PDFs and packing labels, gather document packets,
+  record or clear payment and link a payment document. Deletion checks references and requires
+  typed confirmation and a recovery snapshot.
+- **Master Schedule:** the five Tk tabs, loaded in one API request. Shared filters
+  (search, customer, production, billing, Show closed) and Tk's summary line. Schedule: By Job
+  list or By PO tree with order progress, sortable/reorderable columns and Tk's colour legend.
+  Blankets: per blanket PO + part balances with Crystal Ball stock. Quotes: sent quotes needing
+  follow-up with Show/Salesperson/Customer filters. Calendar: month grid for PO Due, Invoice Due
+  or Quotes. Server workspaces hide Blankets and Quotes, as Tk does; shop-floor
+  (schedule-limited) users see only Calendar and Board. Status shows the board column; Set Status
+  uses the board move rules. Edit comments, close eligible lines or reopen them. With access,
+  open the linked job, invoice, payment or quote follow-up.
+- **Board (Kanban):** work-center columns (click a header to collapse it) with here/upcoming
+  hours and a capacity bar; cards show part, PO, customer, due date (late in red), current
+  operation and machine, a route strip, the comment and route warnings, with a stripe in the
+  next work center's colour. Drag a card onto its next work center (dashed outline while
+  dragging) to finish the current operation, or onto the current operation's work center to
+  start it. Dropping farther along the route offers "Finish Ops ... and move" or "Move ... without
+  finishing"; any other column only moves the card. Right-click a card for Finish/Start, Finish
+  through, Move only to, Reopen, the current operation's machine, and Open Traveler/Drawing. Each
+  change shows the card in its new column at once, then an Undo bar for 20 seconds (Ctrl+Z also
+  works); Undo only reverses the latest change. Click a card for the details panel (Esc closes
+  it): main action, route (right-click an operation to finish through it), one comment per line,
+  Traveler/Drawing/document list from the document folder, and board history. Filters: All
+  cards, Late, Due this week, Needs review; Show
+  delivered; a Read-only switch that locks the board on this PC; Add Work Center... Refusals use
+  the API's rules (closed lines, unfinished routes, invoice coverage for Invoiced and Delivered,
+  component jobs). A card changed elsewhere is refused and the board reloads. Right-click for
+  Review Route or Job Builder. Complete groups cards from the same PO. Moving an underbilled
+  group or card to Invoiced offers Invoice Builder for the first uncovered line. Opening the
+  builder does not bill anything; saving an invoice does not move the cards.
+- **Material Planner:** create, reopen, edit and delete plans through the workspace API.
+  Import open lines from multiple POs or add parts manually. Duplicate orders and a blanket
+  with its own release are refused. Select lines to move together (Alt+Up/Down), assign
+  remembered materials or link certificates. Right-click to open a build with permission;
+  returning refreshes stock lengths and notes. Save to keep changes. Material to Order
+  shows matching colors, bars, feet and drop. Set Bar Length accepts inches or feet and
+  overrides the purchase length for this plan only. Cut Sheet PDF saves to the ERP document
+  folder and opens a Downloads copy. Reload Plan asks before discarding unsaved edits.
+- **Crystal Ball:** the four Tk tabs, loaded through the API in the background. Shared filters
+  (search, customer, year, Show inactive, Only parts that need building) and Tk's summary line.
+  Projections: sortable part table with a totals row; the selected part shows its yearly history
+  chart, orders and stock/notes. Update Stock..., Edit Part Info..., Edit History... and Add
+  Part... save through the API (double-click a row to update stock; right-click for the same
+  edits). Rankings: Top 10-100 by quantity or revenue, with a trend chart for the selected part
+  (fit years, excluded years, chart notes, metric, Nominal or CPI-adjusted dollars). Forecasting:
+  Demand Outlook, Customer Outlook, Part Demand and Customer Comparison (monthly outlook or
+  multi-year trend with projection for the customers you tick). Pricing: build cost steps, recent
+  orders, current and proposed price with profit and margin colored by the saved margin limits,
+  and a quantity and selling price by year chart. Combine / Set Revision... requires confirmation
+  and respects prior-year locks.
+- **Quality Builder:** opens saved inspection jobs and runs them. Job Info: Load Job (any job
+  workbook), Choose PO / Inspection (Hide closed lines on by default) or a traveler scan opens the
+  line's saved inspection. If missing, confirm creation from a matching saved plan. Edit Job
+  updates inspector, date and quantity. Choose a registered material certificate or scan a tag.
+  Inspection Plan: the plan read-only, with Show Drawing (PyMuPDF page view with the selected
+  balloon outlined; zoom, pan, Fit) and Open PDF. Inspection: the Tk Inspection tab, one
+  characteristic at a time: Assign Equipment, PASS/FAIL with Skip/Fail/Remeasure, indirect,
+  go/no-go, visual and two-gauge checks, Next/Last Part, chime, characteristic images, Ctrl+M
+  measurement capture and Ctrl+R remeasure. Results are written to the job workbook in the
+  background, so Tk and Qt can open the same job. Results: statistics, per-part measurements,
+  Generate Report (report and summary PDFs) and Asset List. Settings > Measurement Devices...
+  shows installed measurement modules and their setup windows.
+- **Employee Registry:** search and edit employee profiles and associated documents through the
+ API, with stale-edit protection and the existing access rules.
+- **Time Tracker:** record and review manual time sessions through the API. Its Sunday-first month
+  grid shows worked hours and Sunday-Saturday weekly totals, including adjacent-month and overnight
+  hours. The session editor uses a 12-hour clock picker, independent Set Current Time buttons and
+  Ctrl+S; save and delete errors are shown explicitly. Access is scoped to the signed-in employee;
+  Qt does not expose another employee's time records.
+- **Contact Registry:** browse and edit companies and contacts through the API. Deleting a
+ company with linked contacts is guarded rather than silently removing those relationships.
+- **Sales:** browse customers from the API. Customer-folder and DOCX actions are disabled because
+ there is no safe workspace-aware document API contract for them yet.
+- **Expense Tracker:** manage purchases and receipts through the API. Receipt file operations
+ are limited to paths under the configured local workspace root.
+- **Finance:** the API-backed P&L Overview compares monthly revenue and expenses and charts
+  cumulative net. Choose a year, period and timing basis. Order and payment estimates are
+  labelled separately from actuals; Reconciled Cash is provisional. Review timing exclusions,
+  export the selected report, click a monthly bar or double-click a row for its breakdown.
+  Breakdowns group by category, supplier, customer or receivable aging, with monthly totals,
+  top-group charts, focused/all detail and CSV export. Double-click a detail or use Open Source
+  Record to open its invoice, expense, PO or bank transaction. Outstanding invoices span all
+  years. Projections include a monthly net chart, detailed totals, recurring budgets, one-time
+  adjustments and included/excluded scheduled work; scenarios save through the API.
+  **Tax Preparation:** review the selected year's recorded expenses through today, map shop
+  categories across all years, or open a purchase in Expense Tracker. Show unmapped only filters
+  detail; both review export buttons refresh the API data and include all lines. The quick estimate
+  uses the displayed P&L net and editable federal and state rates. The detailed worksheet uses
+  2025 rules for every report year, requires explicit deduction approvals and flags missing local
+  inputs. Export it before closing to keep your work. Neither estimate is for filing.
+  **General Ledger:** view the Trial Balance, cash-basis Profit & Loss, Balance Sheet, Cash Flow,
+  Accounts Payable aging or one account's General Ledger for a date range, with the Tk totals
+  and an unverified-opening-balance notice. Preview cash postings, then post only that reviewed
+  snapshot; items that need review stay unposted. Post a balanced manual journal, or select a
+  General Ledger row and reverse its entry with a reason. Opening Balances records verified
+  2026-01-01 balances after a preview and explicit authorization; afterwards they are read-only.
+  Period Close checks a month's readiness and closes it; only administrators can reopen a closed
+  month, with a reason. Export PDF or Export Current Report refreshes the report, then saves it.
+  **Reconciliation:** manage bank accounts and statements through the API. Use **Bank Setup** to
+  rename accounts and edit bank rules and payee hints. **Bank Files / Import** imports interim
+  posted CSVs or verifies complete CSVs against statement PDFs. Use **Statements** to add or edit
+  periods and attach saved originals. The Board connects expenses, bank debits, credits and
+  invoices. Solid green links are fully matched; dotted yellow or red links
+  indicate partial matches or changed sources. Dashed blue **Amount** suggestions match an open
+  amount (including invoices paid together); solid blue **Strong** suggestions also match a payee
+  hint. Click a blue link, drag between cards or use **Link Selected** to review the amount and
+  confirm. No suggestion is applied automatically. Search keeps selected and linked records in
+  view. Double-click a source to open it, or switch to **Tables** for the same records. In either
+  view, **Details** at the bottom shows the review note count. Click it to slide up the statement
+  summary and selected transaction without moving the board. Click again or press **Esc** to close.
+  Use **Transaction** to match, classify, add notes or evidence, or create an expense after
+  checking same-total candidates. **Payments** requires explicit confirmation for owner-paid sources
+  and invoice paid dates. Use **Review** to inspect warnings and open items or mark a balanced
+  statement reviewed. Use **Reports** to export a CSV review or create a portable interactive
+  report with linked documents.
+  Bank rules and payee hints suggest posting accounts and matches but never post automatically.
+  Period reopen permissions follow the administrator access rule.
+- **Metrology Library:** manage tools, calibration records and certificates through the API;
+ measurement-tag settings remain administrator-gated.
+- **Material Certificates:** register and edit certificates, generate PDFs and material labels,
+ and guard close while work is busy.
+- **Tooling Library:** edit or duplicate catalog items, assemblies and reusable wear profiles
+  through the workspace API. **Keep Draft** and **Resume Draft** hold unfinished work on each
+  tab for the current Qt session only.
+  - **Catalog:** expand types and series, sort by column or search for a size (`.201`, `13/64`,
+    `5mm`) to see the nearest match and diameters within 0.005 inches. Edit geometry, product
+    links and multiple suppliers with pack prices, price dates and a preferred source. Supplier
+    suggestions come from active Contact Registry suppliers. **Types & Series** manages custom
+    types and families; merges require confirmation. **Where Used** links to the assemblies
+    that prevent deleting an item. Mark it discontinued to keep existing assemblies intact.
+  - **Assemblies:** select a shared machine, order components with **Alt+Up/Down**, and edit
+    quantities, roles, notes and stick-out. Review live costs and fit checks. **Open in Catalog**
+    keeps pending assembly changes as a draft. Generate build sheets with optional costs from
+    the open editor or multiple selected assemblies. PDFs go to Production / Tool Build Sheets
+    with a verified Downloads copy. If the ERP folder is unavailable, Save As creates a local
+    copy, not an ERP-managed document.
+  - **Import Fusion Library:** preview a `.tools` or JSON file before **Apply Import**. Changing
+    the machine requires a new preview. Re-import updates Fusion geometry and components but
+    keeps edited names, suppliers, prices, notes and added components.
+  - **Tooling Churn:** enter catalog or manual estimates with life per edge, pieces, usable
+    edges and usage percentages. Calculate percentages from Fusion times or adjust them by hand.
+    **Update Prices from Catalog** replaces price snapshots only after confirmation and only
+    if every line has a current catalog price. Saved Part Builder copies remain independent.
 - **Record pickers:** search across columns, click headings to sort, drag headings to reorder.
   Automatic row numbers are hidden. Column order resets when the picker is reopened.
 
-Everything is read-only at this stage. Editing, saving, printing/report generation, documents,
-follow-up/settings dialogs, assembly comparison/breakdown, and quantity preview are not migrated.
-Unimplemented actions are disabled; other modules show explicit placeholders.
+Use Tk for applying tooling churn profiles to parts, advanced stock calculators and operation
+rates, file-based quote follow-up notes, PO cancellation and document management, traveler PDFs and
+packets, Machine Capacity, Shop-floor Display, stock labels, Crystal Ball pricing exports, plan
+authoring, stock inspection images and In Process inspection. Unimplemented actions are disabled;
+other modules show placeholders.
 
 ## Connection limits and safety
 
 Local startup uses the same preparation routine as Tk, which can upgrade schemas and refresh
-workspace data. Read-only module screens do **not** mean read-only startup. Use a disposable
-training copy for migration evaluation. No new API routes or database schemas are introduced.
+workspace data. **Saves affect the connected workspace.** Use a disposable training copy and
+document folder for migration evaluation. The editors use existing API routes. Inspection
+results, plans and document files remain in the shared document folder.
 
 Out-of-date or possibly already-open local copies are refused; Tk's override dialogs are not
 migrated. Workspace creation, recovery, and server setup/admin screens remain in the Tk client.
-The Qt client does not start measurement modules.
+Opening Quality Builder starts the installed measurement modules; closing the window stops them.
+Running Tk and Qt at the same time starts them from both clients.
 
 Server sign-in uses the existing HTTPS checks, workspace identity validation, and server-issued
 role. Passwords are cleared from the dialog on submission and are not saved in profiles.
@@ -71,8 +261,8 @@ Server sessions are checked periodically and close on inactivity, access changes
 session check. Sign Out closes the client and revokes the remote session.
 
 The current private-server pilot permits Schedule/Calendar/Board workflows only. Qt does not
-bypass those restrictions: Part Builder and Quote Builder API reads may be refused on that host.
-Evaluate these two screens using the local loopback API for now. Treat broader server support
+bypass those restrictions: other builders' API requests may be refused on that host.
+Evaluate these screens using the local loopback API for now. Treat broader server support
 as a recorded gap, not a reason to change the API during screen migration.
 
 ## Tests
@@ -87,8 +277,19 @@ $env:PYTHONPATH = $sources -join [IO.Path]::PathSeparator
 python -m pytest .\packages\master-qt\tests -q
 ```
 
-Tests use offscreen Qt, disposable data, and real local API reads. They cover navigation/access,
-themes, workspace helpers, read-only Part/Quote loading, picker selection, and narrow layouts.
+Tests use offscreen Qt, disposable data, and real local API reads and writes. They cover navigation/access,
+the folding sidebar and accordion groups, themes, workspace helpers, quote tiers, history,
+PDFs, follow-ups and stable pricing layout, Part through Quote, PO,
+traveler and Invoice creation, partial billing, payments, invoice documents and deletion,
+material plan imports, stock refresh, bar overrides, certificates, cut sheets and stale edits,
+Master Schedule loading (including server and shop-floor tab visibility), Kanban
+board drops, Undo, comments, refusals, stale-card reloads and document lookup, Crystal Ball
+projections, edits, rankings, forecasts, customer comparison and background pricing, Quality
+Builder job opening and creation, certificate attachment, plan drawing, inspection with remeasure
+and failed parts, results and the close guard, employee/time (including calendar totals, overnight splits, 12-hour entry and employee scoping),
+contact and sales/expense/finance
+pages, metrology/certificate/tooling workflows, picker selection, and narrow layouts. Sales
+customer-folder and DOCX actions remain disabled pending a safe workspace-aware API contract.
 
 ## Resume
 

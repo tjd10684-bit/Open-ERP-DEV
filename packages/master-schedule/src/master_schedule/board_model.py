@@ -10,7 +10,13 @@ from part_builder.operation_rates import default_work_center
 from .schedule_model import ScheduleRow
 
 STAGES = ("New", "Material", "Saw", "Lathe", "Mill", "Outsource",
-          "Inspection", "Complete", "Delivered")
+          "Inspection", "Complete", "Invoiced", "Delivered")
+# Start/end columns: never a work center, so routes cannot run through them.
+FIXED_STAGES = ("New", "Complete", "Invoiced", "Delivered")
+# Columns that mean the route is finished.
+FINISHED_STAGES = ("Complete", "Invoiced", "Delivered")
+# Columns that need saved invoices covering the full ordered quantity (never component jobs).
+INVOICE_STAGES = ("Invoiced", "Delivered")
 
 
 def suggested_station(op_type: str) -> str:
@@ -59,8 +65,8 @@ class BoardCard:
     def invoice_text(self) -> str:
         if self.row.is_component_job:
             return "Component job complete - not a customer PO line"
-        if self.location == "Delivered" and self.row.delivery_ready:
-            return "Delivered - full invoice coverage"
+        if self.location in INVOICE_STAGES and self.row.delivery_ready:
+            return f"{self.location} - full invoice coverage"
         if self.row.delivery_ready:
             return ("Invoice ready - eligible for delivery" if self.delivery_ready
                     else "Invoice ready - finish/review route before delivery")

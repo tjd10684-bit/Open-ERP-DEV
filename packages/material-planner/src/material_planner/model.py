@@ -12,6 +12,7 @@ losses, so a bar holds ``floor(bar length / max cut)`` cuts with no extra allowa
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -26,6 +27,25 @@ MATERIAL_COLORS = (
 
 def format_inches(value: float) -> str:
     return f"{value:.3f}".rstrip("0").rstrip(".") or "0"
+
+
+def parse_inches(text: str, label: str) -> float:
+    try:
+        return float(text.strip() or 0)
+    except ValueError:
+        raise ValueError(f"{label} must be a number of inches.") from None
+
+
+def parse_bar_length(text: str) -> float:
+    """Inches from ``144``, ``144 in``, ``12 ft`` or ``12'``."""
+    cleaned = text.strip().casefold().replace('"', "")
+    match = re.fullmatch(r"([0-9]*\.?[0-9]+)\s*(ft|feet|foot|'|in|inch|inches)?", cleaned)
+    if match is None:
+        raise ValueError("Enter the bar length in inches (e.g. 144) or feet (e.g. 12 ft).")
+    value = float(match.group(1)) * (12 if match.group(2) in ("ft", "feet", "foot", "'") else 1)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("The bar length must be greater than zero.")
+    return value
 
 
 def normalize_material(text: str) -> str:

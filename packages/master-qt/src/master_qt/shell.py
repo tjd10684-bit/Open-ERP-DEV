@@ -2,50 +2,112 @@
 
 from time import monotonic
 
-from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QKeySequence, QPalette
+from PySide6.QtCore import QEvent, QSettings, QTimer, QUrl
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence, QPalette
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QStackedWidget, QToolBar,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QApplication, QFrame, QLabel, QMainWindow, QMenu, QMessageBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from master_front_end.access import Access, FULL_ACCESS
-from master_front_end.module_registry import GROUPS, MODULES
+from master_front_end.access import ADMIN_PERMISSION, Access, FULL_ACCESS
+from master_front_end.diagnostics import about_text, log_dir
+from master_front_end.module_registry import MODULES, set_api_client
+from qms_common.database import get_database_path
+from qms_common.measurement_modules.host import stop_measurement_modules
 from qms_common.theme import DARK, LIGHT, PALETTES
 from qms_common.session import get_timeout_minutes
 
 from .connection import WorkspaceSession
 from .requests import Request
+from .ribbon import NOT_MIGRATED, MenuRibbon, unavailable_action
+from .sidebar import NavigationSidebar
 
 
 STYLE = """
-QWidget { background: @bg; color: @fg; }
+QWidget { background: @bg; color: @fg;
+    selection-background-color: @select_bg; selection-color: @select_fg; }
 QMainWindow { background: @bg; color: @fg; }
-QWidget#sidebar { background: @readonly_field; }
+ToggleSwitch { qproperty-onColor: @select_bg; qproperty-offColor: @border; qproperty-knobColor: @select_fg; }
 QLabel { background: transparent; color: @fg; }
-QLabel#brand { font-size: 22px; font-weight: 700; padding: 8px; }
 QLabel#pageTitle { font-size: 24px; font-weight: 700; }
 QLabel#hint { color: @hint; }
-QTreeWidget { background: transparent; border: none; color: @fg;
-              font-size: 13px; }
-QTreeWidget::item { padding: 9px 5px; }
-QTreeWidget::item:selected { background: @select_bg; color: @select_fg; }
-QToolBar { background: @field; border-bottom: 1px solid @border; spacing: 8px; padding: 6px; }
+QLabel#warning { color: @warning; }
+QLabel[stock="covers"] { color: @success; }
+QLabel[stock="partial"] { color: @calendar_due_soon; }
+QLabel[stock="none"] { color: @note; }
 QToolButton { padding: 6px 12px; color: @fg; }
 QToolButton:disabled { color: @disabled_fg; }
+QToolButton#reconciliationToggle { background: @button; border: 1px solid @border;
+    border-radius: 4px; padding: 2px 8px; }
+QToolButton#reconciliationToggle:hover { background: @button_active; }
+QToolButton#reconciliationToggle:checked { background: @select_bg; color: @select_fg; }
+QScrollArea#reconciliationDrawer { border: none; border-top: 2px solid @select_bg; }
+QWidget#reconciliationDetails { background: @readonly_field; }
+QToolBar#menuRibbon { background: @heading; border: none; border-bottom: 1px solid @border;
+    padding: 0px; spacing: 0px; }
+QToolBar#menuRibbon::separator { background: @border; width: 1px; margin: 6px 4px; }
+QWidget#ribbonSpacer { background: transparent; }
+QToolBar#menuRibbon QToolButton { background: @heading; color: @fg; border: none; padding: 5px 10px; }
+QToolBar#menuRibbon QToolButton:hover { background: @button_active; }
+QToolBar#menuRibbon QToolButton:pressed { background: @select_bg; color: @select_fg; }
+QToolBar#menuRibbon QToolButton:disabled { background: @heading; color: @disabled_fg; }
+QToolBar#menuRibbon QToolButton::menu-indicator { image: none; width: 0px; }
+QMenu { background: @field; color: @fg; border: 1px solid @border; }
+QMenu::item:selected { background: @select_bg; color: @select_fg; }
+QMenu::item:disabled { color: @disabled_fg; }
+QMenu::separator { height: 1px; background: @border; margin: 4px 8px; }
 QFrame#page { background: @field; border: 1px solid @border; border-radius: 10px; }
 QComboBox { background: @button; color: @fg; padding: 5px 10px; border: 1px solid @border; }
-QComboBox QAbstractItemView { background: @field; color: @fg;
-    selection-background-color: @select_bg; selection-color: @select_fg; }
+QComboBox QAbstractItemView { background: @field; color: @fg; }
 QStatusBar { background: @bg; color: @hint; }
 QGroupBox { border: 1px solid @border; border-radius: 8px; margin-top: 10px; }
 QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; }
-QLineEdit, QDateEdit, QSpinBox, QTableWidget { background: @field; color: @fg; border: 1px solid @border; }
+QLineEdit, QDateEdit, QSpinBox, QTableWidget, QTreeWidget, QListWidget { background: @field; color: @fg;
+    border: 1px solid @border; }
+QSpinBox#quoteQuantity:focus { border: 2px solid @select_bg; }
+QSpinBox#quoteQuantity::up-button, QSpinBox#quoteQuantity::down-button { width: 22px; }
 QLineEdit { padding: 5px; }
 QHeaderView::section { background: @heading; color: @fg; padding: 6px; border: 1px solid @border; }
 QPushButton { background: @button; color: @fg; border: 1px solid @border;
     border-radius: 5px; padding: 6px 10px; }
+QPushButton:checked { background: @select_bg; color: @select_fg; }
+QPushButton#segment { border-radius: 0px; padding: 5px 14px; }
 QPushButton:disabled, QLineEdit:disabled, QComboBox:disabled { color: @disabled_fg; }
+QTabWidget::pane { border: none; border-top: 1px solid @border; }
+QTabBar::tab { background: @button; color: @fg; border: 1px solid @border; padding: 6px 16px; }
+QTabBar::tab:selected { background: @select_bg; color: @select_fg; }
+QFrame#calendarDay { background: @field; border: 1px solid @border; }
+QListWidget#calendarList { border: none; }
+QLabel#calendarToday { background: @select_bg; color: @select_fg; font-weight: 700; padding: 0 3px; }
+QFrame#boardColumn { background: @readonly_field; border: 1px solid @border; border-radius: 6px; }
+QFrame#boardColumn[drop="next"] { border: 2px dashed @success; }
+QFrame#boardColumn[drop="hover"] { border: 2px solid @select_bg; }
+QWidget#columnCards { background: @readonly_field; }
+QFrame#kanbanCard { background: @field; border: 1px solid @border; border-radius: 6px; }
+QFrame#kanbanCard:hover { border-color: @hint; }
+QFrame#kanbanCard[state="late"] { border-color: @warning; }
+QFrame#kanbanCard[state="blocked"] { border: 1px dashed @warning; }
+QFrame#kanbanCard[state="ready"] { border-color: @success; }
+QFrame#kanbanCard[selected="true"] { border: 2px solid @select_bg; }
+QLabel#poGroupTitle { font-weight: 700; background: transparent; padding: 1px 2px; }
+QLabel#cardTitle, QLabel#panelTitle { font-weight: 700; }
+QLabel#panelTitle { font-size: 15px; }
+QLabel#cardMeta, QLabel#columnLoad { color: @hint; }
+QLabel#cardDue[late="true"] { color: @warning; font-weight: 700; }
+QLabel#cardWarning { color: @warning; }
+QLabel#cardComment { color: @note; font-style: italic; }
+QLabel#sectionTitle { color: @hint; font-weight: 700; margin-top: 6px; }
+QProgressBar#capacityBar { background: @border; border: none; border-radius: 2px; }
+QProgressBar#capacityBar::chunk { background: @success; border-radius: 2px; }
+QProgressBar#capacityBar[status="near"]::chunk { background: @calendar_due_soon; }
+QProgressBar#capacityBar[status="over"]::chunk { background: @warning; }
+QFrame#undoBar { background: @heading; border: 1px solid @select_bg; border-radius: 6px; }
+QFrame#undoBar[kind="error"] { border: 1px solid @warning; }
+QFrame#undoBar QLabel { color: @fg; }
+QFrame#undoBar[kind="error"] QLabel { color: @warning; }
+QFrame#cardPanel { background: @field; border: none; border-left: 1px solid @border; }
+QFrame#cardPanel QLabel { background: transparent; }
+QPushButton#primaryAction { background: @select_bg; color: @select_fg; font-weight: 700; }
+QPushButton#primaryAction:disabled { background: @button; color: @disabled_fg; }
 QSplitter::handle { background: @border; }
 """
 
@@ -67,80 +129,69 @@ class MasterQtShell(QMainWindow):
         if not self.modules:
             raise ValueError("The signed-in employee has no modules to open.")
         self.pages: dict[str, QWidget] = {}
-        self.items: dict[str, QTreeWidgetItem] = {}
+        self.module_menus: dict[str, QMenu | None] = {}
         self.active_module_id: str | None = None
         self.back_history: list[str] = []
         self.forward_history: list[str] = []
-        self.setWindowTitle("Open ERP | Qt Client Migration")
+        # Like Tk, the window title identifies the connected workspace instead of the ribbon.
+        self.setWindowTitle(
+            f"Open ERP | Qt Client Migration - "
+            f"{session.label if session is not None else 'Shell only, no workspace connected'}"
+        )
         self.resize(1300, 800)
         self.setMinimumSize(1000, 600)
         self.settings = settings if settings is not None else QSettings("OpenERP", "QtClient")
         saved_mode = self.settings.value("appearance/theme", DARK)
         self.theme_mode = saved_mode if saved_mode in PALETTES else DARK
+        root = QWidget()
+        self.content_root = root
+        self.navigation = NavigationSidebar(self.modules.values(), self.settings, PALETTES[self.theme_mode], root)
+        self.navigation.moduleSelected.connect(self.open_module)
+        self.navigation.saveFailed.connect(
+            lambda: self.statusBar().showMessage("Sidebar preference changed, but the preference could not be saved.")
+        )
         self.apply_theme(self.theme_mode)
 
-        toolbar = QToolBar("Navigation")
-        toolbar.setMovable(False)
-        self.addToolBar(toolbar)
-        self.back_action = QAction("Back", self)
+        # Same order as the Tk ribbon: history, Database, View, active module menu, Help; To Do on the right.
+        self.ribbon = MenuRibbon(self)
+        self.addToolBar(self.ribbon)
+        self.back_action = QAction("◀ Back", self)
         self.back_action.setShortcut(QKeySequence("Alt+Left"))
         self.back_action.triggered.connect(self.go_back)
-        toolbar.addAction(self.back_action)
-        self.forward_action = QAction("Forward", self)
+        self.ribbon.addAction(self.back_action)
+        self.forward_action = QAction("Forward ▶", self)
         self.forward_action.setShortcut(QKeySequence("Alt+Right"))
         self.forward_action.triggered.connect(self.go_forward)
-        toolbar.addAction(self.forward_action)
-        toolbar.addSeparator()
-        toolbar.addWidget(QLabel(session.label if session is not None else
-                                 "Qt migration  |  Shell only - no workspace connected"))
+        self.ribbon.addAction(self.forward_action)
+        self.ribbon.addSeparator()
+        self.database_menu = self._build_database_menu()
+        self.ribbon.add_menu(self.database_menu)
+        self.view_menu = QMenu("View", self)
+        self.dark_mode_action = self.view_menu.addAction("Dark Mode")
+        self.dark_mode_action.setCheckable(True)
+        self.dark_mode_action.setChecked(self.theme_mode == DARK)
+        self.dark_mode_action.triggered.connect(self._toggle_dark_mode)
+        self.ribbon.add_menu(self.view_menu)
+        self.ribbon.add_module_menu_slot()
+        self.help_menu = self._build_help_menu()
+        self.ribbon.add_menu(self.help_menu)
+        self.ribbon.add_stretch()
         if session is not None:
             sign_out = QAction("Sign Out", self)
             sign_out.triggered.connect(self.close)
-            toolbar.addAction(sign_out)
-        toolbar.addSeparator()
-        toolbar.addWidget(QLabel("Appearance"))
-        self.theme_selector = QComboBox()
-        self.theme_selector.setAccessibleName("Light or dark appearance")
-        self.theme_selector.addItem("Dark", DARK)
-        self.theme_selector.addItem("Light", LIGHT)
-        self.theme_selector.setCurrentIndex(self.theme_selector.findData(self.theme_mode))
-        self.theme_selector.currentIndexChanged.connect(self._theme_selected)
-        toolbar.addWidget(self.theme_selector)
+            self.ribbon.addAction(sign_out)
+        self.todo_action: QAction | None = None
+        if access.module_allowed("master_schedule"):
+            self.todo_action = QAction("To Do", self)
+            self.todo_action.setEnabled(False)
+            self.todo_action.setToolTip(NOT_MIGRATED)
+            self.ribbon.addAction(self.todo_action)
 
-        root = QWidget()
-        layout = QHBoxLayout(root)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        sidebar = QWidget()
-        sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(260)
-        sidebar_layout = QVBoxLayout(sidebar)
-        brand = QLabel("Open ERP")
-        brand.setObjectName("brand")
-        sidebar_layout.addWidget(brand)
-        self.navigation = QTreeWidget()
-        self.navigation.setHeaderHidden(True)
-        self.navigation.setAccessibleName("Open ERP modules")
-        self.navigation.setIndentation(10)
-        for group in GROUPS:
-            entries = [entry for entry in self.modules.values() if entry.group == group]
-            if not entries:
-                continue
-            header = QTreeWidgetItem(self.navigation, [group])
-            header.setFlags(header.flags() & ~Qt.ItemFlag.ItemIsSelectable)
-            font = header.font(0)
-            font.setBold(True)
-            header.setFont(0, font)
-            for entry in entries:
-                item = QTreeWidgetItem(header, [entry.label])
-                item.setData(0, Qt.ItemDataRole.UserRole, entry.module_id)
-                self.items[entry.module_id] = item
-            header.setExpanded(True)
-        self.navigation.currentItemChanged.connect(self._selected)
-        sidebar_layout.addWidget(self.navigation)
-        layout.addWidget(sidebar)
-        self.stack = QStackedWidget()
-        layout.addWidget(self.stack, 1)
+        self.stack = QStackedWidget(root)
+        # The page resizes beside the sidebar on every frame as it folds, instead of being covered by it.
+        self.navigation.widthChanged.connect(self._layout_workspace)
+        self._layout_workspace(self.navigation.visible_width)
+        root.installEventFilter(self)
         self.setCentralWidget(root)
         self.statusBar().showMessage(
             "Client migration in progress. Existing Tk application, API, and measurement capture are unchanged."
@@ -154,11 +205,18 @@ class MasterQtShell(QMainWindow):
             self.session_timer.start(15_000)
 
     def eventFilter(self, watched, event) -> bool:
+        if watched is self.content_root and event.type() == QEvent.Type.Resize:
+            self._layout_workspace(self.navigation.visible_width)
         if event.type() in (
             QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.MouseMove,
         ) and isinstance(watched, QWidget) and (watched is self or self.isAncestorOf(watched)):
             self.last_activity = monotonic()
         return super().eventFilter(watched, event)
+
+    def _layout_workspace(self, sidebar_width: int) -> None:
+        bounds = self.content_root.rect()
+        self.navigation.setGeometry(0, 0, sidebar_width, bounds.height())
+        self.stack.setGeometry(bounds.adjusted(sidebar_width, 0, 0, 0))
 
     def check_session(self) -> None:
         if self.session is None or self.session.server_session is None:
@@ -193,21 +251,32 @@ class MasterQtShell(QMainWindow):
             if self.locked:
                 QTimer.singleShot(50, self.close)
             return
+        # A page holding unsaved work (Quality Builder's recorded measurements) may keep the window open.
+        if not all(getattr(page, "confirm_close", lambda: True)() for page in self.pages.values()):
+            event.ignore()
+            return
         self.session_timer.stop()
         app = QApplication.instance()
         app.removeEventFilter(self)
+        stop_measurement_modules()
+        if self.session and ("job_traveler" in self.pages or "inspection_front_end" in self.pages):
+            set_api_client(None)
         super().closeEvent(event)
 
     def apply_theme(self, mode: str) -> None:
         colors = PALETTES[mode]
         self.theme_mode = mode
-        palette = QPalette()
+        # Completer popups are top-level views outside the shell's style sheet.
+        palette = QApplication.palette()
+        palette.setColor(QPalette.ColorRole.Highlight, QColor(colors["select_bg"]))
+        palette.setColor(QPalette.ColorRole.HighlightedText, QColor(colors["select_fg"]))
+        QApplication.setPalette(palette)
+
         for role, color in (
             (QPalette.ColorRole.Window, "bg"), (QPalette.ColorRole.WindowText, "fg"),
             (QPalette.ColorRole.Base, "field"), (QPalette.ColorRole.AlternateBase, "readonly_field"),
             (QPalette.ColorRole.Text, "fg"), (QPalette.ColorRole.Button, "button"),
-            (QPalette.ColorRole.ButtonText, "fg"), (QPalette.ColorRole.Highlight, "select_bg"),
-            (QPalette.ColorRole.HighlightedText, "select_fg"),
+            (QPalette.ColorRole.ButtonText, "fg"),
             (QPalette.ColorRole.ToolTipBase, "field"), (QPalette.ColorRole.ToolTipText, "fg"),
             (QPalette.ColorRole.PlaceholderText, "hint"),
         ):
@@ -216,35 +285,94 @@ class MasterQtShell(QMainWindow):
             palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(colors["disabled_fg"]))
         self.setPalette(palette)
         style = STYLE
-        for role, color in colors.items():
-            style = style.replace(f"@{role}", color)
+        # Longest names first, so "@button" never rewrites part of "@button_active".
+        for role in sorted(colors, key=len, reverse=True):
+            style = style.replace(f"@{role}", colors[role])
         self.setStyleSheet(style)
+        self.navigation.apply_theme(colors)
 
-    def _theme_selected(self) -> None:
-        mode = self.theme_selector.currentData()
+    def _build_database_menu(self) -> QMenu:
+        menu = QMenu("Database", self)
+        menu.addAction("Current Database...").triggered.connect(self._show_database_location)
+        unavailable_action(menu, "Create Recovery Snapshot Now")
+        if self.session is not None:
+            unavailable_action(menu, "Browse and Restore Host Snapshots...")
+        else:
+            unavailable_action(menu, "Restore Database from JSON Exports...")
+            unavailable_action(menu, "Open Backup Folder")
+        menu.addSeparator()
+        for text in ("Document Folder...", "Open Document Folder", "Document Inbox...", "Folder Cleanup..."):
+            unavailable_action(menu, text)
+        menu.addSeparator()
+        if self.access.module_allowed("master_schedule"):
+            for text in ("Agent API...", "Start Assistant", "Assistant Program..."):
+                unavailable_action(menu, text)
+            menu.addSeparator()
+        for text in ("Company Profile...", "Session Timeout...", "Unsaved Drafts..."):
+            unavailable_action(menu, text)
+        if self.access.allows(ADMIN_PERMISSION):
+            menu.addSeparator()
+            for text in ("Users & Permissions...", "Backup Settings...", "To Do Settings...", "Margin Colors..."):
+                unavailable_action(menu, text)
+        return menu
+
+    def _build_help_menu(self) -> QMenu:
+        menu = QMenu("Help", self)
+        for text in ("User Guide...", "Guided Tour...", "Check for Updates..."):
+            unavailable_action(menu, text)
+        menu.addAction("About Open ERP...").triggered.connect(self._show_about)
+        menu.addAction("Open Error Log Folder").triggered.connect(self._open_log_folder)
+        return menu
+
+    def _workspace_location(self) -> str | None:
+        if self.session is None:
+            return None
+        if self.session.local_server is not None:
+            return str(get_database_path())
+        return self.session.label
+
+    def _show_database_location(self) -> None:
+        location = self._workspace_location()
+        QMessageBox.information(
+            self, "Current Database",
+            f"Open ERP is using:\n{location}" if location else "No workspace is connected.",
+        )
+
+    def _show_about(self) -> None:
+        QMessageBox.information(self, "About Open ERP", about_text(self._workspace_location()))
+
+    def _open_log_folder(self) -> None:
+        try:
+            folder = log_dir()
+        except OSError as error:
+            QMessageBox.critical(self, "Unable to Open Error Log Folder", str(error))
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            QMessageBox.critical(self, "Unable to Open Error Log Folder", f"Could not open:\n{folder}")
+
+    def _toggle_dark_mode(self, checked: bool) -> None:
+        mode = DARK if checked else LIGHT
         self.apply_theme(mode)
         self.settings.setValue("appearance/theme", mode)
         self.settings.sync()
         if self.settings.status() != QSettings.Status.NoError:
             self.statusBar().showMessage("Appearance changed, but the preference could not be saved.")
 
-    def _selected(self, current: QTreeWidgetItem | None, previous: QTreeWidgetItem | None) -> None:
-        if current is not None:
-            module_id = current.data(0, Qt.ItemDataRole.UserRole)
-            if module_id:
-                self.open_module(module_id)
-
     def _show_module(self, module_id: str) -> None:
         if module_id not in self.pages:
-            self.pages[module_id] = self._build_page(module_id)
-            self.stack.addWidget(self.pages[module_id])
+            page = self._build_page(module_id)
+            if module_id in ("part_builder", "quote_builder", "po_builder", "job_traveler", "invoicing", "crystal_ball"):
+                page.changed.connect(self._refresh_schedule)
+            self.pages[module_id] = page
+            ribbon_menu = getattr(page, "ribbon_menu", None)
+            self.module_menus[module_id] = ribbon_menu() if ribbon_menu is not None else None
+            self.stack.addWidget(page)
+        elif module_id == "material_planner":
+            self.pages[module_id].refresh_lines()
         self.active_module_id = module_id
         self.stack.setCurrentWidget(self.pages[module_id])
-        self.navigation.blockSignals(True)
-        try:
-            self.navigation.setCurrentItem(self.items[module_id])
-        finally:
-            self.navigation.blockSignals(False)
+        self.ribbon.set_module_menu(self.module_menus[module_id])
+        self.navigation.set_current(module_id)
         self.back_action.setEnabled(bool(self.back_history))
         self.forward_action.setEnabled(bool(self.forward_history))
 
@@ -256,7 +384,107 @@ class MasterQtShell(QMainWindow):
         elif module_id == "quote_builder":
             from .quote_builder import QuoteBuilderPage
 
-            return QuoteBuilderPage(self.session.client if self.session is not None else None)
+            return QuoteBuilderPage(
+                self.session.client if self.session is not None else None, access=self.access,
+                open_employees=(lambda: self.open_module("employee_registry"))
+                if self.session and "employee_registry" in self.modules else None,
+            )
+        elif module_id == "po_builder":
+            from .po_builder import PurchaseOrderBuilderPage
+
+            return PurchaseOrderBuilderPage(self.session.client if self.session is not None else None,
+                                            self.access.employee_id, self.access.employee_name)
+        elif module_id == "job_traveler":
+            from .job_builder import JobBuilderPage
+
+            page = JobBuilderPage(self.session.client if self.session is not None else None,
+                                  stock_allowed="crystal_ball" in self.modules, initial_line=self._job_target)
+            page.inspection_open = lambda: (
+                "inspection_front_end" in self.pages and
+                self.pages["inspection_front_end"].job_info.current_job_path is not None
+            )
+            return page
+        elif module_id == "invoicing":
+            from .invoice_builder import InvoiceBuilderPage
+
+            return InvoiceBuilderPage(self.session.client if self.session is not None else None)
+        elif module_id == "material_planner":
+            from .material_planner import MaterialPlannerPage
+
+            return MaterialPlannerPage(
+                self.session.client if self.session else None,
+                open_part=self._open_part if self.session and "part_builder" in self.modules else None,
+            )
+        elif module_id == "master_schedule":
+            from .master_schedule import MasterSchedulePage
+
+            session = self.session
+            return MasterSchedulePage(
+                session.client if session is not None else None,
+                limited=self.access.schedule_limited,
+                server_workspace=session is not None and session.local_server is None,
+                only_salesperson=self.access.own_time_only or None,
+                open_invoice=self._open_invoice if session and "invoicing" in self.modules else None,
+                open_job=self._open_job if session and "job_traveler" in self.modules else None,
+                open_quote=self._open_quote if session and "quote_builder" in self.modules else None,
+            )
+        elif module_id == "crystal_ball":
+            from .crystal_ball import CrystalBallPage
+
+            return CrystalBallPage(self.session.client if self.session is not None else None)
+        elif module_id == "inspection_front_end":
+            from .quality_builder import QualityBuilderPage
+
+            return QualityBuilderPage(
+                self.session.client if self.session is not None else None, self.access.employee_name,
+            )
+        elif module_id == "employee_registry":
+            from .employee_registry import EmployeeRegistryPage
+
+            return EmployeeRegistryPage(
+                self.session.client if self.session is not None else None, self.access,
+            )
+        elif module_id == "time_tracker":
+            from .time_tracker import TimeTrackerPage
+
+            return TimeTrackerPage(
+                self.session.client if self.session is not None else None, self.access,
+            )
+        elif module_id == "customer_registry":
+            from .contact_registry import ContactRegistryPage
+
+            return ContactRegistryPage(self.session.client if self.session is not None else None)
+        elif module_id == "metrology_library":
+            from .metrology_library import MetrologyLibraryPage
+
+            return MetrologyLibraryPage(
+                self.session.client if self.session is not None else None, access=self.access,
+            )
+        elif module_id == "material_certificates":
+            from .material_certificates import MaterialCertificatesPage
+
+            return MaterialCertificatesPage(self.session.client if self.session is not None else None)
+        elif module_id == "tooling_library":
+            from .tooling_library import ToolingLibraryPage
+
+            return ToolingLibraryPage(self.session.client if self.session is not None else None)
+        elif module_id == "sales":
+            from .sales import SalesPage
+
+            return SalesPage(self.session.client if self.session is not None else None)
+        elif module_id == "expense_tracker":
+            from .expense_tracker import ExpenseTrackerPage
+
+            return ExpenseTrackerPage(self.session.client if self.session is not None else None)
+        elif module_id == "finance":
+            from .finance import FinancePage
+
+            return FinancePage(
+                self.session.client if self.session is not None else None,
+                period_actor=self.access.employee_name,
+                can_reopen_periods=self.access.allows(ADMIN_PERMISSION),
+                open_source=self._open_finance_source,
+            )
         else:
             entry = self.modules[module_id]
             page = QWidget()
@@ -280,6 +508,57 @@ class MasterQtShell(QMainWindow):
             content.addStretch()
             outer.addWidget(panel)
             return page
+
+    _job_target: tuple[str, str] | None = None
+
+    def _open_part(self, customer: str, part_number: str, revision: str, build_id: str) -> None:
+        if self.open_module("part_builder"):
+            self.pages["part_builder"].open_part_for(customer, part_number, revision, build_id)
+
+    def _open_job(self, po_id: str, line_id: str) -> None:
+        if "job_traveler" in self.pages:
+            if self.open_module("job_traveler"):
+                self.pages["job_traveler"].load_order(po_id, line_id)
+            return
+        self._job_target = po_id, line_id
+        try:
+            self.open_module("job_traveler")
+        finally:
+            self._job_target = None
+
+    def _open_quote(self, key: str, follow_up: bool) -> None:
+        if self.open_module("quote_builder"):
+            self.pages["quote_builder"].load_quote(key, follow_up=follow_up)
+
+    def _open_invoice(self, po_id: str, line_id: str, invoice_id: str = "", payment: bool = False) -> None:
+        if self.open_module("invoicing"):
+            page = self.pages["invoicing"]
+            if invoice_id:
+                page.load_invoice(invoice_id, payment=payment)
+            else:
+                page.start_invoice(po_id, line_id)
+
+    def _open_finance_source(self, source: str, identity: str) -> None:
+        if source == "Invoice":
+            if self.open_module("invoicing"):
+                self.pages["invoicing"].load_invoice(identity)
+        elif source == "Expense":
+            if self.open_module("expense_tracker"):
+                self.pages["expense_tracker"].load_purchase(identity)
+        elif source == "PO":
+            if self.open_module("po_builder"):
+                self.pages["po_builder"].load_purchase_order(identity)
+        elif source == "Bank Other Income":
+            if self.open_module("finance"):
+                page = self.pages["finance"]
+                page.tabs.setCurrentWidget(page.reconciliation_page)
+                page.reconciliation_page.open_transaction(identity)
+        else:
+            raise ValueError(f"No Qt source screen is available for {source!r}.")
+
+    def _refresh_schedule(self) -> None:
+        if "master_schedule" in self.pages:
+            self.pages["master_schedule"].refresh()
 
     def open_module(self, module_id: str) -> bool:
         if module_id not in self.modules:

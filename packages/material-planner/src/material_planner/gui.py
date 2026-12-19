@@ -25,7 +25,7 @@ from qms_common.unsaved_changes import confirm_unsaved_changes
 
 from .model import (
     UNASSIGNED, MaterialPlan, PlanLine, format_inches, material_colors, material_totals, normalize_material,
-    plan_from_dict, plan_to_dict,
+    parse_bar_length, parse_inches, plan_from_dict, plan_to_dict,
 )
 from .persistence import (
     MaterialPlanStore, check_order_can_be_added, lines_from_purchase_order, part_builder_stock,
@@ -84,13 +84,6 @@ def _scrolled_tree(parent: tk.Misc, columns: tuple[tuple[str, str, int], ...], *
     return tree
 
 
-def _number(text: str, label: str) -> float:
-    try:
-        return float(text.strip() or 0)
-    except ValueError:
-        raise ValueError(f"{label} must be a number of inches.") from None
-
-
 def _quantity(text: str) -> int:
     try:
         return int(text.strip())
@@ -129,18 +122,6 @@ def ask_material(parent: tk.Misc, initial: str, suggestions: list[str]) -> str |
     box.focus_set()
     parent.wait_window(window)
     return result[0] if result else None
-
-
-def parse_bar_length(text: str) -> float:
-    """Inches from ``144``, ``144 in``, ``12 ft`` or ``12'``."""
-    cleaned = text.strip().casefold().replace('"', "")
-    match = re.fullmatch(r"([0-9]*\.?[0-9]+)\s*(ft|feet|foot|'|in|inch|inches)?", cleaned)
-    if match is None:
-        raise ValueError("Enter the bar length in inches (e.g. 144) or feet (e.g. 12 ft).")
-    value = float(match.group(1)) * (12 if match.group(2) in ("ft", "feet", "foot", "'") else 1)
-    if value <= 0:
-        raise ValueError("The bar length must be greater than zero.")
-    return value
 
 
 def ask_bar_length(parent: tk.Misc, materials: list[str], initial: str) -> float | None:
@@ -282,8 +263,8 @@ class LineDialog:
         fields = {
             "customer": values["customer"], "part_number": values["part_number"], "revision": values["revision"],
             "quantity": _quantity(values["quantity"]),
-            "max_cut_in": _number(values["max_cut_in"], "Max cut"),
-            "bar_length_in": _number(values["bar_length_in"], "Bar length"),
+            "max_cut_in": parse_inches(values["max_cut_in"], "Max cut"),
+            "bar_length_in": parse_inches(values["bar_length_in"], "Bar length"),
             "material": " ".join(values["material"].split()),
             "part_build_id": self.part_build_id,
             "stock_description": self.stock_description,

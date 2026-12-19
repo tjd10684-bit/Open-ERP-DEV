@@ -325,7 +325,7 @@ def test_unknown_times_and_custom_station_are_explicit(order):
     source, steps, _ = BoardStore.proposal(current)
     BoardStore.add_station("Deburr")
     stages, _ = BoardStore.load(ScheduleStore.load_rows())
-    assert stages[-3:] == ("Deburr", "Complete", "Delivered")
+    assert stages[-4:] == ("Deburr", "Complete", "Invoiced", "Delivered")
     steps[1] = replace(steps[1], station="Deburr", minutes_each=None)
     steps[2] = replace(steps[2], minutes_each=0)
     BoardStore.review(current, source, steps)
@@ -816,6 +816,46 @@ def test_delivery_rechecks_invoice_coverage_in_the_write_transaction(order):
     assert card().location == "Complete"
 
 
+def test_invoiced_column_needs_full_invoice_coverage_and_keeps_production_complete(order):
+    finish_route()
+    invoice_quantity(order, 4)
+    with pytest.raises(ValueError, match=r"Invoiced requires .*\(4/10 invoiced\)"):
+        BoardStore.relocate(card(), "Invoiced")
+    assert card().location == "Complete"
+    invoice_quantity(order, 6, "BOARD-INV-2")
+    BoardStore.relocate(card(), "Invoiced")
+    current = card()
+    assert current.location == "Invoiced" and current.row.board_location == "Invoiced"
+    assert current.row.status == "COMPLETE" and current.invoice_text == "Invoiced - full invoice coverage"
+    BoardStore.relocate(current, "Delivered")
+    assert card().row.status == "DELIVERED"
+
+
+def test_boards_created_before_invoiced_gain_the_column_before_delivered(order):
+    review()
+    with database.open_connection() as connection:
+        connection.execute("DELETE FROM shop_board_stages WHERE name='Invoiced'")
+        connection.execute("UPDATE shop_board_stages SET position=position-1 WHERE name='Delivered'")
+    stages = BoardStore.load(ScheduleStore.load_rows())[0]
+    assert stages == STAGES and stages.index("Invoiced") == stages.index("Delivered") - 1
+    with database.open_connection() as connection:
+        from master_schedule.persistence import ensure_schema
+        ensure_schema(connection)
+        assert connection.execute("SELECT COUNT(*) FROM shop_board_stages WHERE name='Invoiced'").fetchone()[0] == 1
+
+
+def test_invoiced_migration_refuses_a_work_center_with_that_name(order):
+    from master_schedule.board_schema import migrate_board_stages
+    from qms_common.database import DatabaseError
+    review()
+    with database.open_connection() as connection:
+        connection.execute("UPDATE shop_board_stages SET name='invoiced' WHERE name='Invoiced'")
+        connection.execute("UPDATE shop_board_stages SET position=-1 WHERE name='invoiced'")
+    with database.open_connection() as connection:
+        with pytest.raises(DatabaseError, match="Invoiced board column"):
+            migrate_board_stages(connection)
+
+
 def test_legacy_board_endpoint_names_migrate_without_resetting_progress(order):
     finish_route()
     invoice_quantity(order, 10)
@@ -864,13 +904,13 @@ def test_stage_migration_refuses_conflicting_custom_column(order):
 
 def test_new_endpoints_are_not_operation_work_centers(order):
     from part_builder.operation_rates import validate_work_center, work_center_choices
-    for name in ("New", "Delivered"):
+    for name in ("New", "Invoiced", "Delivered"):
         with pytest.raises(ValueError):
             validate_work_center(name)
     with database.open_connection() as connection:
         from master_schedule.persistence import ensure_schema
         ensure_schema(connection)
-    assert "New" not in work_center_choices() and "Delivered" not in work_center_choices()
+    assert not {"New", "Invoiced", "Delivered"} & set(work_center_choices())
     for name in ("Shipped", "Not Started"):
         with pytest.raises(ValueError, match="legacy board status"):
             BoardStore.add_station(name)
@@ -929,6 +969,9 @@ def test_component_jobs_get_independent_board_cards_and_complete_status(assembly
     BoardStore.advance(next(item for item in cards if item.row.is_component_job))
 
     assert JobStore.load(tree.children[0].job.entity_id).status == "Complete"
+    cards = BoardStore.load(ScheduleStore.load_rows())[1]
+    with pytest.raises(ValueError, match="cannot be marked Invoiced"):
+        BoardStore.relocate(next(item for item in cards if item.row.is_component_job), "Invoiced")
 
 
 def test_schedule_internal_rows_progress_readiness_and_closure_keep_po_totals(assembly_order):

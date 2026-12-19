@@ -2,81 +2,15 @@
 
 from __future__ import annotations
 
-from collections import deque
 import tkinter as tk
 from tkinter import font, ttk
 
 from qms_common.theme import add_theme_listener, palette
 
-from .reconciliation import amount
-
-
-_COLORS = {
-    "open": "#9c3131", "partial": "#e6b842", "matched": "#286b3a",
-    "changed": "#9c3131", "classified": "#58616b",
-}
-
-
-def _card_key(column, item):
-    return ("Bank", item["id"]) if column in (1, 2) else (item["kind"], item["id"])
-
-
-def _layout_rows(columns, entries):
-    """Group confirmed connected records, centering smaller sides within each group."""
-    column_for = {}
-    order = {}
-    for column, (_heading, items) in enumerate(columns):
-        for index, item in enumerate(items):
-            key = _card_key(column, item)
-            column_for[key] = column
-            order[key] = index
-    neighbors = {}
-    bank_order = {entry["id"]: index for index, entry in enumerate(entries)}
-    for entry in entries:
-        bank = ("Bank", entry["id"])
-        if bank not in column_for:
-            continue
-        for allocation in entry["allocations"]:
-            source = (allocation["source"], allocation["source_id"])
-            if source not in column_for:
-                continue
-            neighbors.setdefault(bank, set()).add(source)
-            neighbors.setdefault(source, set()).add(bank)
-    groups, visited = [], set()
-    for node in neighbors:
-        if node in visited:
-            continue
-        group, pending = [], [node]
-        visited.add(node)
-        while pending:
-            current = pending.pop()
-            group.append(current)
-            for other in neighbors[current]:
-                if other not in visited:
-                    visited.add(other)
-                    pending.append(other)
-        groups.append(group)
-    groups.sort(key=lambda group: min(bank_order[key[1]] for key in group if key[0] == "Bank"))
-    rows, next_row = {}, [0, 0, 0, 0]
-    for group in groups:
-        by_column = {}
-        for key in group:
-            by_column.setdefault(column_for[key], []).append(key)
-        for keys in by_column.values():
-            keys.sort(key=order.__getitem__)
-        start = max(next_row[column] for column in by_column)
-        height = max(len(keys) for keys in by_column.values())
-        for column, keys in by_column.items():
-            for index, key in enumerate(keys):
-                rows[key] = start + (index + 0.5) * height / len(keys) - 0.5
-            next_row[column] = start + height
-    for column, (_heading, items) in enumerate(columns):
-        for item in items:
-            key = _card_key(column, item)
-            if key not in rows:
-                rows[key] = next_row[column]
-                next_row[column] += 1
-    return rows, max(next_row, default=0)
+from .reconciliation_board_layout import (
+    CARD_COLORS as _COLORS, board_columns, card_content, card_key as _card_key, layout_rows as _layout_rows,
+    link_state, visible_records,
+)
 
 
 class ReconciliationBoard(ttk.Frame):
@@ -166,58 +100,10 @@ class ReconciliationBoard(ttk.Frame):
         gaps, margin = (104, 48, 104), 12
         width = max(200, (max(self.canvas.winfo_width(), 1) - 2 * margin - sum(gaps)) // 4)
         height = 4 * self.card_font.metrics("linespace") + 12
-        entries = self.data["report"]["entries"]
-        expenses, invoices = self.data["expenses"], self.data["invoices"]
-        exceptions = [dict(item, kind="Delivery", description="Delivered; invoice required", state="open")
-                      for item in self.data["delivery_exceptions"]]
-        query = self.search.get().strip().casefold()
-        if query:
-            def matches(item):
-                return query in " ".join(str(item.get(key, "")) for key in
-                                         ("date", "description", "reference", "po", "po_number", "customer",
-                                          "part_number", "amount", "total", "status")).casefold()
-
-            bank_ids = {entry["id"] for entry in entries if matches(entry)}
-            source_ids = {(card["kind"], card["id"]) for card in expenses + invoices if matches(card)}
-            if self.selected_bank:
-                bank_ids.add(self.selected_bank)
-            if self.selected_source:
-                source_ids.add(self.selected_source)
-            if self.show_suggestions.get():
-                initial_banks, initial_sources = set(bank_ids), set(source_ids)
-                for suggestion in self.data["suggestions"]:
-                    key = (suggestion["source"], suggestion["source_id"])
-                    if suggestion["bank_id"] in initial_banks or key in initial_sources:
-                        bank_ids.add(suggestion["bank_id"])
-                        source_ids.add(key)
-            visible_sources = {(card["kind"], card["id"]) for card in expenses + invoices}
-            neighbors = {}
-            for entry in entries:
-                bank = ("Bank", entry["id"])
-                for item in entry["allocations"]:
-                    source = (item["source"], item["source_id"])
-                    if source in visible_sources:
-                        neighbors.setdefault(bank, set()).add(source)
-                        neighbors.setdefault(source, set()).add(bank)
-            seen = {("Bank", identity) for identity in bank_ids} | source_ids
-            pending = deque(seen)
-            while pending:
-                for other in neighbors.get(pending.popleft(), ()):
-                    if other not in seen:
-                        seen.add(other)
-                        pending.append(other)
-            bank_ids = {key[1] for key in seen if key[0] == "Bank"}
-            source_ids = {key for key in seen if key[0] != "Bank"}
-            entries = [entry for entry in entries if entry["id"] in bank_ids]
-            expenses = [card for card in expenses if (card["kind"], card["id"]) in source_ids]
-            invoices = [card for card in invoices if (card["kind"], card["id"]) in source_ids]
-            exceptions = [item for item in exceptions if matches(item)]
-        columns = [
-            ("Expense purchases", expenses),
-            ("Bank expenses", [e for e in entries if amount(e["amount"]) < 0]),
-            ("Bank credits", [e for e in entries if amount(e["amount"]) >= 0]),
-            ("Invoices / delivered POs", invoices + exceptions),
-        ]
+        entries, sources = visible_records(
+            self.data, self.search.get(), self.selected_bank, self.selected_source, self.show_suggestions.get(),
+        )
+        columns = board_columns(entries, sources)
         rows, row_count = _layout_rows(columns, entries)
         self.canvas.create_text(margin, 8, anchor="nw",
                                 text="Solid line: fully matched on both sides   |   Dotted line: partial or changed",
@@ -238,17 +124,12 @@ class ReconciliationBoard(ttk.Frame):
                 source = self._positions.get(key)
                 if not source:
                     continue
-                source_card = self._cards[key]
-                matched = entry["status"] == "Matched" and source_card["state"] == "matched"
-                color = _COLORS["matched" if matched else
-                                "changed" if entry["status"] == "Changed source" or source_card["state"] == "changed"
-                                else "partial"]
-                if not matched and color == _COLORS["partial"]:
-                    color = "#b17a00"
+                state = link_state(entry, self._cards[key])
+                color = "#b17a00" if state == "partial" else _COLORS[state]
                 left, right = (source, bank) if source[0] < bank[0] else (bank, source)
                 line = self.canvas.create_line(left[2], (left[1] + left[3]) / 2,
                                                right[0], (right[1] + right[3]) / 2,
-                                               fill=color, width=2, dash=() if matched else (3, 4))
+                                               fill=color, width=2, dash=() if state == "matched" else (3, 4))
                 self.canvas.tag_lower(line)
         if self.show_suggestions.get():
             for suggestion in self.data["suggestions"]:
@@ -270,29 +151,8 @@ class ReconciliationBoard(ttk.Frame):
         self.canvas.yview_moveto(yview)
 
     def _draw_card(self, x, y, width, height, item, column):
-        if column in (1, 2):
-            key = ("Bank", item["id"])
-            state = ("matched" if item["status"] == "Matched" else
-                     "partial" if item["status"] == "Partial match" else
-                     "open" if item["status"] in ("Unresolved", "Refund Pending Allocation", "Changed source")
-                     else "classified")
-            outside = len(item["outside_expense_links"])
-            heading = f'{item["date"]} | {item["status"]}' if outside else item["date"]
-            status = f"Outside period: {outside}" if outside else item["status"]
-            lines = [heading, f'${amount(item["amount"]):,.2f}', item["description"], status]
-        elif item["kind"] == "Delivery":
-            key = ("Delivery", item["id"])
-            state = "open"
-            lines = [f'PO {item["po_number"]}', item["customer"], item["part_number"],
-                     f'Invoice required: {item["invoiced"]}/{item["quantity"]}']
-        else:
-            key = (item["kind"], item["id"])
-            state = item["state"]
-            reference = f'PO {item["po"]} | ' if item["po"] else ""
-            status = state.title() + ((" | Paid" if item["paid_date"] else " | Not paid")
-                                      if item["kind"] == "Invoice" else "")
-            lines = [f'{item["date"]} | {status}', f'{item["reference"]} | {reference}{item["description"]}',
-                     f'Total ${item["total"]:,.2f}', f'Open ${item["remaining"]:,.2f}']
+        key = _card_key(column, item)
+        state, lines = card_content(column, item)
         text = "\n".join(self._fit_line(line, width - 14) for line in lines)
         tag = f"card_{len(self._cards)}"
         selected = key == ("Bank", self.selected_bank) or key == self.selected_source

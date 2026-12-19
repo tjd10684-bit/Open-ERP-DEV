@@ -8,7 +8,6 @@ import re
 import tkinter as tk
 import webbrowser
 from datetime import date
-from fractions import Fraction
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
@@ -23,10 +22,14 @@ from qms_common.record_picker import RecordList
 from qms_common.save_shortcut import SaveButton
 from qms_common.search_field import SearchField, SearchResult
 
+from .catalog import (
+    SIZE_SEARCH_TOLERANCE_IN, catalog_items, catalog_row, matches_assembly, natural_key as _natural_key,
+    optional_int as _optional_int, parse_length, search_size, series_names, sort_catalog_items,
+)
 from .fusion import machine_from_filename, read_library
 from .model import (
     CUTTER_TYPES, ROLES, Component, SupplierPrice, ToolAssembly, ToolItem, assembly_from_dict, assembly_to_dict,
-    default_role, format_inches, format_money, is_builtin_type, item_to_dict, item_types,
+    default_role, format_inches, format_money, is_builtin_type, item_types,
 )
 from .persistence import ToolingStore
 from .report import write_build_sheets
@@ -42,85 +45,6 @@ _CATALOG_HEADINGS = {
     "#0": "Description", "size": "Size", "supplier": "Preferred supplier", "part": "Supplier part #",
     "price": "Price", "used": "Used in", "check": "Check",
 }
-SIZE_SEARCH_TOLERANCE_IN = 0.005
-
-
-def _natural_key(text: str) -> tuple:
-    """Case-insensitive key that orders embedded numbers by value (#2 before #10, ER11 before ER16)."""
-    return tuple(
-        (0, float(part), "") if part[:1].isdigit() else (1, 0.0, part)
-        for part in re.split(r"(\d+(?:\.\d+)?)", text.strip().casefold())
-        if part
-    )
-
-
-def search_size(text: str) -> float | None:
-    """Inches when the search box holds just a size (``.201``, ``0.201"``, ``13/64``, ``5mm``), else None."""
-    if not re.fullmatch(r'\s*((\d+\.\d*|\.\d+|\d+\s*/\s*\d+|\d+[- ]\d+\s*/\s*\d+)\s*(mm|in|")?'
-                        r'|\d+\s*(mm|in|"))\s*', text):
-        return None
-    try:
-        value = parse_length(text.replace(" mm", "mm"), "Size")
-    except ValueError:
-        return None
-    return value or None
-
-
-def sort_catalog_items(items: list[ToolItem], column: str, descending: bool = False,
-                       usage: dict[str, int] | None = None) -> list[ToolItem]:
-    """Sort by a catalog column (default size = diameter); blanks always last, ties by description."""
-    usage = usage or {}
-
-    def value(item: ToolItem):
-        supplier = item.preferred_supplier()
-        if column == "size":
-            return item.diameter_in
-        if column == "price":
-            return item.unit_price()
-        if column == "used":
-            return usage.get(item.entity_id, 0)
-        text = {
-            "#0": item.label(), "supplier": supplier.supplier if supplier else "",
-            "part": supplier.supplier_part if supplier else "", "check": "; ".join(item.problems()),
-        }.get(column, item.label())
-        return _natural_key(text) if text.strip() else None
-
-    keyed = [(value(item), _natural_key(item.label()), item) for item in items]
-    filled = sorted((entry for entry in keyed if entry[0] is not None), key=lambda entry: entry[1])
-    filled.sort(key=lambda entry: entry[0], reverse=descending)
-    blank = sorted((entry for entry in keyed if entry[0] is None), key=lambda entry: entry[1])
-    return [entry[2] for entry in filled + blank]
-
-
-def parse_length(text: str, label: str) -> float | None:
-    """Inches from ``0.25``, ``1/4``, ``1-1/2``, ``.375"``, ``0.5 in`` or ``6mm``; blank is ``None``."""
-    value = text.strip().lower()
-    if not value:
-        return None
-    scale = 1.0
-    if value.endswith("mm"):
-        value, scale = value[:-2], 1 / 25.4
-    value = re.sub(r'(in|inch|inches|")$', "", value).strip()
-    try:
-        whole, _sep, fraction = value.replace(" ", "-").rpartition("-") if "/" in value else ("", "", value)
-        number = float(Fraction(whole or 0) + Fraction(fraction))
-    except (ValueError, ZeroDivisionError):
-        raise ValueError(f"{label} must be a length, e.g. 0.25, 1/4, 6mm.") from None
-    if number < 0:
-        raise ValueError(f"{label} can't be negative.")
-    return round(number * scale, 5)
-
-
-def _optional_int(text: str, label: str) -> int | None:
-    if not text.strip():
-        return None
-    try:
-        value = int(text.strip().upper().removeprefix("T"))
-    except ValueError:
-        raise ValueError(f"{label} must be a whole number.") from None
-    if value < 0:
-        raise ValueError(f"{label} can't be negative.")
-    return value
 
 
 class SupplierDialog:
@@ -947,43 +871,16 @@ class CatalogTab(_EditorTab):
     def _list_items(self, *, search: str | None = None) -> list[ToolItem]:
         """Items passing every filter; a size search (e.g. ``.201``, ``13/64``, ``5mm``) also matches nearby
         diameters."""
-        text = (self.search.get() if search is None else search).strip().casefold()
-        size = search_size(text)
         item_type, series = self.type_filter.get(), self.series_filter.get()
-        matches = []
-        for item in self.library.items.values():
-            if not item.is_active and not self.show_discontinued.get():
-                continue
-            if item_type != _ALL_TYPES and item.item_type != item_type:
-                continue
-            if series != _ALL_SERIES and (item.series or _NO_SERIES) != series:
-                continue
-            if self.needs_info.get() and not item.problems():
-                continue
-            haystack = " ".join((item.item_type, item.series, item.description,
-                                 item.notes, item.size_text(),
-                                 *(f"{s.supplier} {s.supplier_part}" for s in item.suppliers))).casefold()
-            near = (size is not None and item.diameter_in is not None
-                    and abs(item.diameter_in - size) <= SIZE_SEARCH_TOLERANCE_IN)
-            if size is not None:  # Notes like clamping ranges would otherwise drown out a size search.
-                haystack = " ".join((item.description, *(s.supplier_part for s in item.suppliers))).casefold()
-            if text and not near and not all(word in haystack for word in text.split()):
-                continue
-            matches.append(item)
-        return matches
+        return catalog_items(
+            self.library.items.values(), self.search.get() if search is None else search,
+            item_type=None if item_type == _ALL_TYPES else item_type,
+            series={_ALL_SERIES: None, _NO_SERIES: ""}.get(series, series),
+            needs_info=self.needs_info.get(), show_discontinued=self.show_discontinued.get(),
+        )
 
     def _row_values(self, item: ToolItem) -> tuple:
-        problems = item.problems()
-        supplier = item.preferred_supplier()
-        price = format_money(supplier.price) if supplier and supplier.price is not None else ""
-        pack = item.line_pack_qty(supplier) if supplier else item.pack_qty
-        if price and pack > 1:
-            price += f" / {pack}"
-        check = "; ".join(problems) or "OK"
-        if not item.is_active:
-            check = "DISCONTINUED; " + check
-        return (item.size_text(), supplier.supplier if supplier else "", supplier.supplier_part if supplier else "",
-                price, self.library.usage.get(item.entity_id, 0), check)
+        return catalog_row(item, self.library.usage)
 
     def render_list(self) -> None:
         for iid in self._group_ids():
@@ -1075,13 +972,8 @@ class CatalogTab(_EditorTab):
         self._list_selected(self.tree, self.item.entity_id, self.load_item)
 
     def _series_names(self, item_type: str, *, include_stored: bool = False) -> list[str]:
-        names = {item.series for item in self.library.items.values()
-                 if item.series and (item_type == _ALL_TYPES or item.item_type == item_type)}
-        if include_stored:
-            for stored_type, series in self.library.stored_series.items():
-                if item_type == _ALL_TYPES or stored_type.casefold() == item_type.casefold():
-                    names.update(series)
-        return sorted(names, key=_natural_key)
+        return series_names(self.library.items.values(), None if item_type == _ALL_TYPES else item_type,
+                            self.library.stored_series if include_stored else None)
 
     def _refresh_series_choices(self) -> None:
         names = self._series_names(self.type_filter.get())
@@ -1177,12 +1069,7 @@ class CatalogTab(_EditorTab):
         except ValueError as error:
             messagebox.showerror(_TITLE, str(error), parent=self)
             return
-        copy_item = ToolItem(**{**item_to_dict(item), "suppliers": [], "entity_id": ToolItem().entity_id,
-                                "fusion_type": "", "manufacturer": "", "manufacturer_part": "",
-                                "description": f"{item.description} (copy)".strip()})
-        copy_item.suppliers = [SupplierPrice(**{**vars(supplier), "entity_id": SupplierPrice().entity_id})
-                               for supplier in item.suppliers]
-        self.display(copy_item, persisted=False)
+        self.display(item.duplicate(), persisted=False)
         self.saved = ""
         self.tree.selection_remove(*self.tree.selection())
         self.status.set("Copy - update the description and suppliers, then Save.")
@@ -1383,7 +1270,7 @@ class AssembliesTab(_EditorTab):
         return ToolAssembly(
             entity_id=self.assembly.entity_id, name=self.vars["name"].get(), machine=name,
             machine_id=self.assembly.machine_id if name.casefold() == self.assembly.machine.casefold() else "",
-            tool_number=_optional_int(self.vars["tool_number"].get(), "Tool #") or None,
+            tool_number=_optional_int(self.vars["tool_number"].get(), "Tool #", tool_number=True) or None,
             stick_out_in=self.assembly.stick_out_in,
             stick_out_override_in=parse_length(self.vars["stick_out"].get(), "Stick-out override"),
             notes=self.vars["notes"].get(), fusion_guid=self.assembly.fusion_guid,
@@ -1480,20 +1367,9 @@ class AssembliesTab(_EditorTab):
 
     def _list_assemblies(self, query: str) -> list[ToolAssembly]:
         machine = self.machine_filter.get()
-        text = query.strip().casefold()
-        items = self.library.items
-        matches = []
-        for assembly in self.library.assemblies:
-            if machine != _ALL_MACHINES and assembly.machine_id != self._filter_machine_id:
-                continue
-            labels = [items[c.item_id].label() for c in assembly.components if c.item_id in items]
-            haystack = " ".join((assembly.name, assembly.machine, assembly.notes, *labels,
-                                 *(f"{s.supplier} {s.supplier_part}" for c in assembly.components
-                                   if c.item_id in items for s in items[c.item_id].suppliers))).casefold()
-            if text and not all(word in haystack for word in text.split()):
-                continue
-            matches.append(assembly)
-        return matches
+        return [assembly for assembly in self.library.assemblies
+                if (machine == _ALL_MACHINES or assembly.machine_id == self._filter_machine_id)
+                and matches_assembly(assembly, self.library.items, query)]
 
     def _search_assemblies(self, query: str) -> list[SearchResult]:
         return [
@@ -1662,14 +1538,7 @@ class AssembliesTab(_EditorTab):
         except ValueError as error:
             messagebox.showerror(_TITLE, str(error), parent=self)
             return
-        duplicate = ToolAssembly(
-            name=f"{assembly.name} (copy)", machine=assembly.machine, stick_out_in=assembly.stick_out(),
-            notes=assembly.notes, components=[
-                Component(item_id=c.item_id, quantity=c.quantity, role=c.role, notes=c.notes)
-                for c in assembly.components
-            ],
-        )
-        self.display(duplicate, persisted=False)
+        self.display(assembly.duplicate(), persisted=False)
         self.saved = ""
         self.tree.selection_remove(*self.tree.selection())
         self.status.set("Copy - set the tool # and Save. It is not linked to Fusion.")

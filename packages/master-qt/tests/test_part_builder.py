@@ -57,8 +57,13 @@ def test_part_builder_layout_is_embedded_and_retained(app, tmp_path):
         window.open_module("master_schedule")
         window.go_back()
         assert window.stack.currentWidget() is page
-        window.theme_selector.setCurrentIndex(window.theme_selector.findData(LIGHT))
+        page.include_obsolete.setChecked(True)
+        assert page.show_obsolete_action.isChecked()
+        page.show_obsolete_action.setChecked(False)
+        assert not page.include_obsolete.isChecked()
+        window.dark_mode_action.trigger()
         app.processEvents()
+        assert window.theme_mode == LIGHT
         assert window.stack.currentWidget() is page
         window.resize(1000, 600)
         app.processEvents()
@@ -86,17 +91,22 @@ def test_part_builder_reads_real_api_and_preserves_data_on_failure(app, tmp_path
             wait_for(app, lambda: not page.busy)
             assert page.part_number.text() == "QT-100"
             assert page.customer.currentText() == "Test customer"
-            assert page.part_number.isReadOnly()
+            assert not page.part_number.isReadOnly()
             assert page.operations.item(0, 2).text() == "Mill profile"
             assert page.operations.item(0, 6).text() == "10.00"
             assert page.expenses.item(0, 0).text() == "Stock"
             assert page.build_summary.text() == "Total Build Cost: $12.00"
-            assert not page.save_button.isEnabled()
+            assert page.save_button.isEnabled()
             page.load_part("missing")
             wait_for(app, lambda: not page.busy)
             assert "no longer exists" in page.notice.text()
             assert page.part_number.text() == "QT-100"
             assert PartBuildStore.load(build.entity_id).to_dict() == before
+            page.description.setText("Reviewed for production")
+            page.save_button.click()
+            wait_for(app, lambda: not page.busy)
+            assert client.part_build(build.entity_id).description == "Reviewed for production"
+            assert not page.dirty
             picker = PartPicker(page, client.part_build_summaries(include_obsolete=False))
             picker.search.setText("no match")
             assert picker.proxy.rowCount() == 0

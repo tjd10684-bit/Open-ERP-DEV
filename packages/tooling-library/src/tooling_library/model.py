@@ -159,6 +159,13 @@ class ToolItem:
             self.item_type, supplier.supplier_part if supplier else "",
         ) if part)
 
+    def duplicate(self) -> ToolItem:
+        return dataclasses.replace(
+            self, entity_id=new_id(), description=f"{self.description} (copy)".strip(),
+            manufacturer="", manufacturer_part="", fusion_type="",
+            suppliers=[dataclasses.replace(line, entity_id=new_id()) for line in self.suppliers],
+        )
+
     def preferred_supplier(self) -> SupplierPrice | None:
         """The preferred supplier line, else the cheapest priced one, else the first."""
         preferred = [supplier for supplier in self.suppliers if supplier.is_preferred]
@@ -271,6 +278,13 @@ class ToolAssembly:
     def label(self) -> str:
         number = f"T{self.tool_number} " if self.tool_number else ""
         return f"{number}{self.name or 'Untitled assembly'}"
+
+    def duplicate(self) -> ToolAssembly:
+        return ToolAssembly(
+            name=f"{self.name} (copy)", machine=self.machine, machine_id=self.machine_id,
+            stick_out_in=self.stick_out(), notes=self.notes,
+            components=[dataclasses.replace(c, entity_id=new_id(), from_fusion=False) for c in self.components],
+        )
 
     def _items(self, items: dict[str, ToolItem], role: str) -> list[ToolItem]:
         return [items[component.item_id] for component in self.components

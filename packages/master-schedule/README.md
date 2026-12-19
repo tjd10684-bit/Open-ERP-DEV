@@ -192,10 +192,10 @@ the server rechecks board versions and source routes before writes. Shop-floor d
 still uses the configured local document folder.
 
 **Board** is an operation-aware Kanban view: one card per open Standard/Release PO line
-and manufactured component job. Component jobs finish at Complete, never Delivered.
+and manufactured component job. Component jobs finish at Complete, never Invoiced or Delivered.
 Closed lines and Blanket commitments are excluded. Search, customer and schedule-status filters
 apply to the board and its load totals. Default columns are **New, Material, Saw,
-Lathe, Mill, Outsource, Inspection, Complete, Delivered**. **Add Work Center...** inserts an
+Lathe, Mill, Outsource, Inspection, Complete, Invoiced, Delivered**. **Add Work Center...** inserts an
 additional center before Complete; it does not change saved routes or operation types.
 
 Cards show customer, PO/release, part/revision, full ordered quantity, due date, current
@@ -207,7 +207,9 @@ Creating an invoice or recording payment never moves a card or changes productio
 Moves never create invoices, record payment, close a PO line or change a traveler.
 Delivered cards are hidden unless **Show delivered** is checked.
 
-Delivery requires a frozen, unchanged, finished route and saved invoices linked to this
+Use **Invoiced** to distinguish billed lots awaiting delivery. Production remains COMPLETE
+until the lot moves to Delivered. Moving directly from Complete to Delivered is also allowed.
+Both moves require a frozen, unchanged, finished route and saved invoices linked to this
 exact PO line covering its full ordered quantity. Several partial invoices may supply the
 coverage; one partially billed lot is not eligible. Coverage is checked again inside the move's
 write transaction, even if invoices changed since the card was displayed. Both board views show
@@ -217,7 +219,9 @@ Invoice PDFs do not have to be generated for a saved invoice to count.
 Existing Not Started/Shipped columns and card locations migrate to New/Delivered without
 resetting steps, estimates or history. Old recovery exports receive the same conversion.
 Historical event descriptions retain their original wording. A conflicting custom column named
-New or Delivered reports an explicit migration error rather than merging columns.
+New, Invoiced or Delivered reports an explicit migration error rather than merging columns.
+Existing boards gain Invoiced before Delivered. Upgrade all clients sharing a workspace
+together so older clients do not mistake it for a work center (see [ADR 0026](../../docs/adr/0026-invoiced-board-column.md)).
 
 ### Automatic routing and optional review
 
@@ -227,7 +231,7 @@ operation after the current one (Complete after the final operation); finished c
 their current column color. There is no separate Next line. Colors remain consistent in
 light/dark themes and when selected; custom work centers receive stable colors too.
 Invoice status appears on cards only after every operation is finished and the card is in
-Complete. Selected-card invoice details and delivery safeguards remain available.
+Complete or Invoiced. Selected-card invoice details and delivery safeguards remain available.
 
 Complete routes can move immediately, without a separate review confirmation. A single saved traveler supplies its frozen operation
 order, otherwise the linked Part Build supplies a provisional planning route. Note-only and
@@ -265,8 +269,8 @@ frozen routes, manual overrides and progress are retained; they are not replaced
   the one the card moves to (or **Complete**) and confirm. Everything before it is finished.
 - **Move Only...** changes physical location without finishing work. Dragging to the next
   center asks **Yes** to finish, **No** to relocate only, or **Cancel**. An unexpected drop
-  offers relocation only. Unfinished work cannot be moved into Complete or Delivered.
-  Delivered also requires full invoice coverage. A card with completed operations cannot
+  offers relocation only. Unfinished work cannot be moved into Complete, Invoiced or Delivered.
+  Invoiced and Delivered also require full invoice coverage. A card with completed operations cannot
   return to New without reopening those operations or explicitly resetting its route.
 - **Reopen Last Operation** corrects an accidental check-off and returns to that operation's
   work center. Finish actions, moves and route resets are timestamped in **History...**.

@@ -426,12 +426,12 @@ prepare = "invoice"
 ignore = ["menu:Invoice Builder"]
 intro = """
 Step 6. Bill shipped quantities against PO lines and record payment. An invoice that covers a line's full
-quantity makes its board card eligible for Delivered. Shown: example invoice EX-INV-003.
+quantity lets you move its finished board card to Invoiced or Delivered. Shown: example invoice EX-INV-003.
 """
 [page.items]
 "button:New Invoice" = { what = "Start a blank invoice." }
 "button:Open..." = { what = "Find and open a saved invoice." }
-"button:Save" = { what = "Save the invoice. You cannot bill more than was ordered. Editing a paid invoice asks first and keeps the payment.", links = "Full coverage of a PO line turns its Master Schedule board card green (ready for Delivered)." }
+"button:Save" = { what = "Save the invoice. You cannot bill more than was ordered. Editing a paid invoice asks first and keeps the payment.", links = "Full coverage turns a finished PO line's board card green. Saving does not move the card." }
 "button:Generate Invoice" = { what = "Save the invoice PDF in the customer's ERP invoice folder and Downloads. Click the Downloads path to open the folder." }
 "button:Packing Labels..." = { what = "Create PNG box labels and a PDF in the ERP invoice folder and Downloads. Click the Downloads path to open the folder." }
 "button:Gather Documents..." = { what = "Combine saved shipping documents into a packet in the record's Document Packets folder and Downloads. Source files remain unchanged.", links = "Inspection Results, Material Certificates." }
@@ -584,9 +584,10 @@ section = "Master Schedule"
 tabs = ["Board"]
 ignore = ["menu:Master Schedule", "tab:Schedule", "tab:Blankets", "tab:Quotes", "tab:Calendar", "tab:Board", "check:Show closed", "button:Refresh"]
 intro = """
-Columns run New > work centers > Complete > Delivered. A card moves through the work centers in its
+Columns run New > work centers > Complete > Invoiced > Delivered. A card moves through the work centers in its
 route. A red card needs its route reviewed (Review Route...) before work can be recorded. A green card has a
-finished route and invoices covering its full PO quantity; only those can move to Delivered.
+finished route and invoices covering its full PO quantity. Move it to Invoiced while it awaits delivery
+or directly to Delivered when delivered. Component jobs stop at Complete.
 """
 [page.items]
 "check:Read-only" = { what = "Look without accidentally moving cards." }
@@ -1223,7 +1224,7 @@ steps = "Close with unsaved edits: Cancel must keep the window open; Save must p
 
 [[checklist]]
 title = "Invoice and the board"
-steps = "Invoice Builder: Select PO..., Add to Invoice for the full quantity, Save. On the Master Schedule Board the card should turn green. Before invoicing it must not be allowed into Delivered."
+steps = "Check that a finished, unbilled card cannot enter Invoiced or Delivered. In Invoice Builder: Select PO..., Add to Invoice for the full quantity, Save. The card should turn green without moving. Move it to Invoiced; production should still be COMPLETE."
 
 [[checklist]]
 title = "Finance reconciliation and ledger (training database)"

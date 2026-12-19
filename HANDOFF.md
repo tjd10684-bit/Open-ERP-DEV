@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-17
+Last updated: 2026-12-19
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -26,20 +26,20 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Qt migration branch (`feature/qt-client-rework`):** paused after the shell, workspace chooser,
-  and read-only Part Builder / Quote Builder migration. See
-  [master-qt/README.md](./packages/master-qt/README.md) for launch commands, tests, and remaining gaps.
-  The branch includes the completed server integration baseline from main; the migration itself
-  changes only client code. Private-server business routes remain restricted to the existing
-  pilot scope; test Part/Quote reads through the local API. Saving/editing, documents, admin setup,
-  creation/recovery, and remaining modules are deferred. Measurement capture is unchanged and
-  must be proven before cutover. The earlier Part Builder/board design prototypes are not included
-  in this worktree.
-  Validation: all **13 Qt tests passed**. The full suite did not complete: a Finance account-rename
-  selection test failed during the combined run, followed by a native `Tcl_AsyncDelete` crash in
-  inspection background saving. A stop-on-first-failure run had 446 passes before the Finance
-  failure; that Finance test passed alone on main. Revisit suite-order/native Tk stability before
-  cutover; do not treat this checkpoint as a full-suite pass.
+- **Qt migration branch (`feature/qt-client-rework`):** Tk remains the production client.
+  The PySide6 shell now has a folding QtAwesome sidebar, a temporary Tk-style ribbon and
+  View > Dark Mode. The builders, schedule, inspection, planning, finance and registry screens
+  use the existing workspace services. Test writes and document generation on a disposable
+  local workspace. Private-server access remains limited to Schedule/Calendar/Board.
+  See [master-qt/README.md](./packages/master-qt/README.md) for launch commands, tests and
+  remaining gaps. Validate hardware capture, session handling and packaging before cutover;
+  bundle QtAwesome's font data and licences when packaging the Qt client.
+  [ADR 0026](./docs/adr/0026-invoiced-board-column.md) covers the shared Invoiced board
+  column. Upgrade clients sharing a workspace together. Only Qt shows the board column
+  as the Schedule status; production and billing remain separate.
+  Validation: all 153 Qt tests passed separately. The combined run had 3,721 passes and
+  11 failures. Four passed on retry (including the Qt calibration certificate test); the
+  remaining five Tk menu and two stale-save failures also reproduced on `bedb4c6`.
 - Latest tester release: **0.3.0** (2026-12-16). The version lives in `packages/master-front-end/src/master_front_end/__init__.py`.
   This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet

@@ -32,13 +32,15 @@ particular purpose. See [LICENSE](./LICENSE) for the full text.
 ## Layout
 
 The incremental [Qt desktop client](./packages/master-qt/README.md) is under development on
-`feature/qt-client-rework`. It currently provides workspace sign-in, light/dark navigation,
-and read-only Part Builder and Quote Builder screens. Keep using the Tk client for production.
+`feature/qt-client-rework`. Its folding sidebar opens API-backed editors, the shop board,
+inspection, planning, finance and registry screens. **Saves change the connected workspace.**
+Use a training copy for evaluation and keep using the Tk client for production.
 
 ```
 Open_ERP/
 ├── packages/               # one folder per application module
 │   ├── master-front-end/       # single-window shell: sidebar of all modules, launch this one
+│   ├── master-qt/              # in-development Qt desktop client
 │   ├── inspection-front-end/   # part inspection desktop app
 │   ├── metrology-library/       # inspection-tool inventory + calibration tracking
 │   ├── part-builder/           # how a part is built + its cost (operations, expenses)
