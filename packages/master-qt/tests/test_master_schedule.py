@@ -578,7 +578,15 @@ def test_new_part_to_quote_order_traveler_and_scanned_invoice(app, shop, monkeyp
     monkeypatch.setattr(QMessageBox, "critical", lambda _, title, message: pytest.fail(f"{title}: {message}"))
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: QMessageBox.StandardButton.Discard)
     monkeypatch.setattr(QInputDialog, "getItem", lambda *args: ("Standard", True))
-    monkeypatch.setattr(part_builder, "edit_fields", lambda *args: ["Stock", "5"])
+    from master_qt.part_dialogs import ExpenseDialog
+
+    def fill_expense(dialog):
+        dialog.name.setText("Stock")
+        dialog.cost.setText("5")
+        dialog.accept()
+        return True
+
+    monkeypatch.setattr(ExpenseDialog, "exec", fill_expense)
     with LocalApiServer() as server:
         client = ApiClient(server.base_url, server.token)
         window = MasterQtShell(session=WorkspaceSession(client, FULL_ACCESS, "Shop", local_server=server))

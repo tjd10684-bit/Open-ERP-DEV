@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QColor, QFont, QIcon
+from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
     QInputDialog, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QTabWidget,
@@ -35,10 +35,11 @@ from master_schedule.schedule_model import (
 from qms_common.part_stock import StockCounts
 
 from .flow_layout import flow_row, labelled
+from .formatting import money
 from .kanban_board import Board, KanbanBoard, UndoBar, drop_choices, needs_invoice, read_board
-from .requests import Request
+from .requests import RequestOwner
 from .toggle_switch import ToggleSwitch
-from .widgets import PageLayout, SortItem, colors_for, hint, segmented, tree, tree_items
+from .widgets import PageLayout, SortItem, bold, colors_for, hint, restyle, segmented, set_notice, tree, tree_items
 
 ANY = "(All)"
 BILLING_STATUSES = ("NOT INVOICED", "PARTIAL", "INVOICED", "PAID", INTERNAL)
@@ -123,10 +124,6 @@ def read_schedule(
     except (RuntimeError, OSError, ValueError) as error:
         snapshot.board_error = str(error)
     return snapshot
-
-
-def money(value: float | None) -> str:
-    return "" if value is None else f"{value:,.2f}"
 
 
 def status_text(row: ScheduleRow) -> str:
@@ -227,7 +224,7 @@ def read_only_details(details: str) -> str:
     return "\n".join(lines[:-1] if lines and lines[-1].startswith("Right-click") else lines)
 
 
-class MasterSchedulePage(QScrollArea):
+class MasterSchedulePage(RequestOwner, QScrollArea):
     def __init__(
         self, client: ApiClient | None = None, *, limited: bool = False, server_workspace: bool = False,
         only_salesperson: str | None = None, open_invoice=None, open_job=None, open_quote=None,
@@ -241,7 +238,6 @@ class MasterSchedulePage(QScrollArea):
         self.open_job = open_job if not server_workspace and not limited else None
         self.open_quote = open_quote if not server_workspace and not limited else None
         self.blankets_and_quotes = not limited and not server_workspace
-        self.request: Request | None = None
         self.snapshot: ScheduleSnapshot | None = None
         self.rows: list[ScheduleRow] = []
         self.blankets: list[BlanketLine] = []
@@ -480,12 +476,8 @@ class MasterSchedulePage(QScrollArea):
             button.clicked.connect(lambda _checked=False, delta=step: self.move_month(delta))
             nav.addWidget(button)
             if step < 0:
-                self.month_label = QLabel("")
+                self.month_label = bold(QLabel(""), 14)
                 self.month_label.setObjectName("calendarMonth")
-                font = QFont(self.month_label.font())
-                font.setPointSize(14)
-                font.setBold(True)
-                self.month_label.setFont(font)
                 self.month_label.setMinimumWidth(170)
                 self.month_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 nav.addWidget(self.month_label)
@@ -557,10 +549,6 @@ class MasterSchedulePage(QScrollArea):
 
     # -- data ---------------------------------------------------------------------------
 
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
-
     def refresh(self) -> None:
         # A board change reloads the board itself when it finishes; wait for it.
         if self.client is None or self.busy or self.board.busy:
@@ -568,8 +556,8 @@ class MasterSchedulePage(QScrollArea):
         client, both, only = self.client, self.blankets_and_quotes, self.only_salesperson
         self.refresh_button.setEnabled(False)
         self.summary.setText("Loading the schedule...")
-        self.request = Request(
-            self, lambda: read_schedule(client, blankets_and_quotes=both, only_salesperson=only),
+        self.launch(
+            lambda: read_schedule(client, blankets_and_quotes=both, only_salesperson=only),
             self._loaded, self._failed,
         )
 
@@ -581,10 +569,7 @@ class MasterSchedulePage(QScrollArea):
             snapshot.quote_error and f"Quotes could not be loaded: {snapshot.quote_error}",
             snapshot.board_error and f"The board could not be loaded: {snapshot.board_error}",
         ) if text]
-        self.notice.setObjectName("warning" if problems else "hint")
-        self.notice.setText(" ".join(problems) or CONNECTED_NOTICE)
-        self.notice.style().unpolish(self.notice)
-        self.notice.style().polish(self.notice)
+        set_notice(self.notice, " ".join(problems) or CONNECTED_NOTICE, warning=bool(problems))
         self._update_quote_choices()
         self.populate()
 
@@ -613,8 +598,8 @@ class MasterSchedulePage(QScrollArea):
         if self.busy:
             return  # the schedule is already loading and brings the board with it
         client = self.client
-        self.request = Request(
-            self, lambda: read_board(client), self._board_data,
+        self.launch(
+            lambda: read_board(client), self._board_data,
             lambda error: self.board.notify(f"The board could not be reloaded: {error}", error=True),
         )
 
@@ -811,8 +796,10 @@ class MasterSchedulePage(QScrollArea):
                     self.client.close_master_schedule_lines([row.line_id])
                 else:
                     self.client.reopen_master_schedule_line(row.line_id)
-        self.request = Request(self, write, lambda _: self.refresh(),
-                               lambda error: QMessageBox.critical(self, action, str(error)))
+        if not self.launch(
+            write, lambda _: self.refresh(), lambda error: QMessageBox.critical(self, action, str(error)),
+        ):
+            self.notice.setText("The schedule is still loading. Try again in a moment.")
 
     def open_menu(self, *, payment: bool = False) -> None:
         row = self.selected_schedule_row()
@@ -1098,8 +1085,7 @@ class MasterSchedulePage(QScrollArea):
             day = days[index]
             label.setText(f"{day.day} *" if day == today else str(day.day))
             label.setObjectName("calendarToday" if day == today else "hint" if day.month != self.month.month else "")
-            label.style().unpolish(label)
-            label.style().polish(label)
+            restyle(label)
             self._fill_list(listing, by_day.get(day, []), colors)
         undated = by_day.get(None, [])
         self._fill_list(self.undated_list, undated, colors)

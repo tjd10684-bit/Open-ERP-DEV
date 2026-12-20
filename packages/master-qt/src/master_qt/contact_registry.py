@@ -5,10 +5,9 @@ from __future__ import annotations
 from dataclasses import asdict
 from pathlib import Path, PurePosixPath
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+    QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPushButton, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -16,8 +15,9 @@ from customer_registry.customer_model import Contact, Customer
 from erp_api.client import ApiClient, RemoteCustomerStore
 from qms_common.document_store import customer_folder
 
-from .editing import run_editor_request
-from .requests import Request
+from .opening import open_local
+from .requests import RequestOwner
+from .toggle_switch import ToggleSwitch
 from .widgets import hint, tree
 
 
@@ -41,12 +41,12 @@ class ContactEditorDialog(QDialog):
             field = QLineEdit(getattr(contact, key))
             self.fields[key] = field
             form.addRow(label, field)
-        self.flags: dict[str, QCheckBox] = {}
+        self.flags: dict[str, ToggleSwitch] = {}
         for key, label in (
             ("is_primary", "Primary contact"), ("invoice_attn", "Attn on invoices"),
             ("inactive", "Inactive (kept for the record)"),
         ):
-            check = QCheckBox(label)
+            check = ToggleSwitch(label)
             check.setChecked(getattr(contact, key))
             self.flags[key] = check
             form.addRow("", check)
@@ -66,7 +66,7 @@ class ContactEditorDialog(QDialog):
         self.accept()
 
 
-class ContactRegistryPage(QWidget):
+class ContactRegistryPage(RequestOwner, QWidget):
     """Company, supplier, and people contacts with stale-edit and linked-delete safeguards."""
 
     session_key = "customer_registry.customer"
@@ -78,7 +78,6 @@ class ContactRegistryPage(QWidget):
         self.customer = Customer()
         self._saved_id: str | None = None
         self._summaries: list[dict[str, str]] = []
-        self.request: Request | None = None
         self._building = False
         layout = QVBoxLayout(self)
         actions = QHBoxLayout()
@@ -129,10 +128,10 @@ class ContactRegistryPage(QWidget):
             field.textChanged.connect(self._mark_dirty)
             self.fields[key] = field
             form.addRow(label, field)
-        self.customer_role = QCheckBox("Customer")
+        self.customer_role = ToggleSwitch("Customer")
         self.customer_role.setChecked(True)
-        self.supplier_role = QCheckBox("Supplier")
-        self.inactive = QCheckBox("Inactive")
+        self.supplier_role = ToggleSwitch("Supplier")
+        self.inactive = ToggleSwitch("Inactive")
         for control in (self.customer_role, self.supplier_role, self.inactive):
             control.toggled.connect(self._mark_dirty)
         form.addRow("Relationship", self.customer_role)
@@ -168,10 +167,6 @@ class ContactRegistryPage(QWidget):
         self._update_controls()
         self.refresh()
 
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
-
     def _mark_dirty(self, *_args) -> None:
         if not self._building:
             self.notice.setText("Unsaved changes.")
@@ -195,13 +190,8 @@ class ContactRegistryPage(QWidget):
             control.setEnabled(enabled)
 
     def _run(self, action, finished, *, editor=False) -> None:
-        if self.store is None or self.busy:
-            return
-        if editor:
-            self.request = run_editor_request(self, action, finished, self._failed)
-        else:
-            self.request = Request(self, action, finished, self._failed)
-        self._update_controls()
+        if self.store is not None and self.launch(action, finished, self._failed, freeze=editor):
+            self._update_controls()
 
     def _failed(self, error: Exception) -> None:
         self.notice.setText(str(error))
@@ -340,7 +330,7 @@ class ContactRegistryPage(QWidget):
             self.notice.setText(str(error))
             self._update_controls()
 
-        self.request = run_editor_request(self, lambda: save_action(False), saved, failed)
+        self.launch(lambda: save_action(False), saved, failed, freeze=True)
         self._update_controls()
 
     def _show_contacts(self, select_id: str = "") -> None:
@@ -449,7 +439,7 @@ class ContactRegistryPage(QWidget):
                 customer_folder(customer.customer_code, customer.name)
             )).parts)
             folder.mkdir(parents=True, exist_ok=True)
-            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            if not open_local(folder):
                 self.notice.setText(f"Could not open {folder}.")
             else:
                 self.notice.setText("Contact documents folder opened.")

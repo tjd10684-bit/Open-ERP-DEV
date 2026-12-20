@@ -15,13 +15,16 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QPushButton, QRadioButton, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
 from qms_common.inspection_documents import TWO_GAUGE_MEASUREMENT_TYPE
 from qms_common.measurement_accessory import (
     AccessoryError, AcquisitionMode, CAPTURE_TIMEOUT_SECONDS, CaptureRequest, InputName, Reading,
     Registration, expected_acquisition_mode, get_accessory, validate_reading,
 )
+
+from .result_colors import WARNING
+from .widgets import segmented
 
 if TYPE_CHECKING:
     from .quality_inspection import InspectionPanel
@@ -55,15 +58,10 @@ class CaptureControls(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(QLabel("Input:"))
-        self.modes = QButtonGroup(self)
-        self.mode_buttons: dict[str, QRadioButton] = {}
-        for mode in (GAUGE_BUTTON, CAPTURE):
-            button = QRadioButton(mode)
-            self.modes.addButton(button)
-            self.mode_buttons[mode] = button
-            layout.addWidget(button)
-        self.mode_buttons[CAPTURE].setChecked(True)
-        self.modes.buttonClicked.connect(lambda _button: self._change_mode())
+        modes = (GAUGE_BUTTON, CAPTURE)
+        switch, self.modes = segmented(modes, lambda _mode: self._change_mode(), initial=CAPTURE)
+        self.mode_buttons = dict(zip(modes, self.modes.buttons()))
+        layout.addWidget(switch)
         self.button = QPushButton("Capture (Ctrl+M)")
         self.button.clicked.connect(self.request_capture)
         layout.addWidget(self.button)
@@ -280,7 +278,7 @@ class CaptureControls(QWidget):
         self._clear_inputs()
         logger.error("Measurement capture: %s", message)
         self.owner.set_progress(message)
-        self.owner.set_result("CAPTURE ERROR", "#f6d365", "black")
+        self.owner.set_result("CAPTURE ERROR", *WARNING)
         self.refresh()
 
     def invalidate(self, reason: str = "Capture reset.") -> None:

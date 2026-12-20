@@ -10,21 +10,21 @@ from __future__ import annotations
 from erp_api.client import ApiClient, RemoteCustomerStore
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 
-from .requests import Request, api_context
+from .requests import RequestOwner, api_context
+from .toggle_switch import ToggleSwitch
 
 
-class SalesPage(QWidget):
+class SalesPage(RequestOwner, QWidget):
     """Browse customers through the selected workspace's API."""
 
     def __init__(self, client: ApiClient | None = None) -> None:
         super().__init__()
         self.client = client
         self.store = RemoteCustomerStore(client) if client is not None else None
-        self.request: Request | None = None
         self._customers: list[dict[str, str]] = []
         layout = QVBoxLayout(self)
         title = QLabel("Sales")
@@ -34,7 +34,7 @@ class SalesPage(QWidget):
         toolbar = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search customers...")
-        self.inactive = QCheckBox("Show inactive")
+        self.inactive = ToggleSwitch("Show inactive")
         self.refresh_button = QPushButton("Refresh")
         self.open_button = QPushButton("Open Customer Folder")
         self.copy_button = QPushButton("Save As Copy...")
@@ -66,10 +66,6 @@ class SalesPage(QWidget):
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.refresh()
 
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
-
     def refresh(self) -> None:
         if self.store is None:
             self.status.setText("Connect to a workspace to browse customers.")
@@ -85,8 +81,7 @@ class SalesPage(QWidget):
             self._render()
             self.status.setText(f"{len(rows)} customer record(s) loaded from the workspace API.")
 
-        self.request = Request(
-            self,
+        self.launch(
             lambda: self._list_customers(client, active_only),
             loaded,
             lambda error: self.status.setText(f"Could not load customers: {error}"),

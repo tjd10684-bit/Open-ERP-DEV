@@ -1,7 +1,6 @@
 """Run bounded API requests away from the Qt event loop."""
 
 import logging
-import sqlite3
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -54,8 +53,58 @@ class Request(Generic[T], QObject):
         self.executor.shutdown(wait=False)
         try:
             result = self.future.result()
-        except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
+        except Exception as error:  # noqa: BLE001 - any failure must reach `failed`, or a frozen widget never thaws
             logger.exception("Qt workspace request failed")
             self.failed(error)
         else:
             self.finished(result)
+
+
+class RequestOwner:
+    """Mixin for a QWidget that runs one background `Request` at a time.
+
+    `launch` ignores a call made while busy (so a double click cannot run an action twice) unless
+    `queue=True`, which runs it as soon as the current request ends. `freeze=True` disables the
+    widget while the request runs.
+    """
+
+    request: Request | None = None
+    _queued_requests: list | None = None
+
+    @property
+    def busy(self) -> bool:
+        return self.request is not None and self.request.running
+
+    def launch(
+        self, action: Callable[[], T], finished: Callable[[T], None], failed: Callable[[Exception], None], *,
+        freeze: bool = False, queue: bool = False,
+    ) -> bool:
+        """Run `action` off the GUI thread. Returns False when it was queued or dropped."""
+        if self.busy:
+            if queue:
+                if self._queued_requests is None:
+                    self._queued_requests = []
+                self._queued_requests.append((action, finished, failed, freeze))
+            return False
+        if self.request is not None:
+            self.request.deleteLater()
+        if freeze:
+            self.setEnabled(False)
+
+        def settle(callback: Callable, value) -> None:
+            if freeze:
+                self.setEnabled(True)
+            try:
+                callback(value)
+            finally:
+                self._start_queued()
+
+        self.request = Request(
+            self, action, lambda result: settle(finished, result), lambda error: settle(failed, error),
+        )
+        return True
+
+    def _start_queued(self) -> None:
+        if self._queued_requests and not self.busy:
+            action, finished, failed, freeze = self._queued_requests.pop(0)
+            self.launch(action, finished, failed, freeze=freeze, queue=True)

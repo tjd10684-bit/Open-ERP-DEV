@@ -17,7 +17,7 @@ from material_certificates.persistence import Certificate
 from qms_common.documents import open_file
 
 from .generated_files import GeneratedFilesDialog
-from .requests import Request, api_context
+from .requests import RequestOwner, api_context
 
 
 _METADATA_FIELDS = (
@@ -26,7 +26,7 @@ _METADATA_FIELDS = (
 )
 
 
-class MaterialCertificatesPage(QWidget):
+class MaterialCertificatesPage(RequestOwner, QWidget):
     """Register, inspect, and edit material certificates without local database access."""
 
     def __init__(self, client: ApiClient | None = None) -> None:
@@ -37,7 +37,6 @@ class MaterialCertificatesPage(QWidget):
         self.current: Certificate | None = None
         self.source = ""
         self.separate_material = False
-        self.request: Request | None = None
         layout = QVBoxLayout(self)
         title = QLabel("Material Certificates")
         title.setStyleSheet("font-size: 18px; font-weight: bold")
@@ -108,10 +107,6 @@ class MaterialCertificatesPage(QWidget):
             self.refresh()
 
     @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
-
-    @property
     def dirty(self) -> bool:
         if self.current is None:
             return any(field.text().strip() for field in self.fields.values()) or bool(
@@ -151,14 +146,12 @@ class MaterialCertificatesPage(QWidget):
             with api_context(client):
                 return action()
         def done(result):
-            self.request = None
             self._set_controls()
             finished(result)
         def failed(error):
-            self.request = None
             self._set_controls()
             self.status.setText(str(error))
-        self.request = Request(self, run, done, failed)
+        self.launch(run, done, failed)
         self._set_controls()
         self.status.setText("Working...")
 

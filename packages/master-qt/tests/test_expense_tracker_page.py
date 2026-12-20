@@ -56,6 +56,52 @@ def add_page_line(page):
     page.add_line()
 
 
+def test_entry_groups_fit_shell_and_preview_line_total(app, workspace, tmp_path):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QGroupBox
+
+    from master_front_end.access import FULL_ACCESS
+    from master_qt.connection import WorkspaceSession
+    from master_qt.shell import MasterQtShell
+
+    client = workspace
+    prepare_references(client)
+    window = MasterQtShell(
+        session=WorkspaceSession(client, FULL_ACCESS, "Shop"),
+        settings=QSettings(str(tmp_path / "theme.ini"), QSettings.Format.IniFormat),
+    )
+    window.resize(1000, 600)
+    window.show()
+    try:
+        window.open_module("expense_tracker")
+        page = window.pages["expense_tracker"]
+        wait_for(app, page)
+        assert [box.title() for box in page.entry_tab.findChildren(QGroupBox)] == [
+            "Purchase", "Payment", "Receipt", "Item", "Lines",
+        ]
+        assert page.entry_tab.horizontalScrollBar().maximum() == 0
+        purchase, payment, receipt = page.entry_tab.findChildren(QGroupBox)[:3]
+        assert payment.y() > purchase.y() and payment.y() == receipt.y()
+        window.resize(1800, 900)
+        app.processEvents()
+        assert purchase.y() == payment.y() == receipt.y()
+        assert page.entry_tab.horizontalScrollBar().maximum() == 0
+        width = page.line_total.width()
+        page.quantity.setText("3")
+        page.price.setText("2.50")
+        assert (page.price_label.text(), page.line_total.text()) == ("Unit price", "Line total: $7.50")
+        page.price.setText("123456.78")
+        app.processEvents()
+        assert page.line_total.width() == width
+        page.pricing_mode.setCurrentText("Flat Amount")
+        assert (page.price_label.text(), page.line_total.text()) == ("Amount", "Line total: $123456.78")
+        page.price.setText("abc")
+        assert page.line_total.text() == "Line total: --"
+        assert page.line_total.toolTip()
+    finally:
+        window.close()
+
+
 def test_expense_entry_saves_valid_purchase_and_credit_via_api(app, workspace):
     client = workspace
     store, supplier_id, _ = prepare_references(client)
@@ -104,7 +150,7 @@ def test_expense_rejects_invalid_bill_and_remote_receipts_are_not_opened(app, wo
         assert not page.busy
         assert "valid date" in page.status.text()
         assert store.all_purchases() == []
-        assert "workspace document-root identity" in page.receipt_notice.text()
+        assert "workspace document-root identity" in page.receipt_notice.toolTip()
         page.browse_receipt()
         wait_for(app, page)
         assert "No document folder has been set up" in page.status.text()
@@ -134,7 +180,7 @@ def test_receipt_is_copied_and_opened_only_under_verified_workspace_root(app, wo
     page = ExpenseTrackerPage(client)
     opened = []
     monkeypatch.setattr(
-        "master_qt.expense_tracker.QDesktopServices.openUrl",
+        "PySide6.QtGui.QDesktopServices.openUrl",
         lambda url: opened.append(url.toLocalFile()) or True,
     )
     try:

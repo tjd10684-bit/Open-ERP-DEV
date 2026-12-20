@@ -13,15 +13,12 @@ from crystal_ball.projection_model import HistoryEntry, PartRecord
 from erp_api.client import RemoteCrystalBallStore
 from qms_common.database import DatabaseError
 
+from .formatting import money
 from .widgets import tree
 
 HISTORY_COLUMNS = (("year", "Year", 70), ("qty", "History Qty", 100), ("revenue", "History Revenue", 120),
                    ("orders", "PO Qty", 90))
 HISTORY_ERROR = "Enter a year, a whole-number quantity and an optional revenue."
-
-
-def _money(value: float | None) -> str:
-    return "" if value is None else f"{value:,.2f}"
 
 
 class FormDialog(QDialog):
@@ -109,7 +106,7 @@ class HistoryDialog(QDialog):
             item = QTreeWidgetItem(self.table, [
                 str(year),
                 "" if entry is None else f"{entry.quantity:,}",
-                "" if entry is None else _money(entry.revenue),
+                "" if entry is None else money(entry.revenue),
                 f"{ordered:,}" if ordered else "",
             ])
             item.setData(0, Qt.ItemDataRole.UserRole, year)

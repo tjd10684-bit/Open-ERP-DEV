@@ -1,17 +1,23 @@
 """Shared read-only tables, saved-record selection and small page helpers."""
 
 from collections.abc import Callable, Iterator, Sequence
+from typing import TypeVar
 
-from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QRect, QSize, QSortFilterProxyModel, Qt, QVariantAnimation
-from PySide6.QtGui import QPalette, QStandardItem, QStandardItemModel
+from PySide6.QtCore import (
+    QAbstractAnimation, QEasingCurve, QEvent, QRect, QSize, QSortFilterProxyModel, Qt, QVariantAnimation,
+)
+from PySide6.QtGui import QFont, QPalette, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QPushButton, QTableView, QTableWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QButtonGroup, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
+    QPushButton, QTableView, QTableWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+import qtawesome  # after PySide6, so QtAwesome's qtpy layer binds to the same Qt
 from qms_common.theme import DARK, LIGHT, PALETTES
 
 from .toggle_switch import ToggleSwitch
+
+W = TypeVar("W", bound=QWidget)
 
 
 class SlideAnimation(QVariantAnimation):
@@ -230,27 +236,87 @@ def hint(text: str = "") -> QLabel:
     return label
 
 
-def segmented(choices: Sequence[str], changed: Callable[[str], None]) -> tuple[QWidget, QButtonGroup]:
-    """A Tk PillSwitch look-alike: one checked button among a few choices."""
+def warning_label(text: str = "") -> QLabel:
+    """A wrapped message in the theme's warning colour, for validation problems."""
+    label = hint(text)
+    label.setObjectName("warning")
+    return label
+
+
+def segmented(
+    choices: Sequence[str], changed: Callable[[str], None] | None = None, *, initial: str | None = None,
+) -> tuple[QWidget, QButtonGroup]:
+    """A Tk PillSwitch look-alike: one checked button among a few choices.
+
+    `changed` hears only the user's clicks, not `setChecked`. The group's button ids are the choice indexes.
+    """
     box = QWidget()
     layout = QHBoxLayout(box)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(0)
     group = QButtonGroup(box)
     group.setExclusive(True)
+    selected = initial if initial is not None else choices[0]
     for index, choice in enumerate(choices):
         button = QPushButton(choice)
         button.setCheckable(True)
-        button.setChecked(index == 0)
+        button.setChecked(choice == selected)
         button.setObjectName("segment")
         group.addButton(button, index)
         layout.addWidget(button)
-    group.idClicked.connect(lambda index: changed(choices[index]))
+    if changed is not None:
+        group.idClicked.connect(lambda index: changed(choices[index]))
     return box, group
+
+
+class IconButton(QToolButton):
+    """A compact icon-only button. The tooltip names it and says what it does; the glyph follows the theme.
+
+    `glyph` is a QtAwesome name such as "mdi6.arrow-up". The icon is redrawn when the palette changes, so it
+    stays readable after a light/dark switch and greys out with the button.
+    """
+
+    def __init__(self, glyph: str, text: str, detail: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.glyph = glyph
+        self._tints: tuple[str, str] | None = None
+        self.setObjectName("iconButton")
+        self.setAccessibleName(text)
+        self.setToolTip(f"{text}: {detail}" if detail else text)
+        self._refresh_icon()
+    def changeEvent(self, event: QEvent) -> None:
+        if event.type() == QEvent.Type.PaletteChange:
+            self._refresh_icon()
+        super().changeEvent(event)
+
+    def _refresh_icon(self) -> None:
+        palette = self.palette()
+        tints = (
+            palette.color(QPalette.ColorGroup.Active, QPalette.ColorRole.ButtonText).name(),
+            palette.color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText).name(),
+        )
+        if tints != self._tints:
+            self._tints = tints
+            self.setIcon(qtawesome.icon(self.glyph, color=tints[0], color_disabled=tints[1]))
+
+
+def menu_button(menu: QMenu) -> QPushButton:
+    """A push button that opens `menu` and is labelled with its title, to fold related actions into one button."""
+    button = QPushButton(menu.title())
+    button.setAccessibleName(f"{menu.title()} menu")
+    button.setMenu(menu)
+    return button
 
 
 def colors_for(widget: QWidget) -> dict[str, str]:
     return PALETTES[DARK if widget.palette().color(QPalette.ColorRole.Window).lightness() < 128 else LIGHT]
+
+
+def restyle(widget: QWidget) -> None:
+    """Re-apply the stylesheet after changing an object name or a property it matches."""
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+    widget.update()
 
 
 def set_style_property(widget: QWidget, name: str, value: object) -> None:
@@ -258,6 +324,21 @@ def set_style_property(widget: QWidget, name: str, value: object) -> None:
     if widget.property(name) == value:
         return
     widget.setProperty(name, value)
-    widget.style().unpolish(widget)
-    widget.style().polish(widget)
-    widget.update()
+    restyle(widget)
+
+
+def set_notice(label: QLabel, text: str, *, warning: bool = False) -> None:
+    """Show a status message in the theme's hint or warning colour."""
+    label.setText(text)
+    label.setObjectName("warning" if warning else "hint")
+    restyle(label)
+
+
+def bold(widget: W, size: int | None = None) -> W:
+    """Make a widget's text bold (optionally at a point size) and return it for chaining."""
+    font = QFont(widget.font())
+    font.setBold(True)
+    if size is not None:
+        font.setPointSize(size)
+    widget.setFont(font)
+    return widget

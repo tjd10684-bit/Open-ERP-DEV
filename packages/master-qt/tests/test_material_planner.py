@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from erp_api.client import ApiClient
 from erp_api.local import LocalApiServer
@@ -197,15 +197,14 @@ def test_manual_line_fill_and_return_from_part_builder(app, shop, monkeypatch):
         assert dialog.material.currentText() == "316L"
         dialog.quantity.setText("2.5")
         dialog.accept()
-        assert not dialog.result() and "whole number" in dialog.message.text()
+        assert dialog.result is None and "whole number" in dialog.error.text()
         dialog.quantity.setText("8")
         dialog.cut.setText("bad")
         dialog.accept()
-        assert not dialog.result() and "Max cut" in dialog.message.text()
+        assert dialog.result is None and "Max cut" in dialog.error.text()
         dialog.cut.setText("12")
         dialog.accept()
-        assert dialog.result() == QDialog.DialogCode.Accepted
-        assert dialog.line.quantity == 8 and dialog.line.stock_note == "Six foot square bar"
+        assert dialog.result.quantity == 8 and dialog.result.stock_note == "Six foot square bar"
 
         page.add_orders([standard.entity_id])
         wait_for(app, page)
@@ -216,7 +215,7 @@ def test_manual_line_fill_and_return_from_part_builder(app, shop, monkeypatch):
             editor.cut.setText("2.25")
             editor.bar.setText("48")
             editor.accept()
-            return editor.result()
+            return editor.result is not None
 
         monkeypatch.setattr(LineDialog, "exec", supply_lengths)
         page.edit_line()

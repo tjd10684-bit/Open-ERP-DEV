@@ -6,7 +6,7 @@ import calendar
 from datetime import date, datetime
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QKeySequence
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QComboBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSplitter,
     QTabWidget, QTextEdit, QTreeWidgetItem, QVBoxLayout, QWidget,
@@ -17,10 +17,10 @@ from erp_api.client import ApiClient, RemoteEmployeeStore, RemoteSessionStore
 from master_front_end.access import Access
 from time_tracker.persistence import WorkSession, daily_minutes, hours_text, parse_timestamp, validate_session
 
-from .editing import run_editor_request
-from .requests import Request
+from .requests import RequestOwner
+from .date_field import DateField
 from .time_widgets import MonthGrid, TimePicker, week_text
-from .widgets import hint, tree
+from .widgets import bold, hint, tree
 
 WEEK_HINT = (
     "Weekly totals: Sunday-Saturday, including adjacent-month days. Week 1 is the week containing "
@@ -29,7 +29,7 @@ WEEK_HINT = (
 YEAR_LIMIT = "Calendar supports years 2 through 9998."
 
 
-class TimeTrackerPage(QWidget):
+class TimeTrackerPage(RequestOwner, QWidget):
     """Monthly work calendar and manual session editor; non-admin access is own-employee only."""
 
     session_key = "time_tracker.session"
@@ -57,7 +57,6 @@ class TimeTrackerPage(QWidget):
         self.weeks: list[list[date]] = []
         self.loaded_key: tuple[str, int, int] | None = None
         self.current = WorkSession(employee_id=self.employee_id)
-        self.request: Request | None = None
         self._reload_pending = False
         self._building = False
         self._saved_snapshot: dict = {}
@@ -84,12 +83,8 @@ class TimeTrackerPage(QWidget):
         self.previous_button.setAccessibleName("Previous month")
         self.previous_button.setFixedWidth(40)
         self.previous_button.clicked.connect(lambda: self._move_month(-1))
-        self.month_label = QLabel()
+        self.month_label = bold(QLabel(), 14)
         self.month_label.setObjectName("calendarMonth")
-        month_font = QFont(self.month_label.font())
-        month_font.setPointSize(14)
-        month_font.setBold(True)
-        self.month_label.setFont(month_font)
         self.month_label.setMinimumWidth(170)
         self.month_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.next_button = QPushButton(">")
@@ -109,10 +104,7 @@ class TimeTrackerPage(QWidget):
         lower = QWidget()
         lower_layout = QVBoxLayout(lower)
         lower_layout.setContentsMargins(0, 6, 0, 0)
-        self.day_total = QLabel()
-        day_font = QFont(self.day_total.font())
-        day_font.setBold(True)
-        self.day_total.setFont(day_font)
+        self.day_total = bold(QLabel())
         lower_layout.addWidget(self.day_total)
         session_actions = QHBoxLayout()
         self.new_button = QPushButton("New Session")
@@ -189,8 +181,7 @@ class TimeTrackerPage(QWidget):
         top = QHBoxLayout()
         column = QVBoxLayout()
         column.addWidget(QLabel("Date (YYYY-MM-DD)"))
-        date_field = QLineEdit()
-        date_field.setPlaceholderText("YYYY-MM-DD")
+        date_field = DateField()
         date_field.setMaximumWidth(170)
         date_field.setAccessibleName(f"{title} date")
         date_field.textChanged.connect(self._mark_dirty)
@@ -211,10 +202,6 @@ class TimeTrackerPage(QWidget):
         now = datetime.now().replace(second=0, microsecond=0)
         date_field.setText(now.date().isoformat())
         picker.set_time(now.isoformat(timespec="minutes"))
-
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
 
     def _snapshot(self) -> dict:
         return {
@@ -256,10 +243,7 @@ class TimeTrackerPage(QWidget):
                 QMessageBox.warning(self, failure_title, str(error))
             self._run_pending_reload()
 
-        if editor:
-            self.request = run_editor_request(self, action, done, failed)
-        else:
-            self.request = Request(self, action, done, failed)
+        self.launch(action, done, failed, freeze=editor)
         self._update_controls()
 
     def _run_pending_reload(self) -> None:

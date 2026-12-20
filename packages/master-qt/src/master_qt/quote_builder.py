@@ -11,7 +11,7 @@ from math import isfinite
 from PySide6.QtCore import QDate, QEvent, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QColor, QContextMenuEvent, QFocusEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QCompleter, QDateEdit, QDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
+    QComboBox, QCompleter, QDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSpinBox,
     QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -32,6 +32,7 @@ from quote_builder.quote_model import QUANTITY_PRESETS, QuantityTier, Quote
 from quote_builder.report_generator import default_report_filename, generate_report
 
 from .editing import BuilderPage, RefreshCombo, add_buttons, edit_fields
+from .date_field import DateField, ISO_DATE_FORMAT
 from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
 from .quote_dialogs import QuoteSettingsDialog, choose_markup, rounding_increment, show_assembly
 from .quote_history import QuoteHistoryDialog
@@ -152,11 +153,7 @@ class QuoteBuilderPage(BuilderPage):
         ):
             grid.addWidget(QLabel(name), row, column)
             grid.addWidget(self.field(key, name), row, column + 1)
-        self.requested_date = QDateEdit()
-        self.requested_date.setCalendarPopup(True)
-        self.requested_date.setDisplayFormat("yyyy-MM-dd")
-        self.requested_date.setSpecialValueText("Not specified")
-        self.requested_date.setDate(self.requested_date.minimumDate())
+        self.requested_date = DateField()
         self.requested_date.setEnabled(False)
         self.requested_date.setAccessibleName("Date requested")
         grid.addWidget(QLabel("Date Req'd"), 1, 2)
@@ -269,7 +266,7 @@ class QuoteBuilderPage(BuilderPage):
             self.quantity.valueChanged.connect(self.update_preview)
             self.pricing.itemSelectionChanged.connect(self.select_tier)
             self.lines.itemSelectionChanged.connect(self.line_actions)
-            self.requested_date.dateChanged.connect(self.mark_dirty)
+            self.requested_date.textChanged.connect(self.mark_dirty)
             for key in ("customer", "customer_code", "quote_number", "requested_by", "lead_time"):
                 self.fields[key].textChanged.connect(self.mark_dirty)
             self.editor_actions = {
@@ -346,8 +343,11 @@ class QuoteBuilderPage(BuilderPage):
         for key in ("customer", "customer_code", "quote_number", "requested_by"):
             setattr(draft, key, self.fields[key].text().strip())
         draft.lead_time_weeks = positive_whole_number(self.fields["lead_time"].text(), "Lead time")
-        draft.date_requested = (self.requested_date.date().toString("yyyy-MM-dd")
-                                if self.requested_date.date() != self.requested_date.minimumDate() else "")
+        requested = self.requested_date.text().strip()
+        requested_date = self.requested_date.date()
+        if requested and not requested_date.isValid():
+            raise ValueError("Date requested must use YYYY-MM-DD format.")
+        draft.date_requested = requested_date.toString(ISO_DATE_FORMAT) if requested else ""
         return draft
 
     def save(self) -> None:
@@ -650,8 +650,8 @@ class QuoteBuilderPage(BuilderPage):
             dialog = QDialog(self)
             dialog.setWindowTitle("Quote Follow-up")
             form = QFormLayout(dialog)
-            sent = QLineEdit(record.sent_date or (self.pending_sent_date or date.today()).isoformat())
-            due = QLineEdit(record.follow_up_date)
+            sent = DateField(record.sent_date or (self.pending_sent_date or date.today()).isoformat())
+            due = DateField(record.follow_up_date)
             status = QComboBox()
             status.addItems(STATUSES)
             if record.sent_date:
@@ -670,8 +670,8 @@ class QuoteBuilderPage(BuilderPage):
 
             status.currentTextChanged.connect(status_changed)
             status_changed(record.status)
-            form.addRow("Sent (YYYY-MM-DD)", sent)
-            form.addRow("Follow up (YYYY-MM-DD)", due)
+            form.addRow("Sent", sent)
+            form.addRow("Follow up", due)
             form.addRow("Status", status)
             add_buttons(dialog, form)
             if dialog.exec():
@@ -820,8 +820,8 @@ class QuoteBuilderPage(BuilderPage):
             self.fields[key].setText(value)
         index = self.customer_combo.findText(quote.customer, Qt.MatchFlag.MatchFixedString)
         self.registry_code = self.customer_combo.itemData(index) if index >= 0 else ""
-        self.requested_date.setDate(QDate.fromString(quote.date_requested, "yyyy-MM-dd")
-                                   if quote.date_requested else self.requested_date.minimumDate())
+        self.requested_date.setDate(QDate.fromString(quote.date_requested, ISO_DATE_FORMAT)
+                                    if quote.date_requested else None)
         self.part_source.setText(quote.part_build_path or (
             f"Part build ID {quote.part_build_id[:8]}" if quote.part_build_id else "No part build linked."
         ))

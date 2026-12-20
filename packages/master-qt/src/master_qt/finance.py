@@ -33,10 +33,10 @@ from finance.reconciliation import (
 )
 from finance.reconciliation_board_layout import CardKey, visible_records
 from ledger.persistence import JournalLine
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
+    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
     QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
     QTabWidget, QTableWidget, QTableWidgetItem, QToolButton,
     QScrollArea, QVBoxLayout, QWidget,
@@ -47,12 +47,15 @@ from qms_common.document_store import (
 )
 from finance.ledger_pdf import export_ledger_pdf
 
+from .editing import edit_fields
+from .date_field import DateField
 from .finance_overview import BreakdownChart, MonthlyChart, Overview, cash
 from .flow_layout import flow_row, labelled
+from .opening import open_local
 from .reconciliation_board import CONFIDENCE, ReconciliationBoard
-from .requests import Request, api_context
+from .requests import RequestOwner, api_context
 from .toggle_switch import ToggleSwitch
-from .widgets import PageLayout, SlideAnimation, colors_for, hint, segmented, table
+from .widgets import PageLayout, SlideAnimation, bold, colors_for, hint, menu_button, segmented, table
 
 MONTHS = tuple(calendar.month_name[1:])
 PERIODS = ("Year to Date", "Full Year", *MONTHS)
@@ -68,7 +71,7 @@ def _scroll_tab(body: QWidget) -> QScrollArea:
     return area
 
 
-class FinancePage(QWidget):
+class FinancePage(RequestOwner, QWidget):
     """Finance P&L, source breakdowns and saved forecast scenarios."""
 
     def __init__(
@@ -82,7 +85,6 @@ class FinancePage(QWidget):
         self.open_source_callback = open_source
         self.store = RemoteFinanceStore(client) if client is not None else None
         self.reconciliation_store = RemoteReconciliationStore(client) if client is not None else None
-        self.request: Request | None = None
         self.data: FinanceData | None = None
         self.overview: Overview | None = None
         self.scenario = Scenario()
@@ -97,10 +99,6 @@ class FinancePage(QWidget):
         self._set_edit_enabled(client is not None)
         if client is not None:
             self.refresh()
-
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
 
     @property
     def dirty(self) -> bool:
@@ -303,7 +301,7 @@ class FinancePage(QWidget):
         self.tax_percent = QLineEdit()
         self.monthly_revenue = QLineEdit()
         self.monthly_purchases = QLineEdit()
-        self.include_schedule = QCheckBox("Include remaining priced scheduled releases by due month")
+        self.include_schedule = ToggleSwitch("Include remaining priced scheduled releases by due month")
         for label, control in (
             ("Scenario name", self.scenario_name), ("Scenario year", self.scenario_year),
             ("Forecast starts", self.start_month), ("Tax reserve %", self.tax_percent),
@@ -409,12 +407,8 @@ class FinancePage(QWidget):
     def _run(self, action, finished) -> None:
         if self.client is None or self.busy:
             return
-        self.setEnabled(False)
-        def done(result):
-            self.setEnabled(True)
-            finished(result)
+
         def failed(error):
-            self.setEnabled(True)
             if self.overview is not None:
                 with QSignalBlocker(self.year), QSignalBlocker(self.period), QSignalBlocker(self.basis):
                     self.year.setValue(self.overview.year)
@@ -422,7 +416,7 @@ class FinancePage(QWidget):
                     self.basis.setCurrentText(self.overview.basis)
             self.status.setText(str(error))
         client = self.client
-        self.request = Request(self, lambda: self._with_api(client, action), done, failed)
+        self.launch(lambda: self._with_api(client, action), finished, failed, freeze=True)
 
     @staticmethod
     def _with_api(client, action):
@@ -929,14 +923,14 @@ class FinancePage(QWidget):
             self.status.setText("Select a budget item first.")
             return
         existing = BudgetItem() if new else deepcopy(self.scenario.budgets[index])
-        values = _edit_fields(self, "Budget Item", {
+        values = edit_fields(self, "Budget Item", {
             "Name": existing.name,
             "Amount": str(existing.amount),
             "Hours / week": str(existing.hours_per_week),
             "Weeks / month": str(existing.weeks_per_month),
             "Start date": existing.starts,
             "End date": existing.ends,
-        })
+        }, date_fields={"Start date", "End date"})
         if values is None:
             return
         categories = self.data.categories
@@ -1005,7 +999,7 @@ class FinancePage(QWidget):
         existing = Adjustment(month=min(self.scenario.start_month, 12)) if new else deepcopy(
             self.scenario.adjustments[index]
         )
-        values = _edit_fields(self, "One-Time Adjustment", {
+        values = edit_fields(self, "One-Time Adjustment", {
             "Description": existing.name, "Month (1-12)": str(existing.month), "Amount": str(existing.amount),
         })
         if values is None:
@@ -1100,22 +1094,6 @@ class FinancePage(QWidget):
                     self.status.setText(f"Export failed: {error}")
 
 
-def _edit_fields(parent, title: str, values: dict[str, str]) -> list[str] | None:
-    dialog = QDialog(parent)
-    dialog.setWindowTitle(title)
-    form = QFormLayout(dialog)
-    controls = []
-    for label, value in values.items():
-        field = QLineEdit(value)
-        form.addRow(label, field)
-        controls.append(field)
-    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-    buttons.accepted.connect(dialog.accept)
-    buttons.rejected.connect(dialog.reject)
-    form.addRow(buttons)
-    return [field.text().strip() for field in controls] if dialog.exec() else None
-
-
 class _TaxAmountItem(QTableWidgetItem):
     def __init__(self, amount: Decimal | None) -> None:
         super().__init__(cash(amount) if amount is not None else "INCOMPLETE")
@@ -1128,7 +1106,7 @@ class _TaxAmountItem(QTableWidgetItem):
         return self.text() < other.text()
 
 
-class FinanceTaxPage(QWidget):
+class FinanceTaxPage(RequestOwner, QWidget):
     """API-backed tax-category review, mappings and session-only estimates."""
 
     def __init__(
@@ -1138,7 +1116,6 @@ class FinanceTaxPage(QWidget):
         self.client = client
         self.open_source_callback = open_source
         self.report: TaxReport | None = None
-        self.request: Request[TaxReport] | None = None
         self._report_period: tuple[int, date] | None = None
         self._reload_pending = False
         self.pnl_net: Decimal | None = None
@@ -1251,10 +1228,6 @@ class FinanceTaxPage(QWidget):
         box.setEnabled(False)
         return box
 
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
-
     def set_planning_net(self, net: Decimal, context: str) -> None:
         changed = self.pnl_net != net
         self.pnl_net, self.planning_context = net, context
@@ -1309,7 +1282,6 @@ class FinanceTaxPage(QWidget):
             self.status.setText("Wait for the tax review to finish loading.")
             return
         self._reload_pending = False
-        self.setEnabled(False)
         self.status.setText("Saving mapping..." if mapping else f"Loading {period[0]} tax review...")
 
         def load() -> TaxReport:
@@ -1323,7 +1295,6 @@ class FinanceTaxPage(QWidget):
                 return report
 
         def loaded(report: TaxReport) -> None:
-            self.setEnabled(True)
             if self._reload_pending:
                 self._load_report()
                 return
@@ -1340,14 +1311,13 @@ class FinanceTaxPage(QWidget):
                 dialog.deleteLater()
 
         def failed(error: Exception) -> None:
-            self.setEnabled(True)
             if not (mapping or export_path or show_estimate):
                 self._set_report(None)
             self.status.setText(f"Tax review failed: {error}")
             if self._reload_pending:
                 self._load_report()
 
-        self.request = Request(self, load, loaded, failed)
+        self.launch(load, loaded, failed, freeze=True)
 
     def _set_report(self, report: TaxReport | None) -> None:
         self.report = report
@@ -1656,7 +1626,7 @@ class _ReconciliationDrawer(QScrollArea):
             self.raise_()
 
 
-class FinanceReconciliationPage(QWidget):
+class FinanceReconciliationPage(RequestOwner, QWidget):
     """Workspace-API bank review, matching and statement workflows."""
 
     def __init__(self, client: ApiClient | None, finance_page: FinancePage) -> None:
@@ -1665,7 +1635,6 @@ class FinanceReconciliationPage(QWidget):
         self.finance_page = finance_page
         self.store = RemoteReconciliationStore(client) if client is not None else None
         self.expenses = RemoteExpenseStore(client) if client is not None else None
-        self.request: Request | None = None
         self.accounts: list[dict] = []
         self.periods: list[dict] = []
         self.report: dict | None = None
@@ -1801,9 +1770,7 @@ class FinanceReconciliationPage(QWidget):
         self._sync_selection()
 
     def _menu_button(self, menu: QMenu) -> QPushButton:
-        button = QPushButton(menu.title())
-        button.setAccessibleName(f"{menu.title()} menu")
-        button.setMenu(menu)
+        button = menu_button(menu)
         if self.client is None:
             button.setEnabled(False)
             for action in menu.actions():
@@ -1826,10 +1793,6 @@ class FinanceReconciliationPage(QWidget):
         elif board and self.selected_source:
             self.board.reveal(self.selected_source)
 
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
-
     def refresh_calendar(self, year: int, month: int) -> None:
         self._calendar = (year, month)
         self.year.blockSignals(True)
@@ -1851,14 +1814,10 @@ class FinanceReconciliationPage(QWidget):
         if self.client is None or self.busy:
             return
         client = self.client
-        self.setEnabled(False)
-        def done(result):
-            self.setEnabled(True)
-            finished(result)
+
         def failed(error):
-            self.setEnabled(True)
             self.status.setText(str(error))
-        self.request = Request(self, lambda: self._with_api(client, action), done, failed)
+        self.launch(lambda: self._with_api(client, action), finished, failed, freeze=True)
 
     @staticmethod
     def _with_api(client, action):
@@ -2314,12 +2273,12 @@ class FinanceReconciliationPage(QWidget):
         if not self.account.currentData():
             self.status.setText("Add or select a bank account first.")
             return
-        values = _edit_fields(self, "Add Bank Statement", {
+        values = edit_fields(self, "Add Bank Statement", {
             "Start date": date(self.year.value(), self.month.currentIndex() + 1, 1).isoformat(),
             "End date": date(self.year.value(), self.month.currentIndex() + 1,
                              calendar.monthrange(self.year.value(), self.month.currentIndex() + 1)[1]).isoformat(),
             "Opening balance": "", "Closing balance": "", "Notes": "",
-        })
+        }, date_fields={"Start date", "End date"})
         if values is None:
             return
         if not values[2].strip() or not values[3].strip():
@@ -2338,11 +2297,11 @@ class FinanceReconciliationPage(QWidget):
             self.status.setText("Select a saved statement period first.")
             return
         interim = not selected.get("opening") and not selected.get("closing")
-        values = _edit_fields(self, "Edit Bank Statement", {
+        values = edit_fields(self, "Edit Bank Statement", {
             "Start date": selected["starts"], "End date": selected["ends"],
             "Opening balance": selected.get("opening") or "",
             "Closing balance": selected.get("closing") or "", "Notes": selected.get("notes") or "",
-        })
+        }, date_fields={"Start date", "End date"})
         if values is None:
             return
         if interim and (values[2].strip() or values[3].strip()):
@@ -2836,7 +2795,7 @@ class FinanceReconciliationPage(QWidget):
             self, "Report Created", f"Report and supporting documents saved in:\n{path.parent}\n\nOpen now?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
         ) == QMessageBox.StandardButton.Yes:
-            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            if not open_local(path):
                 self.status.setText(f"Report created but could not be opened: {path}")
 
     def import_statement_pair(self) -> None:
@@ -3146,13 +3105,6 @@ def _fit_dialog(dialog: QDialog, width: int, height: int) -> None:
     dialog.resize(min(width, int(area.width() * .95)), min(height, int(area.height() * .9)))
 
 
-def _bold(label: QLabel) -> QLabel:
-    font = label.font()
-    font.setBold(True)
-    label.setFont(font)
-    return label
-
-
 def _fill_ledger_table(
     widget: QTableWidget, rows: list[list[str]], numeric: set[int] = frozenset(), stretch: int | None = None,
 ) -> None:
@@ -3171,33 +3123,16 @@ def _fill_ledger_table(
             widget.setItem(row_index, column, cell)
 
 
-class _LedgerDialog(QDialog):
+class _LedgerDialog(RequestOwner, QDialog):
     """Ledger dialog that runs one workspace API request at a time and stays open while it runs."""
 
     def __init__(self, parent: QWidget, client: ApiClient | None) -> None:
         super().__init__(parent)
         self.client = client
-        self.request: Request | None = None
-
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
 
     def _run(self, action, finished, failed) -> None:
-        if self.busy:
-            return
         client = self.client
-        self.setEnabled(False)
-
-        def done(result):
-            self.setEnabled(True)
-            finished(result)
-
-        def error(problem):
-            self.setEnabled(True)
-            failed(problem)
-
-        self.request = Request(self, lambda: _ledger_api(client, action), done, error)
+        self.launch(lambda: _ledger_api(client, action), finished, failed, freeze=True)
 
     def reject(self) -> None:
         if not self.busy:
@@ -3217,8 +3152,8 @@ class ManualJournalDialog(_LedgerDialog):
         _fit_dialog(self, 860, 420)
         layout = QVBoxLayout(self)
         fields = QGridLayout()
-        self.entry_date = QLineEdit(date.today().isoformat())
-        self.entry_date.setMaximumWidth(130)
+        self.entry_date = DateField(date.today().isoformat(), clearable=False)
+        self.entry_date.setMaximumWidth(150)
         self.memo = QLineEdit()
         fields.addWidget(QLabel("Date"), 0, 0)
         fields.addWidget(self.entry_date, 0, 1)
@@ -3596,7 +3531,7 @@ class OpeningBalancesDialogQt(_LedgerDialog):
         self.setWindowTitle("Verified Opening Balances")
         _fit_dialog(self, 920, 620)
         layout = QVBoxLayout(self)
-        layout.addWidget(_bold(QLabel(f"Enter verified balances as of {OPENING_DATE}.")))
+        layout.addWidget(bold(QLabel(f"Enter verified balances as of {OPENING_DATE}.")))
         layout.addWidget(hint(
             "Enter positive normal balances only. Leave unknown amounts blank; enter 0.00 only when records "
             "confirm the account was zero. The balancing amount goes to Opening balance equity and is shown "
@@ -3787,7 +3722,7 @@ class OpeningBalancesDialogQt(_LedgerDialog):
         self.summary.setText(f"Opening Balance Confirmation Failed: {error}")
 
 
-class FinanceLedgerPage(QWidget):
+class FinanceLedgerPage(RequestOwner, QWidget):
     """Cash-basis ledger reports, journals, verified openings and month-end close (Tk LedgerPage parity)."""
 
     REPORTS = ("Trial Balance", "Profit & Loss", "Balance Sheet", "Cash Flow", "Accounts Payable", "General Ledger")
@@ -3805,7 +3740,6 @@ class FinanceLedgerPage(QWidget):
         self.client = client
         self.finance_page = finance_page
         self.store = RemoteFinanceStore(client) if client is not None else None
-        self.request: Request | None = None
         self.account_rows: list[dict] = []
         self.headers: tuple[str, ...] = ()
         self.rows: list[list[str]] = []
@@ -3822,10 +3756,10 @@ class FinanceLedgerPage(QWidget):
         self.account = QComboBox()
         self.account.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.account.setMinimumContentsLength(24)
-        self.start = QLineEdit(OPENING_DATE)
-        self.end = QLineEdit(date.today().isoformat())
+        self.start = DateField(OPENING_DATE, clearable=False)
+        self.end = DateField(date.today().isoformat(), clearable=False)
         for editor in (self.start, self.end):
-            editor.setMaximumWidth(120)
+            editor.setMaximumWidth(150)
         self.refresh_button = QPushButton("Refresh")
         layout.addWidget(flow_row(
             self.database, labelled(QLabel("Report"), self.report), labelled(QLabel("Account"), self.account),
@@ -3846,7 +3780,7 @@ class FinanceLedgerPage(QWidget):
             "unmatched items remain in review. This is not tax approval."
         )
         layout.addWidget(self.note)
-        self.summary = _bold(QLabel())
+        self.summary = bold(QLabel())
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
         self.table = table([])
@@ -3874,28 +3808,14 @@ class FinanceLedgerPage(QWidget):
         self.account.setEnabled(False)
         self.reverse_button.setEnabled(False)
 
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
-
     def _run(self, action, finished, failed=None) -> None:
-        if self.client is None or self.busy:
+        if self.client is None:
             return
         client = self.client
-        self.setEnabled(False)
-
-        def done(result):
-            self.setEnabled(True)
-            finished(result)
-
-        def error(problem):
-            self.setEnabled(True)
-            if failed is None:
-                self.status.setText(str(problem))
-            else:
-                failed(problem)
-
-        self.request = Request(self, lambda: _ledger_api(client, action), done, error)
+        self.launch(
+            lambda: _ledger_api(client, action), finished,
+            failed or (lambda problem: self.status.setText(str(problem))), freeze=True,
+        )
 
     @staticmethod
     def _date_range(start: str, end: str) -> tuple[str, str]:

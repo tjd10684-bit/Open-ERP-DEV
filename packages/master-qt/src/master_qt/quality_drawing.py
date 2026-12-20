@@ -95,6 +95,14 @@ class PdfDocument:
         shown.normalize()
         return shown.x0, shown.y0, shown.x1, shown.y1
 
+    def stored_box(self, page: int, box: Box) -> Box:
+        """Map a displayed-page selection back to the stored, unrotated coordinates."""
+        import fitz
+
+        stored = fitz.Rect(box) * self._document[page - 1].derotation_matrix
+        stored.normalize()
+        return stored.x0, stored.y0, stored.x1, stored.y1
+
 
 class DrawingCanvas(QWidget):
     """A page scaled to fit with an optional highlight box; the wheel zooms at the pointer, dragging pans."""

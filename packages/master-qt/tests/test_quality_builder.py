@@ -3,12 +3,13 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import fitz
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QFormLayout, QMessageBox, QPushButton
 
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
@@ -16,7 +17,8 @@ from erp_api.client import ApiClient
 from erp_api.local import LocalApiServer
 from inspection_front_end.modules.excel_storage import (
     TWO_GAUGE_MEASUREMENT_TYPE, Batch, Characteristic, Document, InspectionPlan, InspectionWorkbook,
-    Measurement, Part, create_plan_workbook, create_workbook, load_workbook_data, save_workbook_data,
+    Measurement, Part, create_plan_workbook, create_workbook, load_plan_workbook, load_workbook_data,
+    save_workbook_data,
 )
 from inspection_front_end.modules.general_inspection import get_inspection_filename
 from inspection_front_end.traveler_jobs import sync_traveler_inspection
@@ -24,10 +26,10 @@ from job_traveler import po_review
 from job_traveler.scanning import scan_payload
 from master_front_end import module_registry
 from master_front_end.access import FULL_ACCESS
-from master_qt import quality_builder, quality_inspection, shell
+from master_qt import quality_builder, quality_inspection, quality_plan, shell
 from master_qt.connection import WorkspaceSession
 from master_qt.quality_builder import NO_WORKSPACE, NOT_PREPARED, OPENED, QualityBuilderPage
-from master_qt.quality_drawing import DrawingWindow
+from master_qt.quality_drawing import DrawingWindow, PdfDocument
 from master_qt.quality_equipment import EquipmentSetupDialog
 from master_qt.quality_results import NO_JOB
 from master_qt.shell import MasterQtShell
@@ -170,7 +172,7 @@ def test_load_job_fills_job_info_plan_inspection_and_results(app, shop, messages
              "b2.png"],
         ]
         assert not page.plan_view.view.isColumnHidden(8)
-        assert not page.plan_view.show_drawing_button.isEnabled()
+        assert not page.plan_view.show_drawing_action.isEnabled()
         assert page.inspection.job_path == path and page.inspection.batch.inspector == "Pat Inspector"
         assert page.results.source.text() == str(path)
         assert page.results.summary.topLevelItemCount() == 2
@@ -186,6 +188,250 @@ def test_load_job_fills_job_info_plan_inspection_and_results(app, shop, messages
         assert page.plan_view.plan is not None  # New Job keeps the plan on view, as in Tk.
     finally:
         page.close()
+
+
+def test_in_process_uses_temporary_copies_and_never_writes_job_workbook(app, shop, monkeypatch):
+    source = job_workbook(
+        shop.tmp,
+        Characteristic(1, "Length", nominal=1, plus_tolerance=.01, minus_tolerance=.01, asset_tag="CAL-1"),
+    )
+    workbook = load_workbook_data(source)
+    page = QualityBuilderPage(None)
+    try:
+        page.in_process.set_job(workbook.plan, workbook.batch, source)
+        inspection = page.in_process.inspection
+        assert inspection.plan is not workbook.plan
+        assert inspection.plan.characteristics[0] is not workbook.plan.characteristics[0]
+
+        monkeypatch.setattr(
+            quality_inspection, "load_workbook_data",
+            lambda *_args, **_kwargs: pytest.fail("temporary checks must not reload the job workbook"),
+        )
+        monkeypatch.setattr(
+            quality_inspection, "save_workbook_data",
+            lambda *_args, **_kwargs: pytest.fail("temporary checks must not save the job workbook"),
+        )
+        monkeypatch.setattr(
+            quality_inspection, "save_workbook_in_background",
+            lambda *_args, **_kwargs: pytest.fail("temporary checks must not queue a workbook save"),
+        )
+
+        characteristic = inspection.plan.characteristics[0]
+        characteristic.asset_tag = "TEMP-2"
+        assert inspection._persist_asset_tags([characteristic], wait_for_save=True)
+        assert inspection._complete_current_part("PASS")
+        assert inspection._record_measurements([{
+            "characteristic": characteristic,
+            "value": 1.005,
+            "result": "PASS",
+            "input_a": None,
+            "input_b": None,
+        }])
+        assert page.in_process.current_part_results[1]["value"] == 1.005
+        assert workbook.plan.characteristics[0].asset_tag == "CAL-1"
+        assert load_workbook_data(source).measurements == []
+        assert page.in_process.results.topLevelItem(0).text(9) == "PASS"
+    finally:
+        page.close()
+
+
+def test_in_process_stock_check_tracks_selected_plan_without_job_path(app, shop):
+    page = QualityBuilderPage(None)
+    try:
+        plan = InspectionPlan(
+            part_number="P-1",
+            revision="A",
+            characteristics=[Characteristic(1, "Length", nominal=1, plus_tolerance=.01, minus_tolerance=.01)],
+        )
+        page.plan_view.display_plan(plan, None)
+        page.in_process._sync_stock_check()
+        inspection = page.in_process.inspection
+        assert inspection.batch.batch_id == "STOCK"
+        assert inspection.job_path is None
+
+        page.in_process._update_part_results([{
+            "balloon": 1, "value": 1.0, "result": "PASS", "input_a": None, "input_b": None,
+        }])
+        page.plan_view.plan.characteristics[0].nominal = 2
+        page.in_process._sync_stock_check()
+        assert page.in_process.current_part_results == {}
+        assert inspection.plan.characteristics[0].nominal == 2
+    finally:
+        page.close()
+
+
+def test_inspection_plan_editor_saves_reusable_plan(app, shop, messages):
+    page = QualityBuilderPage(None)
+    try:
+        editor = page.plan_view
+        editor.display_plan(InspectionPlan(part_number="P-1", revision="A", customer="Example"), None)
+        editor.current_folder = shop.tmp
+        editor._add_characteristics([
+            Characteristic(2, "Height", nominal=2, plus_tolerance=.02, minus_tolerance=.01),
+        ])
+        editor.view.setCurrentItem(editor.view.topLevelItem(0))
+        original = editor.selected_characteristic()
+        dialog = quality_plan.CharacteristicDialog(editor, original)
+        dialog.fields["nominal"].setText("2.5")
+        dialog.accept()
+        assert dialog.result is not None
+        editor._replace_characteristic(original, dialog.result)
+        editor.fields["customer"].setText("Example Customer")
+        assert editor.has_unsaved_changes()
+
+        editor.save_plan()
+        assert not editor.isEnabled()
+        wait_for(app, lambda: not editor.busy and not editor.has_unsaved_changes())
+        saved = shop.tmp / get_inspection_filename("A")
+        plan = load_plan_workbook(saved)
+        assert editor.isEnabled() and editor.current_plan_file == saved
+        assert messages.shown[-1] == ("information", "Saved", f"Inspection Plan Saved\n\n{saved}")
+        assert plan.customer == "Example Customer"
+        assert [(item.balloon, item.description, item.nominal) for item in plan.characteristics] == [
+            (2, "Height", 2.5),
+        ]
+    finally:
+        page.close()
+
+
+def test_saving_a_plan_keeps_the_loaded_job(app, shop, messages):
+    page = QualityBuilderPage(None)
+    try:
+        editor = page.plan_view
+        job = shop.tmp / "job.xlsx"
+        editor.display_plan(InspectionPlan(part_number="P-1", revision="A", customer="Example"), job)
+        editor.current_folder = shop.tmp
+        editor.save_plan()
+        wait_for(app, lambda: editor.current_plan_file is not None and not editor.busy)
+        assert editor.job_path == job
+        assert editor.current_plan_file == shop.tmp / get_inspection_filename("A")
+    finally:
+        page.close()
+
+
+def test_failed_plan_load_keeps_the_job_and_edits(app, shop, messages, monkeypatch):
+    broken = shop.tmp / "broken.xlsx"
+    broken.write_text("not a workbook")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args, **_kwargs: (str(broken), ""))
+    page = QualityBuilderPage(None)
+    try:
+        editor = page.plan_view
+        replaced = []
+        editor.plan_replaced = lambda: replaced.append(True)
+        editor.display_plan(InspectionPlan(part_number="P-1", revision="A", customer="Example"), None)
+        editor.fields["customer"].setText("Edited")
+        editor.load_plan()
+        assert not editor.isEnabled()
+        wait_for(app, lambda: editor.isEnabled() and not editor.busy)
+        assert messages.shown[-1][:2] == ("critical", "Load Plan Error")
+        assert replaced == [] and editor.fields["customer"].text() == "Edited"
+    finally:
+        page.close()
+
+
+def test_inspection_plan_select_part_loads_existing_plan(app, shop, monkeypatch):
+    def select_build(self):
+        self.selected_id = shop.build.entity_id
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(quality_builder.RecordPicker, "exec", select_build)
+    page = QualityBuilderPage(None)
+    try:
+        page.plan_view.select_part()
+        assert not page.plan_view.isEnabled()
+        wait_for(app, lambda: page.plan_view.view.topLevelItemCount() == 1)
+        assert page.plan_view.fields["part_number"].text() == "P-1"
+        assert page.plan_view.fields["revision"].text() == "A"
+        assert page.plan_view.current_plan_file == shop.folder / get_inspection_filename("A")
+        assert page.plan_view.view.topLevelItemCount() == 1
+        wait_for(app, lambda: page.plan_view.isEnabled())
+    finally:
+        page.close()
+
+
+def test_inspection_plan_groups_actions_into_menus_and_part_number_button(app, shop, monkeypatch):
+    page = QualityBuilderPage(None)
+    try:
+        plan = page.plan_view
+        form = plan.layout().itemAt(0).layout()
+        label_item = form.itemAt(0, QFormLayout.ItemRole.LabelRole)
+        assert label_item.widget() is plan.part_button and plan.part_button.text() == "Part Number"
+        assert form.itemAt(0, QFormLayout.ItemRole.FieldRole).widget() is plan.fields["part_number"]
+
+        menus = {button.text(): [a.text() for a in button.menu().actions() if not a.isSeparator()]
+                 for button in plan.findChildren(QPushButton) if button.menu() is not None}
+        assert menus == {
+            "Plan": ["New Plan", "Load Plan", "Save Plan"],
+            "Balloons": ["Add Balloon", "Remove Balloon", "Refresh Balloons",
+                         "Set Location...", "Set Image...", "Clear Image"],
+            "PDF": ["Browse...", "Show Drawing", "Open PDF", "Scan PDF", "Review Extracted"],
+        }
+
+        picked = []
+        monkeypatch.setattr(plan, "select_part", lambda: picked.append(True))
+        plan.part_button.click()
+        assert picked == [True]
+    finally:
+        page.close()
+
+
+def test_pdf_location_transform_round_trips_rotated_pages(tmp_path):
+    path = tmp_path / "rotated.pdf"
+    with fitz.open() as document:
+        page = document.new_page(width=200, height=100)
+        page.set_rotation(90)
+        document.save(path)
+    document = PdfDocument(path)
+    try:
+        original = (20.0, 15.0, 80.0, 40.0)
+        displayed = document.displayed_box(1, original)
+        restored = document.stored_box(1, displayed)
+        assert restored == pytest.approx(original)
+    finally:
+        document.close()
+
+
+def test_stock_image_manager_uploads_without_deleting_source(app, shop, tmp_path, monkeypatch):
+    source = tmp_path / "stock.png"
+    with fitz.open() as document:
+        page = document.new_page(width=200, height=100)
+        page.draw_rect((20, 20, 180, 80), color=(0, 0, 1))
+        page.get_pixmap().save(source)
+    folder = tmp_path / "shared-images"
+    folder.mkdir()
+    monkeypatch.setattr(quality_plan.QFileDialog, "getOpenFileName", lambda *_args, **_kwargs: (str(source), ""))
+    monkeypatch.setattr(
+        quality_plan.QFileDialog, "getExistingDirectory", lambda *_args, **_kwargs: str(folder),
+    )
+    page = QualityBuilderPage(None)
+    try:
+        manager = quality_plan.StockImageManager(page, folder)
+        manager.upload_button.click()
+        copied = folder / source.name
+        assert copied.is_file() and source.is_file()
+        assert manager.files.count() == 1
+        assert manager._selected_path() == copied
+        manager.close()
+    finally:
+        page.close()
+
+
+def test_stock_image_manager_clears_the_preview_without_errors(app, tmp_path, monkeypatch):
+    folder = tmp_path / "shared-images"
+    folder.mkdir()
+    with fitz.open() as document:
+        document.new_page(width=200, height=100).draw_rect((20, 20, 180, 80), color=(0, 0, 1))
+        document[0].get_pixmap().save(folder / "stock.png")
+    errors = []
+    monkeypatch.setattr("sys.excepthook", lambda *args: errors.append(args))
+    manager = quality_plan.StockImageManager(None, folder)
+    manager.files.setCurrentRow(0)
+    assert not manager.preview.pixmap().isNull()
+    manager.refresh()
+    assert manager.preview.pixmap().isNull()
+    assert manager.preview.text() == "Select a stock image to preview."
+    assert errors == []
+    manager.deleteLater()
 
 
 def test_choose_po_opens_linked_inspection_and_hides_closed_lines(app, shop, messages, monkeypatch):
@@ -395,7 +641,7 @@ def test_plan_drawing_outlines_the_selected_balloon(app, shop, messages, monkeyp
     document.close()
     settings = QSettings(str(shop.tmp / "drawing.ini"), QSettings.Format.IniFormat)
     monkeypatch.setattr(
-        quality_builder, "DrawingWindow", lambda parent, title: DrawingWindow(parent, title, settings),
+        quality_plan, "DrawingWindow", lambda parent, title: DrawingWindow(parent, title, settings),
     )
     path = job_workbook(
         shop.tmp,
@@ -406,7 +652,7 @@ def test_plan_drawing_outlines_the_selected_balloon(app, shop, messages, monkeyp
     try:
         load(page, path, monkeypatch)
         plan = page.plan_view
-        assert plan.pdf_path() == shop.tmp / "drawing.pdf" and plan.show_drawing_button.isEnabled()
+        assert plan.pdf_path() == shop.tmp / "drawing.pdf" and plan.show_drawing_action.isEnabled()
         plan.show_drawing()
         window = plan.drawing_window
         assert window.windowTitle() == "Inspection Plan Drawing - P-1 rev A"
@@ -445,7 +691,7 @@ def test_quality_builder_opens_in_shell_fits_and_guards_close(app, shop, tmp_pat
             menu = window.module_menus["inspection_front_end"]
             assert menu.title() == "Settings"
             assert [(action.text(), action.isEnabled()) for action in menu.actions()] == [
-                ("Stock Inspection Images...", False), ("Measurement Devices...", True),
+                ("Stock Inspection Images...", True), ("Measurement Devices...", True),
             ]
             monkeypatch.setattr(page, "confirm_close", lambda: False)
             window.close()

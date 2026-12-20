@@ -19,15 +19,18 @@ from master_front_end.access import ADMIN_PERMISSION, Access
 from qms_common.document_store import current_document_root, to_absolute
 from qms_common.documents import open_file
 
-from .requests import Request, api_context
+from .editing import ValidatedDialog
+from .date_field import DateField
+from .formatting import parse_number
+from .requests import RequestOwner, api_context
 
 
 _TOOL_FIELDS = (
     ("name", "Name"), ("category", "Category"), ("manufacturer", "Manufacturer"),
     ("model", "Model"), ("serial_number", "Serial Number"), ("asset_tag", "Asset Tag"),
     ("calibration_interval_days", "Calibration Interval (days)"),
-    ("last_calibrated_on", "Last Calibrated (YYYY-MM-DD)"),
-    ("next_calibration_due_on", "Next Due (YYYY-MM-DD)"),
+    ("last_calibrated_on", "Last Calibrated"),
+    ("next_calibration_due_on", "Next Due"),
     ("range_min", "Range Min"), ("range_max", "Range Max"), ("range_unit", "Range Unit"),
 )
 
@@ -57,16 +60,7 @@ def build_tool_values(fields: dict[str, str]) -> dict[str, object]:
             raise ValueError(f"{field.replace('_', ' ').title()} must use YYYY-MM-DD format.") from error
 
     def range_value(key: str, label: str) -> float | None:
-        value = fields[key].strip()
-        if not value:
-            return None
-        try:
-            number = float(value)
-        except ValueError as error:
-            raise ValueError(f"{label} must be a number.") from error
-        if number < 0:
-            raise ValueError(f"{label} cannot be negative.")
-        return number
+        return parse_number(fields[key], label, blank=None)
 
     minimum = range_value("range_min", "Range Min")
     maximum = range_value("range_max", "Range Max")
@@ -108,13 +102,12 @@ def _tool_fields(tool: InspectionTool | None = None) -> dict[str, str]:
     return values
 
 
-class ToolDialog(QDialog):
+class ToolDialog(ValidatedDialog):
     def __init__(
         self, parent: QWidget, *, tool: InspectionTool | None = None,
         categories: list[str] | None = None, preview_tag: str = "",
     ) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Edit Inspection Tool" if tool else "Add Inspection Tool")
+        super().__init__(parent, "Edit Inspection Tool" if tool else "Add Inspection Tool")
         self.setModal(True)
         self.fields: dict[str, QLineEdit] = {}
         self.status = QComboBox()
@@ -122,8 +115,6 @@ class ToolDialog(QDialog):
         self.category = QComboBox()
         self.category.setEditable(True)
         self.category.addItems(categories or [])
-        self.message = QLabel("")
-        self.message.setWordWrap(True)
         form = QFormLayout(self)
         initial = _tool_fields(tool)
         for key, label in _TOOL_FIELDS:
@@ -131,7 +122,11 @@ class ToolDialog(QDialog):
                 self.category.setCurrentText(initial[key])
                 form.addRow(label, self.category)
             elif key == "asset_tag" and tool is not None:
-                field = QLineEdit(initial[key])
+                field = (
+                    DateField(initial[key], parent=self)
+                    if key in ("last_calibrated_on", "next_calibration_due_on")
+                    else QLineEdit(initial[key])
+                )
                 field.setReadOnly(True)
                 self.fields[key] = field
                 form.addRow(label, field)
@@ -154,7 +149,7 @@ class ToolDialog(QDialog):
         self.status.setCurrentText(initial["status"])
         form.addRow("Status", self.status)
         form.addRow("Description", description)
-        form.addRow(self.message)
+        form.addRow(self.error)
         buttons = QHBoxLayout()
         save = QPushButton("Save Tool")
         save.clicked.connect(self.accept)
@@ -166,7 +161,7 @@ class ToolDialog(QDialog):
         form.addRow(buttons)
         self.tool = tool
 
-    def values(self) -> dict[str, object]:
+    def value(self) -> dict[str, object]:
         fields = {}
         for key, _label in _TOOL_FIELDS:
             if key == "category":
@@ -179,26 +174,17 @@ class ToolDialog(QDialog):
         fields["status"] = self.status.currentText()
         return build_tool_values(fields)
 
-    def accept(self) -> None:
-        try:
-            self.values()
-        except ValueError as error:
-            self.message.setText(str(error))
-            return
-        super().accept()
 
-
-class CalibrationDialog(QDialog):
+class CalibrationDialog(ValidatedDialog):
     def __init__(self, parent: QWidget, tool: InspectionTool) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Record Calibration")
+        super().__init__(parent, "Record Calibration")
         self.tool = tool
         due = ""
         if tool.calibration_interval_days:
             due = date.fromordinal(date.today().toordinal() + tool.calibration_interval_days).isoformat()
         self.fields = {
-            "performed_on": QLineEdit(date.today().isoformat()),
-            "next_due_on": QLineEdit(due),
+            "performed_on": DateField(date.today().isoformat(), clearable=False, parent=self),
+            "next_due_on": DateField(due, parent=self),
             "performed_by": QLineEdit(),
             "certificate_number": QLineEdit(),
             "offset_notes": QLineEdit(),
@@ -210,11 +196,9 @@ class CalibrationDialog(QDialog):
         self.notes.setFixedHeight(64)
         self.pdf_path = ""
         self.pdf = QLabel("No PDF selected")
-        self.message = QLabel("")
-        self.message.setWordWrap(True)
         form = QFormLayout(self)
         for key, label in (
-            ("performed_on", "Performed On (YYYY-MM-DD)"), ("next_due_on", "Next Due (YYYY-MM-DD)"),
+            ("performed_on", "Performed On"), ("next_due_on", "Next Due"),
             ("performed_by", "Performed By"), ("certificate_number", "Certificate #"),
             ("offset_notes", "Offset / Deviation"),
         ):
@@ -223,7 +207,7 @@ class CalibrationDialog(QDialog):
         choose.clicked.connect(self.choose_pdf)
         form.addRow(choose, self.pdf)
         form.addRow("Notes", self.notes)
-        form.addRow(self.message)
+        form.addRow(self.error)
         buttons = QHBoxLayout()
         save = QPushButton("Record Calibration")
         save.clicked.connect(self.accept)
@@ -251,7 +235,7 @@ class CalibrationDialog(QDialog):
             self.pdf_path = chosen
             self.pdf.setText(Path(chosen).name)
 
-    def values(self) -> dict[str, object]:
+    def value(self) -> dict[str, object]:
         try:
             performed = date.fromisoformat(self.fields["performed_on"].text().strip())
             due_text = self.fields["next_due_on"].text().strip()
@@ -268,16 +252,8 @@ class CalibrationDialog(QDialog):
             "notes": self.notes.toPlainText().strip() or None,
         }
 
-    def accept(self) -> None:
-        try:
-            self.values()
-        except ValueError as error:
-            self.message.setText(str(error))
-            return
-        super().accept()
 
-
-class MetrologyLibraryPage(QWidget):
+class MetrologyLibraryPage(RequestOwner, QWidget):
     """Workspace-backed instrument inventory, calibration history and tag settings."""
 
     def __init__(self, client: ApiClient | None = None, *, access: Access | None = None) -> None:
@@ -289,7 +265,6 @@ class MetrologyLibraryPage(QWidget):
         self.categories: list[str] = []
         self.events: dict[str, CalibrationEvent] = {}
         self.selected_id = ""
-        self.request: Request | None = None
         self.message = QLabel("Connect to a workspace to load Metrology inventory.")
         self.message.setWordWrap(True)
         layout = QVBoxLayout(self)
@@ -347,10 +322,6 @@ class MetrologyLibraryPage(QWidget):
         if client is not None:
             self.refresh()
 
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
-
     def _set_connected(self, connected: bool) -> None:
         for button in (
             self.refresh_button, self.add_button, self.edit_button, self.history_button,
@@ -366,12 +337,10 @@ class MetrologyLibraryPage(QWidget):
             with api_context(client):
                 return action()
         def done(result):
-            self.request = None
             finished(result)
         def failed(error):
-            self.request = None
             self.message.setText(str(error))
-        self.request = Request(self, run, done, failed)
+        self.launch(run, done, failed)
         self.message.setText("Working...")
 
     def refresh(self) -> None:
@@ -426,7 +395,7 @@ class MetrologyLibraryPage(QWidget):
         dialog = ToolDialog(self, categories=self.categories)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        values = dialog.values()
+        values = dialog.result
         self._start(lambda: self.store.add_tool(values), lambda _tool: self.refresh())
 
     def edit_selected(self) -> None:
@@ -436,7 +405,7 @@ class MetrologyLibraryPage(QWidget):
         dialog = ToolDialog(self, tool=tool, categories=self.categories)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        values = dialog.values()
+        values = dialog.result
         self._start(
             lambda: self.store.update_tool(tool.id, values, expected_updated_at=tool.updated_at),
             lambda _saved: self.refresh(),
@@ -542,11 +511,7 @@ class MetrologyLibraryPage(QWidget):
         dialog = CalibrationDialog(self, tool)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        try:
-            values = dialog.values()
-        except ValueError as error:
-            self.message.setText(str(error))
-            return
+        values = dialog.result
         store, tool_id, source = self.store, UUID(self.selected_id), dialog.pdf_path or None
         self._start(
             lambda: store.record_calibration_event(tool_id, values, source),

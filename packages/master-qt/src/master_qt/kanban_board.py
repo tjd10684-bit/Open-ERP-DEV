@@ -39,7 +39,7 @@ from qms_common.documents import open_file
 
 from .editing import add_buttons
 from .flow_layout import flow_row
-from .requests import Request
+from .requests import RequestOwner
 from .ribbon import NOT_MIGRATED
 from .toggle_switch import ToggleSwitch
 from .widgets import colors_for, hint, segmented, set_style_property, table
@@ -797,7 +797,7 @@ class UndoBar(QFrame):
             action()
 
 
-class CardPanel(QFrame):
+class CardPanel(RequestOwner, QFrame):
     """Details for the selected card: route, comment, documents and history."""
 
     def __init__(self, board: "KanbanBoard") -> None:
@@ -807,7 +807,6 @@ class CardPanel(QFrame):
         self.comment_shown = ""
         self.documents: dict[str, CardDocuments] = {}
         self.document_errors: dict[str, str] = {}
-        self.request: Request | None = None
         self.reload_wanted = False
         self.pending_open: tuple[str, ...] | None = None
         self.setObjectName("cardPanel")
@@ -987,12 +986,12 @@ class CardPanel(QFrame):
             self.history.clear()
             self.history.addItem("No workspace connected.")
             return
-        if self.request is not None and self.request.running:
+        if self.busy:
             self.reload_wanted = True
             return
         documents = card.row.line_id not in self.documents
-        self.request = Request(
-            self, lambda: load_extras(client, card, documents=documents), self._loaded, self._failed,
+        self.launch(
+            lambda: load_extras(client, card, documents=documents), self._loaded, self._failed,
         )
 
     def _loaded(self, extras: CardExtras) -> None:
@@ -1066,7 +1065,7 @@ class CardPanel(QFrame):
             self.board.notify(f"Could not open {path.name}: {error}", error=True)
 
 
-class KanbanBoard(QWidget):
+class KanbanBoard(RequestOwner, QWidget):
     """Board tab: work-center columns of cards, a details panel and an Undo bar."""
 
     dataChanged = Signal(object)  # (rows, board) read right after a successful change
@@ -1092,7 +1091,6 @@ class KanbanBoard(QWidget):
         self.collapsed: set[str] = set()
         self.selected_id: str | None = None
         self.filter = ALL_CARDS
-        self.write_request: Request | None = None
         # (line ids, move, where they were, title); a PO box move undoes every card it moved.
         self.last_move: tuple[tuple[str, ...], Move, str, str] | None = None
         self.history_stale: set[str] = set()
@@ -1151,10 +1149,6 @@ class KanbanBoard(QWidget):
         self._update_actions()
 
     # -- data --
-
-    @property
-    def busy(self) -> bool:
-        return self.write_request is not None and self.write_request.running
 
     def set_data(self, stages: tuple[str, ...], cards: list[BoardCard], machines: list,
                  orders: dict[str, OrderProgress] | None = None) -> None:
@@ -1491,7 +1485,7 @@ class KanbanBoard(QWidget):
 
         # Undo only ever reverses the latest change; anything saved after a move replaces it.
         self.last_move = None
-        self.write_request = Request(self, work, finished, self._failed)
+        self.launch(work, finished, self._failed)
         self._message(saving, timeout=0)
         self._update_actions()
         return True
@@ -1662,7 +1656,7 @@ class KanbanBoard(QWidget):
             self._write(lambda: store.review(card, source, route), "Saving reviewed route...",
                         lambda: self.notify(f"{self.title(card)}: route saved."))
 
-        self.write_request = Request(self, lambda: store.proposal(card), proposed, self._failed)
+        self.launch(lambda: store.proposal(card), proposed, self._failed)
         self._update_actions()
 
     def choose_route(self, card: BoardCard, steps: list[BoardStep]) -> list[BoardStep] | None:

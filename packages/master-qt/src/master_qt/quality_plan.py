@@ -1,0 +1,1147 @@
+"""Editable inspection-plan authoring for the Qt Quality Builder."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from inspection_front_end.document_folders import (
+    ballooned_copy_target,
+    drawings_folder,
+    file_inspection_pdf,
+    inspection_plan_folder,
+    is_clean_drawing,
+    make_ballooned_copy,
+)
+from inspection_front_end.modules.characteristic_images import (
+    IMAGE_EXTENSIONS,
+    ImageError,
+    custom_image_folder,
+    image_files,
+    image_label,
+    prepare_plan_images,
+    render_image,
+    stock_image_folder,
+    suggested_images,
+    upload_image,
+)
+from inspection_front_end.modules.excel_storage import (
+    ATTRIBUTE_MEASUREMENT_TYPES,
+    TWO_GAUGE_MEASUREMENT_TYPE,
+    VALID_MEASUREMENT_TYPES,
+    Characteristic,
+    InspectionPlan,
+    load_plan_workbook,
+    save_plan_workbook,
+)
+from inspection_front_end.modules.general_inspection import get_inspection_filename
+from inspection_front_end.modules.lookup_lists import UNIT_OPTIONS
+from inspection_front_end.modules.pdf_scanner import PdfScanError, scan_pdf
+from inspection_front_end.stores import active
+from part_builder.folders import ensure_part_build_folder
+from qms_common.document_store import (
+    DRAWINGS_FOLDER,
+    DocumentRootNotConfigured,
+    DocumentStoreError,
+    current_document_root,
+    ensure_folder,
+    list_documents,
+)
+
+from .quality_drawing import (
+    DrawingCanvas,
+    DrawingError,
+    DrawingWindow,
+    balloon_location,
+    plan_pdf_path,
+)
+from .editing import ValidatedDialog
+from .flow_layout import flow_row
+from .formatting import parse_number
+from .opening import open_document
+from .quality_results import format_number
+from .requests import RequestOwner, api_context
+from .toggle_switch import ToggleSwitch
+from .widgets import RecordPicker, SortItem, hint, menu_button, tree
+
+PLAN_COLUMNS = (
+    ("number", "#", 48),
+    ("nominal", "Nominal", 85),
+    ("plus_tol", "+ Tol", 75),
+    ("minus_tol", "- Tol", 75),
+    ("type", "Type", 90),
+    ("description", "Description", 230),
+    ("units", "Units", 65),
+    ("inspection_method", "Inspection Method", 150),
+    ("indicator_method", "Indicator Method", 130),
+    ("indicator_reversed", "Reverse Ind.", 85),
+    ("image_label", "Image", 140),
+)
+TWO_GAUGE_COLUMNS = ("indicator_method", "indicator_reversed")
+CHARACTERISTIC_ROLE = Qt.ItemDataRole.UserRole + 1
+IMAGE_FILTER = "Images (" + " ".join(f"*{suffix}" for suffix in sorted(IMAGE_EXTENSIONS)) + ")"
+
+
+class CharacteristicDialog(ValidatedDialog):
+    def __init__(self, parent: QWidget, characteristic: Characteristic | None = None) -> None:
+        super().__init__(parent, "Edit Characteristic" if characteristic else "Add Characteristic")
+        self.resize(520, 530)
+        self.characteristic = copy.deepcopy(characteristic) if characteristic else Characteristic(1)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.fields: dict[str, QLineEdit] = {}
+        for key, label, value in (
+            ("balloon", "Balloon", str(self.characteristic.balloon)),
+            ("nominal", "Nominal", format_number(self.characteristic.nominal)),
+            ("plus_tolerance", "Plus Tolerance", format_number(self.characteristic.plus_tolerance)),
+            ("minus_tolerance", "Minus Tolerance", format_number(self.characteristic.minus_tolerance)),
+            ("description", "Description", self.characteristic.description),
+            ("inspection_method", "Inspection Method", self.characteristic.inspection_method),
+            ("indicator_method", "Indicator Method", self.characteristic.indicator_method),
+            ("pdf_page", "PDF Page", str(self.characteristic.pdf_page or "")),
+            ("pdf_x", "PDF X", format_number(self.characteristic.pdf_x) if self.characteristic.pdf_x else ""),
+            ("pdf_y", "PDF Y", format_number(self.characteristic.pdf_y) if self.characteristic.pdf_y else ""),
+            ("pdf_width", "PDF Width", format_number(self.characteristic.pdf_width)
+             if self.characteristic.pdf_width else ""),
+            ("pdf_height", "PDF Height", format_number(self.characteristic.pdf_height)
+             if self.characteristic.pdf_height else ""),
+        ):
+            field = QLineEdit(value)
+            field.setAccessibleName(label)
+            if key in ("inspection_method", "indicator_method"):
+                field.setPlaceholderText("Optional")
+            form.addRow(f"{label}:", field)
+            self.fields[key] = field
+
+        self.measurement_type = QComboBox()
+        self.measurement_type.addItems(VALID_MEASUREMENT_TYPES)
+        self.measurement_type.setCurrentText(self.characteristic.measurement_type)
+        form.addRow("Measurement Type:", self.measurement_type)
+        self.units = QComboBox()
+        self.units.setEditable(True)
+        self.units.addItems(UNIT_OPTIONS)
+        self.units.setCurrentText(self.characteristic.units)
+        form.addRow("Units:", self.units)
+        self.indicator_reversed = ToggleSwitch("Reverse indicator reading")
+        self.indicator_reversed.setChecked(self.characteristic.indicator_reversed)
+        form.addRow("", self.indicator_reversed)
+        layout.addLayout(form)
+        layout.addWidget(hint("For go/no-go and visual checks, nominal and tolerances may be blank."))
+        layout.addWidget(self.error)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel,
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def value(self) -> Characteristic:
+        kind = self.measurement_type.currentText()
+
+        def number(name: str, label: str, *, optional: bool = False) -> float | None:
+            text = self.fields[name].text()
+            if not text.strip() and not optional:
+                raise ValueError(f"{label} must be a number.")
+            return parse_number(text, label, blank=None, negative=True)
+
+        balloon = int(self.fields["balloon"].text().strip())
+        if balloon < 1:
+            raise ValueError("Balloon number must be a positive whole number.")
+        optional = kind in ATTRIBUTE_MEASUREMENT_TYPES
+        nominal = number("nominal", "Nominal", optional=optional)
+        plus = number("plus_tolerance", "Plus Tolerance", optional=optional)
+        minus = number("minus_tolerance", "Minus Tolerance", optional=optional)
+        if (plus or 0) < 0 or (minus or 0) < 0:
+            raise ValueError("Enter tolerances as positive amounts.")
+        page_text = self.fields["pdf_page"].text().strip()
+        page = int(page_text) if page_text else 0
+        if page < 0:
+            raise ValueError("PDF page cannot be negative.")
+        values = {
+            name: number(name, label, optional=True) or 0.0
+            for name, label in (
+                ("pdf_x", "PDF X"), ("pdf_y", "PDF Y"),
+                ("pdf_width", "PDF Width"), ("pdf_height", "PDF Height"),
+            )
+        }
+
+        updated = copy.deepcopy(self.characteristic)
+        for key in ("description", "inspection_method", "indicator_method"):
+            setattr(updated, key, self.fields[key].text().strip())
+        updated.units = self.units.currentText().strip()
+        updated.balloon = balloon
+        updated.measurement_type = kind
+        updated.nominal = nominal
+        updated.plus_tolerance = plus
+        updated.minus_tolerance = minus
+        updated.pdf_page = page
+        updated.pdf_x = values["pdf_x"]
+        updated.pdf_y = values["pdf_y"]
+        updated.pdf_width = values["pdf_width"]
+        updated.pdf_height = values["pdf_height"]
+        updated.indicator_reversed = self.indicator_reversed.isChecked()
+        return updated
+
+
+class LocationCanvas(DrawingCanvas):
+    def __init__(self) -> None:
+        super().__init__()
+        self._selection_start: QPointF | None = None
+        self._selection_end: QPointF | None = None
+        self.result: dict[str, float | int] | None = None
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.document is not None:
+            self._selection_start = event.position()
+            self._selection_end = event.position()
+            self.update()
+            return
+        if event.button() == Qt.MouseButton.RightButton and self.document is not None:
+            self._drag = event.position()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._selection_start is not None:
+            self._selection_end = event.position()
+            self.update()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton or self._selection_start is None:
+            super().mouseReleaseEvent(event)
+            return
+        start, end = self._selection_start, event.position()
+        self._selection_start = self._selection_end = None
+        left, right = sorted((start.x(), end.x()))
+        top, bottom = sorted((start.y(), end.y()))
+        if right - left < 4 or bottom - top < 4 or self.document is None:
+            self.update()
+            return
+        shown = (
+            max(0.0, (left - self._origin.x()) / self._scale),
+            max(0.0, (top - self._origin.y()) / self._scale),
+            max(0.0, (right - self._origin.x()) / self._scale),
+            max(0.0, (bottom - self._origin.y()) / self._scale),
+        )
+        page_width, page_height = self.document.page_size(self.page_number)
+        shown = (
+            min(shown[0], page_width), min(shown[1], page_height),
+            min(shown[2], page_width), min(shown[3], page_height),
+        )
+        if shown[2] <= shown[0] or shown[3] <= shown[1]:
+            self.update()
+            return
+        x0, y0, x1, y1 = self.document.stored_box(self.page_number, shown)
+        self.result = {
+            "pdf_page": self.page_number,
+            "pdf_x": x0,
+            "pdf_y": y0,
+            "pdf_width": x1 - x0,
+            "pdf_height": y1 - y0,
+        }
+        self.box = (x0, y0, x1, y1)
+        self.label = "Selected location"
+        self.render()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._selection_start is None or self._selection_end is None:
+            return
+        painter = QPainter(self)
+        painter.setPen(QPen(QColor("#00aaff"), 2, Qt.PenStyle.DashLine))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(QRectF(self._selection_start, self._selection_end).normalized())
+        painter.end()
+
+
+class LocationDialog(QDialog):
+    def __init__(self, parent: QWidget, path: Path, label: str, current) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Set Location - Balloon {label}")
+        self.resize(900, 680)
+        self.location_result = None
+        layout = QVBoxLayout(self)
+        controls = QHBoxLayout()
+        self.previous = QPushButton("< Page")
+        self.next = QPushButton("Page >")
+        self.page = QLabel("")
+        controls.addWidget(self.previous)
+        controls.addWidget(self.page)
+        controls.addWidget(self.next)
+        controls.addStretch(1)
+        controls.addWidget(QLabel("Drag around the feature to set its location."))
+        layout.addLayout(controls)
+        self.canvas = LocationCanvas()
+        layout.addWidget(self.canvas, 1)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+        )
+        self.clear_button = QPushButton("Clear Location")
+        buttons.addButton(self.clear_button, QDialogButtonBox.ButtonRole.ResetRole)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        self.clear_button.clicked.connect(self._clear)
+        layout.addWidget(buttons)
+        self.previous.clicked.connect(lambda: self._turn(-1))
+        self.next.clicked.connect(lambda: self._turn(1))
+        self.canvas.open(path)
+        location = balloon_location(current)
+        if location:
+            page, box = location
+            self.canvas.result = {
+                "pdf_page": page,
+                "pdf_x": box[0],
+                "pdf_y": box[1],
+                "pdf_width": box[2] - box[0],
+                "pdf_height": box[3] - box[1],
+            }
+            self.canvas.show_page(page, box, f"Balloon {label}")
+        else:
+            self.canvas.show_page()
+        self._refresh_pages()
+
+    def _refresh_pages(self) -> None:
+        count = self.canvas.page_count
+        self.page.setText(f"Page {self.canvas.page_number} of {count}" if count else "")
+        self.previous.setEnabled(self.canvas.page_number > 1)
+        self.next.setEnabled(self.canvas.page_number < count)
+
+    def _turn(self, step: int) -> None:
+        self.canvas.result = None
+        self.canvas.show_page(self.canvas.page_number + step)
+        self._refresh_pages()
+
+    def _accept(self) -> None:
+        if self.canvas.result is None:
+            QMessageBox.warning(self, "Set Location", "Drag around the feature before saving its location.")
+            return
+        self.location_result = self.canvas.result
+        self.accept()
+
+    def _clear(self) -> None:
+        self.location_result = {
+            "pdf_page": 0, "pdf_x": 0.0, "pdf_y": 0.0, "pdf_width": 0.0, "pdf_height": 0.0,
+        }
+        self.accept()
+
+    def done(self, result: int) -> None:
+        self.canvas.close_document()
+        super().done(result)
+
+
+class PlanPanel(RequestOwner, QWidget):
+    """Create and reuse inspection plans, with drawing, balloon and image tools.
+
+    Anything that reads or writes the document store runs as a request that freezes this panel, so a
+    late result can never overwrite edits made while it was running.
+    """
+
+    def __init__(self, client=None) -> None:
+        super().__init__()
+        self.client = client
+        self.plan: InspectionPlan | None = None
+        self.job_path: Path | None = None
+        self.current_folder: Path | None = None
+        self.current_plan_file: Path | None = None
+        self.pending_dimensions = []
+        self.drawing_window: DrawingWindow | None = None
+        self.confirm_replace = None
+        self.plan_replaced = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(8)
+
+        self.part_button = QPushButton("Part Number")
+        self.part_button.setAccessibleName("Select part")
+        self.part_button.setToolTip("Start from a saved part build: fills the part number, revision, customer and drawing.")
+        fields_layout = QFormLayout()
+        fields_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.fields: dict[str, QLineEdit] = {}
+        for key, label in (
+            ("part_number", "Part Number"),
+            ("revision", "Revision"),
+            ("customer", "Customer"),
+            ("inspection_pdf", "Inspection PDF"),
+        ):
+            field = QLineEdit()
+            field.setAccessibleName(label)
+            self.fields[key] = field
+            fields_layout.addRow(self.part_button if key == "part_number" else f"{label}:", field)
+        layout.addLayout(fields_layout)
+
+        plan_menu = QMenu("Plan", self)
+        plan_menu.addAction("New Plan", self.new_plan)
+        plan_menu.addAction("Load Plan", self.load_plan)
+        plan_menu.addAction("Save Plan", self.save_plan)
+        balloon_menu = QMenu("Balloons", self)
+        balloon_menu.addAction("Add Balloon", self.add_characteristic)
+        balloon_menu.addAction("Remove Balloon", self.remove_characteristic)
+        balloon_menu.addAction("Refresh Balloons", self.refresh_balloon_table)
+        balloon_menu.addSeparator()
+        balloon_menu.addAction("Set Location...", self.set_balloon_location)
+        balloon_menu.addAction("Set Image...", self.set_characteristic_image)
+        balloon_menu.addAction("Clear Image", self.clear_characteristic_image)
+        pdf_menu = QMenu("PDF", self)
+        pdf_menu.addAction("Browse...", self.browse_pdf)
+        self.show_drawing_action = pdf_menu.addAction("Show Drawing", self.show_drawing)
+        self.open_pdf_action = pdf_menu.addAction("Open PDF", self.open_pdf)
+        pdf_menu.addSeparator()
+        pdf_menu.addAction("Scan PDF", self.scan_pdf_dimensions)
+        pdf_menu.addAction("Review Extracted", self.review_extracted_balloons)
+        layout.addWidget(flow_row(*(menu_button(menu) for menu in (plan_menu, balloon_menu, pdf_menu))))
+
+        self.view = tree(PLAN_COLUMNS)
+        self.view.setAccessibleName("Characteristics")
+        self.view.setMinimumHeight(140)
+        self.view.itemSelectionChanged.connect(self._sync_drawing)
+        self.view.itemDoubleClicked.connect(lambda _item, _column: self.edit_characteristic())
+        layout.addWidget(self.view, 1)
+        self.status = QLabel("No inspection plan loaded.")
+        self.status.setAccessibleName("Plan status")
+        layout.addWidget(self.status)
+
+        self.part_button.clicked.connect(self.select_part)
+        self.fields["inspection_pdf"].textChanged.connect(self._sync_drawing)
+        self.display_plan(None, None)
+
+    def _field_values(self) -> tuple[str, ...]:
+        return tuple(self.fields[key].text() for key in ("part_number", "revision", "customer", "inspection_pdf"))
+
+    def _snapshot(self) -> tuple:
+        rows = tuple(
+            repr(self.view.topLevelItem(index).data(0, CHARACTERISTIC_ROLE))
+            for index in range(self.view.topLevelItemCount())
+        )
+        return self._field_values(), rows
+
+    def has_unsaved_changes(self) -> bool:
+        return self._snapshot() != self._saved_snapshot
+
+    def _confirm_change(self, title: str) -> bool:
+        """Ask before this plan is replaced; nothing is cleared until `_commit_change`."""
+        if self.has_unsaved_changes() and QMessageBox.question(
+            self, title, "Discard the unsaved inspection plan changes?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return False
+        return self.confirm_replace is None or self.confirm_replace()
+
+    def _commit_change(self) -> None:
+        """The replacement plan is in hand, so the job that went with the old one can be cleared."""
+        if self.plan_replaced is not None:
+            self.plan_replaced()
+
+    def get_current_plan(self) -> InspectionPlan:
+        plan = copy.deepcopy(self.plan) if self.plan is not None else InspectionPlan()
+        plan.part_number = self.fields["part_number"].text().strip()
+        plan.revision = self.fields["revision"].text().strip()
+        plan.customer = self.fields["customer"].text().strip()
+        plan.inspection_pdf = self.fields["inspection_pdf"].text().strip()
+        plan.characteristics = sorted(
+            [
+                copy.deepcopy(self.view.topLevelItem(index).data(0, CHARACTERISTIC_ROLE))
+                for index in range(self.view.topLevelItemCount())
+            ],
+            key=lambda item: item.balloon,
+        )
+        return plan
+
+    def pdf_path(self) -> Path | None:
+        path = plan_pdf_path(self.get_current_plan(), self.job_path)
+        if path is not None and not path.is_absolute():
+            folder = self.job_path.parent if self.job_path else self.current_folder
+            return folder / path if folder else path
+        return path
+
+    def display_plan(self, plan: InspectionPlan | None, job_path: Path | None) -> None:
+        self.plan = copy.deepcopy(plan) if plan is not None else None
+        self.job_path = Path(job_path) if job_path is not None else None
+        if self.job_path is not None:
+            self.current_folder = None
+            self.current_plan_file = None
+        if self.plan and self.job_path and self.plan.inspection_pdf:
+            pdf = Path(self.plan.inspection_pdf)
+            if not pdf.is_absolute():
+                self.plan.inspection_pdf = str(self.job_path.parent / pdf)
+        for key, field in self.fields.items():
+            field.setText(getattr(self.plan, key) if self.plan else "")
+        self._render_characteristics()
+        path = self.pdf_path()
+        self.show_drawing_action.setEnabled(path is not None)
+        self.open_pdf_action.setEnabled(path is not None)
+        count = len(self.plan.characteristics) if self.plan else 0
+        self.status.setText(
+            f"{count} characteristic{'s' if count != 1 else ''}."
+            if self.plan else "No inspection plan loaded."
+        )
+        self._saved_snapshot = self._snapshot()
+        self._sync_drawing()
+
+    def _render_characteristics(self) -> None:
+        self.view.clear()
+        characteristics = self.plan.characteristics if self.plan is not None else []
+        columns = tuple(key for key, _heading, _width in PLAN_COLUMNS)
+        for characteristic in characteristics:
+            item = SortItem(self.view, columns, {
+                "number": str(characteristic.balloon),
+                "nominal": format_number(characteristic.nominal),
+                "plus_tol": format_number(characteristic.plus_tolerance),
+                "minus_tol": format_number(characteristic.minus_tolerance),
+                "type": characteristic.measurement_type,
+                "description": characteristic.description,
+                "units": characteristic.units,
+                "inspection_method": characteristic.inspection_method,
+                "indicator_method": characteristic.indicator_method,
+                "indicator_reversed": "Yes" if characteristic.indicator_reversed else "",
+                "image_label": image_label(self._resolve_image(characteristic.image)),
+            }, {
+                "number": characteristic.balloon,
+                "nominal": characteristic.nominal,
+                "plus_tol": characteristic.plus_tolerance,
+                "minus_tol": characteristic.minus_tolerance,
+            })
+            item.setData(0, CHARACTERISTIC_ROLE, characteristic)
+        two_gauge = any(item.measurement_type == TWO_GAUGE_MEASUREMENT_TYPE for item in characteristics)
+        for key in TWO_GAUGE_COLUMNS:
+            self.view.setColumnHidden(columns.index(key), not two_gauge)
+        self.view.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+        self.status.setText(
+            f"{len(characteristics)} characteristic{'s' if len(characteristics) != 1 else ''}."
+            if self.plan else "No inspection plan loaded."
+        )
+
+    def _resolve_image(self, image: str) -> str:
+        if image and not Path(image).is_absolute() and self.job_path:
+            return str(self.job_path.parent / image)
+        return image
+
+    def selected_characteristic(self) -> Characteristic | None:
+        items = self.view.selectedItems()
+        return items[0].data(0, CHARACTERISTIC_ROLE) if items else None
+
+    def _sync_drawing(self) -> None:
+        if self.drawing_window is None:
+            return
+        path = self.pdf_path()
+        if path is None:
+            self.drawing_window.show_message("No inspection drawing for the selected plan.")
+            return
+        try:
+            self.drawing_window.show_pdf(path)
+        except DrawingError as error:
+            self.drawing_window.show_message(str(error))
+            return
+        self.drawing_window.highlight(self.selected_characteristic())
+
+    def show_drawing(self) -> None:
+        path = self._inspection_pdf_file("Inspection Drawing")
+        if path is None:
+            return
+        if self.drawing_window is None:
+            plan = self.get_current_plan()
+            title = "Inspection Plan Drawing"
+            if plan.part_number:
+                title += f" - {plan.part_number}" + (f" rev {plan.revision}" if plan.revision else "")
+            window = DrawingWindow(self.window(), title)
+            window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            window.destroyed.connect(lambda: setattr(self, "drawing_window", None))
+            self.drawing_window = window
+        self.drawing_window.showNormal()
+        self._sync_drawing()
+        self.drawing_window.raise_()
+
+    def open_pdf(self) -> None:
+        path = self._inspection_pdf_file("Inspection PDF")
+        if path is None:
+            return
+        open_document(self, "Inspection PDF", path, "the inspection PDF")
+
+    def _inspection_pdf_file(self, title: str) -> Path | None:
+        path = self.pdf_path()
+        if path is None:
+            QMessageBox.warning(self, title, "No inspection PDF is stored in this plan.")
+            return None
+        if not path.is_file():
+            QMessageBox.critical(self, title, f"The inspection PDF could not be found:\n{path}")
+            return None
+        return path
+
+    def browse_pdf(self) -> None:
+        customer, part, revision = (self.fields[key].text() for key in ("customer", "part_number", "revision"))
+
+        def find_folder() -> str:
+            with api_context(self.client):
+                return str(drawings_folder(customer, part, revision) or "")
+
+        def choose(initial: str) -> None:
+            path, _filter = QFileDialog.getOpenFileName(self, "Select Inspection PDF", initial, "PDF Files (*.pdf)")
+            if path:
+                self._pdf_selected(Path(path))
+
+        self.launch(find_folder, choose, lambda error: self._failed("Customer Drawings", error), freeze=True)
+
+    def _failed(self, title: str, error: Exception) -> None:
+        QMessageBox.critical(self, title, str(error))
+
+    def _pdf_selected(self, path: Path) -> None:
+        part, revision = self.fields["part_number"].text(), self.fields["revision"].text()
+
+        def inspect() -> tuple[Path, Path | None, bool]:
+            with api_context(self.client):
+                clean = is_clean_drawing(path)
+            if not clean:
+                return path, None, False
+            target = ballooned_copy_target(path, part, revision)
+            return path, target, target.exists()
+
+        self.launch(inspect, self._pdf_inspected, lambda error: self._failed("Inspection PDF", error), freeze=True)
+
+    def _pdf_inspected(self, result: tuple[Path, Path | None, bool]) -> None:
+        path, target, exists = result
+        if target is None:
+            self._use_pdf(path)
+            return
+        if exists:
+            choice = QMessageBox.question(
+                self, "Inspection PDF",
+                f"A ballooned copy already exists:\n{target}\n\nUse the existing copy?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Yes,
+            )
+            if choice == QMessageBox.StandardButton.Cancel:
+                return
+            if choice == QMessageBox.StandardButton.Yes:
+                self._use_pdf(target)
+                return
+        self.launch(
+            lambda: make_ballooned_copy(path, target), self._use_pdf,
+            lambda error: self._failed("Inspection PDF", error), freeze=True,
+        )
+
+    def _use_pdf(self, path: Path) -> None:
+        self.fields["inspection_pdf"].setText(str(path))
+        self._sync_drawing()
+
+    def add_characteristic(self) -> None:
+        plan = self.get_current_plan()
+        number = max((item.balloon for item in plan.characteristics), default=0) + 1
+        dialog = CharacteristicDialog(self, Characteristic(number))
+        if dialog.exec():
+            self._add_characteristics([dialog.result])
+
+    def edit_characteristic(self) -> None:
+        selected = self.selected_characteristic()
+        if selected is None:
+            return
+        dialog = CharacteristicDialog(self, selected)
+        if dialog.exec():
+            self._replace_characteristic(selected, dialog.result)
+
+    def _replace_characteristic(self, old: Characteristic, new: Characteristic) -> None:
+        if self.plan is None:
+            return
+        for index, item in enumerate(self.plan.characteristics):
+            if item is old:
+                self.plan.characteristics[index] = new
+                break
+        self._render_characteristics()
+        self._sync_drawing()
+
+    def _add_characteristics(self, characteristics) -> None:
+        plan = self.get_current_plan()
+        plan.characteristics.extend(copy.deepcopy(list(characteristics)))
+        self.plan = plan
+        self._render_characteristics()
+
+    def remove_characteristic(self) -> None:
+        items = self.view.selectedItems()
+        if not items:
+            QMessageBox.warning(self, "Remove Balloon", "Select one or more balloons to remove.")
+            return
+        if QMessageBox.question(
+            self, "Remove Balloon", f"Remove {len(items)} selected balloon(s) from this plan?",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        removed = {id(item.data(0, CHARACTERISTIC_ROLE)) for item in items}
+        plan = self.plan or InspectionPlan()
+        plan.characteristics = [item for item in plan.characteristics if id(item) not in removed]
+        self.plan = plan
+        self._render_characteristics()
+
+    def scan_pdf_dimensions(self) -> None:
+        path = self._inspection_pdf_file("PDF Scan")
+        if path is None:
+            return
+        try:
+            self.pending_dimensions = scan_pdf(path)
+        except PdfScanError as error:
+            QMessageBox.critical(self, "PDF Scan Error", str(error))
+            return
+        if not self.pending_dimensions:
+            QMessageBox.information(self, "No Dimensions Found", "No simple dimensional callouts were found.")
+            return
+        self.review_extracted_balloons()
+
+    def review_extracted_balloons(self) -> None:
+        if not self.pending_dimensions:
+            QMessageBox.information(self, "Extracted Balloons", "Scan an inspection PDF before reviewing.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Review Extracted Balloons")
+        dialog.resize(850, 360)
+        layout = QVBoxLayout(dialog)
+        table = QTableWidget(len(self.pending_dimensions), 6)
+        table.setHorizontalHeaderLabels(("Extracted Text", "Nominal", "+ Tol", "- Tol", "Units", "Description"))
+        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
+        for row, dimension in enumerate(self.pending_dimensions):
+            for column, value in enumerate((
+                dimension.text, format_number(dimension.nominal), format_number(dimension.plus_tolerance),
+                format_number(dimension.minus_tolerance), dimension.units, dimension.description,
+            )):
+                table.setItem(row, column, QTableWidgetItem(str(value)))
+        layout.addWidget(table)
+        buttons = QHBoxLayout()
+        add_selected = QPushButton("Add Selected")
+        add_all = QPushButton("Add All")
+        cancel = QPushButton("Cancel")
+        buttons.addWidget(add_selected)
+        buttons.addWidget(add_all)
+        buttons.addStretch(1)
+        buttons.addWidget(cancel)
+        layout.addLayout(buttons)
+
+        def add_rows(rows) -> None:
+            if not rows:
+                QMessageBox.warning(dialog, "No Balloons Selected", "Select one or more extracted rows.")
+                return
+            self._add_proposed_dimensions(self.pending_dimensions[index] for index in rows)
+            self.pending_dimensions = []
+            dialog.accept()
+
+        add_selected.clicked.connect(lambda: add_rows(sorted({item.row() for item in table.selectedItems()})))
+        add_all.clicked.connect(lambda: add_rows(range(len(self.pending_dimensions))))
+        cancel.clicked.connect(dialog.reject)
+        dialog.exec()
+
+    def _add_proposed_dimensions(self, dimensions) -> None:
+        plan = self.get_current_plan()
+        next_number = max((item.balloon for item in plan.characteristics), default=0) + 1
+        for offset, proposed in enumerate(dimensions):
+            plan.characteristics.append(Characteristic(
+                balloon=next_number + offset,
+                nominal=proposed.nominal,
+                plus_tolerance=proposed.plus_tolerance,
+                minus_tolerance=proposed.minus_tolerance,
+                measurement_type=proposed.measurement_type,
+                description=proposed.description,
+                units=proposed.units,
+                inspection_method=proposed.inspection_method,
+                pdf_page=proposed.page,
+                pdf_x=proposed.x,
+                pdf_y=proposed.y,
+                pdf_width=proposed.width,
+                pdf_height=proposed.height,
+            ))
+        self.plan = plan
+        self._render_characteristics()
+
+    def set_balloon_location(self) -> None:
+        characteristic = self.selected_characteristic()
+        if characteristic is None:
+            QMessageBox.warning(self, "Set Location", "Select one balloon to set its drawing location.")
+            return
+        path = self._inspection_pdf_file("Set Location")
+        if path is None:
+            return
+        dialog = LocationDialog(self, path, str(characteristic.balloon), characteristic)
+        if dialog.exec() and dialog.location_result is not None:
+            replacement = copy.deepcopy(characteristic)
+            for key, value in dialog.location_result.items():
+                setattr(replacement, key, value)
+            self._replace_characteristic(characteristic, replacement)
+
+    def _custom_image_folder(self) -> Path:
+        if not self.fields["part_number"].text().strip():
+            raise ValueError("Select or enter a part number before using custom images.")
+        folder = self._plan_folder()
+        if folder is None:
+            raise ValueError("No inspection folder selected.")
+        images = custom_image_folder(folder)
+        with api_context(self.client):
+            ensure_folder(folder, images.relative_to(folder).as_posix())
+        self.current_folder = folder
+        return images
+
+    def set_characteristic_image(self) -> None:
+        characteristic = self.selected_characteristic()
+        if characteristic is None:
+            QMessageBox.warning(self, "Inspection Image", "Select one balloon to assign an image.")
+            return
+        menu = QMessageBox(self)
+        menu.setWindowTitle("Inspection Image")
+        menu.setText(f"Choose an image for balloon {characteristic.balloon}.")
+        stock = menu.addButton("Select Stock Image...", QMessageBox.ButtonRole.ActionRole)
+        upload = menu.addButton("Upload Custom Image...", QMessageBox.ButtonRole.ActionRole)
+        custom = menu.addButton("Select Custom Image...", QMessageBox.ButtonRole.ActionRole)
+        cancel = menu.addButton(QMessageBox.StandardButton.Cancel)
+        menu.exec()
+        chosen = menu.clickedButton()
+        if chosen is cancel:
+            return
+        try:
+            if chosen is stock:
+                with api_context(self.client):
+                    folder = stock_image_folder()
+                suggestions = suggested_images(folder, characteristic.inspection_method, characteristic.description)
+                path = self._choose_image(folder, "Select Stock Image", suggestions[0] if suggestions else None)
+            elif chosen is upload:
+                source, _filter = QFileDialog.getOpenFileName(self, "Upload Custom Image", "", IMAGE_FILTER)
+                path = upload_image(source, self._custom_image_folder()) if source else None
+            elif chosen is custom:
+                path = self._choose_image(self._custom_image_folder(), "Select Custom Image")
+            else:
+                return
+        except (DocumentStoreError, ImageError, OSError, ValueError) as error:
+            QMessageBox.critical(self, "Inspection Image", str(error))
+            return
+        if path is not None:
+            replacement = copy.deepcopy(characteristic)
+            replacement.image = str(path)
+            self._replace_characteristic(characteristic, replacement)
+
+    @staticmethod
+    def _choose_image(folder: Path, title: str, suggested: Path | None = None) -> Path | None:
+        if not folder.is_dir():
+            raise ImageError(f"Image folder not found:\n{folder}")
+        path, _filter = QFileDialog.getOpenFileName(
+            None, title, str(suggested.parent if suggested else folder),
+            IMAGE_FILTER,
+        )
+        if not path:
+            return None
+        selected = Path(path).resolve()
+        if not selected.is_relative_to(folder.resolve()):
+            raise ImageError("Select an image from this folder; use Upload Custom Image for other files.")
+        render_image(selected, 360, 240)
+        return selected
+
+    def clear_characteristic_image(self) -> None:
+        characteristic = self.selected_characteristic()
+        if characteristic is None:
+            QMessageBox.warning(self, "Inspection Image", "Select one balloon to clear its image.")
+            return
+        replacement = copy.deepcopy(characteristic)
+        replacement.image = ""
+        self._replace_characteristic(characteristic, replacement)
+
+    def _known_folder(self) -> Path | None:
+        if self.current_plan_file is not None:
+            return self.current_plan_file.parent
+        return self.current_folder
+
+    def _lookup_folder(self, customer: str, part_number: str, revision: str) -> Path | None:
+        with api_context(self.client):
+            return inspection_plan_folder(customer, part_number, revision)
+
+    def _plan_folder(self) -> Path | None:
+        folder = self._known_folder() or self._lookup_folder(
+            self.fields["customer"].text(), self.fields["part_number"].text(), self.fields["revision"].text(),
+        )
+        if folder is not None:
+            return folder
+        selected = QFileDialog.getExistingDirectory(self, "Select Inspection Folder")
+        return Path(selected) if selected else None
+
+    def save_plan(self) -> None:
+        plan = self.get_current_plan()
+        if not plan.part_number:
+            self._failed("Save Plan Error", ValueError("Enter a part number before saving the inspection plan."))
+            return
+        known = self._known_folder()
+        self.launch(
+            lambda: known or self._lookup_folder(plan.customer, plan.part_number, plan.revision),
+            lambda folder: self._write_plan(plan, folder),
+            lambda error: self._failed("Save Plan Error", error), freeze=True,
+        )
+
+    def _write_plan(self, plan: InspectionPlan, folder: Path | None) -> None:
+        if folder is None:
+            selected = QFileDialog.getExistingDirectory(self, "Select Inspection Folder")
+            if not selected:
+                self._failed("Save Plan Error", ValueError("No inspection folder selected; the plan was not saved."))
+                return
+            folder = Path(selected)
+        current_file, current_folder = self.current_plan_file, self.current_folder
+        self.launch(
+            lambda: self._save_to(plan, folder, current_file, current_folder), self._plan_saved,
+            lambda error: self._failed("Save Plan Error", error), freeze=True,
+        )
+
+    def _save_to(
+        self, plan: InspectionPlan, folder: Path, current_file: Path | None, current_folder: Path | None,
+    ) -> tuple[Path, Path, InspectionPlan]:
+        path = current_file or folder / get_inspection_filename(plan.revision)
+        if path.is_file():
+            previous = load_plan_workbook(path)
+            plan.plan_created = previous.plan_created
+            plan.plan_notes = previous.plan_notes
+        pdf = plan.inspection_pdf.strip()
+        if pdf:
+            source = Path(pdf)
+            if not source.is_absolute():
+                if current_folder is None:
+                    raise DocumentStoreError("Load a plan before using a relative Inspection PDF.")
+                source = current_folder / source
+            with api_context(self.client):
+                plan.inspection_pdf = str(file_inspection_pdf(source, folder, plan.part_number, plan.revision))
+        with api_context(self.client):
+            prepared = prepare_plan_images(plan, folder)
+        save_plan_workbook(path, prepared)
+        return folder, path, prepared
+
+    def _plan_saved(self, result: tuple[Path, Path, InspectionPlan]) -> None:
+        folder, path, prepared = result
+        # Keep the loaded job: display_plan forgets the plan file and folder whenever it is given a job.
+        self.display_plan(prepared, self.job_path)
+        self.current_folder = folder
+        self.current_plan_file = path
+        QMessageBox.information(self, "Saved", f"Inspection Plan Saved\n\n{path}")
+
+    def load_plan(self) -> None:
+        start = str(self.current_folder or "")
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "Select Inspection Plan", start, "Excel Inspection Plans (*.xlsx)",
+        )
+        if not path:
+            return
+        selected = Path(path)
+        replacing = self.current_plan_file is None or selected.resolve() != self.current_plan_file.resolve()
+        if replacing and not self._confirm_change("Load Plan"):
+            return
+        self.launch(
+            lambda: load_plan_workbook(selected), lambda plan: self._plan_loaded(selected, plan, replacing),
+            lambda error: self._failed("Load Plan Error", error), freeze=True,
+        )
+
+    def _plan_loaded(self, selected: Path, plan: InspectionPlan, replacing: bool) -> None:
+        if replacing:
+            self._commit_change()
+        self.current_plan_file = selected
+        self.current_folder = selected.parent
+        self.display_plan(plan, None)
+
+    def new_plan(self) -> None:
+        if not self._confirm_change("New Plan"):
+            return
+        self._commit_change()
+        self.current_folder = None
+        self.current_plan_file = None
+        self.pending_dimensions = []
+        self.display_plan(InspectionPlan(), None)
+
+    def refresh_balloon_table(self) -> None:
+        selected = self.current_plan_file
+        if selected is None:
+            return
+        self.launch(
+            lambda: load_plan_workbook(selected), lambda plan: self.display_plan(plan, None),
+            lambda error: self._failed("Refresh Balloons", error), freeze=True,
+        )
+
+    def select_part(self) -> None:
+        def list_parts():
+            with api_context(self.client):
+                return active().part_builds.list_summaries()
+
+        self.launch(list_parts, self._pick_part_build, lambda error: self._failed("Select Part", error), freeze=True)
+
+    def _pick_part_build(self, summaries) -> None:
+        picker = RecordPicker(self, summaries, title="Select Part Build", action="Select")
+        if not picker.exec() or not picker.selected_id:
+            return
+        if not self._confirm_change("Change Inspection Plan"):
+            return
+        build_id = picker.selected_id
+
+        def load_part():
+            try:
+                with api_context(self.client):
+                    build = active().part_builds.load(build_id)
+                    if build is None:
+                        raise DocumentStoreError("The selected part build no longer exists.")
+                    folder = ensure_part_build_folder(current_document_root(), build)
+                    filename = get_inspection_filename(build.revision)
+                    candidates = (folder / filename, folder / "INSPECTION PLAN" / filename)
+                    path = next((candidate for candidate in candidates if candidate.is_file()), None)
+                    plan = load_plan_workbook(path) if path else InspectionPlan(
+                        part_number=build.part_number, revision=build.revision, customer=build.customer,
+                    )
+                    if path and (
+                        plan.part_number.strip().casefold(), plan.revision.strip().casefold(),
+                        plan.customer.strip().casefold(),
+                    ) != (
+                        build.part_number.strip().casefold(), build.revision.strip().casefold(),
+                        build.customer.strip().casefold(),
+                    ):
+                        raise DocumentStoreError(f"The inspection plan does not match the selected part:\n{path}")
+                    drawings = [
+                        item for item in list_documents(folder / DRAWINGS_FOLDER) if item.suffix.lower() == ".pdf"
+                    ] if path is None else []
+                return folder, path, filename, plan, drawings
+            except (BadZipFile, ParseError) as error:
+                raise DocumentStoreError(f"Could not read the selected inspection plan:\n{error}") from error
+
+        self.launch(load_part, self._part_loaded, lambda error: self._failed("Select Part", error), freeze=True)
+
+    def _part_loaded(self, result) -> None:
+        folder, path, filename, plan, drawings = result
+        self._commit_change()
+        self.current_folder = path.parent if path else folder
+        self.current_plan_file = path or folder / filename
+        self.pending_dimensions = []
+        self.display_plan(plan, None)
+        if path is None and drawings and QMessageBox.question(
+            self, "Use Attached Drawing",
+            "No saved inspection plan was found. Use an attached customer drawing to create this plan?",
+        ) == QMessageBox.StandardButton.Yes:
+            if len(drawings) == 1:
+                self._pdf_selected(drawings[0])
+            else:
+                selected, _filter = QFileDialog.getOpenFileName(
+                    self, "Choose Attached Customer Drawing", str(folder / DRAWINGS_FOLDER), "PDF Files (*.pdf)",
+                )
+                if selected:
+                    self._pdf_selected(Path(selected))
+
+class StockImageManager(QDialog):
+    def __init__(self, parent: QWidget, folder: Path) -> None:
+        super().__init__(parent)
+        self.folder = folder.resolve()
+        self.setWindowTitle("Stock Inspection Images")
+        self.resize(760, 560)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(f"Shared stock image library:\n{self.folder}"))
+        controls = QHBoxLayout()
+        self.upload_button = QPushButton("Upload Stock Image...")
+        self.open_button = QPushButton("Open Library Folder")
+        controls.addWidget(self.upload_button)
+        controls.addWidget(self.open_button)
+        controls.addStretch(1)
+        layout.addLayout(controls)
+        self.files = QListWidget()
+        self.preview = QLabel("Select a stock image to preview.")
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setMinimumHeight(280)
+        layout.addWidget(self.files, 1)
+        layout.addWidget(self.preview, 2)
+        layout.addWidget(hint(
+            "Uploads are copied into the shared library. Renaming, moving or deleting images can break plan links."
+        ))
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        layout.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)
+        self.files.currentRowChanged.connect(self._preview)
+        self.upload_button.clicked.connect(self.upload_image)
+        self.open_button.clicked.connect(self.open_folder)
+        self.refresh()
+
+    def refresh(self, selected: Path | None = None) -> None:
+        self.files.clear()
+        for path in image_files(self.folder):
+            self.files.addItem(str(path.relative_to(self.folder)))
+        if selected is not None:
+            target = str(selected.resolve())
+            for index in range(self.files.count()):
+                if (self.folder / self.files.item(index).text()).resolve() == Path(target):
+                    self.files.setCurrentRow(index)
+                    return
+
+    def _selected_path(self) -> Path | None:
+        item = self.files.currentItem()
+        return self.folder / item.text() if item is not None else None
+
+    def _preview(self, _row: int) -> None:
+        path = self._selected_path()
+        if path is None:
+            self.preview.clear()
+            self.preview.setText("Select a stock image to preview.")
+            return
+        try:
+            from PySide6.QtGui import QPixmap
+
+            pixmap = QPixmap()
+            if not pixmap.loadFromData(render_image(path, 700, 420)):
+                raise ImageError(f"Could not display image:\n{path}")
+        except ImageError as error:
+            self.preview.clear()
+            self.preview.setText(str(error))
+            return
+        self.preview.setText("")
+        self.preview.setPixmap(pixmap)
+
+    def upload_image(self) -> None:
+        source, _filter = QFileDialog.getOpenFileName(self, "Upload Stock Image", "", IMAGE_FILTER)
+        if not source:
+            return
+        destination = QFileDialog.getExistingDirectory(
+            self, "Choose a Folder in the Stock Image Library", str(self.folder),
+        )
+        if not destination:
+            return
+        try:
+            target = Path(destination).resolve()
+            if not target.is_relative_to(self.folder):
+                raise ImageError("Choose the stock image library or a folder inside it.")
+            uploaded = upload_image(source, target)
+        except (DocumentStoreError, ImageError, OSError, ValueError) as error:
+            QMessageBox.critical(self, "Upload Stock Image", str(error))
+            return
+        self.refresh(uploaded)
+
+    def open_folder(self) -> None:
+        open_document(self, "Stock Inspection Images", self.folder, "the library folder")
+
+
+def show_stock_image_manager(parent: QWidget, client=None) -> None:
+    try:
+        with api_context(client):
+            current_document_root()
+            folder = stock_image_folder()
+    except DocumentRootNotConfigured:
+        QMessageBox.information(
+            parent, "Stock Inspection Images",
+            "Configure a shared document folder before managing stock inspection images.",
+        )
+        return
+    except (DocumentStoreError, OSError, RuntimeError) as error:
+        QMessageBox.critical(parent, "Stock Inspection Images", str(error))
+        return
+    StockImageManager(parent, folder).exec()

@@ -18,7 +18,7 @@ from qms_common import sync_guard
 from qms_common.database import DatabaseRegistry, configure_database
 from qms_common.database_picker import check_database
 
-from .requests import Request
+from .requests import RequestOwner
 
 logger = logging.getLogger(__name__)
 
@@ -88,13 +88,12 @@ def connect_private_server(
                             server_session=session)
 
 
-class WorkspaceDialog(QDialog):
+class WorkspaceDialog(RequestOwner, QDialog):
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.setWindowTitle("Choose Open ERP Workspace")
         self.resize(650, 360)
         self.session: WorkspaceSession | None = None
-        self.request: Request[WorkspaceSession] | None = None
         self.registry = DatabaseRegistry()
         self.profiles = ServerProfiles()
         layout = QVBoxLayout(self)
@@ -167,7 +166,7 @@ class WorkspaceDialog(QDialog):
             self.path.setCurrentText(path)
 
     def connect(self) -> None:
-        if self.request is not None and self.request.running:
+        if self.busy:
             return
         if self.tabs.currentIndex() == 0:
             path = self.path.currentText().strip()
@@ -183,7 +182,7 @@ class WorkspaceDialog(QDialog):
         self.status.setText("Connecting and checking workspace access...")
         self.tabs.setEnabled(False)
         self.open_button.setEnabled(False)
-        self.request = Request(self, action, self.connected, self.failed)
+        self.launch(action, self.connected, self.failed)
 
     def connected(self, session: WorkspaceSession) -> None:
         self.session = session
@@ -195,7 +194,7 @@ class WorkspaceDialog(QDialog):
         self.open_button.setEnabled(True)
 
     def reject(self) -> None:
-        if self.request is not None and self.request.running:
+        if self.busy:
             self.status.setText("Wait for the workspace request to finish before closing.")
             return
         super().reject()

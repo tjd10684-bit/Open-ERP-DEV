@@ -25,7 +25,7 @@ from tooling_library.report import write_build_sheets
 from .editing import button, confirm_discard
 from .flow_layout import flow_row
 from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
-from .requests import Request, api_context
+from .requests import RequestOwner, api_context
 from .toggle_switch import ToggleSwitch
 from .tooling_assemblies import AssemblyDialog, FusionImportDialog, MachineCombo, stick_text
 from .tooling_catalog import CatalogBrowser, ToolItemDialog, open_product
@@ -73,7 +73,7 @@ class WhereUsedDialog(QDialog):
             self.accept()
 
 
-class ToolingLibraryPage(QScrollArea):
+class ToolingLibraryPage(RequestOwner, QScrollArea):
     """Catalog, assemblies, Fusion reconciliation and tooling churn through RemoteToolingStore."""
 
     session_key = "tooling_library"
@@ -90,7 +90,6 @@ class ToolingLibraryPage(QScrollArea):
         self.machine_records: list[Machine] = []
         self.custom_types: dict[str, bool] = {}
         self.series: dict[str, list[str]] = {}
-        self.request: Request | None = None
         self.dialog: ToolDialog | None = None
         self.drafts: dict[str, dict] = {}
         self.loaded = False
@@ -188,7 +187,7 @@ class ToolingLibraryPage(QScrollArea):
 
     @property
     def busy(self) -> bool:
-        return (self.request is not None and self.request.running) or (self.dialog is not None and self.dialog.busy)
+        return super().busy or (self.dialog is not None and self.dialog.busy)
 
     def _controls(self) -> None:
         ready = self.store is not None and not self.busy
@@ -223,9 +222,6 @@ class ToolingLibraryPage(QScrollArea):
                 return action()
 
         def release() -> None:
-            if self.request is not None:
-                self.request.deleteLater()
-                self.request = None
             self._controls()
 
         def done(result) -> None:
@@ -236,7 +232,7 @@ class ToolingLibraryPage(QScrollArea):
             release()
             self.status.setText(f"{failure_prefix}{error}")
 
-        self.request = Request(self, run, done, failed)
+        self.launch(run, done, failed)
         self.status.setText("Working...")
         self._controls()
 

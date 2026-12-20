@@ -15,9 +15,9 @@ from PySide6.QtWidgets import (
 from tooling_library.catalog import catalog_items, natural_key, parse_length
 from tooling_library.model import ToolItem, format_money
 
-from .editing import button, confirm_discard, run_editor_request
-from .requests import Request
-from .widgets import PageLayout, SortItem, hint, table, tree
+from .editing import button, confirm_discard
+from .requests import RequestOwner
+from .widgets import PageLayout, SortItem, table, tree, warning_label
 
 T = TypeVar("T")
 ID = Qt.ItemDataRole.UserRole
@@ -97,14 +97,13 @@ def fill_table(
             view.scrollTo(first)
 
 
-class ToolDialog(QDialog):
+class ToolDialog(RequestOwner, QDialog):
     """Keep long forms scrollable and leave the user's input in place on API failure."""
 
     def __init__(self, parent: QWidget, title: str, width: int, height: int) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(width, height)
-        self.request: Request | None = None
         layout = QVBoxLayout(self)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -114,23 +113,16 @@ class ToolDialog(QDialog):
         self.body.setContentsMargins(2, 2, 2, 2)
         scroll.setWidget(body)
         layout.addWidget(scroll, 1)
-        self.error = hint()
-        self.error.setObjectName("warning")
+        self.error = warning_label()
         self.error.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.error)
         self.footer = QHBoxLayout()
         layout.addLayout(self.footer)
 
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
-
     def run(self, action: Callable[[], T], finished: Callable[[T], None]) -> None:
         if not self.busy:
-            if self.request is not None:
-                self.request.deleteLater()
             self.error.clear()
-            self.request = run_editor_request(self, action, finished, self.failed)
+            self.launch(action, finished, self.failed, freeze=True)
 
     def failed(self, error: Exception) -> None:
         self.error.setText(str(error))

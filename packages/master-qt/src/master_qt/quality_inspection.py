@@ -19,8 +19,8 @@ from zipfile import BadZipFile
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QComboBox, QDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QRadioButton, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
 from inspection_front_end.modules.asset_traceability import asset_evidence, same_asset
@@ -34,26 +34,28 @@ from inspection_front_end.modules.tool_lookup import (
     asset_option_matches, asset_options_for_method, load_asset_tag_options,
 )
 from master_front_end import __version__
-from qms_common.documents import open_file
 
+from . import result_colors as colors
 from .flow_layout import flow_row
 from .measurement_devices import show_measurement_devices
+from .opening import open_document
 from .quality_capture import CaptureControls
+from .opening import open_document
 from .quality_drawing import DrawingError, DrawingWindow, plan_pdf_path
 from .quality_equipment import EquipmentSetupDialog
 from .quality_image import ImagePanel
 from .toggle_switch import ToggleSwitch
-from .widgets import PageLayout, hint
+from .widgets import PageLayout, bold, hint, segmented
 
 logger = logging.getLogger(__name__)
 # Plan fields that hold a characteristic's assigned gauges.
 ASSET_ASSIGNMENT_FIELDS = ("asset_tag", "asset_id", "indicator_asset_tag", "indicator_asset_id")
-READY = ("READY", "#d9d9d9", "black")
-PASS = ("PASS", "#39b54a", "white")
-FAIL = ("FAIL", "#d93636", "white")
-SKIP = ("SKIP", "#f6d365", "black")
-COMPLETE = ("COMPLETE", "#9be39b", "black")
-WARNING = ("#f6d365", "black")
+READY = ("READY", *colors.PENDING)
+PASS = ("PASS", *colors.PASS)
+FAIL = ("FAIL", *colors.FAIL)
+SKIP = ("SKIP", *colors.SKIP)
+COMPLETE = ("COMPLETE", *colors.COMPLETE)
+WARNING = colors.WARNING
 ADVANCE_MS = 350
 NEXT_PART_MS = 2000
 CHIME_POLL_MS = 50
@@ -143,10 +145,7 @@ class ResultLabel(QLabel):
         super().__init__()
         self.setAccessibleName("Result")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        font = self.font()
-        font.setPointSize(16)
-        font.setBold(True)
-        self.setFont(font)
+        bold(self, 16)
         metrics = self.fontMetrics()
         self.setMinimumSize(metrics.averageCharWidth() * 18, metrics.height() * 2)
         self.show_result(*READY)
@@ -343,19 +342,15 @@ class InspectionPanel(QWidget):
         self.result_label = ResultLabel()
         layout.addWidget(self.result_label, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self.continue_buttons = QButtonGroup(self)
-        self.continue_modes: dict[str, QRadioButton] = {}
-        for mode in ("Button", "Timer"):
-            button = QRadioButton(mode)
-            self.continue_buttons.addButton(button)
-            self.continue_modes[mode] = button
-        self.continue_modes["Button"].setChecked(True)
-        self.continue_buttons.buttonClicked.connect(lambda _button: self._on_continue_mode_changed())
+        continue_modes = ("Button", "Timer")
+        continue_switch, self.continue_buttons = segmented(
+            continue_modes, lambda _mode: self._on_continue_mode_changed())
+        self.continue_modes = dict(zip(continue_modes, self.continue_buttons.buttons()))
         self.equipment_button = QPushButton("Assign Equipment...")
         self.equipment_button.setEnabled(False)
         self.equipment_button.clicked.connect(self.assign_equipment)
         layout.addWidget(flow_row(
-            QLabel("Next part:"), self.continue_modes["Button"], self.continue_modes["Timer"],
+            QLabel("Next part:"), continue_switch,
             QLabel("Button: Space / Enter    Timer: 2 seconds"), self.equipment_button,
         ))
         layout.addWidget(QLabel("Retry current measurement: Ctrl+R    Next completed part: Ctrl+N"))
@@ -1085,10 +1080,7 @@ class InspectionPanel(QWidget):
         if not pdf_path.is_file():
             QMessageBox.critical(self, "Inspection PDF", f"The inspection PDF could not be found:\n{pdf_path}")
             return
-        try:
-            open_file(pdf_path)
-        except OSError as error:
-            QMessageBox.critical(self, "Inspection PDF", f"Could not open the inspection PDF:\n{error}")
+        open_document(self, "Inspection PDF", pdf_path, "the inspection PDF")
 
     def show_drawing(self) -> None:
         """Open (or bring forward) the drawing window that follows the current balloon."""

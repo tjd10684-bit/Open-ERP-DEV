@@ -9,7 +9,7 @@ from datetime import date
 from PySide6.QtCore import QSignalBlocker, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
-    QComboBox, QCompleter, QFormLayout, QGridLayout, QHBoxLayout, QLabel,
+    QComboBox, QCompleter, QFormLayout, QGridLayout, QLabel,
     QLineEdit, QPlainTextEdit, QTabWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -20,7 +20,8 @@ from tooling_library.catalog import (
 )
 from tooling_library.model import SupplierPrice, ToolItem, format_inches, format_money, item_types
 
-from .editing import RefreshCombo, button, choose_iso_date
+from .date_field import DateField
+from .editing import RefreshCombo, button
 from .flow_layout import flow_row
 from .toggle_switch import ToggleSwitch
 from .tooling_widgets import (
@@ -264,18 +265,14 @@ class SupplierDialog(ToolForm):
         self.price = QLineEdit(text(self.original.price))
         self.pack_qty = QLineEdit(text(self.original.pack_qty))
         self.pack_qty.setPlaceholderText("Blank uses the item's pack quantity")
-        self.price_date = QLineEdit(self.original.price_date)
-        self.price_date.setPlaceholderText("YYYY-MM-DD")
-        date_row = QHBoxLayout()
-        date_row.addWidget(self.price_date, 1)
-        date_row.addWidget(button("Choose...", self.choose_date))
+        self.price_date = DateField(self.original.price_date, parent=self)
         self.preferred = ToggleSwitch("Preferred supplier")
         self.preferred.setChecked(self.original.is_preferred)
         form.addRow("Supplier", self.supplier)
         form.addRow("Supplier part #", self.part)
         form.addRow("Price per pack", self.price)
         form.addRow("Pack qty for this part #", self.pack_qty)
-        form.addRow("Price date", date_row)
+        form.addRow("Price date", self.price_date)
         form.addRow(self.preferred)
         self.body.addWidget(hint("Suggestions are active suppliers from Contact Registry. Typed names are kept."))
         self.add_buttons("OK")
@@ -293,9 +290,6 @@ class SupplierDialog(ToolForm):
                 label.setData(name, ID)
                 self.names.appendRow(label)
             self.supplier.setEditText(current)
-
-    def choose_date(self) -> None:
-        choose_iso_date(self, "Price Date", self.price_date)
 
     def value(self) -> SupplierPrice:
         if not self.supplier.currentText().strip():

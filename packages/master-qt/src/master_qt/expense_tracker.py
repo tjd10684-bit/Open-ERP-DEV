@@ -13,30 +13,53 @@ from expense_tracker.expense_model import (
     Purchase, iso_date, money, number, purchase_to_dict,
 )
 from expense_tracker.reporting import expense_rows
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QTabWidget, QTableWidget, QTableWidgetItem, QTextEdit,
-    QVBoxLayout, QWidget,
+    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
+    QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QTabWidget, QTableWidget,
+    QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from qms_common.document_store import (
     copy_into_folder, ensure_folder, is_root_relative, make_link, receipts_folder, resolve_link, to_relative,
 )
 
-from .requests import Request, api_context
+from .date_field import DateField
+from .opening import open_local
+from .requests import RequestOwner, api_context
+from .toggle_switch import ToggleSwitch
+from .widgets import bold, hint
+
+RECEIPT_NOTICE = (
+    "Files are saved/opened only after the Finance API confirms the workspace document-root identity "
+    "and the local folder marker matches. Selected external receipts are copied into "
+    "300 FINANCE/RECEIPTS/<year>; existing root-relative links are preserved."
+)
 
 
-class ExpenseTrackerPage(QWidget):
+def _section(title: str) -> tuple[QGroupBox, QGridLayout]:
+    box = QGroupBox(title)
+    grid = QGridLayout(box)
+    grid.setContentsMargins(12, 18, 12, 12)
+    grid.setHorizontalSpacing(10)
+    grid.setVerticalSpacing(8)
+    return box, grid
+
+
+def _shrinkable(combo: QComboBox, characters: int = 12) -> QComboBox:
+    # Long supplier/category names must not force the three-column header wider than the page.
+    combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(characters)
+    return combo
+
+
+class ExpenseTrackerPage(RequestOwner, QWidget):
     """Purchase entry and a compact API-backed purchase overview."""
 
     def __init__(self, client: ApiClient | None = None) -> None:
         super().__init__()
         self.client = client
         self.store = RemoteExpenseStore(client) if client is not None else None
-        self.request: Request | None = None
         self._pending_purchase_id: str | None = None
         self.purchase = Purchase()
         self._original: Purchase | None = None
@@ -52,7 +75,9 @@ class ExpenseTrackerPage(QWidget):
         root.addWidget(title)
         self.tabs = QTabWidget()
         root.addWidget(self.tabs, 1)
-        self.entry_tab = QWidget()
+        self.entry_tab = QScrollArea()
+        self.entry_tab.setWidgetResizable(True)
+        self.entry_tab.setFrameShape(QScrollArea.Shape.NoFrame)
         self.overview_tab = QWidget()
         self.tabs.addTab(self.entry_tab, "Expense Entry")
         self.tabs.addTab(self.overview_tab, "Overview")
@@ -65,10 +90,6 @@ class ExpenseTrackerPage(QWidget):
         self._set_edit_enabled(client is not None)
         if client is not None:
             self.reload_references()
-
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
 
     @property
     def dirty(self) -> bool:
@@ -86,7 +107,8 @@ class ExpenseTrackerPage(QWidget):
         ) == QMessageBox.StandardButton.Discard
 
     def _build_entry(self) -> None:
-        layout = QVBoxLayout(self.entry_tab)
+        body = QWidget()
+        layout = QVBoxLayout(body)
         toolbar = QHBoxLayout()
         self.new_button = QPushButton("New Expense")
         self.credit_button = QPushButton("New Supplier Credit")
@@ -97,86 +119,149 @@ class ExpenseTrackerPage(QWidget):
                        self.save_button, self.open_button):
             toolbar.addWidget(button)
         layout.addLayout(toolbar)
-        header = QFormLayout()
-        self.supplier = QComboBox()
+
+        self._header = QGridLayout()
+        purchase, grid = _section("Purchase")
+        self.supplier = _shrinkable(QComboBox(), 16)
         self.supplier.setEditable(False)
-        self.date = QLineEdit(self.purchase.expense_date)
-        self.reference = QLineEdit()
-        self.notes = QLineEdit()
-        self.kind = QComboBox()
+        self.kind = _shrinkable(QComboBox(), 8)
         self.kind.addItems(("Expense", "Supplier Credit"))
         self.kind.setEnabled(False)
-        self.paid_from = QComboBox()
-        self.paid_from.addItems(PAID_FROM)
-        self.bill = QCheckBox("Track as bill in Accounts Payable")
-        self.due_date = QLineEdit()
-        for label, field in (
-            ("Supplier / Payee", self.supplier), ("Date (YYYY-MM-DD)", self.date),
-            ("Purchase Reference", self.reference), ("Notes", self.notes), ("Kind", self.kind),
-            ("Paid from", self.paid_from), ("Bill", self.bill), ("Due date (YYYY-MM-DD)", self.due_date),
+        self.kind.setToolTip("Set by New Expense or New Supplier Credit.")
+        self.date = DateField(self.purchase.expense_date, clearable=False)
+        self.reference = QLineEdit()
+        self.reference.setToolTip("Supplier-side order / invoice reference; not a customer PO.")
+        self.notes = QLineEdit()
+        for label, field, row, column, span in (
+            ("Supplier / Payee", self.supplier, 0, 0, 1), ("Kind", self.kind, 0, 2, 1),
+            ("Date", self.date, 1, 0, 1), ("Reference", self.reference, 1, 2, 1),
+            ("Notes", self.notes, 2, 0, 3),
         ):
-            header.addRow(label, field)
-        layout.addLayout(header)
-        receipt_row = QHBoxLayout()
+            grid.addWidget(QLabel(label), row, column)
+            grid.addWidget(field, row, column + 1, 1, span)
+        grid.setColumnStretch(1, 3)
+        grid.setColumnStretch(3, 2)
+        grid.setRowStretch(3, 1)
+
+        payment, grid = _section("Payment")
+        self.paid_from = _shrinkable(QComboBox())
+        self.paid_from.addItems(PAID_FROM)
+        self.bill = ToggleSwitch("Track as bill in AP")
+        self.bill.setToolTip("Track this purchase as a bill in Accounts Payable.")
+        self.due_date = DateField()
+        self.credit_allocations_button = QPushButton("Credit Links / Applications...")
+        self.credit_allocations_button.setToolTip("Link or apply a supplier credit.")
+        for row, (label, field) in enumerate((
+            ("Paid from", self.paid_from), ("Bill", self.bill), ("Due date", self.due_date),
+        )):
+            grid.addWidget(QLabel(label), row, 0)
+            grid.addWidget(field, row, 1)
+        grid.addWidget(self.credit_allocations_button, 3, 0, 1, 2)
+        grid.setColumnStretch(1, 1)
+        grid.setRowStretch(4, 1)
+
+        receipt, grid = _section("Receipt")
         self.receipt_path = QLineEdit()
         self.receipt_path.setReadOnly(True)
-        self.receipt_browse_button = QPushButton("Attach Receipt...")
+        self.receipt_browse_button = QPushButton("Attach...")
+        self.receipt_browse_button.setToolTip("Attach Receipt...")
         self.receipt_open_button = QPushButton("Open")
         self.receipt_clear_button = QPushButton("Clear")
-        receipt_row.addWidget(self.receipt_path, 1)
-        for control in (self.receipt_browse_button, self.receipt_open_button, self.receipt_clear_button):
-            receipt_row.addWidget(control)
-        layout.addLayout(receipt_row)
-        self.receipt_notice = QLabel(
-            "Files are saved/opened only after the Finance API confirms the workspace document-root identity "
-            "and the local folder marker matches. Selected external receipts are copied into "
-            "300 FINANCE/RECEIPTS/<year>; existing root-relative links are preserved."
-        )
-        self.receipt_notice.setWordWrap(True)
-        layout.addWidget(self.receipt_notice)
-        editor = QFormLayout()
-        self.category = QComboBox()
+        grid.addWidget(self.receipt_path, 0, 0, 1, 3)
+        for column, control in enumerate(
+            (self.receipt_browse_button, self.receipt_open_button, self.receipt_clear_button)
+        ):
+            grid.addWidget(control, 1, column)
+        self.receipt_notice = hint("Copied on save to\n300 FINANCE/RECEIPTS")
+        # A wrapped label would make the scroll area reserve height for a narrower width.
+        self.receipt_notice.setWordWrap(False)
+        self.receipt_notice.setToolTip(RECEIPT_NOTICE)
+        grid.addWidget(self.receipt_notice, 2, 0, 1, 3)
+        grid.setRowStretch(3, 1)
+        self._header_groups = (purchase, payment, receipt)
+        layout.addLayout(self._header)
+
+        item, self._item_grid = _section("Item")
+        self.category = _shrinkable(QComboBox())
         self.part = QLineEdit()
         self.description = QTextEdit()
-        self.description.setMaximumHeight(70)
+        self.description.setMinimumHeight(48)
+        self.description.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.pricing_mode = QComboBox()
         self.pricing_mode.addItems(("Per Unit", "Flat Amount"))
         self.quantity = QLineEdit("1")
         self.price = QLineEdit()
-        for label, field in (
-            ("Category", self.category), ("Supplier Part #", self.part),
-            ("Description", self.description), ("Pricing", self.pricing_mode),
-            ("Quantity", self.quantity), ("Unit price / amount", self.price),
-        ):
-            editor.addRow(label, field)
-        layout.addLayout(editor)
-        actions = QHBoxLayout()
+        self.price_label = QLabel("Unit price")
+        self.line_total = hint("Line total: --")
+        self.line_total.setWordWrap(False)
+        self.line_total.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        # Fixed width so a growing total never reflows the item editor.
+        self.line_total.setMinimumWidth(self.line_total.fontMetrics().horizontalAdvance("Line total: $000000.00"))
+        self.line_total.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.add_line_button = QPushButton("Add Line")
-        self.edit_line_button = QPushButton("Edit Selected")
-        self.remove_line_button = QPushButton("Remove Selected")
-        self.credit_allocations_button = QPushButton("Credit Links / Applications...")
-        for button in (
-            self.add_line_button, self.edit_line_button, self.remove_line_button, self.credit_allocations_button,
-        ):
-            actions.addWidget(button)
-        layout.addLayout(actions)
+        description_label = QLabel("Description")
+        description_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        # (widget, wide cell, narrow cell); cells are (row, column[, row span, column span]).
+        self._placements = {
+            self._header: (
+                (purchase, (0, 0), (0, 0, 1, 2)),
+                (payment, (0, 1), (1, 0)),
+                (receipt, (0, 2), (1, 1)),
+            ),
+            self._item_grid: (
+                (QLabel("Category"), (0, 0), (0, 0)),
+                (self.category, (0, 1), (0, 1)),
+                (QLabel("Supplier Part #"), (0, 2), (0, 2)),
+                (self.part, (0, 3), (0, 3, 1, 2)),
+                (description_label, (1, 0), (1, 0)),
+                (self.description, (1, 1, 2, 3), (1, 1, 1, 4)),
+                (QLabel("Pricing"), (0, 4), (2, 0)),
+                (self.pricing_mode, (0, 5, 1, 2), (2, 1)),
+                (QLabel("Qty"), (1, 4), (2, 2)),
+                (self.quantity, (1, 5), (2, 3, 1, 2)),
+                (self.price_label, (2, 4), (3, 0)),
+                (self.price, (2, 5), (3, 1)),
+                (self.line_total, (1, 6), (3, 2, 1, 2)),
+                (self.add_line_button, (2, 6), (3, 4)),
+            ),
+        }
+        self._stretches = {
+            self._header: ({0: 5, 1: 3, 2: 3}, {0: 1, 1: 1}),
+            self._item_grid: ({1: 2, 3: 3, 5: 1}, {1: 1, 3: 1}),
+        }
+        self._wide: bool | None = None
+        self._arrange_entry(True)
+        layout.addWidget(item)
+
+        lines, lines_layout = _section("Lines")
         self.lines = QTableWidget(0, 7)
         self.lines.setHorizontalHeaderLabels(("Part #", "Description", "Pricing", "Qty", "Price", "Total", "Category"))
         self.lines.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.lines.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.lines.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.lines.horizontalHeader().setStretchLastSection(True)
-        layout.addWidget(self.lines, 1)
-        totals = QHBoxLayout()
+        self.lines.setMinimumHeight(110)
+        lines_layout.addWidget(self.lines, 0, 0)
+        footer = QHBoxLayout()
+        self.edit_line_button = QPushButton("Edit Selected")
+        self.remove_line_button = QPushButton("Remove Selected")
         self.tax = QLineEdit()
         self.shipping = QLineEdit()
-        self.total_label = QLabel()
-        totals.addWidget(QLabel("Tax"))
-        totals.addWidget(self.tax)
-        totals.addWidget(QLabel("Shipping"))
-        totals.addWidget(self.shipping)
-        totals.addWidget(self.total_label, 1)
-        layout.addLayout(totals)
+        self.total_label = bold(QLabel())
+        footer.addWidget(self.edit_line_button)
+        footer.addWidget(self.remove_line_button)
+        footer.addStretch(1)
+        for label, field in (("Tax", self.tax), ("Shipping", self.shipping)):
+            field.setMaximumWidth(110)
+            footer.addWidget(QLabel(label))
+            footer.addWidget(field)
+        footer.addSpacing(8)
+        footer.addWidget(self.total_label)
+        lines_layout.addLayout(footer, 1, 0)
+        lines_layout.setRowStretch(0, 1)
+        layout.addWidget(lines, 1)
+        self.entry_tab.setWidget(body)
+        self.entry_tab.installEventFilter(self)
         self.new_button.clicked.connect(lambda: self._new("Expense"))
         self.credit_button.clicked.connect(lambda: self._new("Supplier Credit"))
         self.duplicate_button.clicked.connect(self.duplicate_current)
@@ -195,12 +280,42 @@ class ExpenseTrackerPage(QWidget):
         ))
         self.tax.textChanged.connect(self._update_total)
         self.shipping.textChanged.connect(self._update_total)
+        self.pricing_mode.currentTextChanged.connect(self._preview_line)
+        self.quantity.textChanged.connect(self._preview_line)
+        self.price.textChanged.connect(self._preview_line)
+
+    def _arrange_entry(self, wide: bool) -> None:
+        """Lay the header groups three across and the item editor in one band, or stack both when narrow."""
+        if wide == self._wide:
+            return
+        self._wide = wide
+        for grid, placements in self._placements.items():
+            for widget, *_ in placements:
+                grid.removeWidget(widget)
+            for widget, wide_cell, narrow_cell in placements:
+                grid.addWidget(widget, *(wide_cell if wide else narrow_cell))
+            for column in range(grid.columnCount()):
+                grid.setColumnStretch(column, 0)
+            for column, stretch in self._stretches[grid][0 if wide else 1].items():
+                grid.setColumnStretch(column, stretch)
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.entry_tab and event.type() == QEvent.Type.Resize:
+            body = self.entry_tab.widget().layout().contentsMargins()
+            needed = (
+                sum(group.minimumSizeHint().width() for group in self._header_groups)
+                + 2 * max(self._header.horizontalSpacing(), 0) + body.left() + body.right()
+            )
+            # Always allow for the vertical scrollbar so showing it cannot flip the arrangement back.
+            available = self.entry_tab.width() - self.entry_tab.verticalScrollBar().sizeHint().width()
+            self._arrange_entry(available >= needed)
+        return super().eventFilter(watched, event)
 
     def _build_overview(self) -> None:
         layout = QVBoxLayout(self.overview_tab)
         actions = QHBoxLayout()
         self.refresh_button = QPushButton("Refresh")
-        self.show_lines = QCheckBox("Show line totals")
+        self.show_lines = ToggleSwitch("Show line totals")
         self.summary = QLabel("No overview loaded.")
         actions.addWidget(self.refresh_button)
         actions.addWidget(self.show_lines)
@@ -219,22 +334,22 @@ class ExpenseTrackerPage(QWidget):
     def _run(self, action, finished, failed=None) -> None:
         if self.client is None or self.busy:
             return
-        self.setEnabled(False)
+
         def finish(result):
-            self.setEnabled(True)
             finished(result)
             # On first open the supplier/category request starts an overview request.
             if self._pending_purchase_id and not self.busy:
                 identity, self._pending_purchase_id = self._pending_purchase_id, None
                 self.load_purchase(identity)
+
         def error(exc):
-            self.setEnabled(True)
             self._pending_purchase_id = None
             self.status.setText(str(exc))
             if failed:
                 failed(exc)
+
         client = self.client
-        self.request = Request(self, lambda: self._with_api(client, action), finish, error)
+        self.launch(lambda: self._with_api(client, action), finish, error, freeze=True)
 
     @staticmethod
     def _with_api(client, action):
@@ -388,6 +503,18 @@ class ExpenseTrackerPage(QWidget):
         self.pricing_mode.setCurrentText(line.pricing_mode)
         self.quantity.setText(str(line.quantity) if line.quantity is not None else "")
         self.price.setText(str(line.price))
+
+    def _preview_line(self, *_args) -> None:
+        flat = self.pricing_mode.currentText() == "Flat Amount"
+        self.price_label.setText("Amount" if flat else "Unit price")
+        try:
+            price = number(self.price.text(), "Price")
+            quantity = Decimal(1) if flat else number(self.quantity.text(), "Quantity", positive=True)
+            self.line_total.setText(f"Line total: ${money(price * quantity):.2f}")
+            self.line_total.setToolTip("")
+        except ValueError as error:
+            self.line_total.setText("Line total: --")
+            self.line_total.setToolTip(str(error) if self.price.text().strip() else "")
 
     def remove_line(self) -> None:
         index = self.lines.currentRow()
@@ -554,7 +681,8 @@ class ExpenseTrackerPage(QWidget):
             self.status.setText("No receipt is attached.")
             return
         if self._receipt_source is not None:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._receipt_source)))
+            if not open_local(self._receipt_source):
+                self.status.setText(f"The file could not be opened: {self._receipt_source}")
             return
         if not is_root_relative(link):
             self.status.setText(
@@ -573,7 +701,7 @@ class ExpenseTrackerPage(QWidget):
             return path
 
         def opened(path):
-            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            if not open_local(path):
                 self.status.setText(f"The file could not be opened: {path}")
 
         self._run(locate, opened)
@@ -689,7 +817,7 @@ class CreditAllocationDialog(QDialog):
         self.purpose = QComboBox()
         self.purpose.addItems(("Related Purchase", "Applied to Purchase"))
         self.amount = QLineEdit()
-        self.applied_date = QLineEdit()
+        self.applied_date = DateField()
         self.listing = QTableWidget(0, 4)
         self.listing.setHorizontalHeaderLabels(("Purchase", "Purpose", "Amount", "Applied Date"))
         self.add = QPushButton("Add / Replace")

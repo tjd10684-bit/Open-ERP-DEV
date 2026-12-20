@@ -27,8 +27,9 @@ from qms_common.document_store import DocumentStoreError
 
 from .flow_layout import flow_row
 from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
-from .requests import Request, api_context
-from .widgets import tree
+from .requests import RequestOwner, api_context
+from .result_colors import result_colors
+from .widgets import bold, tree
 
 SUMMARY_COLUMNS = (
     ("balloon", "Balloon", 90), ("nominal", "Nominal", 130), ("max_limit", "Max Tol", 130),
@@ -39,12 +40,6 @@ DETAIL_COLUMNS = (
     ("min_limit", "Min Tol", 90), ("inputs", "Inputs", 170), ("measurement", "Measurement", 110),
     ("result", "Result", 90), ("asset", "Asset", 320),
 )
-RESULT_COLORS = {
-    "PASS": ("#39b54a", "white"),
-    "FAIL": ("#d93636", "white"),
-    "SKIP": ("#f6d365", "black"),
-    "PENDING": ("#d9d9d9", "black"),
-}
 REPORT_ERRORS = (ExcelStorageError, DocumentStoreError, OSError, ValueError)
 DOWNLOADS = "Open ERP - Inspection Reports"
 NO_JOB = "No job workbook loaded"
@@ -81,7 +76,7 @@ def _centred_tree(columns) -> QTreeWidget:
     return view
 
 
-class ResultsPanel(QWidget):
+class ResultsPanel(RequestOwner, QWidget):
     """Display characteristic statistics from the active job workbook."""
 
     def __init__(self, client: ApiClient | None = None) -> None:
@@ -92,7 +87,6 @@ class ResultsPanel(QWidget):
         self.current_part_index = 0
         self._measurements = []
         self._characteristics = []
-        self.request: Request | None = None
         # The Inspection tab writes the workbook in the background; the page sets this to wait for it.
         self.before_read: Callable[[], None] | None = None
         layout = QVBoxLayout(self)
@@ -127,11 +121,7 @@ class ResultsPanel(QWidget):
         detail_layout = QVBoxLayout(detail_box)
         detail_layout.setContentsMargins(0, 4, 0, 0)
         part_row = QHBoxLayout()
-        self.part_label = QLabel("Part Number: -")
-        font = self.part_label.font()
-        font.setPointSize(11)
-        font.setBold(True)
-        self.part_label.setFont(font)
+        self.part_label = bold(QLabel("Part Number: -"), 11)
         self.part_label.setAccessibleName("Part Number")
         part_row.addWidget(self.part_label, 1)
         self.previous_part_button = QPushButton("Last Part")
@@ -157,10 +147,6 @@ class ResultsPanel(QWidget):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self._set_part_buttons()
-
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
 
     def set_job(self, job_path) -> None:
         self.job_path = Path(job_path) if job_path else None
@@ -248,8 +234,8 @@ class ResultsPanel(QWidget):
         part_id = self.part_ids[self.current_part_index]
         self.part_label.setText(f"Part Number: {part_id} ({self.current_part_index + 1} of {len(self.part_ids)})")
         measurements = {item.balloon: item for item in self._measurements if item.part_id == part_id}
-        bold = QFont(self.detail.font())
-        bold.setBold(True)
+        bold_font = QFont(self.detail.font())
+        bold_font.setBold(True)
         for characteristic in self._characteristics:
             measurement = measurements.get(characteristic.balloon)
             if measurement is None:
@@ -270,10 +256,10 @@ class ResultsPanel(QWidget):
                 format_number(minimum), inputs, recorded, result, asset_text(measurement),
             ))
             column = 7
-            background, foreground = RESULT_COLORS.get(result, RESULT_COLORS["PENDING"])
+            background, foreground = result_colors(result)
             item.setBackground(column, QBrush(QColor(background)))
             item.setForeground(column, QBrush(QColor(foreground)))
-            item.setFont(column, bold)
+            item.setFont(column, bold_font)
             item.setTextAlignment(8, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             item.setToolTip(8, item.text(8))
 
@@ -296,6 +282,8 @@ class ResultsPanel(QWidget):
 
     def _start(self, action: Callable[[], object], finished: Callable[[object], None], title: str,
                working: str) -> None:
+        if self.busy:
+            return
         client = self.client
         previous = self.status.text()
 
@@ -312,7 +300,7 @@ class ResultsPanel(QWidget):
             finished(result)
 
         self._set_busy(True, working)
-        self.request = Request(self, run, done, failed)
+        self.launch(run, done, failed)
 
     def _set_busy(self, busy: bool, status: str) -> None:
         for button in (self.refresh_button, self.report_button, self.asset_button):

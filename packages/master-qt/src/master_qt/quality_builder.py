@@ -14,18 +14,16 @@ from pathlib import Path
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton,
+    QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from erp_api.client import ApiClient, RemoteJobReviewStore
 from inspection_front_end.document_folders import find_inspection_job, inspection_line_id, link_from_job
-from inspection_front_end.modules.characteristic_images import image_label
 from inspection_front_end.modules.excel_storage import (
-    TWO_GAUGE_MEASUREMENT_TYPE, Characteristic, Document, ExcelStorageError, InspectionPlan, InspectionWorkbook,
-    file_signature, load_workbook_data, save_workbook_data,
+    Document, ExcelStorageError, InspectionWorkbook, file_signature, load_workbook_data, save_workbook_data,
 )
 from inspection_front_end.stores import active
 from inspection_front_end.traveler_jobs import sync_traveler_inspection
@@ -36,19 +34,19 @@ from material_certificates.labels import certificate_id_from_scan
 from material_certificates.persistence import Certificate
 from part_builder.folders import part_build_target
 from qms_common.document_store import DocumentRootNotConfigured, current_document_root
-from qms_common.documents import open_file
 from qms_common.measurement_modules.host import start_measurement_modules
 from qms_common.number_input import positive_whole_number
 from qms_common.record_folders import PART_BUILD, locate_record_folder
 
 from .editing import button, edit_fields
 from .flow_layout import flow_row
-from .quality_drawing import DrawingError, DrawingWindow, plan_pdf_path
+from .opening import open_document
+from .quality_in_process import InProcessPanel
 from .quality_inspection import InspectionPanel
-from .quality_results import ResultsPanel, format_number
-from .requests import Request, api_context
-from .ribbon import NOT_MIGRATED, unavailable_action
-from .widgets import PageLayout, RecordPicker, SortItem, hint, tree
+from .quality_plan import PlanPanel, show_stock_image_manager
+from .quality_results import ResultsPanel
+from .requests import RequestOwner, api_context
+from .widgets import PageLayout, RecordPicker, hint
 
 logger = logging.getLogger(__name__)
 
@@ -74,18 +72,6 @@ PO_COLUMNS = (
     ("PO", "po"), ("Customer", "customer"), ("Part", "part"), ("Rev", "revision"), ("Qty", "quantity"),
     ("Line", "line"), ("Status", "status"),
 )
-PLAN_HINT = "Read-only. Balloon editing, PDF scanning and balloon locations stay in the Tk client for now."
-IN_PROCESS_HINT = "In Process inspection is not migrated to the Qt client yet. Use the Tk client for in-process checks."
-PLAN_COLUMNS = (
-    ("number", "#", 45), ("nominal", "Nominal", 80), ("plus_tol", "+ Tol", 75), ("minus_tol", "- Tol", 75),
-    ("type", "Type", 90), ("description", "Description", 240), ("units", "Units", 60),
-    ("inspection_method", "Inspection Method", 150), ("indicator_method", "Indicator Method", 130),
-    ("indicator_reversed", "Reverse Ind.", 85), ("image_label", "Image", 140),
-)
-# Shown only while the plan has a two-gauge balloon, as in Tk, so the usual table still fits.
-TWO_GAUGE_COLUMNS = ("indicator_method", "indicator_reversed")
-CHARACTERISTIC_ROLE = Qt.ItemDataRole.UserRole + 1
-
 Found = tuple[Path, InspectionWorkbook]
 
 
@@ -234,7 +220,7 @@ def form() -> QFormLayout:
 # -- Job Info -----------------------------------------------------------------------------------
 
 
-class JobInfoPanel(QWidget):
+class JobInfoPanel(RequestOwner, QWidget):
     """Open or prepare a job and update its workbook without replacing recorded measurements."""
 
     busy_changed = Signal(bool)
@@ -244,7 +230,6 @@ class JobInfoPanel(QWidget):
         self.client = client
         self.default_inspector = default_inspector
         self.current_job_path: Path | None = None
-        self.request: Request | None = None
         self.loaded: Callable[[Path, InspectionWorkbook], None] | None = None
         self.cleared: Callable[[], None] | None = None
         self.before_write: Callable[[], bool] = lambda: True
@@ -303,10 +288,6 @@ class JobInfoPanel(QWidget):
         layout.addStretch()
         self.clear_fields()
 
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
-
     def _set_busy(self, busy: bool, status: str = "") -> None:
         workspace = self.client is not None
         for widget in (self.scan, self.use_traveler, self.choose_po, self.create_button):
@@ -320,6 +301,8 @@ class JobInfoPanel(QWidget):
 
     def _start(self, title: str, working: str, action: Callable[[], object],
                finished: Callable[[object], None], failed: Callable[[Exception], None] | None = None) -> None:
+        if self.busy:
+            return
         client = self.client
 
         def run():
@@ -338,7 +321,7 @@ class JobInfoPanel(QWidget):
             finished(result)
 
         self._set_busy(True, working)
-        self.request = Request(self, run, done, report)
+        self.launch(run, done, report)
 
     # -- fields ---------------------------------------------------------------------------
 
@@ -387,10 +370,12 @@ class JobInfoPanel(QWidget):
         )
 
     def edit_job(self) -> None:
-        values = edit_fields(self, "Save Job Details", {
-            "Inspector": self.inspector.text(), "Inspection date (YYYY-MM-DD)": self.inspection_date.text(),
-            "Quantity": self.quantity.text(),
-        })
+        values = edit_fields(
+            self, "Save Job Details", {
+                "Inspector": self.inspector.text(), "Inspection date": self.inspection_date.text(),
+                "Quantity": self.quantity.text(),
+            }, date_fields={"Inspection date"},
+        )
         if values:
             self.save_details(*values)
 
@@ -615,170 +600,13 @@ class JobInfoPanel(QWidget):
         if not path.is_file():
             QMessageBox.critical(self, "Material Certificate", f"The material certificate could not be found:\n{path}")
             return
-        try:
-            open_file(path)
-        except OSError as error:
-            QMessageBox.critical(self, "Material Certificate", f"Could not open the material certificate:\n{error}")
-
-
-# -- Inspection Plan ----------------------------------------------------------------------------
-
-
-class PlanPanel(QWidget):
-    """The loaded job's inspection plan, read-only, with its drawing."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.plan: InspectionPlan | None = None
-        self.job_path: Path | None = None
-        self.drawing_window: DrawingWindow | None = None
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 8, 0, 0)
-        layout.setSpacing(8)
-        fields = form()
-        self.fields: dict[str, QLineEdit] = {}
-        for key, label in (
-            ("part_number", "Part Number"), ("revision", "Revision"), ("customer", "Customer"),
-            ("inspection_pdf", "Inspection PDF"),
-        ):
-            self.fields[key] = read_only(label)
-            fields.addRow(f"{label}:", self.fields[key])
-        layout.addLayout(fields)
-        self.show_drawing_button = QPushButton("Show Drawing")
-        self.show_drawing_button.clicked.connect(self.show_drawing)
-        self.open_pdf_button = QPushButton("Open PDF")
-        self.open_pdf_button.clicked.connect(self.open_pdf)
-        layout.addWidget(flow_row(self.show_drawing_button, self.open_pdf_button))
-        layout.addWidget(hint(PLAN_HINT))
-        self.view = tree(PLAN_COLUMNS)
-        self.view.setAccessibleName("Characteristics")
-        self.view.setMinimumHeight(120)
-        self.view.itemSelectionChanged.connect(self._sync_drawing)
-        layout.addWidget(self.view, 1)
-        self.status = QLabel("No inspection plan loaded.")
-        self.status.setAccessibleName("Plan status")
-        layout.addWidget(self.status)
-        self.display_plan(None, None)
-
-    def pdf_path(self) -> Path | None:
-        return plan_pdf_path(self.plan, self.job_path)
-
-    def _image_path(self, image: str) -> str:
-        # Job workbooks store images relative to themselves, as the Inspection tab reads them.
-        if image and not Path(image).is_absolute() and self.job_path:
-            return str(self.job_path.parent / image)
-        return image
-
-    def display_plan(self, plan: InspectionPlan | None, job_path: Path | None) -> None:
-        self.plan = plan
-        self.job_path = job_path
-        for key, field in self.fields.items():
-            field.setText(getattr(plan, key) if plan else "")
-        self.view.clear()
-        characteristics = plan.characteristics if plan else []
-        columns = tuple(key for key, _heading, _width in PLAN_COLUMNS)
-        for index, characteristic in enumerate(characteristics):
-            item = SortItem(self.view, columns, {
-                "number": str(characteristic.balloon),
-                "nominal": format_number(characteristic.nominal),
-                "plus_tol": format_number(characteristic.plus_tolerance),
-                "minus_tol": format_number(characteristic.minus_tolerance),
-                "type": characteristic.measurement_type,
-                "description": characteristic.description,
-                "units": characteristic.units,
-                "inspection_method": characteristic.inspection_method,
-                "indicator_method": characteristic.indicator_method,
-                "indicator_reversed": "Yes" if characteristic.indicator_reversed else "",
-                "image_label": image_label(self._image_path(characteristic.image)),
-            }, {
-                "number": characteristic.balloon,
-                "nominal": characteristic.nominal, "plus_tol": characteristic.plus_tolerance,
-                "minus_tol": characteristic.minus_tolerance,
-            })
-            item.setData(0, CHARACTERISTIC_ROLE, index)
-        self.view.sortByColumn(0, Qt.SortOrder.AscendingOrder)
-        two_gauge = any(item.measurement_type == TWO_GAUGE_MEASUREMENT_TYPE for item in characteristics)
-        for key in TWO_GAUGE_COLUMNS:
-            self.view.setColumnHidden(columns.index(key), not two_gauge)
-        pdf = self.pdf_path()
-        self.show_drawing_button.setEnabled(pdf is not None)
-        self.open_pdf_button.setEnabled(pdf is not None)
-        self.status.setText(
-            f"{len(characteristics)} characteristic{'s' if len(characteristics) != 1 else ''}."
-            if plan else "No inspection plan loaded."
-        )
-        self._sync_drawing()
-
-    def selected_characteristic(self) -> Characteristic | None:
-        items = self.view.selectedItems()
-        if not items or self.plan is None:
-            return None
-        return self.plan.characteristics[items[0].data(0, CHARACTERISTIC_ROLE)]
-
-    def _missing_pdf(self, title: str) -> Path | None:
-        path = self.pdf_path()
-        if path is None:
-            QMessageBox.warning(self, title, "No inspection PDF is stored in the loaded inspection plan.")
-            return None
-        if not path.is_file():
-            QMessageBox.critical(self, title, f"The inspection PDF could not be found:\n{path}")
-            return None
-        return path
-
-    def open_pdf(self) -> None:
-        path = self._missing_pdf("Inspection PDF")
-        if path is None:
-            return
-        try:
-            open_file(path)
-        except OSError as error:
-            QMessageBox.critical(self, "Inspection PDF", f"Could not open the inspection PDF:\n{error}")
-
-    def show_drawing(self) -> None:
-        if self._missing_pdf("Inspection Drawing") is None:
-            return
-        if self.drawing_window is None:
-            plan = self.plan
-            title = "Inspection Plan Drawing"
-            if plan and plan.part_number:
-                title += f" - {plan.part_number}" + (f" rev {plan.revision}" if plan.revision else "")
-            window = DrawingWindow(self.window(), title)
-            window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-            window.destroyed.connect(self._drawing_closed)
-            self.drawing_window = window
-        self.drawing_window.showNormal()
-        self._sync_drawing()
-        self.drawing_window.raise_()
-
-    def _drawing_closed(self) -> None:
-        self.drawing_window = None
-
-    def _sync_drawing(self) -> None:
-        window = self.drawing_window
-        if window is None:
-            return
-        path = self.pdf_path()
-        if path is None:
-            window.show_message("No inspection drawing for the loaded plan.")
-            return
-        try:
-            window.show_pdf(path)
-        except DrawingError as error:
-            window.show_message(str(error))
-            return
-        window.highlight(self.selected_characteristic())
+        open_document(self, "Material Certificate", path, "the material certificate")
 
 
 # -- the page -----------------------------------------------------------------------------------
 
 
-def placeholder(text: str) -> QWidget:
-    widget = QWidget()
-    layout = QVBoxLayout(widget)
-    layout.setContentsMargins(0, 12, 0, 0)
-    layout.addWidget(hint(text))
-    layout.addStretch()
-    return widget
+
 
 
 class QualityBuilderPage(QScrollArea):
@@ -799,13 +627,18 @@ class QualityBuilderPage(QScrollArea):
         layout.addWidget(self.notice)
 
         self.job_info = JobInfoPanel(client, default_inspector)
-        self.plan_view = PlanPanel()
+        self.plan_view = PlanPanel(client)
+        self.in_process = InProcessPanel(lambda: self.plan_view.get_current_plan())
         self.inspection = InspectionPanel()
         self.results = ResultsPanel(client)
         self.job_info.loaded = self._job_loaded
         self.job_info.before_write = self.inspection.confirm_close
         self.job_info.cleared = self._job_cleared
-        self.job_info.plan_shown = lambda: self.plan_view.plan is not None
+        self.job_info.plan_shown = (
+            lambda: self.plan_view.plan is not None or self.plan_view.has_unsaved_changes()
+        )
+        self.plan_view.confirm_replace = self._confirm_plan_replaced
+        self.plan_view.plan_replaced = self._plan_replaced
         self.inspection.plan_changed = self._plan_changed
         self.results.before_read = self.inspection.wait_for_saves
 
@@ -814,8 +647,7 @@ class QualityBuilderPage(QScrollArea):
         self.tabs.setDocumentMode(True)
         self.tabs.addTab(self.job_info, "Job Info")
         self.tabs.addTab(self.plan_view, "Inspection Plan")
-        in_process = self.tabs.addTab(placeholder(IN_PROCESS_HINT), "In Process")
-        self.tabs.setTabToolTip(in_process, NOT_MIGRATED)
+        self.tabs.addTab(self.in_process, "In Process")
         self.inspection_scroll = QScrollArea()
         self.inspection_scroll.setWidgetResizable(True)
         self.inspection_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -828,40 +660,72 @@ class QualityBuilderPage(QScrollArea):
 
     def ribbon_menu(self) -> QMenu:
         menu = QMenu("Settings", self)
-        unavailable_action(menu, "Stock Inspection Images...")
+        menu.addAction("Stock Inspection Images...").triggered.connect(
+            lambda: show_stock_image_manager(self, self.client)
+        )
         menu.addAction("Measurement Devices...").triggered.connect(lambda: self.inspection.configure_devices(self))
         return menu
 
     @property
     def busy(self) -> bool:
-        return self.job_info.busy or self.results.busy
+        return self.job_info.busy or self.results.busy or self.plan_view.busy
 
     def confirm_close(self) -> bool:
         """Do not close until recorded measurements are safely written."""
-        return self.inspection.confirm_close()
+        if self.plan_view.busy:
+            QMessageBox.information(
+                self, "Inspection Plan", "Wait for the part selection to finish before closing Quality Builder.",
+            )
+            return False
+        return self.inspection.confirm_close() and self.in_process.inspection.confirm_close()
 
     def _job_loaded(self, path: Path, inspection: InspectionWorkbook) -> None:
         self.plan_view.display_plan(inspection.plan, path)
         self.inspection.set_job(inspection.plan, inspection.batch, path)
+        self.in_process.set_job(inspection.plan, inspection.batch, path)
         self.results.set_job(path)
 
     def _job_cleared(self) -> None:
         # Like Tk, New Job keeps the plan on view and clears the job's inspection and results.
         self.inspection.clear_job()
+        self.in_process.clear_job()
         self.results.set_job(None)
 
     def _plan_changed(self) -> None:
-        if self.inspection.plan is not None:
+        if self.inspection.plan is not None and not self.plan_view.has_unsaved_changes():
             self.plan_view.display_plan(self.inspection.plan, self.inspection.job_path)
+
+    def _confirm_plan_replaced(self) -> bool:
+        if self.job_info.current_job_path is None:
+            return True
+        if QMessageBox.question(
+            self, "Change Inspection Plan",
+            "Changing the inspection plan will clear the current job information. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return False
+        return self.confirm_close()
+
+    def _plan_replaced(self) -> None:
+        if self.job_info.current_job_path is not None:
+            self.job_info.clear_fields()
+            self._job_cleared()
 
     def _tab_changed(self, index: int) -> None:
         widget = self.tabs.widget(index)
         if widget is self.inspection_scroll:
             # Let the tab finish switching before the equipment review opens over it.
             QTimer.singleShot(0, self._start_inspection)
+        elif widget is self.in_process:
+            QTimer.singleShot(0, self._start_in_process)
         elif widget is self.results:
             self.results.refresh()
 
     def _start_inspection(self) -> None:
         if self.tabs.currentWidget() is self.inspection_scroll:
             self.inspection.start_inspection()
+
+    def _start_in_process(self) -> None:
+        if self.tabs.currentWidget() is self.in_process:
+            self.in_process.start_inspection()

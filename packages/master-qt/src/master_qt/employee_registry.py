@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
     QSplitter, QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -15,8 +15,11 @@ from employee_registry.persistence import EMPLOYMENT_TYPES, PAY_BASES, Employee
 from master_front_end.access import Access
 from qms_common.document_store import sanitize_component
 
-from .editing import confirm_discard, run_editor_request
-from .requests import Request
+from .editing import confirm_discard
+from .date_field import DateField
+from .opening import open_local
+from .requests import RequestOwner
+from .toggle_switch import ToggleSwitch
 from .widgets import hint, tree
 
 
@@ -32,7 +35,7 @@ _TEXT_FIELDS = {
 _LONG_FIELDS = {"mailing_address", "notes"}
 
 
-class EmployeeRegistryPage(QWidget):
+class EmployeeRegistryPage(RequestOwner, QWidget):
     """Employee profiles, drafts, stale-edit recovery and API-workspace document folders."""
 
     session_key = "employee_registry.employee"
@@ -46,7 +49,6 @@ class EmployeeRegistryPage(QWidget):
         self.access = access
         self.store = store if store is not None else (RemoteEmployeeRegistryStore(client) if client else None)
         self.employee = Employee()
-        self.request: Request | None = None
         self.dirty = False
         self._building = False
         layout = QVBoxLayout(self)
@@ -66,7 +68,7 @@ class EmployeeRegistryPage(QWidget):
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(self.refresh)
         actions.addWidget(self.refresh_button)
-        self.show_inactive = QCheckBox("Show inactive")
+        self.show_inactive = ToggleSwitch("Show inactive")
         self.show_inactive.toggled.connect(self.refresh)
         actions.addWidget(self.show_inactive)
         actions.addStretch(1)
@@ -92,6 +94,9 @@ class EmployeeRegistryPage(QWidget):
                 field = QTextEdit()
                 field.setMaximumHeight(78)
                 field.textChanged.connect(self._mark_dirty)
+            elif key in ("hire_date", "end_date"):
+                field = DateField()
+                field.textChanged.connect(self._mark_dirty)
             else:
                 field = QLineEdit()
                 field.textChanged.connect(self._mark_dirty)
@@ -109,7 +114,7 @@ class EmployeeRegistryPage(QWidget):
         self.fields["notes"] = QTextEdit()
         self.fields["notes"].textChanged.connect(self._mark_dirty)
         form.addRow("General notes", self.fields["notes"])
-        self.active = QCheckBox("Active")
+        self.active = ToggleSwitch("Active")
         self.active.toggled.connect(self._mark_dirty)
         form.addRow("", self.active)
         form.addRow(hint(
@@ -122,10 +127,6 @@ class EmployeeRegistryPage(QWidget):
         self._use(self.employee)
         self._update_controls()
         self.refresh()
-
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
 
     def _value(self, key: str) -> str:
         field = self.fields[key]
@@ -159,13 +160,8 @@ class EmployeeRegistryPage(QWidget):
         self.show_inactive.setEnabled(enabled)
 
     def _run(self, action, finished, *, editor=False) -> None:
-        if self.store is None or self.busy:
-            return
-        if editor:
-            self.request = run_editor_request(self, action, finished, self._failed)
-        else:
-            self.request = Request(self, action, finished, self._failed)
-        self._update_controls()
+        if self.store is not None and self.launch(action, finished, self._failed, freeze=editor):
+            self._update_controls()
 
     def _failed(self, error: Exception) -> None:
         self.notice.setText(str(error))
@@ -274,7 +270,7 @@ class EmployeeRegistryPage(QWidget):
             self.notice.setText(str(error))
             self._update_controls()
 
-        self.request = run_editor_request(self, lambda: save_action(False), completed, failed)
+        self.launch(lambda: save_action(False), completed, failed, freeze=True)
         self._update_controls()
 
     def open_documents(self) -> None:
@@ -295,15 +291,13 @@ class EmployeeRegistryPage(QWidget):
 
         def open_folder(result) -> None:
             from pathlib import Path
-            from PySide6.QtGui import QDesktopServices
-            from PySide6.QtCore import QUrl
 
             saved, root = result
             folder = Path(root) / "500 EMPLOYEES" / (
                 f"{sanitize_component(saved.name)} - {saved.entity_id}"
             )
             folder.mkdir(parents=True, exist_ok=True)
-            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            if not open_local(folder):
                 self.notice.setText(f"Could not open {folder}.")
             else:
                 self.notice.setText("Employee documents folder opened.")

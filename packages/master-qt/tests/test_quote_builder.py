@@ -21,6 +21,7 @@ from erp_api.local import LocalApiServer
 from master_front_end.access import FULL_ACCESS, Access
 from master_qt import generated_files
 from master_qt.connection import WorkspaceSession
+from master_qt.date_field import DateField
 from master_qt.quote_builder import QuoteBuilderPage
 from master_qt.quote_dialogs import QuoteSettingsDialog
 from master_qt.quote_history import QuoteHistoryDialog
@@ -76,7 +77,7 @@ def test_quote_layout_fits_and_survives_navigation_and_theme(app, tmp_path):
         assert {group.title() for group in page.findChildren(QGroupBox)} == {
             "Customer / Quote Info", "Part Build", "Quantity && Pricing", "Quote Lines",
         }
-        assert page.requested_date.calendarPopup()
+        assert isinstance(page.requested_date, DateField) and page.requested_date.clearable
         assert all(not button.isEnabled() for button in page.actions.values())
         window.open_module("part_builder")
         window.go_back()

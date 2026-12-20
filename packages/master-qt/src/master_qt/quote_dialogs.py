@@ -11,9 +11,8 @@ from erp_api.client import ApiClient
 from part_builder.part_model import ASSEMBLY_PRICING_POLICIES
 from quote_builder.quote_model import MARKUP_REFERENCE_PERCENTAGES, QuantityTier, Quote
 
-from .editing import run_editor_request
-from .requests import Request
-from .widgets import RecordPicker, hint, tree
+from .requests import RequestOwner
+from .widgets import RecordPicker, hint, tree, warning_label
 
 
 def rounding_increment(value: str | float) -> float:
@@ -27,12 +26,11 @@ def rounding_increment(value: str | float) -> float:
     return amount
 
 
-class QuoteSettingsDialog(QDialog):
+class QuoteSettingsDialog(RequestOwner, QDialog):
     def __init__(self, parent: QWidget, client: ApiClient, increment: float, messages: tuple[str, ...]) -> None:
         super().__init__(parent)
         self.client = client
         self.increment = increment
-        self.request: Request | None = None
         self.setWindowTitle("Quote Builder Settings")
         self.resize(570, 420)
         layout = QVBoxLayout(self)
@@ -46,8 +44,7 @@ class QuoteSettingsDialog(QDialog):
         self.messages = QPlainTextEdit("\n".join(messages))
         self.messages.setAccessibleName("Quote closing messages")
         layout.addWidget(self.messages, 1)
-        self.error = hint()
-        self.error.setObjectName("warning")
+        self.error = warning_label()
         layout.addWidget(self.error)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -55,7 +52,7 @@ class QuoteSettingsDialog(QDialog):
         layout.addWidget(buttons)
 
     def accept(self) -> None:
-        if self.request and self.request.running:
+        if self.busy:
             return
         try:
             increment = rounding_increment(self.rounding.text())
@@ -70,15 +67,13 @@ class QuoteSettingsDialog(QDialog):
             QDialog.accept(self)
 
         self.error.clear()
-        if self.request:
-            self.request.deleteLater()
-        self.request = run_editor_request(
-            self, lambda: self.client.save_quote_settings(increment, messages), saved,
-            lambda error: self.error.setText(str(error)),
+        self.launch(
+            lambda: self.client.save_quote_settings(increment, messages), saved,
+            lambda error: self.error.setText(str(error)), freeze=True,
         )
 
     def reject(self) -> None:
-        if not self.request or not self.request.running:
+        if not self.busy:
             super().reject()
 
 

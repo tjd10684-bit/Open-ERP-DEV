@@ -16,8 +16,9 @@ from job_traveler.stock_check import stock_status
 from po_builder.po_model import PurchaseOrder
 from qms_common.part_stock import StockCounts
 
-from .requests import Request, api_context
-from .widgets import RecordPicker, table
+from .requests import RequestOwner, api_context
+from .date_field import date_input_dialog
+from .widgets import RecordPicker, set_notice, set_style_property, table
 
 UNAVAILABLE = ("Create Traveler", "Generate PDF", "Component PDF...", "Traveler Packet...", "Update Stock...")
 
@@ -58,7 +59,7 @@ def quantity_text(value: float) -> str:
     return f"{value:g}"
 
 
-class JobBuilderPage(QScrollArea):
+class JobBuilderPage(RequestOwner, QScrollArea):
     changed = Signal()
 
     def __init__(self, client: ApiClient | None = None, *, stock_allowed: bool = False,
@@ -69,7 +70,6 @@ class JobBuilderPage(QScrollArea):
         self.inspection_open = lambda: False
         self.store = RemoteJobReviewStore(client) if client is not None else None
         self.stock_store = RemoteCrystalBallStore(client) if client is not None else None
-        self.request: Request | None = None
         self.picker: RecordPicker | None = None
         self.order: PurchaseOrder | None = None
         self.line_id = ""
@@ -201,10 +201,6 @@ class JobBuilderPage(QScrollArea):
         menu = QMenu("Job Builder", self)
         menu.addAction("(No additional settings yet)").setEnabled(False)
         return menu
-
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
 
     def load_initial_order(self, target: tuple[str, str] | None) -> None:
         if self.store is None or self.busy:
@@ -409,10 +405,9 @@ class JobBuilderPage(QScrollArea):
             ):
                 self.save_traveler(received={tuple(path): value})
         else:
-            value, ok = QInputDialog.getText(self, "Component Due Date", "Save traveler with due date (YYYY-MM-DD)",
-                                             text=item.text(4))
-            if ok:
-                self.save_traveler(due_dates={tuple(path): value.strip()})
+            value = date_input_dialog(self, "Component Due Date", item.text(4))
+            if value is not None:
+                self.save_traveler(due_dates={tuple(path): value})
 
     def relink_build(self) -> None:
         review = self.line_review
@@ -456,13 +451,14 @@ class JobBuilderPage(QScrollArea):
         self.set_status(f"Job Builder: {error}", "warning")
 
     def set_status(self, text: str, role: str) -> None:
-        self.review_status.setText(text)
-        self._restyle(self.review_status, "objectName", role)
+        set_notice(self.review_status, text, warning=role == "warning")
 
     def _start(self, message: str, action, finished) -> None:
+        if self.busy:
+            return
         self.set_status(message, "hint")
         self._set_busy(True)
-        self.request = Request(self, action, finished, self.failed)
+        self.launch(action, finished, self.failed)
 
     def _set_busy(self, busy: bool) -> None:
         connected = self.store is not None
@@ -549,7 +545,7 @@ class JobBuilderPage(QScrollArea):
         part_number = self.fields["part_number"].text()
         if not part_number:
             self.stock_label.clear()
-            self._restyle(self.stock_label, "stock", "")
+            set_style_property(self.stock_label, "stock", "")
             return
         try:
             quantity = int(self.fields["quantity"].text().replace(",", "") or 0)
@@ -557,7 +553,7 @@ class JobBuilderPage(QScrollArea):
             quantity = 0
         status = self._stock(self.fields["customer"].text(), part_number, self.fields["revision"].text(), quantity)
         self.stock_label.setText("Stock: not available right now." if status is None else status.message)
-        self._restyle(self.stock_label, "stock", "none" if status is None else status.level)
+        set_style_property(self.stock_label, "stock", "none" if status is None else status.level)
 
     def _show_steps(self) -> None:
         steps = self.traveler.operation_steps
@@ -618,15 +614,6 @@ class JobBuilderPage(QScrollArea):
             "Double-click to change a component due date or Received and save the traveler."
         )
         self.component_group.show()
-
-    @staticmethod
-    def _restyle(label: QLabel, attribute: str, value: str) -> None:
-        if attribute == "objectName":
-            label.setObjectName(value)
-        else:
-            label.setProperty(attribute, value)
-        label.style().unpolish(label)
-        label.style().polish(label)
 
     @staticmethod
     def hint(text: str) -> QLabel:

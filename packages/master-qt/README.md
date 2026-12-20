@@ -54,13 +54,44 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   from Tk using `QSettings("OpenERP", "QtClient")`. Both use the existing shared color palettes.
   In both modes, selected rows, text and autocomplete suggestions use the same blue and white
   as the active sidebar item and primary buttons, independent of the system accent color.
-  Use the shared `master_qt.toggle_switch.ToggleSwitch` for on/off settings.
+  Use the shared `master_qt.toggle_switch.ToggleSwitch` for on/off settings and
+  `widgets.segmented` for a choice among a few options.
+- **Shared building blocks:** new screens should reuse these instead of copying them.
+  `requests.RequestOwner` runs API calls off the GUI thread (`launch`, with `freeze` and
+  `queue`) and keeps stale replies away from the screen; `editing.ValidatedDialog` and
+  `edit_fields` are the OK/Cancel forms that show a validation problem in place;
+  `result_colors` holds the Pass/Fail/Skip/Pending banner colors; `opening.open_local`,
+  `open_local_or_alert` and `open_document` open folders and files and report a refusal;
+  `formatting` has `money`, `plain` and `parse_number` (which refuses NaN and infinity); and
+  `widgets` has `restyle`, `set_notice`, `warning_label`, `bold`, `menu_button` (a button that
+  opens a QMenu, for folding related actions into one control) and `IconButton` (an icon-only
+  button whose tooltip names and explains it, and whose glyph follows the light/dark theme).
+  Use `date_field.DateField` for date entry: it keeps ISO text values, provides a blue-themed
+  calendar button, accepts typed dates, supports optional blank dates and keyboard day/month
+  stepping, and can be used in `edit_fields` via its `date_fields` option. Use
+  `date_field.date_input_dialog` when a date is needed in a focused prompt.
 - **Workspace chooser:** local existing SQLite files and employee-number access, or private
   HTTPS server username/password sign-in. Reuses Tk's local preparation, saved workspace list,
   verified server profiles, and business-role mapping.
-- **Part Builder:** create, edit, save or copy builds, change lifecycle status and optionally
-  include obsolete parts in searches. Edit and reorder steps, select components and enter flat
-  expenses. Costs are recalculated with workspace rates.
+- **Part Builder:** create, edit, save, **Save As** (new part # and revision, optionally copying
+  manufacturing drawings) or delete builds, and mark them obsolete or reactivate them with a
+  reason. Obsolete parts are hidden from searches unless included. The identity (customer, part
+  number, revision) must stay unique, and a renamed record offers to move its document folder.
+  The **Include obsolete** toggle sits at the right of the New Part Build / Open / Save toolbar
+  row.
+  - **Steps and expenses:** native dialogs add, edit (also by double-click), reorder and remove
+    steps; the Move Up / Move Down arrow buttons sit to the left of the step table. Purchase
+    Stock, Sub Component and Service types carry no time or charge, and
+    **Use Standard Time / Charge** fills in the rate's standard values. Expenses are flat
+    costs, purchased components, bar stock or plate stock (with Parts Per Bar/Plate calculators
+    and markup previews) or Sub Component links, with a circular-reference check. Rows are
+    colored by kind, and an unfinished Sub Component shows "Build cost unavailable".
+  - **Tooling Churn:** per-op-type wear breakdowns built from the Tooling Library, with
+    **Apply Profile Copy**; costs follow the build's summed minutes.
+  - **Manage Operation Rates...:** shop rate and each op type's ratio, markup, minimum,
+    standard time, work center and order, saved to the workspace immediately.
+  - **Manufacturing Drawings & Documents:** add (drag and drop too), open, reveal or remove
+    stored drawings; **Documents...** opens the part's folder in the file manager.
 - **Quote Builder:** start a draft or open a saved quote. Choose an active customer and contact
   or type a one-off name, select a salesperson, load a part and save with **Ctrl+S**. Settings
   controls workspace rounding and closing messages.
@@ -145,14 +176,20 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   workbook), Choose PO / Inspection (Hide closed lines on by default) or a traveler scan opens the
   line's saved inspection. If missing, confirm creation from a matching saved plan. Edit Job
   updates inspector, date and quantity. Choose a registered material certificate or scan a tag.
-  Inspection Plan: the plan read-only, with Show Drawing (PyMuPDF page view with the selected
-  balloon outlined; zoom, pan, Fit) and Open PDF. Inspection: the Tk Inspection tab, one
-  characteristic at a time: Assign Equipment, PASS/FAIL with Skip/Fail/Remeasure, indirect,
-  go/no-go, visual and two-gauge checks, Next/Last Part, chime, characteristic images, Ctrl+M
-  measurement capture and Ctrl+R remeasure. Results are written to the job workbook in the
-  background, so Tk and Qt can open the same job. Results: statistics, per-part measurements,
-  Generate Report (report and summary PDFs) and Asset List. Settings > Measurement Devices...
-  shows installed measurement modules and their setup windows.
+  Inspection Plan: the **Part Number** button (where the part number label sits) selects a saved
+  part build; the **Plan** menu (New, Load, Save), **Balloons** menu (add, remove, refresh, set
+  location, set or clear image) and **PDF** menu (Browse, Show Drawing, Open PDF, Scan PDF, Review
+  Extracted) replace the row of buttons. Show Drawing opens a PyMuPDF page view with the selected
+  balloon outlined (zoom, pan, Fit), and Open PDF launches the drawing. Inspection: the Tk
+  Inspection tab, one characteristic at a time: Assign Equipment, PASS/FAIL with
+  Skip/Fail/Remeasure, indirect, go/no-go, visual and two-gauge checks, Next/Last Part, chime,
+  characteristic images, Ctrl+M measurement capture and Ctrl+R remeasure. Results are written to
+  the job workbook in the background, so Tk and Qt can open the same job. In Process supports
+  temporary job checks and stock checks from the selected plan; its current-part results and
+  equipment changes are never written to the job workbook. Results: statistics, per-part
+  measurements, Generate Report (report and summary PDFs) and Asset List. Settings > Measurement
+  Devices... shows installed measurement modules and their setup windows. Settings > Stock
+  Inspection Images... manages the shared stock-image library.
 - **Employee Registry:** search and edit employee profiles and associated documents through the
  API, with stale-edit protection and the existing access rules.
 - **Time Tracker:** record and review manual time sessions through the API. Its Sunday-first month
@@ -164,8 +201,10 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
  company with linked contacts is guarded rather than silently removing those relationships.
 - **Sales:** browse customers from the API. Customer-folder and DOCX actions are disabled because
  there is no safe workspace-aware document API contract for them yet.
-- **Expense Tracker:** manage purchases and receipts through the API. Receipt file operations
- are limited to paths under the configured local workspace root.
+- **Expense Tracker:** manage purchases and receipts through the API. Entry groups Purchase,
+ Payment and Receipt side by side above the Item editor and Lines; narrow windows stack them.
+ The Item editor previews the line total, and its price label reads Amount for flat pricing.
+ Receipt file operations are limited to paths under the configured local workspace root.
 - **Finance:** the API-backed P&L Overview compares monthly revenue and expenses and charts
   cumulative net. Choose a year, period and timing basis. Order and payment estimates are
   labelled separately from actuals; Reconciled Cash is provisional. Review timing exclusions,
@@ -237,11 +276,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
 - **Record pickers:** search across columns, click headings to sort, drag headings to reorder.
   Automatic row numbers are hidden. Column order resets when the picker is reopened.
 
-Use Tk for applying tooling churn profiles to parts, advanced stock calculators and operation
-rates, file-based quote follow-up notes, PO cancellation and document management, traveler PDFs and
-packets, Machine Capacity, Shop-floor Display, stock labels, Crystal Ball pricing exports, plan
-authoring, stock inspection images and In Process inspection. Unimplemented actions are disabled;
-other modules show placeholders.
+Use Tk for file-based quote follow-up notes, PO cancellation and document management, traveler
+PDFs and packets, Machine Capacity, Shop-floor Display, stock labels and Crystal Ball pricing
+exports. Unimplemented actions are disabled; other modules show placeholders.
 
 ## Connection limits and safety
 
@@ -277,18 +314,19 @@ $env:PYTHONPATH = $sources -join [IO.Path]::PathSeparator
 python -m pytest .\packages\master-qt\tests -q
 ```
 
-Tests use offscreen Qt, disposable data, and real local API reads and writes. They cover navigation/access,
-the folding sidebar and accordion groups, themes, workspace helpers, quote tiers, history,
-PDFs, follow-ups and stable pricing layout, Part through Quote, PO,
-traveler and Invoice creation, partial billing, payments, invoice documents and deletion,
-material plan imports, stock refresh, bar overrides, certificates, cut sheets and stale edits,
-Master Schedule loading (including server and shop-floor tab visibility), Kanban
-board drops, Undo, comments, refusals, stale-card reloads and document lookup, Crystal Ball
-projections, edits, rankings, forecasts, customer comparison and background pricing, Quality
-Builder job opening and creation, certificate attachment, plan drawing, inspection with remeasure
-and failed parts, results and the close guard, employee/time (including calendar totals, overnight splits, 12-hour entry and employee scoping),
-contact and sales/expense/finance
-pages, metrology/certificate/tooling workflows, picker selection, and narrow layouts. Sales
+Tests use offscreen Qt, disposable data, and real local API reads and writes. They cover
+navigation/access, the folding sidebar and accordion groups, themes, workspace helpers, the shared
+date field and formatting/opening helpers, Part Builder Save As, lifecycle, steps, expenses, rates,
+tooling churn and drawings, quote tiers, history, PDFs, follow-ups and stable pricing layout, Part
+through Quote, PO, traveler and Invoice creation, partial billing, payments, invoice documents and
+deletion, material plan imports, stock refresh, bar overrides, certificates, cut sheets and stale
+edits, Master Schedule loading (including server and shop-floor tab visibility), Kanban board
+drops, Undo, comments, refusals, stale-card reloads and document lookup, Crystal Ball projections,
+edits, rankings, forecasts, customer comparison and background pricing, Quality Builder job opening
+and creation, certificate attachment, plan setup and drawing, inspection with remeasure and failed
+parts, In Process checks, results and the close guard, employee/time (including calendar totals,
+overnight splits, 12-hour entry and employee scoping), contact and sales/expense/finance pages,
+metrology/certificate/tooling workflows, picker selection, and narrow layouts. Sales
 customer-folder and DOCX actions remain disabled pending a safe workspace-aware API contract.
 
 ## Resume

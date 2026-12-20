@@ -76,7 +76,7 @@ def test_metrology_inventory_calibration_history_and_admin_guard(app, workspace,
         invalid.category.setCurrentText(page.categories[0])
         invalid.fields["range_min"].setText("1")
         with pytest.raises(ValueError, match="both a Range Min and Range Max"):
-            invalid.values()
+            invalid.value()
         invalid.close()
 
         class FilledDialog:
@@ -87,10 +87,12 @@ def test_metrology_inventory_calibration_history_and_admin_guard(app, workspace,
                 self.inner.fields["calibration_interval_days"].setText("365")
 
             def exec(self):
+                self.inner.accept()
                 return QDialog.DialogCode.Accepted
 
-            def values(self):
-                return self.inner.values()
+            @property
+            def result(self):
+                return self.inner.result
 
         monkeypatch.setattr(metrology_library, "ToolDialog", FilledDialog)
         page.add_tool()

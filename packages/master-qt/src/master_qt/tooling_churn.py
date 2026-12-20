@@ -117,8 +117,14 @@ class ChurnProfileDialog(ToolEditor):
     def __init__(
         self, parent: QWidget, *, items: dict[str, ToolItem], profile: ChurnProfile | None = None,
         store: RemoteToolingStore | None = None, custom_types: dict[str, bool] | None = None,
+        part_minutes: float | None = None,
     ) -> None:
-        super().__init__(parent, "Edit Tooling Churn Profile" if profile else "New Tooling Churn Profile", 960, 535)
+        """``part_minutes`` edits a part's own copy: no profile name, a fixed operation type and its cost."""
+        title = "Edit Tooling Churn Profile" if profile else "New Tooling Churn Profile"
+        if part_minutes is not None:
+            title = f"Part Tooling Churn - {profile.op_type}" if profile else "Part Tooling Churn"
+        super().__init__(parent, title, 960, 535)
+        self.part_minutes = part_minutes
         self.profile = deepcopy(profile) if profile else ChurnProfile()
         self.store = store
         self.items = items
@@ -131,8 +137,13 @@ class ChurnProfileDialog(ToolEditor):
         self.notes.setFixedHeight(48)
         fields = QGridLayout()
         self.body.addLayout(fields)
-        fields.addWidget(QLabel("Profile name"), 0, 0)
+        name_label = QLabel("Profile name")
+        fields.addWidget(name_label, 0, 0)
         fields.addWidget(self.name, 0, 1, 1, 2)
+        if part_minutes is not None:
+            name_label.hide()
+            self.name.hide()
+            self.op_type.setEnabled(False)
         fields.addWidget(QLabel("Operation type"), 0, 3)
         fields.addWidget(self.op_type, 0, 4)
         fields.addWidget(QLabel("Fusion program time"), 1, 0)
@@ -165,7 +176,12 @@ class ChurnProfileDialog(ToolEditor):
         self.total.textChanged.connect(lambda: self._render_lines())
         self.total_unit.currentIndexChanged.connect(lambda: self._render_lines())
         self._render_lines()
-        self.finish_editor("Save Profile")
+        if part_minutes is None:
+            self.finish_editor("Save Profile")
+        else:
+            # A part's copy is applied or cancelled with its dialog; there is no draft to keep aside.
+            self.initial = self.session_draft()
+            self.add_buttons("Apply")
 
     def _selection(self) -> None:
         selected = bool(selected_id(self.line_list))
@@ -191,6 +207,10 @@ class ChurnProfileDialog(ToolEditor):
         else:
             percent = profile.assigned_percent()
             self.summary.setText(f"Assigned: {percent:.2f}%    Non-cutting / unassigned: {max(0, 100 - percent):.2f}%")
+            if self.part_minutes is not None:
+                self.summary.setText(
+                    f"{self.summary.text()}    {self.part_minutes:g} part min: ${profile.cost(self.part_minutes):.4f}"
+                )
         rows = []
         for line in self.profile.lines:
             rows.append((line.entity_id, (
@@ -273,7 +293,7 @@ class ChurnProfileDialog(ToolEditor):
 
     def value(self) -> ChurnProfile:
         profile = self._collect()
-        if not profile.name:
+        if not profile.name and self.part_minutes is None:
             raise ValueError("Enter a profile name.")
         profile.validate()
         return profile

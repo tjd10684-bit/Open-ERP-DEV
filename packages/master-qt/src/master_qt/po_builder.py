@@ -13,7 +13,8 @@ from po_builder.persistence import DueDateChange
 from po_builder.po_model import ORDER_TYPES, PurchaseOrder, optional_unit_price
 from qms_common.number_input import positive_whole_number
 
-from .editing import BuilderPage, choose_iso_date, confirm_discard
+from .editing import BuilderPage, confirm_discard
+from .date_field import DateField, date_input_dialog
 from .ribbon import unavailable_action
 from .widgets import RecordPicker, table
 
@@ -97,7 +98,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
         grid.setColumnStretch(3, 1)
         self.po_number = self.field("Customer PO number")
         self.customer = self.field("Customer")
-        self.date_received = self.field("Date received")
+        self.date_received = self.date_field("Date received")
         self.order_type = self.field("Order type")
         self.blanket = self.field("Parent Blanket")
         for label, field, row, column in (
@@ -127,7 +128,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
         self.part_number = self.field("Part number")
         self.revision = self.field("Revision")
         self.quantity = self.field("Quantity")
-        self.due_date = self.field("Due date")
+        self.due_date = self.date_field("Due date")
         self.unit_price = self.field("Unit price")
         self.entry_fields = (self.part_number, self.revision, self.quantity, self.due_date, self.unit_price)
         self.part_number_label = QLabel("Part #")
@@ -145,9 +146,8 @@ class PurchaseOrderBuilderPage(BuilderPage):
         add_layout.addWidget(self.due_date, 3, 1)
         add_layout.addWidget(self.unit_price_label, 3, 2)
         add_layout.addWidget(self.unit_price, 3, 3)
-        add_layout.addWidget(self.unavailable_button("Choose Date..."), 4, 0)
-        add_layout.addWidget(self.unavailable_button("Add to PO"), 4, 1)
-        add_layout.addWidget(self.unavailable_button("Clear Entry"), 5, 1)
+        add_layout.addWidget(self.unavailable_button("Add to PO"), 4, 0)
+        add_layout.addWidget(self.unavailable_button("Clear Entry"), 4, 1)
         add_layout.addWidget(
             self.hint("Dates use YYYY-MM-DD. Leave Unit Price blank to look up a quoted price."), 4, 2, 1, 2,
         )
@@ -176,7 +176,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
             self.revision.textEdited.connect(self.unlink_part)
             self.editor_actions = {
                 "Save": self.save, "Add to PO": self.add_line, "Load Part Build...": lambda: self.pick_part(self.stage),
-                "Remove": self.remove, "Edit Unit Price...": self.edit_price, "Choose Date...": self.choose_date,
+                "Remove": self.remove, "Edit Unit Price...": self.edit_price,
                 "Change Due Date...": self.reschedule,
                 "Clear Entry": self.clear_entry,
             }
@@ -268,9 +268,6 @@ class PurchaseOrderBuilderPage(BuilderPage):
         for field in (self.part_number, self.revision, self.quantity, self.due_date, self.unit_price):
             field.clear()
 
-    def choose_date(self) -> None:
-        choose_iso_date(self, "Due Date", self.due_date)
-
     def add_line(self) -> None:
         part, rev = self.part_number.text().strip(), self.revision.text().strip()
         customer = self.customer.text().strip()
@@ -353,8 +350,9 @@ class PurchaseOrderBuilderPage(BuilderPage):
         if not rows:
             self.notice.setText("Select one or more lines to reschedule.")
             return
-        due, ok = QInputDialog.getText(self, "Change Due Date", "Save new due date now (YYYY-MM-DD)")
-        if not ok:
+        initial = self.purchase_order.line_items[rows[0].row()].due_date
+        due = date_input_dialog(self, "Change Due Date", initial)
+        if due is None:
             return
         order = self.purchase_order
         changes = []
@@ -471,6 +469,14 @@ class PurchaseOrderBuilderPage(BuilderPage):
 
     def field(self, name: str) -> QLineEdit:
         field = QLineEdit()
+        field.setAccessibleName(name)
+        field.setReadOnly(True)
+        field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        field.setEnabled(self.client is not None)
+        return field
+
+    def date_field(self, name: str) -> DateField:
+        field = DateField(parent=self)
         field.setAccessibleName(name)
         field.setReadOnly(True)
         field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)

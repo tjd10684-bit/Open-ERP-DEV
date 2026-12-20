@@ -3,16 +3,17 @@
 from collections.abc import Callable
 from typing import TypeVar
 
-from PySide6.QtCore import QDate, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QCalendarWidget, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QMessageBox,
+    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QMessageBox,
     QPushButton, QScrollArea, QWidget,
 )
 
 from erp_api.client import ApiClient
 from part_builder.part_model import PartBuild
-from .requests import Request
-from .widgets import RecordPicker
+from .date_field import DateField
+from .requests import RequestOwner
+from .widgets import RecordPicker, warning_label
 
 T = TypeVar("T")
 
@@ -30,18 +31,49 @@ def confirm_discard(parent: QWidget, title: str) -> bool:
     ) == QMessageBox.StandardButton.Discard
 
 
-def edit_fields(parent: QWidget, title: str, fields: dict[str, str]) -> list[str] | None:
+class ValidatedDialog(QDialog):
+    """A form dialog whose OK runs ``value()``; a ValueError is shown in ``error`` and keeps it open.
+
+    ``result`` holds the accepted value (None until then) and replaces QDialog.result().
+    """
+
+    def __init__(self, parent: QWidget, title: str, *, min_width: int = 0) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        if min_width:
+            self.setMinimumWidth(min_width)
+        self.result = None
+        self.error = warning_label()
+
+    def value(self):
+        raise NotImplementedError
+
+    def accept(self) -> None:
+        try:
+            self.result = self.value()
+        except ValueError as error:
+            self.error.setText(str(error))
+            return
+        super().accept()
+
+
+def edit_fields(
+    parent: QWidget, title: str, fields: dict[str, str], *, date_fields: frozenset[str] | set[str] = frozenset(),
+) -> list[str] | None:
     dialog = QDialog(parent)
     dialog.setWindowTitle(title)
     form = QFormLayout(dialog)
     controls = []
     for name, value in fields.items():
-        field = QLineEdit(value)
+        field = DateField(value) if name in date_fields else QLineEdit(value)
         form.addRow(name, field)
         controls.append(field)
     add_buttons(dialog, form)
     if dialog.exec():
-        return [control.text().strip() for control in controls]
+        return [
+            control.iso_text() if isinstance(control, DateField) else control.text().strip()
+            for control in controls
+        ]
     return None
 
 
@@ -52,39 +84,7 @@ def add_buttons(dialog: QDialog, form: QFormLayout) -> None:
     form.addRow(buttons)
 
 
-def choose_iso_date(parent: QWidget, title: str, field: QLineEdit) -> None:
-    dialog = QDialog(parent)
-    dialog.setWindowTitle(title)
-    form = QFormLayout(dialog)
-    calendar = QCalendarWidget()
-    current = QDate.fromString(field.text(), "yyyy-MM-dd")
-    if current.isValid():
-        calendar.setSelectedDate(current)
-    form.addRow(calendar)
-    add_buttons(dialog, form)
-    if dialog.exec():
-        field.setText(calendar.selectedDate().toString("yyyy-MM-dd"))
-    dialog.deleteLater()
-
-
-def run_editor_request(
-    parent: QWidget, action: Callable[[], T], finished: Callable[[T], None], failed: Callable[[Exception], None],
-) -> Request[T]:
-    """Freeze the editor, not navigation, while its current draft is being read or written."""
-    parent.setEnabled(False)
-
-    def done(result: T) -> None:
-        parent.setEnabled(True)
-        finished(result)
-
-    def error(exc: Exception) -> None:
-        parent.setEnabled(True)
-        failed(exc)
-
-    return Request(parent, action, done, error)
-
-
-class RefreshCombo(QComboBox):
+class RefreshCombo(RequestOwner, QComboBox):
     """Obtain fresh workspace choices before opening the popup, without blocking Qt."""
 
     def __init__(self, load: Callable | None, apply: Callable, failed: Callable[[str], None], *, editable: bool) -> None:
@@ -96,7 +96,6 @@ class RefreshCombo(QComboBox):
         self.load = load
         self.apply = apply
         self.failed = failed
-        self.request: Request | None = None
         self._opening = False
 
     def showPopup(self) -> None:
@@ -106,15 +105,9 @@ class RefreshCombo(QComboBox):
         self._opening = True
         self.refresh()
 
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
-
     def refresh(self) -> None:
-        if self.load is not None and not self.busy:
-            if self.request is not None:
-                self.request.deleteLater()
-            self.request = Request(self, self.load, self._ready, self._failed)
+        if self.load is not None:
+            self.launch(self.load, self._ready, self._failed)
 
     def _ready(self, records) -> None:
         self.apply(records)
@@ -127,7 +120,7 @@ class RefreshCombo(QComboBox):
         self.failed(str(error))
 
 
-class BuilderPage(QScrollArea):
+class BuilderPage(RequestOwner, QScrollArea):
     """Common draft lifetime and API-backed part selection for workspace editors."""
 
     changed = Signal()
@@ -135,13 +128,8 @@ class BuilderPage(QScrollArea):
     def __init__(self, client: ApiClient | None) -> None:
         super().__init__()
         self.client = client
-        self.request: Request | None = None
         self.dirty = False
         self.is_new = True
-
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
 
     def mark_dirty(self) -> None:
         self.dirty = True
@@ -151,10 +139,8 @@ class BuilderPage(QScrollArea):
         return not self.busy and (not self.dirty or confirm_discard(self, "Unsaved Changes"))
 
     def run(self, action: Callable[[], T], finished: Callable[[T], None]) -> None:
-        if self.client and not self.busy:
-            if self.request is not None:
-                self.request.deleteLater()
-            self.request = run_editor_request(self, action, finished, self.failed)
+        if self.client:
+            self.launch(action, finished, self.failed, freeze=True)
 
     def failed(self, error: Exception) -> None:
         self.notice.setText(str(error))

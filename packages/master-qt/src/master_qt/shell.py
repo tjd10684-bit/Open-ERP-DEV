@@ -2,8 +2,8 @@
 
 from time import monotonic
 
-from PySide6.QtCore import QEvent, QSettings, QTimer, QUrl
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence, QPalette
+from PySide6.QtCore import QEvent, QSettings, QTimer
+from PySide6.QtGui import QAction, QColor, QKeySequence, QPalette
 from PySide6.QtWidgets import (
     QApplication, QFrame, QLabel, QMainWindow, QMenu, QMessageBox, QStackedWidget, QVBoxLayout, QWidget,
 )
@@ -17,7 +17,8 @@ from qms_common.theme import DARK, LIGHT, PALETTES
 from qms_common.session import get_timeout_minutes
 
 from .connection import WorkspaceSession
-from .requests import Request
+from .opening import open_local_or_alert
+from .requests import Request, RequestOwner
 from .ribbon import NOT_MIGRATED, MenuRibbon, unavailable_action
 from .sidebar import NavigationSidebar
 
@@ -36,6 +37,10 @@ QLabel[stock="partial"] { color: @calendar_due_soon; }
 QLabel[stock="none"] { color: @note; }
 QToolButton { padding: 6px 12px; color: @fg; }
 QToolButton:disabled { color: @disabled_fg; }
+QToolButton#iconButton { background: @button; border: 1px solid @border; border-radius: 5px; padding: 5px; }
+QToolButton#iconButton:hover { background: @button_active; }
+QToolButton#iconButton:pressed { background: @select_bg; }
+QToolButton#iconButton:disabled { background: @button; }
 QToolButton#reconciliationToggle { background: @button; border: 1px solid @border;
     border-radius: 4px; padding: 2px 8px; }
 QToolButton#reconciliationToggle:hover { background: @button_active; }
@@ -55,6 +60,17 @@ QMenu { background: @field; color: @fg; border: 1px solid @border; }
 QMenu::item:selected { background: @select_bg; color: @select_fg; }
 QMenu::item:disabled { color: @disabled_fg; }
 QMenu::separator { height: 1px; background: @border; margin: 4px 8px; }
+QFrame#dateCalendarPopup { background: @field; color: @fg; border: 1px solid @select_bg; }
+QFrame#dateCalendarPopup QCalendarWidget QWidget#qt_calendar_navigationbar { background: @heading; }
+QFrame#dateCalendarPopup QCalendarWidget QToolButton { background: transparent; color: @fg;
+    border: none; padding: 4px 8px; border-radius: 4px; }
+QFrame#dateCalendarPopup QCalendarWidget QToolButton:hover { background: @button_active; }
+QFrame#dateCalendarPopup QCalendarWidget QToolButton::menu-indicator { image: none; }
+QFrame#dateCalendarPopup QCalendarWidget QSpinBox { background: @field; color: @fg; border: 1px solid @border;
+    selection-background-color: @select_bg; selection-color: @select_fg; }
+QFrame#dateCalendarPopup QCalendarWidget QAbstractItemView:enabled { background: @field; color: @fg; outline: 0;
+    selection-background-color: @select_bg; selection-color: @select_fg; border: none; }
+QFrame#dateCalendarPopup QCalendarWidget QAbstractItemView:disabled { color: @disabled_fg; }
 QFrame#page { background: @field; border: 1px solid @border; border-radius: 10px; }
 QComboBox { background: @button; color: @fg; padding: 5px 10px; border: 1px solid @border; }
 QComboBox QAbstractItemView { background: @field; color: @fg; }
@@ -63,6 +79,8 @@ QGroupBox { border: 1px solid @border; border-radius: 8px; margin-top: 10px; }
 QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; }
 QLineEdit, QDateEdit, QSpinBox, QTableWidget, QTreeWidget, QListWidget { background: @field; color: @fg;
     border: 1px solid @border; }
+QLineEdit QToolButton { background: transparent; border: none; padding: 0px 4px; }
+QLineEdit QToolButton:hover { background: @button_active; border-radius: 3px; }
 QSpinBox#quoteQuantity:focus { border: 2px solid @select_bg; }
 QSpinBox#quoteQuantity::up-button, QSpinBox#quoteQuantity::down-button { width: 22px; }
 QLineEdit { padding: 5px; }
@@ -112,7 +130,7 @@ QSplitter::handle { background: @border; }
 """
 
 
-class MasterQtShell(QMainWindow):
+class MasterQtShell(RequestOwner, QMainWindow):
     def __init__(
         self, access: Access = FULL_ACCESS, *, settings: QSettings | None = None,
         session: WorkspaceSession | None = None,
@@ -122,7 +140,6 @@ class MasterQtShell(QMainWindow):
             access = session.access
         self.access = access
         self.session = session
-        self.session_request: Request | None = None
         self.last_activity = monotonic()
         self.locked = False
         self.modules = {entry.module_id: entry for entry in MODULES if access.module_allowed(entry.module_id)}
@@ -221,14 +238,12 @@ class MasterQtShell(QMainWindow):
     def check_session(self) -> None:
         if self.session is None or self.session.server_session is None:
             return
-        if self.session_request is not None and self.session_request.running:
+        if self.busy:
             return
         if monotonic() - self.last_activity >= get_timeout_minutes() * 60:
             self.lock_session(ValueError("Server session locked after inactivity. Sign in again to continue."))
             return
-        self.session_request = Request(
-            self, self.session.client.current_user, self.check_identity, self.lock_session,
-        )
+        self.launch(self.session.client.current_user, self.check_identity, self.lock_session)
 
     def check_identity(self, identity: dict) -> None:
         session = self.session.server_session
@@ -347,8 +362,7 @@ class MasterQtShell(QMainWindow):
         except OSError as error:
             QMessageBox.critical(self, "Unable to Open Error Log Folder", str(error))
             return
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
-            QMessageBox.critical(self, "Unable to Open Error Log Folder", f"Could not open:\n{folder}")
+        open_local_or_alert(self, "Unable to Open Error Log Folder", folder, "the error log folder")
 
     def _toggle_dark_mode(self, checked: bool) -> None:
         mode = DARK if checked else LIGHT

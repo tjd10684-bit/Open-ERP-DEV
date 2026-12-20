@@ -11,8 +11,8 @@ from qms_common.inflation import CPI_SOURCE, refresh_cpi
 from quote_builder.history import PricePoint, price_series
 
 from .charts import ChartView, pen, text
-from .editing import button, run_editor_request
-from .requests import Request, api_context
+from .editing import button
+from .requests import RequestOwner, api_context
 from .toggle_switch import ToggleSwitch
 from .widgets import SortItem, hint, tree
 
@@ -89,11 +89,10 @@ class PriceChart(ChartView):
                 self.add_hover(pos.x(), pos.y(), tip)
 
 
-class QuoteHistoryDialog(QDialog):
+class QuoteHistoryDialog(RequestOwner, QDialog):
     def __init__(self, parent: QWidget, client: ApiClient, number: str) -> None:
         super().__init__(parent)
         self.client = client
-        self.request: Request | None = None
         self.loaded_number = ""
         self.records: list[tuple[SortItem, dict[str, object]]] = []
         self.series: dict[tuple[str, str, int], list[PricePoint]] = {}
@@ -202,12 +201,8 @@ class QuoteHistoryDialog(QDialog):
             previous = f" Still showing {self.loaded_number}." if self.loaded_number else ""
             self.status.setText(f"Could not load {number}: {error}{previous}")
 
-        if self.request:
-            if self.request.running:
-                return
-            self.request.deleteLater()
-        self.status.setText("Loading quote history...")
-        self.request = run_editor_request(self, read, loaded, failed)
+        if self.launch(read, loaded, failed, freeze=True):
+            self.status.setText("Loading quote history...")
 
     def filter_rows(self) -> None:
         if not self.loaded_number:
@@ -236,5 +231,5 @@ class QuoteHistoryDialog(QDialog):
         self.status.setText(f"{self.loaded_number}: {len(shown)} lines | Unit price in {basis}.{note}")
 
     def reject(self) -> None:
-        if not self.request or not self.request.running:
+        if not self.busy:
             super().reject()

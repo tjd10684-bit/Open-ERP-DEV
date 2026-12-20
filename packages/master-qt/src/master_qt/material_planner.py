@@ -9,7 +9,7 @@ from dataclasses import replace
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QFormLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
+    QAbstractItemView, QComboBox, QFormLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
     QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
@@ -26,10 +26,10 @@ from material_planner.report import write_plan_pdf
 from qms_common.document_store import PRODUCTION_FOLDER, ensure_folder
 from qms_common.number_input import positive_whole_number
 
-from .editing import BuilderPage, add_buttons, button, run_editor_request
+from .editing import BuilderPage, ValidatedDialog, add_buttons, button
 from .flow_layout import flow_row
 from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
-from .requests import api_context
+from .requests import RequestOwner, api_context
 from .widgets import PageLayout, RecordPicker, hint, tree
 
 ROLE = Qt.ItemDataRole.UserRole
@@ -64,13 +64,11 @@ def selected_keys(view: QTreeWidget) -> set[str]:
     return {item.data(0, ROLE) for item in view.selectedItems() if item.data(0, ROLE)}
 
 
-class LineDialog(QDialog):
+class LineDialog(RequestOwner, ValidatedDialog):
     def __init__(self, page: MaterialPlannerPage, line: PlanLine, suggestions: list[str]) -> None:
-        super().__init__(page)
+        super().__init__(page, "Edit Line" if line.part_number else "Add Line", min_width=430)
         self.page = page
         self.line = line
-        self.setWindowTitle("Edit Line" if line.part_number else "Add Line")
-        self.setMinimumWidth(430)
         form = QFormLayout(self)
         self.customer = QLineEdit(line.customer)
         self.part = QLineEdit(line.part_number)
@@ -96,6 +94,7 @@ class LineDialog(QDialog):
         form.addRow(fill)
         form.addRow(self.stock)
         form.addRow(self.message)
+        form.addRow(self.error)
         add_buttons(self, form)
 
     def show_stock(self) -> None:
@@ -112,10 +111,11 @@ class LineDialog(QDialog):
         return line
 
     def fill_stock(self) -> None:
+        self.error.clear()
         try:
             line = self.identity()
         except ValueError as error:
-            self.message.setText(str(error))
+            self.error.setText(str(error))
             return
         need_material = not self.material.currentText().strip()
 
@@ -140,20 +140,15 @@ class LineDialog(QDialog):
             self.message.setText(stock.note or "Filled from Part Builder.")
 
         self.message.setText("Checking Part Builder...")
-        self.request = run_editor_request(self, read, filled, lambda error: self.message.setText(str(error)))
+        self.launch(read, filled, lambda error: self.error.setText(str(error)), freeze=True)
 
-    def accept(self) -> None:
-        try:
-            self.line = replace(
-                self.identity(), quantity=positive_whole_number(self.quantity.text(), "Quantity"),
-                max_cut_in=parse_inches(self.cut.text(), "Max cut"),
-                bar_length_in=parse_inches(self.bar.text(), "Bar length"),
-                material=" ".join(self.material.currentText().split()),
-            )
-        except ValueError as error:
-            self.message.setText(str(error))
-            return
-        super().accept()
+    def value(self) -> PlanLine:
+        return replace(
+            self.identity(), quantity=positive_whole_number(self.quantity.text(), "Quantity"),
+            max_cut_in=parse_inches(self.cut.text(), "Max cut"),
+            bar_length_in=parse_inches(self.bar.text(), "Bar length"),
+            material=" ".join(self.material.currentText().split()),
+        )
 
 
 class MaterialPlannerPage(BuilderPage):
@@ -487,10 +482,10 @@ class MaterialPlannerPage(BuilderPage):
             dialog = LineDialog(self, PlanLine() if new else lines[0], suggestions)
             if dialog.exec():
                 if new:
-                    self.plan.lines.append(dialog.line)
+                    self.plan.lines.append(dialog.result)
                 else:
-                    self.plan.lines[self.plan.lines.index(lines[0])] = dialog.line
-                self.render({dialog.line.entity_id})
+                    self.plan.lines[self.plan.lines.index(lines[0])] = dialog.result
+                self.render({dialog.result.entity_id})
                 self.lines.scrollToItem(self.lines.selectedItems()[0])
 
         self.run(self.suggestions, edit)

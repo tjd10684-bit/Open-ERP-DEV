@@ -30,10 +30,11 @@ from .crystal_ball_pricing import PricingPanel
 from .crystal_ball_trend import RankingTrendPanel
 from .editing import add_buttons
 from .flow_layout import flow_row, labelled
-from .requests import Request, api_context
+from .formatting import money
+from .requests import RequestOwner, api_context
 from .ribbon import NOT_MIGRATED, unavailable_action
 from .toggle_switch import ToggleSwitch
-from .widgets import PageLayout, SortItem, colors_for, hint, tree, tree_items
+from .widgets import PageLayout, SortItem, bold, colors_for, hint, set_notice, tree, tree_items
 
 ANY = "(All)"
 YEAR_COLUMNS = 5
@@ -130,10 +131,6 @@ ALIGNMENT = {
     "c": Qt.AlignmentFlag.AlignCenter,
     "e": Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
 }
-
-
-def money(value: float | None) -> str:
-    return "" if value is None else f"{value:,.2f}"
 
 
 def whole(value: float) -> str:
@@ -274,10 +271,10 @@ class TotalsRow(QTreeWidget):
         self.setAccessibleName("Projection totals")
         self.header().setStretchLastSection(False)
         self.row = QTreeWidgetItem(self)
-        bold = QFont(self.font())
-        bold.setBold(True)
+        bold_font = QFont(self.font())
+        bold_font.setBold(True)
         for index in range(table.columnCount()):
-            self.row.setFont(index, bold)
+            self.row.setFont(index, bold_font)
         source = table.header()
         for index in range(table.columnCount()):
             self.header().resizeSection(index, source.sectionSize(index))
@@ -424,15 +421,13 @@ class ForecastChart(ChartView):
         painter.drawPolyline(points)
 
 
-class CrystalBallPage(QScrollArea):
+class CrystalBallPage(RequestOwner, QScrollArea):
     changed = Signal()
 
     def __init__(self, client: ApiClient | None = None) -> None:
         super().__init__()
         self.client = client
         self.store = RemoteCrystalBallStore(client) if client is not None else None
-        self.request: Request | None = None
-        self.edit_request: Request | None = None
         self.parts: list[PartRecord] = []
         self.parts_by_id: dict[str, PartRecord] = {}
         self.loaded = False
@@ -531,10 +526,7 @@ class CrystalBallPage(QScrollArea):
         grid = QGridLayout(detail)
         grid.setContentsMargins(0, 8, 0, 0)
         grid.setHorizontalSpacing(8)
-        self.detail_title = QLabel("Select a part")
-        title_font = QFont(self.detail_title.font())
-        title_font.setBold(True)
-        self.detail_title.setFont(title_font)
+        self.detail_title = bold(QLabel("Select a part"))
         grid.addWidget(self.detail_title, 0, 0, 1, 3)
         self.chart = HistoryChart()
         self.chart.setMinimumWidth(180)
@@ -634,11 +626,8 @@ class CrystalBallPage(QScrollArea):
         detail = QWidget()
         detail_layout = QVBoxLayout(detail)
         detail_layout.setContentsMargins(0, 6, 0, 0)
-        self.forecast_summary = QLabel("")
+        self.forecast_summary = bold(QLabel(""))
         self.forecast_summary.setWordWrap(True)
-        summary_font = QFont(self.forecast_summary.font())
-        summary_font.setBold(True)
-        self.forecast_summary.setFont(summary_font)
         detail_layout.addWidget(self.forecast_summary)
         detail_layout.addWidget(hint(FORECAST_LEGEND))
         charts = QSplitter(Qt.Orientation.Vertical)
@@ -674,10 +663,6 @@ class CrystalBallPage(QScrollArea):
     # -- data ---------------------------------------------------------------------------
 
     @property
-    def busy(self) -> bool:
-        return any(request is not None and request.running for request in (self.request, self.edit_request))
-
-    @property
     def year(self) -> int:
         try:
             return int(self.year_box.currentText())
@@ -696,7 +681,7 @@ class CrystalBallPage(QScrollArea):
         client = self.client
         self.refresh_button.setEnabled(False)
         self.summary.setText("Loading part history...")
-        self.request = Request(self, lambda: load_parts(client), self._loaded, self._failed)
+        self.launch(lambda: load_parts(client), self._loaded, self._failed)
 
     def _loaded(self, parts: list[PartRecord]) -> None:
         self.refresh_button.setEnabled(True)
@@ -714,10 +699,7 @@ class CrystalBallPage(QScrollArea):
         self._apply_parts([], set())
 
     def _set_notice(self, value: str, *, warning: bool) -> None:
-        self.notice.setText(value)
-        self.notice.setObjectName("warning" if warning else "hint")
-        self.notice.style().unpolish(self.notice)
-        self.notice.style().polish(self.notice)
+        set_notice(self.notice, value, warning=warning)
 
     def _apply_parts(self, parts: list[PartRecord], data_years: set[int]) -> None:
         self.parts = parts
@@ -887,7 +869,7 @@ class CrystalBallPage(QScrollArea):
             self.changed.emit()
             self.refresh(select)
 
-        self.edit_request = Request(self, action, saved, failed)
+        self.launch(action, saved, failed)
 
     def combine_revisions(self) -> None:
         part, store = self.selected_part(), self.store
@@ -931,8 +913,8 @@ class CrystalBallPage(QScrollArea):
             key = "\x1f".join((part.key[0], part.key[1], new.casefold()))
             self._save(title, lambda: store.combine_revisions(part.customer, part.part_number, revisions, new), key)
 
-        self.edit_request = Request(self, lambda: store.revision_usage(part.customer, part.part_number),
-                                    choose, lambda error: QMessageBox.warning(self, title, str(error)))
+        self.launch(lambda: store.revision_usage(part.customer, part.part_number),
+                    choose, lambda error: QMessageBox.warning(self, title, str(error)))
 
     def update_stock(self) -> None:
         part = self.selected_part()

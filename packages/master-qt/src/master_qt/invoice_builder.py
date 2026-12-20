@@ -4,7 +4,7 @@ from copy import deepcopy
 
 from PySide6.QtCore import QDate, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDateEdit, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout,
+    QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout,
     QGroupBox, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QScrollArea, QSpinBox,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -17,10 +17,11 @@ from invoicing.pricing import PricingBasis
 from qms_common.document_store import current_document_root, resolve_link
 from qms_common.documents import open_file
 
-from .editing import add_buttons, button, confirm_discard, run_editor_request
+from .editing import add_buttons, button, confirm_discard
+from .date_field import DateField, ISO_DATE_FORMAT
 from .flow_layout import flow_row, labelled
 from .invoice_data import InvoiceData, line_price, read_invoice, read_scan, save_invoice
-from .requests import Request, api_context
+from .requests import RequestOwner, api_context
 from .widgets import PageLayout, RecordPicker, hint, table
 
 
@@ -63,9 +64,7 @@ def payment_details(parent: QWidget, invoice: Invoice) -> tuple[str, str, str] |
     dialog.setWindowTitle("Customer Payment")
     form = QFormLayout(dialog)
     form.addRow(QLabel(f"Record full payment of {invoice.invoice_number}  |  ${invoice.total:,.2f}"))
-    paid = QDateEdit(QDate.fromString(invoice.paid_date, "yyyy-MM-dd") if invoice.paid_date else QDate.currentDate())
-    paid.setCalendarPopup(True)
-    paid.setDisplayFormat("yyyy-MM-dd")
+    paid = DateField(invoice.paid_date or QDate.currentDate().toString(ISO_DATE_FORMAT), clearable=False)
     method = QComboBox()
     method.addItems(PAYMENT_METHODS)
     method.setCurrentText(invoice.payment_method)
@@ -81,9 +80,19 @@ def payment_details(parent: QWidget, invoice: Invoice) -> tuple[str, str, str] |
     form.addRow("Date paid", paid)
     form.addRow("Method (optional)", method)
     form.addRow(button("Document...", browse), document)
-    add_buttons(dialog, form)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+
+    def accept_payment() -> None:
+        if paid.date().isValid():
+            dialog.accept()
+        else:
+            QMessageBox.warning(dialog, "Customer Payment", "Enter a valid payment date.")
+
+    buttons.accepted.connect(accept_payment)
+    buttons.rejected.connect(dialog.reject)
+    form.addRow(buttons)
     if dialog.exec():
-        return paid.date().toString("yyyy-MM-dd"), method.currentText(), document.text().strip()
+        return paid.date().toString(ISO_DATE_FORMAT), method.currentText(), document.text().strip()
     return None
 
 
@@ -95,13 +104,12 @@ def fill(view: QTableWidget, rows: list[tuple]) -> None:
             view.setItem(i, j, QTableWidgetItem(str(value)))
 
 
-class InvoiceBuilderPage(QScrollArea):
+class InvoiceBuilderPage(RequestOwner, QScrollArea):
     changed = Signal()
 
     def __init__(self, client: ApiClient | None = None) -> None:
         super().__init__()
         self.client = client
-        self.request: Request | None = None
         self.setWidgetResizable(True)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
         body = QWidget()
@@ -126,9 +134,7 @@ class InvoiceBuilderPage(QScrollArea):
         grid.addWidget(self.scan, 0, 1, 1, 2)
         grid.addWidget(button("Use Traveler", self.scan_traveler), 0, 3)
         self.number, self.customer, self.po_number, self.due = (QLabel() for _ in range(4))
-        self.date = QDateEdit()
-        self.date.setDisplayFormat("yyyy-MM-dd")
-        self.date.setCalendarPopup(True)
+        self.date = DateField(clearable=False)
         self.terms, self.attn = QLineEdit(), QLineEdit()
         for i, (name, field) in enumerate((
             ("Invoice #", self.number), ("Date", self.date), ("Customer", self.customer),
@@ -171,17 +177,13 @@ class InvoiceBuilderPage(QScrollArea):
         self.po_lines.itemSelectionChanged.connect(self.selection)
         self.lines.itemSelectionChanged.connect(self.selection)
         self.show_data(InvoiceData(Invoice(), None, None, {}, set(), [], False))
-        self.date.dateChanged.connect(self.header_changed)
+        self.date.textChanged.connect(self.header_changed)
         self.terms.textChanged.connect(self.header_changed)
         self.attn.textChanged.connect(self.header_changed)
         body.setEnabled(client is not None)
 
     def ribbon_menu(self) -> QMenu:
         return self.menu
-
-    @property
-    def busy(self) -> bool:
-        return self.request is not None and self.request.running
 
     @property
     def invoice(self) -> Invoice:
@@ -201,7 +203,7 @@ class InvoiceBuilderPage(QScrollArea):
             self.update_actions()
             finished(result)
 
-        self.request = run_editor_request(self, action, done, self.failed)
+        self.launch(action, done, self.failed, freeze=True)
 
     def failed(self, error: Exception) -> None:
         self.notice.setText(str(error))
@@ -270,7 +272,7 @@ class InvoiceBuilderPage(QScrollArea):
         self.po_number.setText(data.order.display_number if data.order else invoice.customer_po_number)
         for field in (self.date, self.terms, self.attn):
             field.blockSignals(True)
-        self.date.setDate(QDate.fromString(invoice.date, "yyyy-MM-dd"))
+        self.date.setDate(QDate.fromString(invoice.date, ISO_DATE_FORMAT))
         self.terms.setText(invoice.terms)
         self.attn.setText(invoice.attn)
         for field in (self.date, self.terms, self.attn):
@@ -288,7 +290,7 @@ class InvoiceBuilderPage(QScrollArea):
         self.render(line_id)
 
     def header_changed(self) -> None:
-        self.invoice.date = self.date.date().toString("yyyy-MM-dd")
+        self.invoice.date = self.date.text().strip()
         self.invoice.terms = self.terms.text().strip()
         self.invoice.attn = self.attn.text().strip()
         self.update_actions()
@@ -384,6 +386,9 @@ class InvoiceBuilderPage(QScrollArea):
         draft = deepcopy(self.invoice)
         code = self.data.customer.customer_code if self.data.customer else ""
         baseline = self.baseline if self.data.saved else None
+        if not self.date.date().isValid():
+            QMessageBox.warning(self, "Invoice Builder", "Enter a valid invoice date.")
+            return
         try:
             _ = draft.due_date
         except (OverflowError, ValueError):
