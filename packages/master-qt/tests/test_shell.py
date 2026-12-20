@@ -5,7 +5,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QMessageBox, QToolButton
+from PySide6.QtWidgets import QApplication, QMessageBox, QPlainTextEdit, QTextEdit, QToolButton
 from PySide6.QtCore import QAbstractAnimation, QSettings, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QSignalSpy, QTest
@@ -456,6 +456,28 @@ def test_theme_defaults_dark_switches_and_persists(app, tmp_path):
         assert reopened.theme_mode == DARK
     finally:
         reopened.close()
+
+
+def test_multiline_editors_use_theme_field_background(app, tmp_path):
+    window = MasterQtShell(settings=QSettings(str(tmp_path / "editors.ini"), QSettings.Format.IniFormat))
+    window.show()
+    app.processEvents()
+    try:
+        page = window.stack.currentWidget()
+        editors = (QTextEdit(page), QPlainTextEdit(page))
+        for index, editor in enumerate(editors):
+            editor.setGeometry(10, 10 + index * 100, 240, 90)
+            editor.show()
+
+        for mode in (DARK, LIGHT):
+            if window.theme_mode != mode:
+                window.dark_mode_action.trigger()
+            app.processEvents()
+            expected = PALETTES[mode]["field"]
+            for editor in editors:
+                assert editor.viewport().grab().toImage().pixelColor(20, 20).name() == expected
+    finally:
+        window.close()
 
 
 def test_invalid_saved_theme_uses_dark(app, tmp_path):

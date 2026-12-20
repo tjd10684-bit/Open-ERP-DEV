@@ -77,7 +77,8 @@ QComboBox QAbstractItemView { background: @field; color: @fg; }
 QStatusBar { background: @bg; color: @hint; }
 QGroupBox { border: 1px solid @border; border-radius: 8px; margin-top: 10px; }
 QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; }
-QLineEdit, QDateEdit, QSpinBox, QTableWidget, QTreeWidget, QListWidget { background: @field; color: @fg;
+QLineEdit, QTextEdit, QPlainTextEdit, QDateEdit, QSpinBox, QTableWidget, QTreeWidget, QListWidget {
+    background: @field; color: @fg;
     border: 1px solid @border; }
 QLineEdit QToolButton { background: transparent; border: none; padding: 0px 4px; }
 QLineEdit QToolButton:hover { background: @button_active; border-radius: 3px; }
