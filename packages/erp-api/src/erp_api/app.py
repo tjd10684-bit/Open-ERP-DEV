@@ -373,6 +373,11 @@ class ScheduleCloseIn(BaseModel):
     line_ids: list[Annotated[str, Field(min_length=1, max_length=128)]]
 
 
+class ScheduleAutoCloseOut(BaseModel):
+    line_ids: list[str]
+
+
+
 class PartOperationLineModel(BaseModel):
     op_type: str = ""
     description: str = ""
@@ -1768,6 +1773,10 @@ def create_app(
             ScheduleStore.reopen_confirmed_line(line_id)
         except StaleRecordError as error:
             raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
+
+    @app.post("/v1/master-schedule/auto-close")
+    def auto_close_paid_lines() -> ScheduleAutoCloseOut:
+        return ScheduleAutoCloseOut(line_ids=ScheduleStore.auto_close_paid_lines())
 
     @app.get("/v1/quotes")
     def quote_summaries() -> QuoteList:

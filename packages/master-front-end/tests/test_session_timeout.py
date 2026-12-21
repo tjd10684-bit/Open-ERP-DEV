@@ -187,7 +187,7 @@ def test_session_timeout_setting_applies_to_the_running_timer(shell, monkeypatch
     shell._change_session_timeout()
     assert shell.session_timeout.minutes == 15
     assert get_timeout_minutes() == 15
-    menu = shell._menu_model.nametowidget(shell._menu_model.entrycget(0, "menu"))
+    menu = shell._menu_model.nametowidget(shell._menu_model.entrycget("Database", "menu"))
     labels = [menu.entrycget(i, "label") for i in range(menu.index("end") + 1) if menu.type(i) == "command"]
     assert "Session Timeout..." in labels and "Unsaved Drafts..." in labels
 

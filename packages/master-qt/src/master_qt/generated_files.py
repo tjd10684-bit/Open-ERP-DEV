@@ -37,6 +37,14 @@ def generated_destination(
 
     Call inside ``api_context(client)`` so the document root is the signed-in workspace's.
     """
+    result = resolve_destination(resolve, filename, extension)
+    return choose_destination(parent, title, result, extension=extension, filter=filter)
+
+
+def resolve_destination(
+    resolve: Callable[[Path], Path], filename: str, extension: str,
+) -> tuple[Path, str]:
+    """Resolve the workspace path, leaving any Save As prompt to the GUI thread."""
     stem = filename.removesuffix(extension)
     safe_filename = sanitize_component(stem, limit=len(stem)) + extension
     try:
@@ -49,16 +57,25 @@ def generated_destination(
             raise DocumentStoreError(
                 "The generated document path exceeds the Windows path limit. Choose a shorter location."
             )
-        return target, True
+        return target, ""
     except (DatabaseError, DocumentStoreError, OSError, ValueError) as error:
-        if not _ask(
-            parent, title,
-            f"The ERP document folder could not be used:\n{error}\n\n"
-            "Choose another location instead? This will not create an ERP copy.",
-        ):
-            return None
+        return _documents_folder() / safe_filename, str(error) or type(error).__name__
+
+
+def choose_destination(
+    parent: QWidget, title: str, result: tuple[Path, str], *, extension: str, filter: str,
+) -> tuple[Path, bool] | None:
+    target, error = result
+    if not error:
+        return target, True
+    if not _ask(
+        parent, title,
+        f"The ERP document folder could not be used:\n{error}\n\n"
+        "Choose another location instead? This will not create an ERP copy.",
+    ):
+        return None
     destination, _filter = QFileDialog.getSaveFileName(
-        parent, title, str(_documents_folder() / safe_filename), filter,
+        parent, title, str(target), filter,
         options=QFileDialog.Option.DontConfirmOverwrite,
     )
     if not destination:

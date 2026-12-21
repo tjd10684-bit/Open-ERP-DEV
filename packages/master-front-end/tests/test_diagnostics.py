@@ -76,12 +76,9 @@ def test_window_title_and_help_menu_show_version(tmp_path, monkeypatch):
         root.update()
         assert root.title() == f"Open ERP {__version__}"
         menu = shell._menu_model
-        labels = [menu.entrycget(index, "label") for index in range(menu.index("end") + 1)]
-        assert labels[-1] == "Help"
-        help_menu = root.nametowidget(menu.entrycget(menu.index("end"), "menu"))
-        about_index = next(index for index in range(help_menu.index("end") + 1)
-                           if help_menu.entrycget(index, "label") == "About Open ERP...")
-        help_menu.invoke(about_index)
+        assert menu.entrycget("end", "label") == "Help"
+        help_menu = root.nametowidget(menu.entrycget("end", "menu"))
+        help_menu.invoke("About Open ERP...")
     finally:
         root.destroy()
     assert f"version {__version__}" in shown[0]

@@ -1,5 +1,6 @@
 ﻿"""Guards for the suite-wide test infrastructure in the repository-root conftest.py."""
 
+import json
 import os
 import shutil
 import sqlite3
@@ -149,19 +150,114 @@ def test_durable_opt_out_restores_defaults_for_tmp_databases(tmp_path):
     assert "2 passed" in result.stdout
 
 
-def test_dialog_guard_reports_unexpected_dialogs(tmp_path):
+def _run_probe(tmp_path, source, *options):
     probe = tmp_path / "test_probe.py"
-    probe.write_text(
+    probe.write_text(source, encoding="utf-8")
+    shutil.copy(REPO_ROOT / "conftest.py", tmp_path / "conftest.py")
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--basetemp={tmp_path / 'child'}",
+         "--rootdir", str(tmp_path), *options, str(probe)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=120,
+    )
+
+
+def _progress(path):
+    script = path.read_text(encoding="utf-8")
+    return json.loads(script.removeprefix("showProgress(").removesuffix(");"))
+
+
+def test_dashboard_reports_live_progress_and_counts_teardown_failure_once(tmp_path):
+    result = _run_probe(tmp_path, """\
+import shutil
+import pytest
+
+def test_pass():
+    pass
+
+def test_skip():
+    pytest.skip()
+
+def test_failure():
+    pytest.fail()
+
+@pytest.fixture
+def broken():
+    yield
+    pytest.fail()
+
+def test_last(broken):
+    shutil.copy(".pytest_cache/test-progress.js", "live.js")
+""", "--dashboard")
+    assert result.returncode == 1, result.stdout + result.stderr
+    live = _progress(tmp_path / "live.js")
+    assert live["current"].endswith("::test_last") and live["exitCode"] is None
+    assert (live["total"], live["passed"], live["skipped"], live["failed"]) == (4, 1, 1, 1)
+    final = _progress(tmp_path / ".pytest_cache" / "test-progress.js")
+    assert final["exitCode"] == 1 and final["current"] is None
+    assert (final["passed"], final["skipped"], final["failed"]) == (1, 1, 2)
+    assert [(f["number"], f["phase"]) for f in final["failures"]] == [(3, "call"), (4, "teardown")]
+
+
+def test_dashboard_keeps_unrun_tests_after_early_stop(tmp_path):
+    result = _run_probe(tmp_path, "def test_fail(): assert False\ndef test_next(): pass\n", "--dashboard", "-x")
+    assert result.returncode == 1, result.stdout + result.stderr
+    final = _progress(tmp_path / ".pytest_cache" / "test-progress.js")
+    assert (final["total"], final["failed"], final["passed"], final["exitCode"]) == (2, 1, 0, 1)
+
+
+def test_dashboard_warns_without_aborting_tests_if_cache_is_unavailable(tmp_path):
+    (tmp_path / ".pytest_cache").touch()
+    result = _run_probe(tmp_path, "def test_ok(): pass\n", "--dashboard")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Test dashboard stopped updating" in result.stdout + result.stderr
+    assert "Test dashboard: file:" not in result.stdout
+
+
+def test_tk_root_is_released_on_the_test_thread_before_the_next_test(tmp_path):
+    result = _run_probe(tmp_path, """\
+import gc
+import threading
+import tkinter as tk
+import weakref
+
+import pytest
+
+released = []
+
+def on_release(interpreter):
+    released.append((threading.current_thread(), list(interpreter.call("after", "info"))))
+
+@pytest.fixture
+def window(monkeypatch):
+    root = tk.Tk()
+    root.withdraw()
+    monkeypatch.setattr(tk, "_default_root", root)
+    root.status = tk.StringVar(root)
+    root.after_idle(lambda: None)
+    weakref.finalize(root, on_release, root.tk)
+    yield root
+    root.destroy()
+
+def test_first(window):
+    gc.disable()  # Only explicit collection can release the window/variable cycle.
+
+def test_next():
+    try:
+        assert tk._default_root is None
+        assert released == [(threading.main_thread(), [])]
+    finally:
+        gc.enable()
+""")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "2 passed" in result.stdout
+
+
+def test_dialog_guard_reports_unexpected_dialogs(tmp_path):
+    result = _run_probe(
+        tmp_path,
         "from tkinter import messagebox\n"
         "def test_unexpected():\n"
         "    messagebox.showerror('Probe', 'boom')\n",
-        encoding="utf-8",
-    )
-    shutil.copy(REPO_ROOT / "conftest.py", tmp_path / "conftest.py")
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--basetemp={tmp_path / 'child'}",
-         "--rootdir", str(tmp_path), str(probe)],
-        cwd=tmp_path, capture_output=True, text=True, timeout=120,
     )
     assert result.returncode == 1, result.stdout + result.stderr
     assert "Unexpected modal dialog(s)" in result.stdout

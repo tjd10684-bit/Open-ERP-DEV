@@ -508,7 +508,7 @@ def test_part_builder_screen_cleanup_and_menu_actions(screen, monkeypatch):
     monkeypatch.setattr(frame, "_delete_part_build", lambda: calls.append("delete"))
     menu_bar = tk.Menu(frame.master)
     add_menu(menu_bar, frame, frame)
-    menu = menu_bar.nametowidget(menu_bar.entrycget(0, "menu"))
+    menu = menu_bar.nametowidget(menu_bar.entrycget("Part Builder", "menu"))
     labels = [
         menu.entrycget(i, "label") for i in range(menu.index("end") + 1)
         if menu.type(i) != "separator"

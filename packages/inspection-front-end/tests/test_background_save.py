@@ -43,6 +43,7 @@ def frame(tmp_path, monkeypatch):
 
 def _settle(screen, job):
     wait_for_background_save(job)
+    screen.after_cancel(screen._save_poll_id)  # Run the scheduled poll here, not a second time later.
     screen._check_workbook_save()
 
 

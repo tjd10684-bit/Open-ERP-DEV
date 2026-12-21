@@ -20,7 +20,9 @@ from master_schedule.schedule_model import (
     ScheduleRow,
     apply_stock,
     blanket_lines,
+    due_to_auto_close,
     filter_rows,
+    paid_view_start,
     sort_key,
     summarize,
     summarize_blankets,
@@ -65,6 +67,22 @@ def test_status_precedence():
     assert _row(board_location="Delivered", invoices=[_invoice(10, paid="2026-09-20")]).can_close
     assert not _row(invoices=[_invoice(10, paid="2026-09-20")]).can_close
     assert not _row(invoices=[_invoice(10)]).can_close
+
+
+def test_paid_auto_close_counts_from_the_latest_payment_delivery_or_reopening():
+    row = _row(board_location="Delivered",
+               invoices=[_invoice(4, paid="2026-07-20"), _invoice(6, paid="2026-07-25", number="INV2")])
+    delivered = "2026-07-10T12:00:00+00:00"
+    assert paid_view_start(row, delivered) == date(2026, 7, 25)
+    assert paid_view_start(row, "2026-07-30T12:00:00+00:00") == date(2026, 7, 30)
+    assert paid_view_start(row, delivered, ["2026-07-01T12:00:00+00:00", "2026-08-15T12:00:00+00:00"]) == date(2026, 8, 15)
+    assert not due_to_auto_close(row, delivered, [], date(2026, 9, 22))
+    assert due_to_auto_close(row, delivered, [], date(2026, 9, 23))
+    assert not due_to_auto_close(row, delivered, ["2026-08-15T12:00:00+00:00"], date(2026, 9, 23))
+    # Out of Paid, or a date that can't be read, never closes on a guess.
+    assert paid_view_start(_row(board_location="Delivered", invoices=[_invoice(10)]), delivered) is None
+    assert paid_view_start(_row(invoices=[_invoice(10, paid="2026-07-20")]), delivered) is None
+    assert paid_view_start(row, "x") is None
 
 
 def test_unit_price_prefers_latest_invoice_over_quote():

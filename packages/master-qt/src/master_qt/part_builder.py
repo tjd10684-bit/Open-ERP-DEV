@@ -15,11 +15,14 @@ from PySide6.QtWidgets import (
 from erp_api.client import ApiClient, RemoteOperationRates, RemotePartBuildStore
 from part_builder.part_model import ASSEMBLY_PRICING_POLICIES, PartBuild
 
+from .document_panel import DocumentStrip
 from .editing import BuilderPage
 from .part_churn import PartChurnDialog, load_churn_context
 from .opening import open_local_or_alert
 from .part_dialogs import ExpenseDialog, RateBook, SaveAsDialog, StepDialog, SubComponentDialog, load_rate_book
-from .part_files import DrawingsPanel, copy_drawings, drawings_to_copy, move_part_folder, part_folder, planned_folder_move
+from .part_files import (
+    DRAWINGS, copy_drawings, drawings_to_copy, move_part_folder, part_folder, planned_folder_move,
+)
 from .part_rates import load_rates, open_rates
 from .ribbon import unavailable_action
 from .tooling_widgets import confirm
@@ -224,7 +227,8 @@ class PartBuilderPage(BuilderPage):
         top_row.addWidget(self.include_obsolete, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(top_row)
         self.suggestions = QStringListModel(self)
-        self.drawing_panel = DrawingsPanel(client)
+        drawings = DocumentStrip(client, DRAWINGS)
+        self.drawing_panel = drawings.panel
         self.actions.update(self.drawing_panel.buttons)
         self.rate_book: RateBook | None = None
         self.approvals: set[tuple[str, str]] = set()
@@ -268,9 +272,8 @@ class PartBuilderPage(BuilderPage):
         fields.addLayout(status, 1, 2, 1, 2)
         fields.addWidget(QLabel("Description"), 2, 0)
         fields.addWidget(self.description, 2, 1, 1, 3)
-        fields.addWidget(QLabel("Manufacturing\nDrawings"), 3, 0, Qt.AlignmentFlag.AlignTop)
-        fields.addWidget(self.drawing_panel, 3, 1, 1, 3)
         layout.addWidget(header)
+        layout.addWidget(drawings)
 
         self.splitter = QSplitter(Qt.Orientation.Vertical)
         operations = QGroupBox("Ordered Build Steps")
@@ -775,7 +778,7 @@ class PartBuilderPage(BuilderPage):
         self.part_number.setToolTip(
             "" if new else f"{customer}{build.part_number} Rev {build.revision} [{build.entity_id[:8]}]"
         )
-        self.drawing_panel.set_build("" if new else build.entity_id)
+        self.drawing_panel.set_record("" if new else build.entity_id)
         self.notice.clear()
         self.actions["Open..."].setEnabled(True)
 

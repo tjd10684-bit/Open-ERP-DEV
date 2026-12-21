@@ -708,6 +708,8 @@ class BoardStore:
             raise ValueError("Enter a work center name between 1 and 40 characters.")
         if name.casefold() in ("not started", "shipped"):
             raise ValueError("That name is a legacy board status, not a work center. Use New or Delivered.")
+        if name.casefold() == "paid":
+            raise ValueError("Paid is an automatic Qt board view, not a work center.")
         with _connection(write=True, before_commit=before_commit) as connection:
             if any(stage.casefold() == name.casefold() for stage in _stages(connection)):
                 raise ValueError("That column already exists.")

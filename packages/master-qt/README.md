@@ -46,7 +46,7 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   come from QtAwesome's Material Design Icons.
 - **Menu ribbon:** replicates Tk's top ribbon as a stopgap: Back/Forward, Database, View, the
   active module's menu (Part Builder, Quote Builder, PO Builder, Job Builder, Invoice Builder, Master Schedule,
-  Material Planner, Crystal Ball or Quality Builder) and Help, with To Do at the
+  Shop Board, Material Planner, Crystal Ball or Quality Builder) and Help, with To Do at the
   right for Master Schedule users. Items follow Tk's permission rules. Current Database...,
   Dark Mode, About Open ERP... and Open Error Log Folder work; other commands are listed but
   disabled until migrated. The connected workspace appears in the window title.
@@ -110,30 +110,60 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
     **Follow-up** edits or clears the reminder.
 - **PO Builder:** customer/PO header, order type and parent Blanket, plus ordered part/quantity/
   unit-price/due-date lines. Opens the newest non-INT PO on entry or another saved PO from the API;
-  create Standard, Blanket or Release orders, add or remove lines, look up quoted prices, edit
-  unit prices and save or reschedule orders.
+  search saved POs by number or customer, choose a registered customer or type an unregistered
+  name, and choose a saved part build from part-number suggestions. Adding a line requires an
+  active saved part build and rechecks it before adding. Price preview uses a matching parent
+  Blanket line's price (or its original-quantity quote), then an exact customer/part/revision/
+  quantity quote. Create Standard, Blanket or
+  Release orders, add or remove lines, edit unit prices and save or reschedule orders. A selected
+  saved line can be cancelled with a
+  reason, typed confirmation and optional supporting files; if work, material or billing needs
+  review, Qt records a hold before a second confirmation finalizes the remaining quantity.
+  Change due dates for selected lines with employee attribution, supporting files and change
+  history; cancelled or held lines are reported as skipped.
+  Saving checks release-number suffixes, warns for unregistered customers and obsolete parts,
+  prevents direct due-date edits, and offers to move an existing document folder when PO details change.
+  Permanently delete a PO from the module menu after checking references; deletion requires an
+  employee, a reason and typed confirmation, creates a recovery snapshot, and keeps document folders.
 - **Job Builder:** PO-driven traveler review. Opens the newest open PO on entry, or another one
   via Find PO / Choose PO...; lists its lines with shelf stock and traveler status (Saved
   traveler, Not created, OUT OF SYNC); shows the selected line's job info, saved or previewed
   operation steps and assembly components. Previews do not save. Create or update a traveler
   after review, relink a build, edit component due dates or Received status, and update stock
-  with Crystal Ball access. Traveler saves attempt to sync inspections from existing plans.
+  with Crystal Ball access (leave the count blank to clear it). **Job Documents** accepts file
+  drops anywhere on the page and lets you add, open, reveal or remove stored files.
+  Component edits stay staged until Create / Update Traveler; output
+  is disabled while edits are pending, and changing lines asks before discarding them. Save a
+  local recovery draft on close or session timeout, then use Job Builder > Resume Draft... to
+  restore it. Drafts are version-checked and retained if the PO or assembly changed. Traveler
+  saves attempt to sync inspections from existing plans. Before a rebuild, Qt rechecks and
+  confirms obsolete part builds; updates confirm when saved component jobs will be removed.
+  After an update, Job Builder offers to move the job folder if PO details changed its target.
+  **Generate PDF** prints the saved instructions and QR to the job folder and Downloads.
+  Select a manufactured component for **Component PDF...** with its own QR and parent assembly.
+  **Traveler Packet...** offers Select All / Select None and deletion of highlighted source files,
+  then combines the checked saved PDFs without changing remaining originals; it warns if the
+  traveler PDF is missing. Refresh and review any changed records before printing.
+  Updating a traveler does not replace its PDF; use Generate PDF again for a fresh copy.
 - **Invoice Builder:** open a saved invoice, select a PO or scan a traveler. Review the remaining
   quantity and add partial or full shipments. Pricing uses the PO price, a matching quote, or a
   pricing preview from a quote or build. Edit prices, shipped quantities and header details;
   Save assigns the invoice number. Generate PDFs and packing labels, gather document packets,
   record or clear payment and link a payment document. Deletion checks references and requires
   typed confirmation and a recovery snapshot.
-- **Master Schedule:** the five Tk tabs, loaded in one API request. Shared filters
+- **Master Schedule:** four tabs with shared filters
   (search, customer, production, billing, Show closed) and Tk's summary line. Schedule: By Job
   list or By PO tree with order progress, sortable/reorderable columns and Tk's colour legend.
   Blankets: per blanket PO + part balances with Crystal Ball stock. Quotes: sent quotes needing
   follow-up with Show/Salesperson/Customer filters. Calendar: month grid for PO Due, Invoice Due
   or Quotes. Server workspaces hide Blankets and Quotes, as Tk does; shop-floor
-  (schedule-limited) users see only Calendar and Board. Status shows the board column; Set Status
+  (schedule-limited) users see only Calendar here and can open Shop Board separately. Status shows the board column; Set Status
   uses the board move rules. Edit comments, close eligible lines or reopen them. With access,
   open the linked job, invoice, payment or quote follow-up.
-- **Board (Kanban):** work-center columns (click a header to collapse it) with here/upcoming
+- **Planning & Reports > Shop Board:** open the Kanban board directly with existing Master Schedule
+  access. It shares production data, moves and Undo with Master Schedule, but keeps its own search,
+  customer, production and billing filters. Shop-floor users do not see the billing filter.
+  Work-center columns (click a header to collapse it) show here/upcoming
   hours and a capacity bar; cards show part, PO, customer, due date (late in red), current
   operation and machine, a route strip, the comment and route warnings, with a stripe in the
   next work center's colour. Drag a card onto its next work center (dashed outline while
@@ -145,11 +175,17 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   works); Undo only reverses the latest change. Click a card for the details panel (Esc closes
   it): main action, route (right-click an operation to finish through it), one comment per line,
   Traveler/Drawing/document list from the document folder, and board history. Filters: All
-  cards, Late, Due this week, Needs review; Show
-  delivered; a Read-only switch that locks the board on this PC; Add Work Center... Refusals use
-  the API's rules (closed lines, unfinished routes, invoice coverage for Invoiced and Delivered,
-  component jobs). A card changed elsewhere is refused and the board reloads. Right-click for
-  Review Route or Job Builder. Complete groups cards from the same PO. Moving an underbilled
+  cards, Late, Due this week, Needs review; a Read-only switch that locks the board on this PC;
+  Add Work Center... Delivered and Paid are always visible in Qt. Paid is a derived view of
+  Delivered cards whose full invoice coverage is paid; their saved board location remains Delivered.
+  After 60 days in Paid a line closes automatically when a full-access user opens or refreshes
+  Shop Board or Master Schedule. The card leaves the board, the Schedule shows it Closed, and a notice says how
+  many lines closed. Reopen Line restarts the 60 days.
+  Refusals use the API's rules (closed lines, unfinished routes, invoice coverage for Invoiced and
+  Delivered, component jobs). A card changed elsewhere is refused and the board reloads. Right-click for
+  Review Route or Job Builder. Same-PO cards are grouped in Complete, Invoiced, Delivered and Paid.
+  Drag a group header from Complete, Invoiced or Delivered to Invoiced or Delivered to move its
+  eligible cards together; Paid groups are automatic and not draggable. Moving an underbilled
   group or card to Invoiced offers Invoice Builder for the first uncovered line. Opening the
   builder does not bill anything; saving an invoice does not move the cards.
 - **Material Planner:** create, reopen, edit and delete plans through the workspace API.

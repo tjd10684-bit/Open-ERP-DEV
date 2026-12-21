@@ -1,13 +1,11 @@
-"""Qt Master Schedule through the API. The Board moves
-cards and saves card comments (see kanban_board); the Schedule's Set Status moves a card the same way
-or sets the blanket-balance override."""
+"""Master Schedule and Shop Board share one API snapshot and the same move and Undo actions."""
 
 import calendar
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
@@ -28,16 +26,15 @@ from master_schedule.quotes_view import (
 )
 from master_schedule.schedule_model import (
     ALL_STATUSES, BLANKET, BLANKET_EXPIRING_DAYS, CANCELLATION_HOLD, CANCELLED, CLOSED, COMPLETE, INTERNAL,
-    SCHEDULE_COLOR_ROLES, TAG_DONE, TAG_LATE, TAG_SOON, TAG_STOCKED, BlanketLine, OrderProgress, ScheduleRow,
-    apply_stock, blanket_lines, filter_rows, highest_priority_tag, manual_status_choices, sort_key, summarize,
-    summarize_blankets,
+    PAID_AUTO_CLOSE_DAYS, SCHEDULE_COLOR_ROLES, TAG_DONE, TAG_LATE, TAG_SOON, TAG_STOCKED, BlanketLine,
+    OrderProgress, ScheduleRow, apply_stock, blanket_lines, filter_rows, highest_priority_tag,
+    manual_status_choices, sort_key, summarize, summarize_blankets,
 )
 from qms_common.part_stock import StockCounts
 
 from .flow_layout import flow_row, labelled
 from .formatting import money
 from .kanban_board import Board, KanbanBoard, UndoBar, drop_choices, needs_invoice, read_board
-from .requests import RequestOwner
 from .toggle_switch import ToggleSwitch
 from .widgets import PageLayout, SortItem, bold, colors_for, hint, restyle, segmented, set_notice, tree, tree_items
 
@@ -92,22 +89,34 @@ QUOTE_ACTIONS = ("Follow-up...", "Open in Quote Builder...")
 
 @dataclass
 class ScheduleSnapshot:
-    """Everything the five tabs show, read in one request. Optional parts fail on their own."""
+    """Shared production data, plus optional Master Schedule reports."""
 
     rows: list[ScheduleRow]
     stock: StockCounts | None = None
     stock_error: bool = False
     quotes: list[dict[str, str]] = field(default_factory=list)
     quote_error: str = ""
-    board: tuple[tuple[str, ...], list[BoardCard], list] | None = None
+    board: Board | None = None
     board_error: str = ""
+    auto_closed: list[str] = field(default_factory=list)
+    auto_close_error: str = ""
 
 
 def read_schedule(
     client: ApiClient, *, blankets_and_quotes: bool = True, only_salesperson: str | None = None,
+    auto_close: bool = False,
 ) -> ScheduleSnapshot:
+    # Lines that sat in Paid long enough close first, so the rows below already show them closed.
+    auto_closed, auto_close_error = [], ""
+    if auto_close:
+        try:
+            auto_closed = client.auto_close_paid_lines()
+        except (RuntimeError, OSError, ValueError) as error:
+            auto_close_error = str(error)
     # Closed rows are always loaded: closed releases still count on the Blankets tab.
-    snapshot = ScheduleSnapshot(client.master_schedule_rows())
+    snapshot = ScheduleSnapshot(
+        client.master_schedule_rows(), auto_closed=auto_closed, auto_close_error=auto_close_error,
+    )
     if blankets_and_quotes:
         try:
             snapshot.stock = RemoteCrystalBallStore(client).stock_counts()
@@ -224,36 +233,90 @@ def read_only_details(details: str) -> str:
     return "\n".join(lines[:-1] if lines and lines[-1].startswith("Right-click") else lines)
 
 
-class MasterSchedulePage(RequestOwner, QScrollArea):
+class ScheduleWorkspace(QObject):
+    """Both pages use the board's request queue so a refresh cannot overtake a move."""
+
+    loading = Signal()
+    loaded = Signal()
+    failed = Signal(str)
+    boardChanged = Signal()
+
+    def __init__(self, parent: QWidget, client: ApiClient | None, *, limited: bool,
+                 only_salesperson: str | None) -> None:
+        super().__init__(parent)
+        self.client = client
+        self.limited = limited
+        self.only_salesperson = only_salesperson
+        self.blankets_and_quotes = False
+        self.snapshot: ScheduleSnapshot | None = None
+        self.board = KanbanBoard(client, parent)
+        self.board.hide()
+        self.board.dataChanged.connect(self._board_data)
+        self.board.reloadRequested.connect(self.reload_board)
+
+    def refresh(self) -> None:
+        if self.client is None:
+            return
+        self.loading.emit()
+        client, both, only = self.client, self.blankets_and_quotes, self.only_salesperson
+        auto_close = not self.limited
+        self.board.launch(
+            lambda: read_schedule(
+                client, blankets_and_quotes=both, only_salesperson=only, auto_close=auto_close,
+            ),
+            self._loaded, lambda error: self.failed.emit(str(error)), queue=True,
+        )
+
+    def _loaded(self, snapshot: ScheduleSnapshot) -> None:
+        self.snapshot = snapshot
+        self.loaded.emit()
+
+    def _board_data(self, data: tuple[list[ScheduleRow], Board]) -> None:
+        if self.snapshot is not None:
+            self.snapshot.rows, self.snapshot.board = data
+            self.snapshot.board_error = ""
+            self.boardChanged.emit()
+
+    def reload_board(self) -> None:
+        if self.client is None or self.snapshot is None:
+            self.refresh()
+            return
+        client = self.client
+        self.board.launch(
+            lambda: read_board(client), self._board_data,
+            lambda error: self.board.notify(f"The board could not be reloaded: {error}", error=True),
+        )
+
+
+class _PlanningPage(QScrollArea):
+    title: str
+    connected_notice: str
+    is_schedule: bool
+
     def __init__(
         self, client: ApiClient | None = None, *, limited: bool = False, server_workspace: bool = False,
         only_salesperson: str | None = None, open_invoice=None, open_job=None, open_quote=None,
+        workspace: ScheduleWorkspace | None = None,
     ) -> None:
         super().__init__()
+        self.workspace = workspace or ScheduleWorkspace(
+            self, client, limited=limited, only_salesperson=only_salesperson,
+        )
+        self.board = self.workspace.board
         self.client = client
         self.limited = limited
         self.server_workspace = server_workspace
-        self.only_salesperson = only_salesperson
+        self.blankets_and_quotes = self.is_schedule and not limited and not server_workspace
         self.open_invoice = open_invoice if not server_workspace and not limited else None
         self.open_job = open_job if not server_workspace and not limited else None
         self.open_quote = open_quote if not server_workspace and not limited else None
-        self.blankets_and_quotes = not limited and not server_workspace
-        self.snapshot: ScheduleSnapshot | None = None
+        self.board.open_invoice = self.open_invoice
+        self.board.open_job = self.open_job
         self.rows: list[ScheduleRow] = []
-        self.blankets: list[BlanketLine] = []
-        self.actions: dict[str, QPushButton] = {}
-        self.salesperson_names: dict[str, str] = {}
-        self.schedule_view = "By Job"
-        self.calendar_mode = PO_DUE
-        self.month = date.today().replace(day=1)
-        self._populating = False
-        self._expanded: set[str] = set()
-        self._alert_icon: tuple[str, QIcon] | None = None
         self.setWidgetResizable(True)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
 
         body = QWidget()
-        body.setMinimumHeight(560)
         layout = PageLayout(body)
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(10)
@@ -265,31 +328,157 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
         self.customer = self._combo("Customer", (ANY,))
         self.production = self._combo("Production", (ANY, *ALL_STATUSES))
         self.billing = self._combo("Billing", (ANY, *BILLING_STATUSES))
-        self.show_closed = ToggleSwitch("Show closed")
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(self.refresh)
         self.refresh_button.setEnabled(client is not None)
         self.billing_label = QLabel("Billing")
         billing_pair = labelled(self.billing_label, self.billing)
-        filters = flow_row(
+        filters = [
             labelled(QLabel("Search"), self.search), labelled(QLabel("Customer"), self.customer),
             labelled(QLabel("Production"), self.production), billing_pair,
-            self.show_closed, self.refresh_button,
-        )
+        ]
+        if self.is_schedule:
+            self.show_closed = ToggleSwitch("Show closed")
+            self.show_closed.toggled.connect(self.populate)
+            filters.append(self.show_closed)
         if limited:
             billing_pair.hide()
             self.billing_label.hide()
             self.billing.hide()
-        layout.addWidget(filters)
+        layout.addWidget(flow_row(*filters, self.refresh_button))
         self.search.textChanged.connect(self.populate)
         for combo in (self.customer, self.production, self.billing):
             combo.currentTextChanged.connect(self.populate)
-        self.show_closed.toggled.connect(self.populate)
 
         self.notice = hint(
-            CONNECTED_NOTICE if client is not None else "No workspace connected. Master Schedule layout only."
+            self.connected_notice if client is not None else f"No workspace connected. {self.title} layout only."
         )
         layout.addWidget(self.notice)
+        self._build_content(layout)
+        self.setWidget(body)
+        self.workspace.loading.connect(self._loading)
+        self.workspace.loaded.connect(self._loaded)
+        self.workspace.failed.connect(self._failed)
+        self.workspace.boardChanged.connect(self._board_changed)
+        if self.is_schedule:
+            self.workspace.blankets_and_quotes = self.blankets_and_quotes
+        if self.snapshot is not None:
+            self._loaded()
+        if self.is_schedule or (self.snapshot is None and not self.busy):
+            self.refresh()
+        elif self.snapshot is None:
+            self._loading()
+
+    def _build_content(self, layout: PageLayout) -> None:
+        raise NotImplementedError
+
+    def populate(self) -> None:
+        raise NotImplementedError
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange) and self.snapshot is not None:
+            self.populate()
+
+    @property
+    def snapshot(self) -> ScheduleSnapshot | None:
+        return self.workspace.snapshot
+
+    @property
+    def busy(self) -> bool:
+        return self.board.busy
+
+    def refresh(self) -> None:
+        self.workspace.refresh()
+
+    def _loading(self) -> None:
+        self.refresh_button.setEnabled(False)
+        set_notice(self.notice, f"Loading {self.title}...")
+
+    def _failed(self, error: str) -> None:
+        self.refresh_button.setEnabled(True)
+        set_notice(self.notice, f"Could not load {self.title}: {error}", warning=True)
+
+    def _loaded(self) -> None:
+        self.refresh_button.setEnabled(True)
+        snapshot = self.snapshot
+        problems = [text for text in (
+            snapshot.auto_close_error and f"Paid lines could not be closed automatically: {snapshot.auto_close_error}",
+            snapshot.board_error and f"The board could not be loaded: {snapshot.board_error}",
+        ) if text]
+        if self.blankets_and_quotes and snapshot.quote_error:
+            problems.append(f"Quotes could not be loaded: {snapshot.quote_error}")
+        closed = len(snapshot.auto_closed)
+        messages = []
+        if closed:
+            messages.append(
+                f"Closed {closed} {'line' if closed == 1 else 'lines'} after {PAID_AUTO_CLOSE_DAYS} days in Paid. "
+                "Use Show closed in Master Schedule to see them."
+            )
+        set_notice(self.notice, " ".join(messages + problems) or self.connected_notice, warning=bool(problems))
+        self._board_changed()
+
+    def _board_changed(self) -> None:
+        self.populate()
+
+    def visible_rows(self) -> list[ScheduleRow]:
+        source = self.snapshot.rows if self.snapshot is not None else []
+        show_closed = self.is_schedule and self.show_closed.isChecked()
+        self.rows = [row for row in source if show_closed or not row.closed]
+        return self.filtered(self.rows)
+
+    def filtered(self, source: list[ScheduleRow]) -> list[ScheduleRow]:
+        rows = filter_rows(
+            source, search=self.search.text(), customer=self._choice(self.customer),
+            status=self._choice(self.production),
+        )
+        billing = self._choice(self.billing)
+        return [row for row in rows if not billing or row.billing_status == billing]
+
+    @staticmethod
+    def _choice(combo: QComboBox) -> str:
+        return "" if combo.currentText() == ANY else combo.currentText()
+
+    @staticmethod
+    def _combo(name: str, values: Sequence[str]) -> QComboBox:
+        combo = QComboBox()
+        combo.setAccessibleName(name)
+        combo.addItems(list(values))
+        combo.setMinimumContentsLength(10)
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        return combo
+
+    def _update_customer_choices(self) -> None:
+        customers = {row.customer for row in self.snapshot.rows if row.customer}
+        if self.blankets_and_quotes:
+            customers.update(record["customer"] for record in filter_quotes(self.snapshot.quotes, status=ALL_OPEN)
+                             if record["customer"])
+        choices = [ANY, *sorted(customers, key=str.casefold)]
+        current = self.customer.currentText()
+        if choices != [self.customer.itemText(index) for index in range(self.customer.count())]:
+            self.customer.blockSignals(True)
+            self.customer.clear()
+            self.customer.addItems(choices)
+            self.customer.setCurrentText(current if current in choices else ANY)
+            self.customer.blockSignals(False)
+
+
+class MasterSchedulePage(_PlanningPage):
+    title = "Master Schedule"
+    connected_notice = CONNECTED_NOTICE
+    is_schedule = True
+
+    def _build_content(self, layout: PageLayout) -> None:
+        self.blankets: list[BlanketLine] = []
+        self.actions: dict[str, QPushButton] = {}
+        self.salesperson_names: dict[str, str] = {}
+        self.schedule_view = "By Job"
+        self.calendar_mode = PO_DUE
+        self.month = date.today().replace(day=1)
+        self._populating = False
+        self._expanded: set[str] = set()
+        self._alert_icon: tuple[str, QIcon] | None = None
+        layout.parentWidget().setMinimumHeight(560)
         self.summary = QLabel("")
         self.summary.setWordWrap(True)
         self.summary.setAccessibleName("Schedule summary")
@@ -301,31 +490,18 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
         self.tabs.addTab(self._build_blankets(), "Blankets")
         self.tabs.addTab(self._build_quotes(), "Quotes")
         self.tabs.addTab(self._build_calendar(), "Calendar")
-        self.tabs.addTab(self._build_board(), "Board")
         if not self.blankets_and_quotes:
             self.tabs.setTabVisible(1, False)
             self.tabs.setTabVisible(2, False)
-        if limited:
+        if self.limited:
             self.tabs.setTabVisible(0, False)
             self.tabs.setCurrentIndex(3)
         self.tabs.currentChanged.connect(lambda _index: self._write_summary())
         layout.addWidget(self.tabs, 1)
-        self.setWidget(body)
+        self.board.messageShown.connect(self._board_message)
         self.render_calendar()
 
-        if client is not None:
-            self.refresh()
-
     # -- layout -------------------------------------------------------------------------
-
-    @staticmethod
-    def _combo(name: str, values: Sequence[str]) -> QComboBox:
-        combo = QComboBox()
-        combo.setAccessibleName(name)
-        combo.addItems(list(values))
-        combo.setMinimumContentsLength(10)
-        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        return combo
 
     def _unavailable(self, name: str) -> QPushButton:
         button = QPushButton(name.replace("&", "&&"))
@@ -386,7 +562,7 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
             self.actions[name].setToolTip("")
             self.actions[name].clicked.connect(lambda checked=False, choice=name: self.edit_line(choice))
         self.schedule_tree.itemSelectionChanged.connect(self._update_schedule_actions)
-        # Board changes made from this tab report here; the board's own bar is on the hidden Board tab.
+        # Set Status uses the same move and Undo as the Shop Board.
         self.schedule_message = UndoBar(page, self.schedule_tree)
         return page
 
@@ -435,7 +611,7 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
             filters.addWidget(widget, index // 2, index % 2 * 2 + 1)
         filters.setColumnStretch(1, 1)
         filters.setColumnStretch(3, 1)
-        if self.only_salesperson is not None:
+        if self.workspace.only_salesperson is not None:
             self.salesperson_label.hide()
             self.salesperson.hide()
         layout.addLayout(filters)
@@ -527,20 +703,13 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
         layout.addWidget(self.undated_group)
         return page
 
-    def _build_board(self) -> QWidget:
-        self.board = KanbanBoard(self.client, page_busy=lambda: self.busy)
-        self.board.open_invoice = self.open_invoice
-        self.board.open_job = self.open_job
-        self.board.dataChanged.connect(self._board_data)
-        self.board.reloadRequested.connect(self.reload_board)
-        self.board.messageShown.connect(self._board_message)
-        return self.board
-
     def _board_message(self, text: str, error: bool, timeout: int, has_undo: bool) -> None:
-        if self.tabs.currentIndex() == 0:
+        if self.isVisible() and self.tabs.currentIndex() == 0:
             self.schedule_message.show_message(
                 text, error=error, timeout=timeout, undo=self.board.undo_last if has_undo else None,
             )
+        else:
+            self.schedule_message.dismiss()
 
     def ribbon_menu(self) -> QMenu:
         menu = QMenu("Master Schedule", self)
@@ -549,76 +718,15 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
 
     # -- data ---------------------------------------------------------------------------
 
-    def refresh(self) -> None:
-        # A board change reloads the board itself when it finishes; wait for it.
-        if self.client is None or self.busy or self.board.busy:
-            return
-        client, both, only = self.client, self.blankets_and_quotes, self.only_salesperson
-        self.refresh_button.setEnabled(False)
-        self.summary.setText("Loading the schedule...")
-        self.launch(
-            lambda: read_schedule(client, blankets_and_quotes=both, only_salesperson=only),
-            self._loaded, self._failed,
-        )
-
-    def _loaded(self, snapshot: ScheduleSnapshot) -> None:
-        self.refresh_button.setEnabled(True)
-        self.snapshot = snapshot
-        self._update_blankets()
-        problems = [text for text in (
-            snapshot.quote_error and f"Quotes could not be loaded: {snapshot.quote_error}",
-            snapshot.board_error and f"The board could not be loaded: {snapshot.board_error}",
-        ) if text]
-        set_notice(self.notice, " ".join(problems) or CONNECTED_NOTICE, warning=bool(problems))
+    def _loaded(self) -> None:
         self._update_quote_choices()
-        self.populate()
+        super()._loaded()
 
-    def _failed(self, error: Exception) -> None:
-        self.refresh_button.setEnabled(True)
-        self.summary.setText(f"Could not load the schedule: {error}")
-
-    def _update_blankets(self) -> None:
+    def _board_changed(self) -> None:
         self.blankets = blanket_lines(self.snapshot.rows) if self.blankets_and_quotes else []
         if self.snapshot.stock is not None:
             apply_stock(self.blankets, self.snapshot.stock)
-
-    def _board_data(self, data: tuple[list[ScheduleRow], Board]) -> None:
-        """Rows and board read right after a board change or reload; comments and progress may differ."""
-        if self.snapshot is None:
-            return
-        self.snapshot.rows, self.snapshot.board = data
-        self.snapshot.board_error = ""
-        self._update_blankets()
         self.populate()
-
-    def reload_board(self) -> None:
-        if self.client is None or self.snapshot is None:
-            self.refresh()
-            return
-        if self.busy:
-            return  # the schedule is already loading and brings the board with it
-        client = self.client
-        self.launch(
-            lambda: read_board(client), self._board_data,
-            lambda error: self.board.notify(f"The board could not be reloaded: {error}", error=True),
-        )
-
-    def visible_rows(self) -> list[ScheduleRow]:
-        source = self.snapshot.rows if self.snapshot is not None else []
-        self.rows = [row for row in source if self.show_closed.isChecked() or not row.closed]
-        return self.filtered(self.rows)
-
-    def filtered(self, source: list[ScheduleRow]) -> list[ScheduleRow]:
-        rows = filter_rows(
-            source, search=self.search.text(), customer=self._choice(self.customer),
-            status=self._choice(self.production),
-        )
-        billing = self._choice(self.billing)
-        return [row for row in rows if not billing or row.billing_status == billing]
-
-    @staticmethod
-    def _choice(combo: QComboBox) -> str:
-        return "" if combo.currentText() == ANY else combo.currentText()
 
     def visible_quotes(self, *, status: str = ALL_OPEN) -> list[dict[str, str]]:
         records = self.snapshot.quotes if self.snapshot is not None else []
@@ -635,25 +743,10 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
             self._populate_blankets()
             self._populate_quotes()
             self.render_calendar()
-            self._populate_board()
             self._update_schedule_actions()
             self._write_summary()
         finally:
             self._populating = False
-
-    def _update_customer_choices(self) -> None:
-        records = self.snapshot.quotes if self.snapshot is not None else []
-        customers = {row.customer for row in self.snapshot.rows if row.customer}
-        customers.update(record["customer"] for record in filter_quotes(records, status=ALL_OPEN)
-                         if record["customer"])
-        choices = [ANY, *sorted(customers, key=str.casefold)]
-        current = self.customer.currentText()
-        if choices != [self.customer.itemText(index) for index in range(self.customer.count())]:
-            self.customer.blockSignals(True)
-            self.customer.clear()
-            self.customer.addItems(choices)
-            self.customer.setCurrentText(current if current in choices else ANY)
-            self.customer.blockSignals(False)
 
     # -- Schedule -----------------------------------------------------------------------
 
@@ -704,6 +797,11 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
 
     def board_stages(self) -> tuple[str, ...]:
         return self.snapshot.board[0] if self.snapshot is not None and self.snapshot.board else STAGES
+
+    def _schedule_card(self, line_id: str) -> BoardCard | None:
+        if self.snapshot is None or self.snapshot.board is None:
+            return None
+        return next((card for card in self.snapshot.board[1] if card.row.line_id == line_id), None)
 
     def _warning_icon(self) -> QIcon:
         color = colors_for(self)["warning"]
@@ -769,7 +867,7 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
         if self.open_invoice:
             self.actions["Record Payment..."].setEnabled(bool(row and row.unpaid_invoices and not row.is_component_job))
         self.actions["Set Status..."].setEnabled(self.client is not None and row is not None and (
-            self.board.card_by_id(row.line_id) is not None or bool(self.status_choices(row))
+            self._schedule_card(row.line_id) is not None or bool(self.status_choices(row))
         ))
 
     def edit_line(self, action: str) -> None:
@@ -796,7 +894,7 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
                     self.client.close_master_schedule_lines([row.line_id])
                 else:
                     self.client.reopen_master_schedule_line(row.line_id)
-        if not self.launch(
+        if not self.board.launch(
             write, lambda _: self.refresh(), lambda error: QMessageBox.critical(self, action, str(error)),
         ):
             self.notice.setText("The schedule is still loading. Try again in a moment.")
@@ -835,11 +933,11 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
         blocked = self.board.write_block()
-        card = self.board.card_by_id(row.line_id)
+        card = self._schedule_card(row.line_id)
         if card is not None:
             blocked = self.board.move_block(card)
             menu.addSection("Move on the board")
-            for stage in self.board.stages:
+            for stage in self.board_stages():
                 action = menu.addAction(stage)
                 action.setCheckable(True)
                 action.setChecked(stage == card.location)
@@ -857,7 +955,7 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
                 action.setEnabled(not blocked and (bool(moves) or needs_invoice(card, stage)))
                 action.setToolTip(blocked or tip)
                 action.triggered.connect(
-                    lambda _checked=False, target=stage: self.board.drop_card(row.line_id, target)
+                    lambda _checked=False, target=stage: self.board.move_card_to(card, target)
                 )
         choices = self.status_choices(row)
         if choices:
@@ -1100,34 +1198,6 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
             item.setToolTip(read_only_details(entry.details))
             listing.addItem(item)
 
-    # -- Board --------------------------------------------------------------------------
-
-    def board_cards(self) -> list[BoardCard]:
-        if self.snapshot is None or self.snapshot.board is None:
-            return []
-        rows = self.visible_rows()
-        by_id = {card.row.line_id: card for card in self.snapshot.board[1]}
-        visible_ids = {row.line_id for row in rows}
-        cards = [by_id[row.line_id] for row in rows if row.line_id in by_id]
-        if not any(row.is_component_job for row in self.rows):
-            cards.extend(card for card in by_id.values() if card.row.is_component_job
-                         and card.row.root_line_id in visible_ids and card.row.line_id not in visible_ids)
-        return cards
-
-    def _populate_board(self) -> None:
-        if self.snapshot is None:
-            self.board.set_data((), [], [])
-        elif self.snapshot.board is None:
-            self.board.show_unavailable("The board is not available right now.")
-        else:
-            stages, _cards, machines = self.snapshot.board
-            lines: dict[str, list[ScheduleRow]] = {}
-            for row in self.snapshot.rows:
-                lines.setdefault(row.purchase_order_id, []).append(row)
-            # Whole-PO progress, as in By PO, so a box says how much of the order is done.
-            orders = {order: OrderProgress.from_lines(rows) for order, rows in lines.items()}
-            self.board.set_data(stages, self.board_cards(), machines, orders)
-
     # -- summary ------------------------------------------------------------------------
 
     def _write_summary(self) -> None:
@@ -1139,12 +1209,6 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
             records = self.visible_quotes()
             due = sum(needs_follow_up(record, today) for record in records)
             self.summary.setText(f"{len(records)} open quote follow-ups   |   {due} reminders due")
-            return
-        if tab == 4:
-            self.summary.setText(
-                "Production follows the board; billing is separate. Cards move to Invoiced or Delivered only "
-                "once saved invoices cover the full ordered quantity. Board moves do not change invoices/payments."
-            )
             return
         if tab == 1:
             totals = summarize_blankets(self.blankets)
@@ -1178,8 +1242,46 @@ class MasterSchedulePage(RequestOwner, QScrollArea):
             f"{component_text}"
         )
 
-    def changeEvent(self, event: QEvent) -> None:
-        super().changeEvent(event)
-        # Row colors come from the active Light/Dark palette; redraw them when the theme changes.
-        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange) and self.snapshot is not None:
-            self.populate()
+
+class ShopBoardPage(_PlanningPage):
+    title = "Shop Board"
+    connected_notice = (
+        "Invoiced and Delivered require full invoice coverage. Moving cards does not change invoices or payments."
+    )
+    is_schedule = False
+
+    def _build_content(self, layout: PageLayout) -> None:
+        layout.addWidget(self.board, 1)
+        self.board.show()
+
+    def ribbon_menu(self) -> QMenu:
+        menu = QMenu(self.title, self)
+        refresh = menu.addAction("Refresh")
+        refresh.setEnabled(self.client is not None)
+        refresh.triggered.connect(self.refresh_button.click)
+        return menu
+
+    def board_cards(self) -> list[BoardCard]:
+        rows = self.visible_rows()
+        by_id = {card.row.line_id: card for card in self.snapshot.board[1]}
+        visible_ids = {row.line_id for row in rows}
+        cards = [by_id[row.line_id] for row in rows if row.line_id in by_id]
+        if not any(row.is_component_job for row in self.rows):
+            cards.extend(card for card in by_id.values() if card.row.is_component_job
+                         and card.row.root_line_id in visible_ids and card.row.line_id not in visible_ids)
+        return cards
+
+    def populate(self) -> None:
+        if self.snapshot is None:
+            return
+        self._update_customer_choices()
+        if self.snapshot.board is None:
+            self.board.show_unavailable("The board is not available right now.")
+            return
+        stages, _cards, machines = self.snapshot.board
+        lines: dict[str, list[ScheduleRow]] = {}
+        for row in self.snapshot.rows:
+            lines.setdefault(row.purchase_order_id, []).append(row)
+        # Whole-PO progress, as in By PO, even when only some cards pass the filters.
+        orders = {order: OrderProgress.from_lines(rows) for order, rows in lines.items()}
+        self.board.set_data(stages, self.board_cards(), machines, orders)

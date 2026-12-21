@@ -323,6 +323,8 @@ def test_review_rejects_changed_source_while_dialog_open(order):
 def test_unknown_times_and_custom_station_are_explicit(order):
     current = card()
     source, steps, _ = BoardStore.proposal(current)
+    with pytest.raises(ValueError, match="automatic Qt board view"):
+        BoardStore.add_station("Paid")
     BoardStore.add_station("Deburr")
     stages, _ = BoardStore.load(ScheduleStore.load_rows())
     assert stages[-4:] == ("Deburr", "Complete", "Invoiced", "Delivered")

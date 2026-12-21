@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-19
+Last updated: 2026-12-20
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -34,12 +34,21 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   See [master-qt/README.md](./packages/master-qt/README.md) for launch commands, tests and
   remaining gaps. Validate hardware capture, session handling and packaging before cutover;
   bundle QtAwesome's font data and licences when packaging the Qt client.
-  [ADR 0026](./docs/adr/0026-invoiced-board-column.md) covers the shared Invoiced board
-  column. Upgrade clients sharing a workspace together. Only Qt shows the board column
-  as the Schedule status; production and billing remain separate.
-  Validation: all 153 Qt tests passed separately. The combined run had 3,721 passes and
-  11 failures. Four passed on retry (including the Qt calibration certificate test); the
-  remaining five Tk menu and two stale-save failures also reproduced on `bedb4c6`.
+  PO Builder now supports line cancellations and rescheduling with evidence. Job Builder
+  adds component drafts, job documents and traveler PDF packets. **Planning & Reports >
+  Shop Board** opens separately from Master Schedule in Qt. A full-access refresh of either
+  closes lines after 60 days in Paid. See [ADR 0026](./docs/adr/0026-invoiced-board-column.md).
+  Upgrade clients sharing a workspace together. Only Qt shows the board column as the
+  Schedule status; production and billing remain separate.
+- **Test follow-up (Qt branch):** The last full run completed without the Tcl crash or Windows
+  menu failures: 3,800 passed, 6 failed. After installing PyInstaller in the local venv and
+  waiting for asynchronous close in the Job Builder test, all six passed together in isolation.
+  Four issues still reproduce; the full suite has not been rerun:
+  - The Tk API self-test leaves a stopped client selected for the example inspection test.
+    The Tk shell API routing test leaves its Metrology database selected for the Qt
+    calibration attachment test. Restore the previous state on teardown.
+  - Saves within one clock tick can allow a stale certificate metadata edit and make
+    PO Builder select the wrong newest order. Reproduce with a fixed clock.
 - Latest tester release: **0.3.0** (2026-12-16). The version lives in `packages/master-front-end/src/master_front_end/__init__.py`.
   This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
@@ -263,7 +272,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   zero); use `is_interim` and `balance_summary`.
 - **Workflow:** during a session, keep a list of changes and run targeted tests. Before committing
   a group of changes, do one documentation pass (READMEs, user guide, guided tour) and run the
-  full suite.
+  full suite. **Before every full-suite run**, open the [live test dashboard](./tests/progress.html)
+  in a browser, then run `.\.venv\Scripts\python.exe -m pytest --dashboard -q` from the repository
+  root. Leave the page open to follow progress. Targeted runs do not need `--dashboard`.
 - **Guided tour:** `tour/build_tour.py` screen-grabs the live screen and can capture the desktop by
   mistake. After regenerating it, compare each page image's size with the last release and look at
   any outlier.

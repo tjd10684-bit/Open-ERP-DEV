@@ -60,7 +60,10 @@ def open_groups(window: MasterQtShell) -> list[str]:
 def test_navigation_reuses_pages_and_history(app, tmp_path):
     window = MasterQtShell(settings=QSettings(str(tmp_path / "navigation.ini"), QSettings.Format.IniFormat))
     try:
-        assert list(window.modules) == [entry.module_id for entry in MODULES]
+        assert [key for key in window.modules if key != "shop_board"] == [entry.module_id for entry in MODULES]
+        planning = window.navigation.groups["Planning & Reports"]
+        assert list(planning.buttons)[:2] == ["master_schedule", "shop_board"]
+        assert planning.buttons["shop_board"].label == "Shop Board"
         assert window.active_module_id == "part_builder"
         first = window.stack.currentWidget()
         assert window.stack.count() == 1
@@ -121,6 +124,7 @@ def test_resource_modules_open_their_qt_pages_and_keep_time_access(app, tmp_path
     )
     try:
         assert not restricted.open_module("employee_registry")
+        assert not restricted.open_module("shop_board")
         assert restricted.open_module("time_tracker")
         tracker = restricted.stack.currentWidget()
         assert isinstance(tracker, TimeTrackerPage)
@@ -132,7 +136,7 @@ def test_resource_modules_open_their_qt_pages_and_keep_time_access(app, tmp_path
 def test_permissions_filter_navigation_and_reject_direct_access(app):
     window = MasterQtShell(Access(permissions=frozenset({"master_schedule_full"})))
     try:
-        assert list(window.navigation.buttons) == ["master_schedule"]
+        assert list(window.navigation.buttons) == ["master_schedule", "shop_board"]
         assert list(window.navigation.groups) == ["Planning & Reports"]
         assert window.active_module_id == "master_schedule"
         assert not window.open_module("employee_registry")
@@ -165,6 +169,8 @@ def test_ribbon_replicates_tk_menus_and_follows_active_module(app, tmp_path):
 
         window.open_module("master_schedule")
         assert ribbon_labels(window)[2:] == ["Database", "View", "Master Schedule", "Help", "To Do"]
+        window.open_module("shop_board")
+        assert ribbon_labels(window)[4] == "Shop Board"
         window.open_module("quote_builder")
         assert ribbon_labels(window)[4] == "Quote Builder"
         assert menu_items(window.module_menus["quote_builder"]) == {

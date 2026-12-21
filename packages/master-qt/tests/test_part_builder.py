@@ -13,7 +13,8 @@ from master_qt import part_dialogs
 from master_qt.part_builder import DUPLICATE_MESSAGE, PartBuilderPage, calculate_part
 from master_qt.part_churn import PartChurnDialog
 from master_qt.part_dialogs import ExpenseDialog, RateBook, SaveAsDialog, StepDialog, SubComponentDialog
-from master_qt.part_files import DrawingsPanel, add_drawings
+from master_qt.document_panel import DocumentPanel
+from master_qt.part_files import DRAWINGS, add_drawings
 from master_qt.part_rates import OperationRateDialog, RatesDialog, load_rates
 from master_qt.shell import MasterQtShell
 from qms_common.theme import LIGHT
@@ -51,9 +52,12 @@ def test_part_builder_layout_is_embedded_and_retained(app, tmp_path):
     try:
         page = window.stack.currentWidget()
         assert isinstance(page, PartBuilderPage)
-        assert {group.title() for group in page.findChildren(QGroupBox)} == {
+        assert {group.title() for group in page.findChildren(QGroupBox) if group.title()} == {
             "Part Info", "Ordered Build Steps", "Additional Expenses",
         }
+        info = next(group for group in page.findChildren(QGroupBox) if group.title() == "Part Info")
+        drawings = page.drawing_panel.parentWidget()
+        assert info.geometry().bottom() < drawings.y() < page.splitter.y() and not page.drawing_panel.expanded
         assert page.part_number.completer() is not None
         assert page.save_button.menu().actions()[0].text() == "Save As..."
         assert all(not button.isEnabled() for button in page.actions.values())
@@ -423,9 +427,9 @@ def test_drawings_panel_ignores_stale_listings_and_queues_clicks(app, shop, tmp_
         client = ApiClient(server.base_url, server.token)
         add_drawings(client, first.entity_id, [files["a.pdf"]])
         add_drawings(client, second.entity_id, [files["b.pdf"]])
-        panel = DrawingsPanel(client)
-        panel.set_build(first.entity_id)
-        panel.set_build(second.entity_id)
+        panel = DocumentPanel(client, DRAWINGS)
+        panel.set_record(first.entity_id)
+        panel.set_record(second.entity_id)
         assert panel.list.rowCount() == 0
         wait_for(app, lambda: not panel.busy and panel.list.rowCount() == 1)
         assert [path.name for path in panel.paths] == ["b.pdf"]

@@ -835,6 +835,7 @@ def test_job_builder_screen_reviews_rescheduled_traveler_and_saves_through_api(s
     from erp_api.client import RemoteProductionLookups
     from job_traveler import review_screen
     from job_traveler.persistence import JobStore, JobTravelerStore
+    from job_traveler.report_generator import report_component_context
     client = ApiClient(server.base_url, server.token)
     store = RemoteJobReviewStore(client)
     parts = RemotePartBuildStore(client)
@@ -857,7 +858,6 @@ def test_job_builder_screen_reviews_rescheduled_traveler_and_saves_through_api(s
     with suite_database.open_connection() as connection:
         assert connection.execute("SELECT COUNT(*) FROM crystal_ball_parts").fetchone()[0] == 1
 
-    monkeypatch.setattr(review_screen, "JobStore", None)
     monkeypatch.setattr(review_screen, "JobTravelerStore", None)
     monkeypatch.setattr(review_screen, "offer_folder_move", lambda *_args: None)
     monkeypatch.setattr(review_screen.messagebox, "askyesno", lambda *_args, **_kwargs: True)
@@ -888,7 +888,7 @@ def test_job_builder_screen_reviews_rescheduled_traveler_and_saves_through_api(s
         original_job, original_traveler = screen.job, screen.traveler
         assert screen.current_traveler_id == original_traveler.entity_id
         assert screen._print_ready()
-        assert screen._report_component_context() == ("", [])
+        assert report_component_context(screen.job, screen._production) == ("", [])
         screen._validate_packet()
         stale = store.review_line(*keys, original_traveler.entity_id)
 

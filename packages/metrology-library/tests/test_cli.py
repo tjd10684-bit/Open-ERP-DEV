@@ -178,7 +178,7 @@ class InspectionToolTests(unittest.TestCase):
                 inventory_tab = app.tabs.nametowidget(app.tabs.tabs()[0])
                 self.assertEqual(len(inventory_tab.tree.get_children()), 1)
                 displayed_menu_bar = root.nametowidget(root["menu"])
-                self.assertIn("Database", [displayed_menu_bar.entrycget(index, "label") for index in range(displayed_menu_bar.index(tk.END) + 1)])
+                self.assertEqual(displayed_menu_bar.type("Database"), "cascade")
             finally:
                 root.destroy()
 

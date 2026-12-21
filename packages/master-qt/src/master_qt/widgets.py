@@ -4,12 +4,14 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import TypeVar
 
 from PySide6.QtCore import (
-    QAbstractAnimation, QEasingCurve, QEvent, QRect, QSize, QSortFilterProxyModel, Qt, QVariantAnimation,
+    QAbstractAnimation, QCoreApplication, QEasingCurve, QEvent, QRect, QSize, QSortFilterProxyModel, Qt,
+    QVariantAnimation,
 )
 from PySide6.QtGui import QFont, QPalette, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
-    QPushButton, QTableView, QTableWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QPushButton, QSizePolicy, QTableView, QTableWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QWidget,
 )
 
 import qtawesome  # after PySide6, so QtAwesome's qtpy layer binds to the same Qt
@@ -37,6 +39,42 @@ class SlideAnimation(QVariantAnimation):
             self.setCurrentTime(self.duration() if expanded else 0)
         elif self.state() != QAbstractAnimation.State.Running:
             self.start()
+
+
+class SlideDrawer(QWidget):
+    """Slide one widget open below a header, clipping it so it is uncovered rather than squeezed.
+
+    The content keeps its own height. The drawer grows from nothing to `gap` plus that height with a
+    `SlideAnimation`, so it eases and reverses like the sidebar's drawers; follow `animation.valueChanged`
+    (0 to 1) to move anything else with it, such as a `DisclosureButton`.
+    """
+
+    def __init__(self, content: QWidget, gap: int = 0, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.content = content
+        self.gap = gap
+        content.setParent(self)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.animation = SlideAnimation(self)
+        self.animation.valueChanged.connect(self._slide)
+        self._slide(0.0)
+
+    def set_expanded(self, expanded: bool, animate: bool = True) -> None:
+        self.animation.set_expanded(expanded, animate)
+
+    def _slide(self, progress: float) -> None:
+        self.setFixedHeight(round(progress * (self.gap + self.content.height())))
+        self.setVisible(progress > 0)
+        # Qt lays out one ancestor per event-loop pass, so a frame could paint the header squeezed by a
+        # parent that has not grown yet; settle the whole chain now instead.
+        widget = self.parentWidget()
+        while widget is not None:
+            QCoreApplication.sendPostedEvents(widget, QEvent.Type.LayoutRequest)
+            widget = widget.parentWidget()
+
+    def resizeEvent(self, event) -> None:
+        self.content.setGeometry(0, self.gap, self.width(), self.content.height())
+        super().resizeEvent(event)
 
 
 class PageLayout(QVBoxLayout):
@@ -236,6 +274,45 @@ def hint(text: str = "") -> QLabel:
     return label
 
 
+class ElidedLabel(QLabel):
+    """A one-line hint that shortens its text with "..." to fit, so a long message never widens the page.
+
+    `text()` returns the whole message and the tooltip shows it unless `setToolTip` gave another.
+    """
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._full = ""
+        self._tooltip = ""
+        self.setObjectName("hint")
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setText(text)
+
+    def text(self) -> str:
+        return self._full
+
+    def setText(self, text: str) -> None:
+        self._full = text
+        super().setToolTip(self._tooltip or text)
+        self._elide()
+
+    def setToolTip(self, text: str) -> None:
+        self._tooltip = text
+        super().setToolTip(text or self._full)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._elide()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._elide()
+
+    def _elide(self) -> None:
+        super().setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, self.width()))
+
+
 def warning_label(text: str = "") -> QLabel:
     """A wrapped message in the theme's warning colour, for validation problems."""
     label = hint(text)
@@ -298,6 +375,43 @@ class IconButton(QToolButton):
         if tints != self._tints:
             self._tints = tints
             self.setIcon(qtawesome.icon(self.glyph, color=tints[0], color_disabled=tints[1]))
+
+
+class DisclosureButton(QToolButton):
+    """A bold section title whose chevron turns from right to down as its section slides open.
+
+    Feed it the slide's progress (0 to 1) with `set_progress`; the glyph follows the theme like `IconButton`.
+    """
+
+    GLYPH = "mdi6.chevron-right"
+
+    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._angle = 0
+        bold(self)
+        self.setText(text)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setAutoRaise(True)
+        self._refresh_icon()
+
+    def set_progress(self, progress: float) -> None:
+        angle = round(90 * progress)
+        if angle != self._angle:
+            self._angle = angle
+            self._refresh_icon()
+
+    def changeEvent(self, event: QEvent) -> None:
+        if event.type() == QEvent.Type.PaletteChange:
+            self._refresh_icon()
+        super().changeEvent(event)
+
+    def _refresh_icon(self) -> None:
+        palette = self.palette()
+        self.setIcon(qtawesome.icon(
+            self.GLYPH, rotated=self._angle,
+            color=palette.color(QPalette.ColorGroup.Active, QPalette.ColorRole.ButtonText).name(),
+            color_disabled=palette.color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText).name(),
+        ))
 
 
 def menu_button(menu: QMenu) -> QPushButton:

@@ -6,7 +6,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QMimeData, QSettings, Qt
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QInputDialog, QLabel, QLineEdit, QMessageBox, QTableWidget,
 )
@@ -22,9 +22,11 @@ from master_front_end.access import FULL_ACCESS
 from master_qt import kanban_board
 from master_qt.connection import WorkspaceSession
 from master_qt.kanban_board import DRAWINGS, NO_TRAVELER, REVIEW_ROUTE
-from master_qt.master_schedule import SCHEDULE_IDS, MasterSchedulePage, colors_for, tree_items
+from master_qt.master_schedule import SCHEDULE_IDS, MasterSchedulePage, ShopBoardPage, colors_for, tree_items
 from master_qt.shell import MasterQtShell
+from master_schedule.board_model import BoardCard, STAGES
 from master_schedule.calendar_view import INVOICE_DUE, PO_DUE, QUOTES
+from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 from part_builder.folders import ensure_part_build_folder_by_id
 from part_builder.part_model import OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
@@ -94,11 +96,16 @@ def test_server_workspace_hides_blankets_and_quotes(app, shop):
             page = window.stack.currentWidget()
             assert isinstance(page, MasterSchedulePage)
             wait_for(app, lambda: not page.busy and page.snapshot is not None)
-            assert [page.tabs.isTabVisible(index) for index in range(5)] == [True, False, False, True, True]
+            assert [page.tabs.isTabVisible(index) for index in range(page.tabs.count())] == [True, False, False, True]
             assert page.snapshot.quotes == []
             assert page.schedule_tree.topLevelItemCount() == 4
             assert page.open_invoice is None and page.board.open_invoice is None
             assert page.open_job is None and page.open_quote is None
+            assert window.open_module("shop_board")
+            shop_board = window.stack.currentWidget()
+            assert isinstance(shop_board, ShopBoardPage)
+            assert shop_board.board.isVisible() and shop_board.board.area.viewport().height() > 0
+            assert shop_board.board.open_invoice is None and shop_board.board.open_job is None
         finally:
             window.close()
 
@@ -122,7 +129,12 @@ def test_schedule_comment_and_quote_follow_up_are_saved(app, shop, monkeypatch):
             page.schedule_tree.setCurrentItem(page.schedule_tree.topLevelItem(0))
             page.actions["Edit Comment..."].click()
             wait_for(app, lambda: not page.busy)
-            assert page.board.card_by_id(shop.line_items[0].entity_id).row.comment == "Use fixture B"
+            window.navigation.buttons["shop_board"].click()
+            board_page = window.stack.currentWidget()
+            assert isinstance(board_page, ShopBoardPage)
+            assert board_page.board.card_by_id(shop.line_items[0].entity_id).row.comment == "Use fixture B"
+            window.go_back()
+            assert window.stack.currentWidget() is page
             page.tabs.setCurrentIndex(2)
             page.quote_tree.setCurrentItem(page.quote_tree.topLevelItem(0))
             page.actions["Follow-up..."].click()
@@ -141,10 +153,10 @@ def test_master_schedule_shows_every_tab_through_api(app, shop):
         page.show()
         try:
             wait_for(app, lambda: not page.busy and page.snapshot is not None)
-            assert [page.tabs.tabText(index) for index in range(5)] == [
-                "Schedule", "Blankets", "Quotes (1 due)", "Calendar", "Board",
+            assert [page.tabs.tabText(index) for index in range(page.tabs.count())] == [
+                "Schedule", "Blankets", "Quotes (1 due)", "Calendar",
             ]
-            assert all(page.tabs.isTabVisible(index) for index in range(5))
+            assert all(page.tabs.isTabVisible(index) for index in range(page.tabs.count()))
             assert page.summary.text().startswith("4 open lines (production follows board; billing separate)")
             assert "Late 1" in page.summary.text()
 
@@ -194,21 +206,17 @@ def test_master_schedule_shows_every_tab_through_api(app, shop):
             page.calendar_group.button(1).click()
             assert page.calendar_mode == INVOICE_DUE
 
-            page.tabs.setCurrentIndex(4)
-            board = page.board
-            assert list(board.columns)[0] == "New" and board.columns["New"].header.count == 3
-            assert board.notice.text().startswith("3 of 3 cards shown | 1 late | 1 need route review.")
             assert [action.text() for action in page.ribbon_menu().actions()] == ["(No additional settings yet)"]
         finally:
             page.close()
 
 
-def test_shop_floor_view_shows_only_calendar_and_board(app, shop):
+def test_shop_floor_view_shows_only_calendar_in_schedule(app, shop):
     with LocalApiServer() as server:
         page = MasterSchedulePage(ApiClient(server.base_url, server.token), limited=True)
         try:
             wait_for(app, lambda: not page.busy and page.snapshot is not None)
-            assert [page.tabs.isTabVisible(index) for index in range(5)] == [False, False, False, True, True]
+            assert [page.tabs.isTabVisible(index) for index in range(page.tabs.count())] == [False, False, False, True]
             assert page.tabs.currentIndex() == 3
             assert page.billing.isHidden()
             assert page.snapshot.quotes == [] and page.blankets == []
@@ -219,17 +227,79 @@ def test_shop_floor_view_shows_only_calendar_and_board(app, shop):
 
 
 def open_board(app, server):
-    page = MasterSchedulePage(ApiClient(server.base_url, server.token))
+    page = ShopBoardPage(ApiClient(server.base_url, server.token))
     page.resize(1300, 800)
     page.show()
     wait_for(app, lambda: not page.busy and page.snapshot is not None)
-    page.tabs.setCurrentIndex(4)
     return page, page.board
 
 
 def saved(app, board):
     wait_for(app, lambda: not board.busy)
     return board.undo_bar.text.text()
+
+
+def test_board_groups_same_po_in_complete_invoiced_delivered_and_paid(app):
+    def card(stage, number, *, paid=False):
+        location = "Delivered" if stage == "Paid" else stage
+        invoices = []
+        if stage in ("Invoiced", "Delivered", "Paid"):
+            invoices.append(InvoiceRef(
+                f"inv-{number}", f"INV-{number}", "2026-10-01", "Net 30",
+                "2026-10-02" if paid else "", 2, 10.0,
+            ))
+        row = ScheduleRow(
+            f"line-{number}", "po-1", "PO-1", "Example", "P-1", "A", 2, "2026-10-01",
+            invoices=invoices, board_location=location, invoiced_quantity=2 if invoices else None,
+        )
+        return BoardCard(row, location=location)
+
+    cards = []
+    for index, stage in enumerate(("Complete", "Invoiced", "Delivered", "Paid")):
+        cards.extend(card(stage, number, paid=stage == "Paid")
+                     for number in range(index * 2, index * 2 + 2))
+    board = kanban_board.KanbanBoard(None)
+    try:
+        board.set_data(STAGES, cards, [])
+        assert tuple(board.columns) == (*STAGES, "Paid")
+        assert board.stages == STAGES
+        assert not hasattr(board, "show_delivered")
+        mime = QMimeData()
+        mime.setData(kanban_board.CARD_MIME, b"line-0")
+        board.dragging = cards[0]
+        assert not board.accepts(mime, "Paid")
+        assert board.accepts(mime, "Delivered")
+        board.dragging = None
+        for stage in ("Complete", "Invoiced", "Delivered", "Paid"):
+            group = board.groups[(stage, "po-1")]
+            assert board.columns[stage].items() == [group]
+            assert group.draggable == (stage != "Paid")
+        paid_group = board.groups[("Paid", "po-1")]
+        assert all(card.location == "Delivered" for card in paid_group.cards)
+        assert kanban_board.board_billing_text(paid_group.cards[0]) == "Paid - delivered; full invoice coverage"
+
+        for item in paid_group.cards:
+            item.row.invoices[0].paid_date = ""
+        board.render()
+        assert board.columns["Paid"].items() == []
+        assert board.groups[("Delivered", "po-1")].line_ids == [
+            "line-4", "line-5", "line-6", "line-7",
+        ]
+
+        for item in cards[-2:]:
+            item.row.invoices[0].paid_date = "2026-10-02"
+        legacy = BoardCard(ScheduleRow(
+            "legacy-paid", "legacy-po", "PO-LEGACY", "Example", "P-2", "A", 2, "2026-10-01",
+            board_location="Paid",
+        ), location="Paid")
+        board.set_data((*STAGES, "Paid"), [*cards, legacy], [])
+        assert list(board.columns)[-2:] == ["Paid", "Paid (automatic)"]
+        assert board.columns["Paid"].card_widgets() == [board.card_widgets["legacy-paid"]]
+        assert board.columns["Paid (automatic)"].items() == [board.groups[("Paid (automatic)", "po-1")]]
+        assert not board.columns["Paid (automatic)"].work_center
+        assert not board.accepts(mime, "Paid (automatic)", display_only=True)
+    finally:
+        board.close()
 
 
 def test_board_drops_start_and_finish_operations_and_undo_reopens(app, shop):
@@ -269,7 +339,7 @@ def test_board_moves_without_finishing_and_saves_comments(app, shop):
         try:
             board.save_work_center("Laser Etch")
             assert saved(app, board) == "Added work center Laser Etch."
-            assert list(board.columns)[-4:] == ["Laser Etch", "Complete", "Invoiced", "Delivered"]
+            assert list(board.columns)[-5:] == ["Laser Etch", "Complete", "Invoiced", "Delivered", "Paid"]
             board.select(line)
             board.drop_card(line, "Laser Etch")
             assert saved(app, board) == "P-1 Rev A: Moved to Laser Etch; no operations finished"
@@ -320,13 +390,60 @@ def schedule_item(page, line_id):
     return next(item for item in tree_items(page.schedule_tree) if item.data(0, Qt.ItemDataRole.UserRole) == line_id)
 
 
+def test_opening_schedule_during_board_move_keeps_progress_and_independent_filters(app, shop):
+    line = shop.line_items[0].entity_id
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        window = MasterQtShell(session=WorkspaceSession(client, FULL_ACCESS, "Shop", local_server=server))
+        window.resize(1000, 600)
+        window.show()
+        try:
+            assert window.open_module("shop_board")
+            board_page = window.stack.currentWidget()
+            wait_for(app, lambda: not board_page.busy)
+            board = board_page.board
+            assert "master_schedule" not in window.pages
+            assert not board_page.snapshot.quotes and board_page.snapshot.stock is None
+            assert list(board.columns)[0] == "New" and board.columns["New"].header.count == 3
+            assert board.notice.text().startswith("3 of 3 cards shown | 1 late | 1 need route review.")
+            assert board_page.horizontalScrollBar().maximum() == 0
+            assert board.area.viewport().height() > 0
+            station = board.card_by_id(line).current.station
+            board.drop_card(line, station)
+            assert board.busy
+            assert window.open_module("master_schedule")
+            page = window.stack.currentWidget()
+            wait_for(app, lambda: not page.busy)
+            assert page.snapshot.quotes and page.snapshot.stock is not None
+            assert cells(schedule_item(page, line))["status"] == station
+            window.go_back()
+            board_page.search.setText("BRKT")
+            assert board.card_by_id(line) is None
+            window.go_forward()
+            schedule_item(page, line).setSelected(True)
+            menu = {action.text(): action for action in page.status_menu(page.selected_schedule_row()).actions()}
+            menu["Complete"].trigger()
+            saved(app, board)
+            assert cells(schedule_item(page, line))["status"] == "Complete"
+            window.go_back()
+            assert window.stack.currentWidget() is board_page and board_page.search.text() == "BRKT"
+            board_page.search.clear()
+            assert board.card_by_id(line).location == "Complete"
+        finally:
+            window.close()
+
+
 def test_set_status_moves_the_card_and_status_names_its_column(app, shop):
     line = shop.line_items[0].entity_id
     status = SCHEDULE_IDS.index("status")
     with LocalApiServer() as server:
-        page, board = open_board(app, server)
-        page.tabs.setCurrentIndex(0)
+        page = MasterSchedulePage(ApiClient(server.base_url, server.token))
+        page.show()
         try:
+            wait_for(app, lambda: not page.busy)
+            board = page.board
+            step = next(card for card in page.snapshot.board[1] if card.row.line_id == line).current
+            station, op = step.station, step.operation_number
             assert page.schedule_tree.headerItem().text(status) == "Status"
             assert schedule_item(page, line).text(status) == "New"
             assert schedule_item(page, line).toolTip(status) == "Production: NEW"
@@ -335,8 +452,6 @@ def test_set_status_moves_the_card_and_status_names_its_column(app, shop):
             schedule_item(page, line).setSelected(True)
             assert set_status.isEnabled()
 
-            step = board.card_by_id(line).current
-            station, op = step.station, step.operation_number
             menu = {action.text(): action for action in page.status_menu(page.selected_schedule_row()).actions()}
             assert menu["New"].isChecked() and not menu["New"].isEnabled()
             assert menu[station].isEnabled() and menu[station].toolTip() == f"Start Op {op} at {station}"
@@ -360,12 +475,13 @@ def test_set_status_moves_the_card_and_status_names_its_column(app, shop):
             menu = {action.text(): action for action in page.status_menu(page.selected_schedule_row()).actions()}
             menu["BLANKET"].trigger()
             assert saved(app, board) == "P-1 Rev A: status set to BLANKET."
-            assert schedule_item(page, line).text(status) == "Blanket" and board.card_by_id(line) is None
+            assert schedule_item(page, line).text(status) == "Blanket"
             menu = {action.text(): action for action in page.status_menu(page.selected_schedule_row()).actions()}
             assert station not in menu and menu["BLANKET"].isChecked()
             menu["(Automatic)"].trigger()
             assert saved(app, board) == "P-1 Rev A: status set to Automatic (follows the board)."
-            assert schedule_item(page, line).text(status) == "New" and board.card_by_id(line) is not None
+            assert schedule_item(page, line).text(status) == "New"
+            assert station in {action.text() for action in page.status_menu(page.selected_schedule_row()).actions()}
         finally:
             page.close()
 
@@ -382,7 +498,7 @@ def test_complete_po_box_moves_invoiced_lines_and_prompts_for_the_rest(app, shop
         InvoiceStore.save(invoice, as_new=True)
         page, board = open_board(app, server)
         try:
-            group = board.groups[shop.entity_id]
+            group = board.groups[("Complete", shop.entity_id)]
             assert board.columns["Complete"].items() == [group]
             assert group.line_ids == [first, second]
             assert group.header.text() == "PO PO-1 · Example · 2 of 2 lines complete"
@@ -395,17 +511,79 @@ def test_complete_po_box_moves_invoiced_lines_and_prompts_for_the_rest(app, shop
             assert not builder.isEnabled()
             assert saved(app, board) == "PO PO-1: Moved 1 card to Invoiced"
             assert (board.card_by_id(first).location, board.card_by_id(second).location) == ("Invoiced", "Complete")
-            assert shop.entity_id not in board.groups
+            assert ("Complete", shop.entity_id) not in board.groups
             assert next(row for row in page.snapshot.rows if row.line_id == first).status == "COMPLETE"
 
             board.undo_bar.undo.click()
             assert saved(app, board) == "PO PO-1: undone (Moved 1 card to Invoiced)"
-            assert board.card_by_id(first).location == "Complete" and shop.entity_id in board.groups
+            assert board.card_by_id(first).location == "Complete"
+            assert ("Complete", shop.entity_id) in board.groups
 
             dialog.close()
             board.drop_card(second, "Invoiced")
             assert board.invoice_dialog.isVisible() and not board.busy
             assert board.card_by_id(second).location == "Complete"
+
+            board.invoice_dialog.close()
+            InvoiceStore.set_paid_date(invoice.entity_id, "2026-10-02")
+            board.drop_card(first, "Delivered")
+            saved(app, board)
+            assert board.card_by_id(first).location == "Delivered"
+            assert board.card_by_id(first).row.billing_status == "PAID"
+            assert board.columns["Paid"].card_widgets() == [board.card_widgets[first]]
+            assert board.columns["Delivered"].card_widgets() == []
+
+            InvoiceStore.set_paid_date(invoice.entity_id, "")
+            page.refresh()
+            wait_for(app, lambda: not page.busy)
+            assert board.card_by_id(first).location == "Delivered"
+            assert board.card_by_id(first).row.billing_status == "INVOICED"
+            assert board.columns["Paid"].card_widgets() == []
+            assert board.columns["Delivered"].card_widgets() == [board.card_widgets[first]]
+        finally:
+            page.close()
+
+
+def test_refresh_closes_lines_that_sat_in_paid_for_60_days(app, shop):
+    first = shop.line_items[0].entity_id
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        store = RemoteBoardStore(client)
+        for _ in range(2):  # start, then finish, the one Mill operation
+            store.advance(next(card for card in store.load_state([])[1] if card.row.line_id == first))
+        invoice = Invoice(invoice_number="INV-1", date="2026-01-05", purchase_order_id=shop.entity_id)
+        invoice.add_line_item(first, "P-1", "A", 5, 10)
+        InvoiceStore.save(invoice, as_new=True)
+        InvoiceStore.set_paid_date(invoice.entity_id, "2026-02-01")
+        page, board = open_board(app, server)
+        try:
+            board.drop_card(first, "Delivered")
+            saved(app, board)
+            # Paid long ago, but only just delivered: the 60 days start now.
+            assert board.columns["Paid"].card_widgets() == [board.card_widgets[first]]
+            with database.open_connection() as connection:
+                connection.execute("UPDATE shop_board_cards SET updated_at=? WHERE line_id=?",
+                                   ("2026-02-01T12:00:00+00:00", first))
+
+            shop_floor = ShopBoardPage(client, limited=True)
+            wait_for(app, lambda: not shop_floor.busy and shop_floor.snapshot is not None)
+            assert shop_floor.billing.isHidden()
+            assert shop_floor.board.open_job is None and shop_floor.board.open_invoice is None
+            shop_floor.close()
+            assert PurchaseOrderStore.closed_line_ids() == set()
+
+            page.refresh()
+            wait_for(app, lambda: not page.busy)
+            assert page.notice.text() == "Closed 1 line after 60 days in Paid. Use Show closed in Master Schedule to see them."
+            assert PurchaseOrderStore.closed_line_ids() == {first}
+            assert board.card_by_id(first) is None and board.columns["Paid"].card_widgets() == []
+            schedule = MasterSchedulePage(client, workspace=page.workspace)
+            try:
+                wait_for(app, lambda: not schedule.busy)
+                schedule.show_closed.setChecked(True)
+                assert cells(schedule_item(schedule, first))["status"] == "Closed"
+            finally:
+                schedule.close()
         finally:
             page.close()
 
@@ -453,11 +631,10 @@ def test_board_to_invoice_partial_shipment_payment_and_pdf(app, shop, tmp_path, 
         window.resize(1000, 600)
         window.show()
         try:
-            window.open_module("master_schedule")
-            schedule = window.stack.currentWidget()
-            wait_for(app, lambda: not schedule.busy)
-            schedule.tabs.setCurrentIndex(4)
-            board = schedule.board
+            window.open_module("shop_board")
+            board_page = window.stack.currentWidget()
+            wait_for(app, lambda: not board_page.busy)
+            board = board_page.board
             board.drop_card(line, board.card_by_id(line).current.station)
             saved(app, board)
             board.drop_card(line, "Complete")
@@ -468,7 +645,7 @@ def test_board_to_invoice_partial_shipment_payment_and_pdf(app, shop, tmp_path, 
             page = window.stack.currentWidget()
 
             def ready():
-                wait_for(app, lambda: not page.busy and not schedule.busy)
+                wait_for(app, lambda: not page.busy and not board_page.busy)
                 assert not errors
 
             ready()
@@ -677,20 +854,21 @@ def test_board_panel_lists_card_documents(app, shop, tmp_path, monkeypatch):
             page.close()
 
 
-def test_master_schedule_layout_fits_minimum_shell_width(app, tmp_path):
+@pytest.mark.parametrize("module, page_type", [("master_schedule", MasterSchedulePage), ("shop_board", ShopBoardPage)])
+def test_planning_layout_fits_minimum_shell_width(app, tmp_path, module, page_type):
     window = MasterQtShell(settings=QSettings(str(tmp_path / "layout.ini"), QSettings.Format.IniFormat))
     window.resize(1000, 600)
     window.show()
     try:
-        assert window.open_module("master_schedule")
+        assert window.open_module(module)
         app.processEvents()
         page = window.stack.currentWidget()
-        assert isinstance(page, MasterSchedulePage)
+        assert isinstance(page, page_type)
         assert page.horizontalScrollBar().maximum() == 0
         window.resize(1400, 860)
         app.processEvents()
         assert page.verticalScrollBar().maximum() == 0
         assert not page.refresh_button.isEnabled()
-        assert page.notice.text() == "No workspace connected. Master Schedule layout only."
+        assert page.notice.text() == f"No workspace connected. {page.title} layout only."
     finally:
         window.close()

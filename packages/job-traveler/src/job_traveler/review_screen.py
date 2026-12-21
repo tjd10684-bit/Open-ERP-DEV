@@ -30,9 +30,9 @@ from qms_common.theme import add_theme_listener
 from qms_common.tooltip import Tooltip
 
 from .job_model import Job, JobTraveler, JobTree, PurchasedComponentRequirement
-from .persistence import JobStore, JobTravelerStore
+from .persistence import JobTravelerStore
 from .folders import ensure_job_folder_by_id, job_target
-from .report_generator import default_report_filename, generate_report
+from .report_generator import default_report_filename, generate_report, report_component_context
 from .stock_check import COVERS, NONE, PARTIAL, StockStatus, stock_status
 from .stock_dialog import StockDialog
 from .traveler_factory import validate_due_date
@@ -822,36 +822,6 @@ class POReviewFrame(ttk.Frame):
             return self._production.source_version(self._selected_po_id, self._review_line_id)
         return po_review.review_stamp(po_review.source_version(self._selected_po_id, self._review_line_id))
 
-    def _report_component_context(
-        self, job: Job | None = None,
-    ) -> tuple[str, list[tuple[str, str, str, str, str]]]:
-        job = job or self.job
-        if job.parent_job_id:
-            parent = (self._production.job(job.parent_job_id) if self._production is not None
-                      else JobStore.load(job.parent_job_id))
-            if parent is None:
-                raise ValueError("The parent assembly job no longer exists.")
-            reference = f"{parent.part_number} Rev {parent.revision} | PO {job.po_number}"
-        else:
-            reference = ""
-        if self._production is not None:
-            children = self._production.child_jobs(job.entity_id)
-            requirements = self._production.purchased_requirements(job.entity_id)
-        else:
-            children = JobStore.children(job.entity_id)
-            requirements = JobStore.purchased_requirements(job.entity_id)
-        rows = [
-            ("Manufactured", child.part_number, child.revision, str(child.quantity),
-             f"Job {child.entity_id[:8]}")
-            for child in children
-        ]
-        rows.extend(
-            ("Purchased", item.name, "", f"{item.required_quantity:g}",
-             "Received" if item.received else "Needed")
-            for item in requirements
-        )
-        return reference, rows
-
     def _generate_component_report(self) -> None:
         selection = self.component_tree.selection()
         record = self._component_rows.get(selection[0]) if selection else None
@@ -887,7 +857,7 @@ class POReviewFrame(ttk.Frame):
             return
         try:
             job, traveler = self._require_current(traveler.entity_id)
-            assembly_reference, component_rows = self._report_component_context(job)
+            assembly_reference, component_rows = report_component_context(job, self._production)
             path = generate_report(
                 traveler, destination, order_reference=self._active_purchase_order.display_number,
                 assembly_reference=assembly_reference, component_requirements=component_rows,
@@ -915,7 +885,7 @@ class POReviewFrame(ttk.Frame):
         if not confirm_generated_replacement(self, "Replace Traveler PDF", [destination]) or not self._print_ready():
             return
         try:
-            assembly_reference, component_rows = self._report_component_context()
+            assembly_reference, component_rows = report_component_context(self.job, self._production)
             path = generate_report(
                 self.traveler, destination,
                 order_reference=self._active_purchase_order.display_number,

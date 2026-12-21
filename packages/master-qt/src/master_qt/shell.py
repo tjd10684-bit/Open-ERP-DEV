@@ -1,5 +1,6 @@
 """Qt navigation shell; module content is migrated separately."""
 
+from dataclasses import replace
 from time import monotonic
 
 from PySide6.QtCore import QEvent, QSettings, QTimer
@@ -143,10 +144,17 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.session = session
         self.last_activity = monotonic()
         self.locked = False
-        self.modules = {entry.module_id: entry for entry in MODULES if access.module_allowed(entry.module_id)}
+        self.modules = {}
+        for entry in MODULES:
+            if access.module_allowed(entry.module_id):
+                self.modules[entry.module_id] = entry
+                if entry.module_id == "master_schedule":
+                    # Qt splits the two destinations without changing Tk's registry or existing grants.
+                    self.modules["shop_board"] = replace(entry, module_id="shop_board", label="Shop Board")
         if not self.modules:
             raise ValueError("The signed-in employee has no modules to open.")
         self.pages: dict[str, QWidget] = {}
+        self.schedule_workspace = None
         self.module_menus: dict[str, QMenu | None] = {}
         self.active_module_id: str | None = None
         self.back_history: list[str] = []
@@ -255,6 +263,24 @@ class MasterQtShell(RequestOwner, QMainWindow):
 
     def lock_session(self, error: Exception) -> None:
         self.session_timer.stop()
+        failures = []
+        for module_id, page in self.pages.items():
+            save_draft = getattr(page, "save_session_draft", None)
+            if not callable(save_draft) or not getattr(page, "has_unsaved_changes", lambda: False)():
+                continue
+            try:
+                save_draft()
+            except (OSError, RuntimeError, TypeError, ValueError) as save_error:
+                failures.append(f"{module_id}: {save_error}")
+        if failures:
+            details = "\n".join(failures)
+            self.statusBar().showMessage("Server session expired. Unsaved work could not be fully recovered.")
+            QMessageBox.warning(
+                self, "Server Session",
+                f"{error}\n\nThe window remains open because a local draft could not be saved:\n{details}\n\n"
+                "Keep this window open and retry saving the draft before closing.",
+            )
+            return
         self.locked = True
         self.setEnabled(False)
         QMessageBox.warning(self, "Server Session", str(error))
@@ -430,12 +456,14 @@ class MasterQtShell(RequestOwner, QMainWindow):
                 self.session.client if self.session else None,
                 open_part=self._open_part if self.session and "part_builder" in self.modules else None,
             )
-        elif module_id == "master_schedule":
-            from .master_schedule import MasterSchedulePage
+        elif module_id in ("master_schedule", "shop_board"):
+            from .master_schedule import MasterSchedulePage, ShopBoardPage
 
             session = self.session
-            return MasterSchedulePage(
+            page_type = ShopBoardPage if module_id == "shop_board" else MasterSchedulePage
+            page = page_type(
                 session.client if session is not None else None,
+                workspace=self.schedule_workspace,
                 limited=self.access.schedule_limited,
                 server_workspace=session is not None and session.local_server is None,
                 only_salesperson=self.access.own_time_only or None,
@@ -443,6 +471,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
                 open_job=self._open_job if session and "job_traveler" in self.modules else None,
                 open_quote=self._open_quote if session and "quote_builder" in self.modules else None,
             )
+            self.schedule_workspace = page.workspace
+            return page
         elif module_id == "crystal_ball":
             from .crystal_ball import CrystalBallPage
 
@@ -572,8 +602,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
             raise ValueError(f"No Qt source screen is available for {source!r}.")
 
     def _refresh_schedule(self) -> None:
-        if "master_schedule" in self.pages:
-            self.pages["master_schedule"].refresh()
+        if self.schedule_workspace is not None:
+            self.schedule_workspace.refresh()
 
     def open_module(self, module_id: str) -> bool:
         if module_id not in self.modules:

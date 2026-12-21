@@ -343,6 +343,19 @@ folder). To run every package's tests in one go from this folder instead:
 [pytest.ini](./pytest.ini) includes `packages/`, `libs/` and the test-infrastructure checks
 in `tests/`. `--import-mode=importlib` allows modules to share test filenames without collisions.
 
+For a live progress bar, open [tests/progress.html](./tests/progress.html) in a browser and
+add `--dashboard` to a full or targeted run:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest --dashboard -q
+```
+
+Leave the page open between runs. It shows the current test, elapsed time, counts and failure
+positions. The percentage measures tests completed, not tests passed. If there is no new test
+event for a minute, check the terminal: the current test may still be running. No web server is
+needed. Run one dashboard per checkout at a time; it publishes to `.pytest_cache/test-progress.js`.
+Runs without `--dashboard` leave the display unchanged.
+
 [conftest.py](./conftest.py) reduces SQLite disk-flush overhead only for disposable databases
 under pytest's resolved temporary directory and explicit in-memory databases. External files,
 URI connections and production application runs retain their normal settings. Transactions
@@ -355,6 +368,9 @@ $env:OPEN_ERP_TEST_DURABLE_SQLITE = "1"
 Remove-Item Env:\OPEN_ERP_TEST_DURABLE_SQLITE
 ```
 
+Tk tests must destroy the windows they create. After teardown, the test harness cancels timers
+on destroyed roots, clears any destroyed default root and collects Tk cycles on the test thread
+so a later background worker does not finalize them.
 Unexpected native message/file dialogs fail tests rather than waiting for a person to
 click. Tests expecting a dialog must supply their own response. Use a short local temporary
 path with `--basetemp` when needed on Windows; deeply nested paths can exceed document-path

@@ -91,7 +91,7 @@ class WorkCenterDialog(ValidatedDialog):
         form = QFormLayout(self)
         form.addRow(hint(
             "Default work-center type (blank = unassigned).\n"
-            "Add custom types in Master Schedule > Board > Add Work Center."
+            "Add custom types in Planning & Reports > Shop Board > Add Work Center."
         ))
         self.work_center = choice(list(dict.fromkeys(["", *work_centers, center])), center)
         self.work_center.setAccessibleName("Work Center Type")

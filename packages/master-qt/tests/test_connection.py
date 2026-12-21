@@ -118,7 +118,7 @@ def test_shell_uses_session_permissions_even_without_explicit_access(app):
     session = WorkspaceSession(Mock(), Access(permissions=frozenset({"master_schedule"})), "Shop floor")
     window = MasterQtShell(session=session)
     try:
-        assert list(window.modules) == ["master_schedule"]
+        assert list(window.modules) == ["master_schedule", "shop_board"]
         assert not window.open_module("part_builder")
     finally:
         window.close()

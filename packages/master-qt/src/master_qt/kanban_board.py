@@ -3,7 +3,8 @@
 Dropping a card on its next work center finishes the current operation, or starts it when the
 card is somewhere else. Dropping farther along the route offers to finish several operations;
 any other column moves the card without finishing work. The bar after each move offers Undo.
-In Complete, the finished lines of one PO share a colored box whose header drags them all.
+In Complete, Invoiced and Delivered, lines of one PO share a colored box whose header drags them all.
+Paid is a derived view of Delivered cards and does not change their saved location.
 """
 
 import hashlib
@@ -30,7 +31,7 @@ from master_schedule.board_view import work_center_color
 from master_schedule.capacity import (
     assigned_machine, capacity_indicator, capacity_text, has_machine_choice, station_machines,
 )
-from master_schedule.schedule_model import OrderProgress, ScheduleRow
+from master_schedule.schedule_model import PAID, OrderProgress, ScheduleRow
 from qms_common import desktop_api
 from qms_common.database import DatabaseError
 from qms_common.document_gathering import DocumentPart
@@ -46,7 +47,8 @@ from .widgets import colors_for, hint, segmented, set_style_property, table
 
 CARD_MIME = "application/x-open-erp-board-card"
 GROUP_MIME = "application/x-open-erp-board-po-group"
-GROUP_STAGE = "Complete"
+PAID_STAGE = "Paid"
+GROUP_STAGES = ("Complete", "Invoiced", "Delivered")
 # PO box colors: clearly different hues, none green, amber or red (invoice-ready, late and warning).
 PO_COLORS = ("#3d7be0", "#8a5cd6", "#17a2b8", "#c2549c", "#8091a5")
 COLUMN_WIDTH = 248
@@ -158,6 +160,27 @@ def po_groups(cards: list[BoardCard]) -> list[list[BoardCard]]:
             groups[key] = entry
         entries.append(entry)
     return entries
+
+
+def paid_view_stage(stages: tuple[str, ...]) -> str:
+    if PAID_STAGE not in stages:
+        return PAID_STAGE
+    label, suffix = f"{PAID_STAGE} (automatic)", 2
+    while label in stages:
+        label = f"{PAID_STAGE} (automatic {suffix})"
+        suffix += 1
+    return label
+
+
+def display_stage(card: BoardCard, paid_stage: str) -> str:
+    """Paid is a view of delivered cards, never a persisted board location."""
+    return paid_stage if card.location == "Delivered" and card.row.billing_status == PAID else card.location
+
+
+def board_billing_text(card: BoardCard) -> str:
+    if card.location == "Delivered" and card.row.billing_status == PAID:
+        return "Paid - delivered; full invoice coverage"
+    return card.invoice_text
 
 
 def relocate_move(station: str) -> Move:
@@ -432,7 +455,7 @@ class CardWidget(QFrame):
         if row.comment:
             layout.addWidget(card_label(f"💬 {clip(row.comment, 90)}", "cardComment"))
         if card.location in FINISHED_STAGES and card.steps and card.current is None:
-            layout.addWidget(card_label(card.invoice_text, "cardMeta"))
+            layout.addWidget(card_label(board_billing_text(card), "cardMeta"))
         if not card.route_ready:
             layout.addWidget(card_label(f"! {card.warning or 'Route needs review'}", "cardWarning"))
         self.setToolTip("\n".join(
@@ -484,15 +507,27 @@ class GroupHeader(QLabel):
         self.press: QPoint | None = None
         self.setObjectName("poGroupTitle")
         self.setWordWrap(True)
-        self.setCursor(Qt.CursorShape.OpenHandCursor)
-        self.setToolTip("Drag this header onto Invoiced or Delivered to move every card in the box.")
+        self.setCursor(Qt.CursorShape.OpenHandCursor if group.draggable else Qt.CursorShape.ArrowCursor)
+        if group.draggable:
+            targets = [stage for stage in INVOICE_STAGES if stage != group.stage]
+            self.setToolTip(
+                f"Drag this header onto {' or '.join(targets)} to move every card in the box."
+            )
+        else:
+            self.setToolTip("This group is automatically shown here while its delivered invoices are fully paid.")
 
     def mousePressEvent(self, event) -> None:
+        if not self.group.draggable:
+            event.ignore()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             self.press = event.position().toPoint()
         event.accept()
 
     def mouseMoveEvent(self, event) -> None:
+        if not self.group.draggable:
+            event.ignore()
+            return
         if (self.press is not None and event.buttons() & Qt.MouseButton.LeftButton
                 and (event.position().toPoint() - self.press).manhattanLength() >= QApplication.startDragDistance()):
             start, self.press = self.press, None
@@ -500,17 +535,25 @@ class GroupHeader(QLabel):
         event.accept()
 
     def mouseReleaseEvent(self, event) -> None:
+        if not self.group.draggable:
+            event.ignore()
+            return
         self.press = None
         event.accept()
 
 
 class PoGroup(QFrame):
-    """A colored box around the Complete cards of one PO."""
+    """A colored box around same-stage cards of one PO."""
 
-    def __init__(self, board: "KanbanBoard", cards: list[BoardCard], progress: OrderProgress | None) -> None:
+    def __init__(
+        self, board: "KanbanBoard", cards: list[BoardCard], progress: OrderProgress | None, stage: str,
+        *, draggable: bool = True,
+    ) -> None:
         super().__init__()
         self.board = board
         self.cards = cards
+        self.stage = stage
+        self.draggable = draggable
         row = cards[0].row
         self.purchase_order_id = row.purchase_order_id
         self.color = po_color(self.purchase_order_id)
@@ -611,10 +654,11 @@ class ColumnHeader(QWidget):
 
 
 class KanbanColumn(QFrame):
-    def __init__(self, board: "KanbanBoard", stage: str) -> None:
+    def __init__(self, board: "KanbanBoard", stage: str, *, display_only: bool = False) -> None:
         super().__init__()
         self.board = board
         self.stage = stage
+        self.display_only = display_only
         self.collapsed = False
         self.setObjectName("boardColumn")
         self.setProperty("drop", "")
@@ -652,7 +696,7 @@ class KanbanColumn(QFrame):
 
     @property
     def work_center(self) -> bool:
-        return self.stage not in FIXED_STAGES
+        return self.stage not in FIXED_STAGES and not self.display_only
 
     def set_collapsed(self, collapsed: bool) -> None:
         self.collapsed = collapsed
@@ -705,14 +749,14 @@ class KanbanColumn(QFrame):
         self.cards_layout.insertWidget(position, widget)
 
     def dragEnterEvent(self, event) -> None:
-        if self.board.accepts(event.mimeData(), self.stage):
+        if self.board.accepts(event.mimeData(), self.stage, display_only=self.display_only):
             event.acceptProposedAction()
             self.board.drag_over(self)
         else:
             event.ignore()
 
     def dragMoveEvent(self, event) -> None:
-        if not self.board.accepts(event.mimeData(), self.stage):
+        if not self.board.accepts(event.mimeData(), self.stage, display_only=self.display_only):
             event.ignore()
             return
         event.acceptProposedAction()
@@ -722,7 +766,7 @@ class KanbanColumn(QFrame):
         self.board.drag_over(None)
 
     def dropEvent(self, event) -> None:
-        if self.board.accepts(event.mimeData(), self.stage):
+        if self.board.accepts(event.mimeData(), self.stage, display_only=self.display_only):
             event.acceptProposedAction()
             self.board.dropped = self.stage
 
@@ -913,7 +957,7 @@ class CardPanel(RequestOwner, QFrame):
         self.details.setText("\n".join(line for line in (
             f"{row.display_number} · {row.customer}",
             f"Component of {row.assembly_context}" if row.is_component_job else "",
-            text, card.invoice_text,
+            text, board_billing_text(card),
             f"{row.readiness} (informational)" if row.readiness else "",
             f"! {card.warning}" if card.warning else "",
         ) if line))
@@ -1066,19 +1110,18 @@ class CardPanel(RequestOwner, QFrame):
 
 
 class KanbanBoard(RequestOwner, QWidget):
-    """Board tab: work-center columns of cards, a details panel and an Undo bar."""
+    """Work-center columns of cards, a details panel and an Undo bar."""
 
     dataChanged = Signal(object)  # (rows, board) read right after a successful change
     open_invoice = None
     open_job = None
     reloadRequested = Signal()
-    # (text, error, timeout ms, Undo offered): lets a page show board results outside the Board tab.
+    # (text, error, timeout ms, Undo offered): also report Set Status moves in Master Schedule.
     messageShown = Signal(str, bool, int, bool)
 
-    def __init__(self, client: ApiClient | None, *, page_busy: Callable[[], bool] = lambda: False) -> None:
-        super().__init__()
+    def __init__(self, client: ApiClient | None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
         self.client = client
-        self.page_busy = page_busy
         self.stages: tuple[str, ...] = ()
         self.cards: list[BoardCard] = []
         self.machines: list = []
@@ -1087,7 +1130,7 @@ class KanbanBoard(RequestOwner, QWidget):
         self.order: dict[str, int] = {}
         self.columns: dict[str, KanbanColumn] = {}
         self.card_widgets: dict[str, CardWidget] = {}
-        self.groups: dict[str, PoGroup] = {}
+        self.groups: dict[tuple[str, str], PoGroup] = {}
         self.collapsed: set[str] = set()
         self.selected_id: str | None = None
         self.filter = ALL_CARDS
@@ -1107,8 +1150,6 @@ class KanbanBoard(RequestOwner, QWidget):
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(6)
         filters, self.filter_group = segmented(FILTERS, self.set_filter)
-        self.show_delivered = ToggleSwitch("Show delivered")
-        self.show_delivered.toggled.connect(self.render)
         self.read_only = ToggleSwitch("Read-only")
         self.read_only.setToolTip("Lock this board on this PC so cards and comments cannot be changed by mistake.")
         self.read_only.toggled.connect(self._update_actions)
@@ -1120,7 +1161,7 @@ class KanbanBoard(RequestOwner, QWidget):
             button.setEnabled(False)
             button.setToolTip(NOT_MIGRATED)
             unavailable.append(button)
-        layout.addWidget(flow_row(filters, self.show_delivered, self.read_only, self.add_button, *unavailable))
+        layout.addWidget(flow_row(filters, self.read_only, self.add_button, *unavailable))
         self.notice = hint("")
         layout.addWidget(self.notice)
         body = QHBoxLayout()
@@ -1152,7 +1193,7 @@ class KanbanBoard(RequestOwner, QWidget):
 
     def set_data(self, stages: tuple[str, ...], cards: list[BoardCard], machines: list,
                  orders: dict[str, OrderProgress] | None = None) -> None:
-        """``orders`` gives each PO's line progress for the Complete boxes; by default it counts the cards."""
+        """``orders`` gives each PO's line progress for group headers; by default it counts the cards."""
         self.stages, self.cards, self.machines = tuple(stages), list(cards), list(machines)
         if orders is None:
             lines: dict[str, list[ScheduleRow]] = {}
@@ -1172,30 +1213,37 @@ class KanbanBoard(RequestOwner, QWidget):
 
     def render(self) -> None:
         today = date.today()
-        self.shown = [card for card in self.cards if card_matches(card, self.filter, today)
-                      and (self.show_delivered.isChecked() or card.location != "Delivered")]
+        paid_stage = paid_view_stage(self.stages)
+        self.shown = [card for card in self.cards if card_matches(card, self.filter, today)]
         self._sync_columns()
         positions = {stage: column.scroll.verticalScrollBar().value() for stage, column in self.columns.items()}
         loads = station_loads(self.cards, self.stages)
         by_stage: dict[str, list[BoardCard]] = {}
         for card in self.shown:
-            by_stage.setdefault(card.location, []).append(card)
+            by_stage.setdefault(display_stage(card, paid_stage), []).append(card)
         self.card_widgets = {}
         self.groups = {}
         for stage, column in self.columns.items():
             column.clear_cards()
             here = by_stage.get(stage, [])
-            for entry in po_groups(here) if stage == GROUP_STAGE else [[card] for card in here]:
+            grouped = stage in GROUP_STAGES or stage == paid_stage
+            for entry in po_groups(here) if grouped else [[card] for card in here]:
                 widgets = [self._card_widget(card, today) for card in entry]
                 if len(entry) == 1:
                     column.add_card(widgets[0])
                     continue
-                group = PoGroup(self, entry, self.orders.get(entry[0].row.purchase_order_id))
+                group = PoGroup(
+                    self, entry, self.orders.get(entry[0].row.purchase_order_id), stage,
+                    draggable=stage != paid_stage,
+                )
                 for widget in widgets:
                     group.add_card(widget)
                 column.add_card(group)
-                self.groups[group.purchase_order_id] = group
-            column.set_load(len(here), loads[stage], self.machines, today)
+                self.groups[(stage, group.purchase_order_id)] = group
+            if stage in self.stages:
+                column.set_load(len(here), loads[stage], self.machines, today)
+            else:
+                column.header.set_count(len(here))
             column.set_collapsed(stage in self.collapsed)
         QTimer.singleShot(0, lambda: self._restore_scroll(positions))
         late = sum(card_matches(card, LATE, today) for card in self.cards)
@@ -1203,8 +1251,8 @@ class KanbanBoard(RequestOwner, QWidget):
         self.notice.setText(
             f"{len(self.shown)} of {len(self.cards)} cards shown | {late} late | {review} need route review. "
             "Drag a card onto its next work center (dashed outline) to finish the current operation; "
-            "drop it anywhere else to move it without finishing work. In Complete, drag a PO box's header "
-            "to move all its cards. Right-click a card for more."
+            "drop it anywhere else to move it without finishing work. Same-PO cards are grouped in "
+            "Complete, Invoiced, Delivered and Paid. Right-click a card for more."
         )
         selected = self.card_by_id(self.selected_id)
         if selected is None:
@@ -1225,14 +1273,18 @@ class KanbanBoard(RequestOwner, QWidget):
         return widget
 
     def _sync_columns(self) -> None:
-        if tuple(self.columns) == self.stages:
+        paid_stage = paid_view_stage(self.stages)
+        stages = (*self.stages, paid_stage) if self.stages else ()
+        if tuple(self.columns) == stages:
             return
         for column in self.columns.values():
             self.host_layout.removeWidget(column)
         columns = {}
-        for stage in self.stages:
+        for stage in stages:
             column = self.columns.pop(stage, None)
-            columns[stage] = KanbanColumn(self, stage) if column is None else column
+            columns[stage] = (
+                KanbanColumn(self, stage, display_only=stage == paid_stage) if column is None else column
+            )
         for column in self.columns.values():
             column.hide()
             column.deleteLater()
@@ -1285,9 +1337,7 @@ class KanbanBoard(RequestOwner, QWidget):
         if self.read_only.isChecked():
             return "The board is read-only. Turn off Read-only to make changes."
         if self.busy:
-            return "Wait for the last change to finish saving."
-        if self.page_busy():
-            return "Wait for the schedule to finish loading."
+            return "Wait for the current save or refresh to finish."
         return ""
 
     def move_block(self, card: BoardCard) -> str:
@@ -1376,11 +1426,13 @@ class KanbanBoard(RequestOwner, QWidget):
             if isValid(widget):
                 widget.setGraphicsEffect(None)
 
-    def accepts(self, mime: QMimeData, stage: str) -> bool:
+    def accepts(self, mime: QMimeData, stage: str, *, display_only: bool = False) -> bool:
+        if display_only:
+            return False
         if self.dragging_group is not None:
-            # A PO box only moves on to billing; drag single cards anywhere else.
-            return mime.hasFormat(GROUP_MIME) and stage in INVOICE_STAGES
-        return self.dragging is not None and mime.hasFormat(CARD_MIME)
+            return (mime.hasFormat(GROUP_MIME) and stage in INVOICE_STAGES
+                    and stage != self.dragging_group[0].location)
+        return self.dragging is not None and mime.hasFormat(CARD_MIME) and stage in self.stages
 
     def drag_over(self, column: KanbanColumn | None) -> None:
         self._highlight(column)
@@ -1390,7 +1442,8 @@ class KanbanBoard(RequestOwner, QWidget):
         if clear:
             target = None
         elif self.dragging_group is not None:
-            target = INVOICE_STAGES[0]
+            current = self.dragging_group[0].location
+            target = next((stage for stage in INVOICE_STAGES if stage != current), INVOICE_STAGES[0])
         else:
             target = card.next_location if card is not None and card.can_advance else None
         for stage, column in self.columns.items():
@@ -1424,8 +1477,11 @@ class KanbanBoard(RequestOwner, QWidget):
 
     def drop_card(self, line_id: str, stage: str) -> None:
         card = self.card_by_id(line_id)
-        if card is None:
-            return
+        if card is not None:
+            self.move_card_to(card, stage)
+
+    def move_card_to(self, card: BoardCard, stage: str) -> None:
+        """Set Status can move a card even when the Shop Board filters hide it."""
         if blocked := self.move_block(card):
             self.notify(blocked)
             return
@@ -1545,7 +1601,7 @@ class KanbanBoard(RequestOwner, QWidget):
             self._message(text, error=bool(problems), timeout=UNDO_MS, undo=self.undo_last)
 
         if self._write(action, f"Saving {title}: moving {len(cards)} cards to {stage}...", saved):
-            group = self.groups.get(row.purchase_order_id)
+            group = self.groups.get((previous, row.purchase_order_id))
             if group is not None:
                 group.setEnabled(False)
 

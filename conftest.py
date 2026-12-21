@@ -33,9 +33,13 @@ program, possibly holding a real COM port, whose worker threads could crash the 
 a Tcl_AsyncDelete error). Tests that need modules set the variable to their own folder.
 """
 
+import gc
 import importlib
+import json
 import os
 import sqlite3
+import time
+import warnings
 from pathlib import Path
 from urllib.parse import parse_qs, unquote
 import pytest
@@ -45,6 +49,92 @@ FAST_SQLITE_PRAGMAS = ("PRAGMA synchronous = OFF", "PRAGMA journal_mode = MEMORY
 _SQLITE_HEADER = b"SQLite format 3\x00"
 _URI_ARG_POSITION = 7  # sqlite3.connect(database, timeout, detect_types, isolation_level,
 #                        check_same_thread, factory, cached_statements, uri)
+
+
+def pytest_addoption(parser):
+    parser.addoption("--dashboard", action="store_true", help="Publish live progress to tests/progress.html")
+
+
+def pytest_configure(config):
+    if config.getoption("dashboard"):
+        config.pluginmanager.register(_TestDashboard())
+
+
+class _TestDashboard:
+    """Publish one local snapshot per test, without a server or an extra worker thread."""
+
+    def __init__(self):
+        self.path = Path(__file__).with_name(".pytest_cache") / "test-progress.js"
+        self.started = time.monotonic()
+        self.total = None
+        self.counts = {"passed": 0, "failed": 0, "skipped": 0}
+        self.failures = []
+        self.outcome = None
+
+    def pytest_sessionstart(self, session):
+        try:
+            self.path.parent.mkdir(exist_ok=True)
+        except OSError as error:
+            self._disable(error)
+            return
+        self._publish()
+        terminal = session.config.pluginmanager.get_plugin("terminalreporter")
+        if terminal and self.path is not None:
+            page = Path(__file__).parent / "tests" / "progress.html"
+            terminal.write_line(f"Test dashboard: {page.as_uri()}")
+
+    def pytest_collectreport(self, report):
+        if report.failed:
+            self.failures.append({"test": report.nodeid, "phase": "collection", "number": None})
+
+    def pytest_collection_finish(self, session):
+        self.total = len(session.items)
+
+    def pytest_runtest_logstart(self, nodeid):
+        self.outcome = None
+        self._publish(current=nodeid)
+
+    def pytest_runtest_logreport(self, report):
+        if report.failed:
+            self.outcome = "failed"
+            self.failures.append({
+                "test": report.nodeid, "phase": report.when, "number": sum(self.counts.values()) + 1,
+            })
+        elif report.skipped and self.outcome != "failed":
+            self.outcome = "skipped"
+        elif report.when == "call" and report.passed:
+            self.outcome = "passed"
+
+    def pytest_runtest_logfinish(self):
+        # A passing call can still fail in teardown. Count the test only once.
+        if self.outcome is not None:
+            self.counts[self.outcome] += 1
+
+    def pytest_sessionfinish(self, exitstatus):
+        self._publish(exit_code=int(exitstatus))
+
+    def _disable(self, error):
+        self.path = None
+        warnings.warn(pytest.PytestWarning(f"Test dashboard stopped updating: {error}"))
+
+    def _publish(self, *, current=None, exit_code=None):
+        if self.path is None:
+            return
+        snapshot = {
+            "total": self.total, **self.counts, "current": current, "exitCode": exit_code,
+            "elapsed": time.monotonic() - self.started, "updated": time.time(), "failures": self.failures,
+        }
+        # A local page can load a sibling script without a file:// fetch or an HTTP server.
+        pending = self.path.with_suffix(f".{os.getpid()}.tmp")
+        try:
+            pending.write_text(f"showProgress({json.dumps(snapshot)});", encoding="utf-8")
+            pending.replace(self.path)
+        except OSError as error:
+            self._disable(error)
+            try:
+                pending.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                warnings.warn(pytest.PytestWarning(f"Could not remove dashboard temporary file: {cleanup_error}"))
 
 
 def _uri_file_path(database):
@@ -125,6 +215,38 @@ def _no_real_database_or_settings(tmp_path_factory):
         patch.setenv("APPDATA", str(basetemp / "appdata"))
         patch.setenv("OPEN_ERP_MODULES_HOME", str(basetemp / "modules-home"))
         yield
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol():
+    """Release destroyed Tk interpreters on the test thread after pytest drops fixture arguments."""
+    import tkinter as tk
+
+    destroyed = []
+    destroy = tk.Tk.destroy
+
+    def destroy_root(root):
+        destroy(root)
+        destroyed.append(root)
+
+    def release_root(root):
+        # A fixture's monkeypatch can restore a destroyed default root. Keep live module roots.
+        if getattr(tk, "_default_root", None) is root:
+            tk._default_root = None
+        # Tk removes Python commands on destroy, but their Tcl timers can fire in the next test.
+        for timer in root.tk.call("after", "info"):
+            root.tk.call("after", "cancel", timer)
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(tk.Tk, "destroy", destroy_root)
+            return (yield)
+    finally:
+        if destroyed:
+            while destroyed:
+                release_root(destroyed.pop())
+            # Don't leave Tk cycles for a later workbook or API worker to finalize.
+            gc.collect()
 
 
 _MODAL_DIALOGS = {

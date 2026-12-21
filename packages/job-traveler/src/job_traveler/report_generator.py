@@ -12,12 +12,42 @@ from __future__ import annotations
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from .job_model import JobTraveler
+from .job_model import Job, JobTraveler
 from .scanning import scan_payload
 from qms_common.company_profile import CompanyProfile, load_company_profile, logo_flowable
 from qms_common.document_store import sanitize_component
 
 REPORT_BLACK = "#111111"
+
+
+def report_component_context(
+    job: Job, production=None,
+) -> tuple[str, list[tuple[str, str, str, str, str]]]:
+    """Read the saved parent and immediate requirements, not the current build preview."""
+    if production is None:
+        from .persistence import JobStore
+
+    reference = ""
+    if job.parent_job_id:
+        parent = production.job(job.parent_job_id) if production is not None else JobStore.load(job.parent_job_id)
+        if parent is None:
+            raise ValueError("The parent assembly job no longer exists.")
+        reference = f"{parent.part_number} Rev {parent.revision} | PO {job.po_number}"
+    if production is not None:
+        children = production.child_jobs(job.entity_id)
+        requirements = production.purchased_requirements(job.entity_id)
+    else:
+        children = JobStore.children(job.entity_id)
+        requirements = JobStore.purchased_requirements(job.entity_id)
+    rows = [
+        ("Manufactured", child.part_number, child.revision, str(child.quantity), f"Job {child.entity_id[:8]}")
+        for child in children
+    ]
+    rows.extend(
+        ("Purchased", item.name, "", f"{item.required_quantity:g}", "Received" if item.received else "Needed")
+        for item in requirements
+    )
+    return reference, rows
 
 
 def generate_report(

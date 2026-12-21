@@ -93,8 +93,12 @@ def _job_order_reference(relative: Path) -> tuple[bool, str]:
 
 
 def _filename_order_reference(name: str) -> str:
+    stem = Path(name).stem
+    if stem.upper().startswith("TRAVELER "):
+        # Generated traveler names end in the stable job ID, not part of the PO number.
+        stem = re.sub(r"\s+JOB [0-9a-f-]{36}$", "", stem, flags=re.IGNORECASE)
     match = re.search(
-        r"\bPO\s+(.+?)(?:\s+-\s+QTY\b|$)", Path(name).stem, re.IGNORECASE,
+        r"\bPO\s+(.+?)(?:\s+-\s+QTY\b|$)", stem, re.IGNORECASE,
     )
     return match.group(1).strip() if match else ""
 

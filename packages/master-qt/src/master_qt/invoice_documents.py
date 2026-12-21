@@ -5,10 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QFormLayout, QListWidget, QListWidgetItem, QMessageBox, QTextBrowser,
-)
+from PySide6.QtWidgets import QMessageBox
 
 from customer_registry.folders import ensure_invoices_folder
 from invoicing.packing_labels import copy_labels_to_downloads, default_labels_filename, generate_packing_images
@@ -18,8 +15,8 @@ from qms_common.document_gathering import DocumentPart
 from qms_common.document_store import DOCUMENT_PACKETS_FOLDER, current_document_root, ensure_folder, sanitize_component
 from qms_common.pdf_packet import combine_pdfs
 
-from .editing import add_buttons
 from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
+from .pdf_packet import choose_packet
 from .requests import api_context
 
 if TYPE_CHECKING:
@@ -99,33 +96,13 @@ def gather(page: InvoiceBuilderPage) -> None:
 
     def choose(result):
         found, documents, folder = result
-        if not documents:
-            QMessageBox.warning(page, "Gather Documents", "No PDFs found.\n" + "\n".join(found.warnings))
-            return
-        dialog = QDialog(page)
-        dialog.setWindowTitle("Gather Documents")
-        dialog.resize(720, 450)
-        form = QFormLayout(dialog)
-        if found.warnings:
-            warnings = QTextBrowser()
-            warnings.setPlainText("\n".join(found.warnings))
-            form.addRow(warnings)
-        listing = QListWidget()
-        for document in documents:
-            path = document.path.resolve()
-            item = QListWidgetItem(f"{found.categories.get(path, 'Other')}  |  {path.name}", listing)
-            item.setToolTip(str(path))
-            item.setCheckState(Qt.CheckState.Unchecked if path in found.initially_excluded_paths else Qt.CheckState.Checked)
-        form.addRow(listing)
-        add_buttons(dialog, form)
-        if not dialog.exec():
-            return
-        selected = [doc for i, doc in enumerate(documents) if listing.item(i).checkState() == Qt.CheckState.Checked]
-        target, _ = QFileDialog.getSaveFileName(
-            page, "Save Packet", str(folder / f"{sanitize_component(invoice.invoice_number)} DOCUMENTS.pdf"), "PDF (*.pdf)",
+        choice = choose_packet(
+            page, "Gather Documents", found, documents,
+            folder / f"{sanitize_component(invoice.invoice_number)} DOCUMENTS.pdf",
         )
-        if target:
-            page.run(lambda: combine_pdfs(selected, Path(target), protected_paths=found.paths),
+        if choice:
+            selected, target = choice
+            page.run(lambda: combine_pdfs(selected, target, protected_paths=found.paths),
                      lambda path: page.notice.setText(f"Saved packet: {path}"), "Combining documents...")
 
     page.run(collect, choose, "Gathering documents...")

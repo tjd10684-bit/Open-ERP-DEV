@@ -563,26 +563,34 @@ def test_pilot_schedule_enforces_grants_and_projects_prices_on_the_server(
             database.begin_write(connection)
             before_commit(connection)
 
+    def fake_auto_close(*, audit):
+        with open_connection(auth_database) as connection:
+            database.begin_write(connection)
+            audit(["auto-closed-line"])(connection)
+        return ["auto-closed-line"]
+
     with monkeypatch.context() as patch:
         patch.setattr(ScheduleStore, "close_confirmed_lines", fake_write)
         patch.setattr(ScheduleStore, "reopen_confirmed_line", fake_write)
+        patch.setattr(ScheduleStore, "auto_close_paid_lines", fake_auto_close)
         office.close_master_schedule_lines(["closed-line"])
         office.reopen_master_schedule_line("reopened-line")
+        assert office.auto_close_paid_lines() == ["auto-closed-line"]
     schedule_events = [
         event for event in owner.auth_audit_history()
         if event.action.startswith("master_schedule.")
     ]
     assert {event.action for event in schedule_events} == {
         "master_schedule.comment.update", "master_schedule.status.update",
-        "master_schedule.lines.close", "master_schedule.line.reopen",
+        "master_schedule.lines.close", "master_schedule.line.reopen", "master_schedule.lines.auto_close",
     }
-    assert len(schedule_events) == 5
+    assert len(schedule_events) == 6
     assert all(
         event.actor_name == "office" and event.actor_id == office_account.account_id
         for event in schedule_events
     )
     assert {event.target_id for event in schedule_events} == {
-        office_rows[0].line_id, "closed-line", "reopened-line",
+        office_rows[0].line_id, "closed-line", "reopened-line", "auto-closed-line",
     }
     for account in (shop_account, office_account):
         with pytest.raises(ApiError) as error:
@@ -610,6 +618,7 @@ def test_pilot_schedule_enforces_grants_and_projects_prices_on_the_server(
     assert row["comment"] == "" and row["invoices"] == [] and row["terms"] == ""
     assert _request(auth_api_url, "PUT", f"/v1/master-schedule/rows/{row['line_id']}/comment",
                     body={"comment": "forbidden"}, token=shop_token)[0] == 403
+    assert _request(auth_api_url, "POST", "/v1/master-schedule/auto-close", body={}, token=shop_token)[0] == 403
     status, board, _ = _request(auth_api_url, "GET", "/v1/shop-board", token=shop_token)
     assert status == 200
     for card in board["cards"]:

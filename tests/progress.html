@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test progress | Open ERP</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #eff3f7; --panel: #fff; --text: #14243a; --muted: #50637a; --rule: #dce4ec;
+    --pass: #087960; --fail: #bd3242; --skip: #925800; --active: #245fc6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #10151e; --panel: #192230; --text: #f0f5fc; --muted: #a6b6ca; --rule: #344358;
+      --pass: #55d9b3; --fail: #ff8996; --skip: #f2c171; --active: #84bbff;
+    }
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 "Segoe UI", system-ui, sans-serif }
+  main { max-width: 900px; margin: 6vh auto; padding: 0 20px; font-variant-numeric: tabular-nums }
+  header, .line { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px }
+  h1, h2, p, dl, dd, ol { margin: 0 }
+  h1 { font-size: 1.4rem; font-weight: 650; letter-spacing: -.03em }
+  h1 span, .muted, dt { color: var(--muted) }
+  h1 span { font-weight: 400 }
+  h2 { font-size: 1rem }
+  section { margin-top: 18px; border-radius: 18px; padding: clamp(18px, 4vw, 32px);
+            border: 1px solid var(--rule); background: var(--panel) }
+  #status { font-weight: 600; border: 1px solid currentColor; padding: 4px 12px; border-radius: 30px }
+  .running { color: var(--active) }
+  .passed { color: var(--pass) }
+  .failed { color: var(--fail) }
+  .skipped { color: var(--skip) }
+  #percent { font-size: clamp(3rem, 9vw, 5rem); line-height: 1.1; font-weight: 650; letter-spacing: -.055em }
+  #elapsed { font-size: 1.6rem; font-weight: 600 }
+  #track { position: relative; height: 18px; border-radius: 6px; background: var(--rule);
+           overflow: hidden; margin: 24px 0 }
+  #fill { height: 100%; width: 0; background: var(--pass) }
+  #marks i { position: absolute; inset-block: 0; width: 4px; transform: translateX(-50%);
+             background: var(--fail); box-shadow: 0 0 0 1px var(--panel) }
+  dl { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px }
+  dd { font-weight: 600; font-size: 1.8rem }
+  #activity, li { border-top: 1px solid var(--rule); margin-top: 18px; padding-top: 15px }
+  code { font: .9rem/1.6 Consolas, monospace; overflow-wrap: anywhere }
+  #current { display: block; margin-top: 4px }
+  #updated { text-align: right; margin-top: 12px; font-size: .85rem }
+  ol { padding: 0; list-style: none }
+  li { display: grid; grid-template-columns: 110px 1fr; gap: 6px; margin-top: 12px; padding-top: 12px }
+  @media (max-width: 550px) {
+    main { margin: 20px auto; padding: 0 12px }
+    dl { grid-template-columns: 1fr 1fr }
+    li { display: block }
+    li span { display: block }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Open ERP <span>/ Test progress</span></h1>
+    <span id="status" role="status">Waiting for pytest</span>
+  </header>
+  <section aria-label="Run summary">
+    <div class="line">
+      <div><div id="percent">0%</div><p id="count" class="muted">No run loaded</p></div>
+      <div><div class="muted">Elapsed</div><div id="elapsed">00:00</div></div>
+    </div>
+    <div id="track" role="progressbar" aria-label="Test completion">
+      <div id="fill"></div><div id="marks"></div>
+    </div>
+    <dl>
+      <div><dt>Passed</dt><dd id="passed" class="passed">0</dd></div>
+      <div><dt>Failed</dt><dd id="failed" class="failed">0</dd></div>
+      <div><dt>Skipped</dt><dd id="skipped" class="skipped">0</dd></div>
+      <div><dt>Remaining</dt><dd id="remaining">-</dd></div>
+    </dl>
+    <div id="activity">
+      <h2 id="label">Run from the repository root</h2>
+      <code id="current">.\.venv\Scripts\python.exe -m pytest --dashboard -q</code>
+    </div>
+  </section>
+  <section id="issues" hidden>
+    <h2>Failures by test position</h2>
+    <ol id="failures"></ol>
+  </section>
+  <p class="muted" id="updated">This page follows the latest local run with --dashboard.</p>
+</main>
+<script>
+  const el = id => document.getElementById(id);
+  const number = value => value.toLocaleString();
+  let latest;
+
+  function setStatus(text, style) {
+    const status = el("status");
+    if (status.textContent !== text) status.textContent = text;
+    status.className = style;
+    document.title = `${el("percent").textContent} · ${text} | Open ERP`;
+  }
+
+  function tick() {
+    if (!latest) return;
+    const age = Math.max(0, Date.now() / 1000 - latest.updated);
+    const running = latest.exitCode === null;
+    const seconds = Math.floor(latest.elapsed + (running ? age : 0));
+    const clock = [Math.floor(seconds / 60) % 60, seconds % 60];
+    if (seconds >= 3600) clock.unshift(Math.floor(seconds / 3600));
+    el("elapsed").textContent = clock.map(n => String(n).padStart(2, "0")).join(":");
+    if (running && age > 60) {
+      setStatus("Waiting for update", "skipped");
+      el("updated").textContent = `No new test event for ${Math.floor(age)} seconds. Check the terminal if this persists.`;
+    } else {
+      const stamp = new Date(latest.updated * 1000).toLocaleString();
+      el("updated").textContent = `${running ? "Last event" : "Finished"}: ${stamp}`;
+    }
+  }
+
+  function showProgress(run) {
+    if (latest && latest.updated === run.updated && latest.exitCode === run.exitCode && latest.current === run.current) return;
+    latest = run;
+    const done = run.passed + run.failed + run.skipped;
+    const percent = run.total ? 100 * done / run.total : 0;
+    const complete = run.total > 0 && done === run.total;
+    const running = run.exitCode === null;
+    el("percent").textContent = `${Math.floor(percent)}%`;
+    if (running) setStatus(run.current ? "Running" : "Collecting", "running");
+    else if (run.failures.some(issue => issue.phase === "collection")) setStatus("Collection failed", "failed");
+    else if (run.exitCode === 2) setStatus("Interrupted", "skipped");
+    else if (run.exitCode === 5) setStatus("No tests selected", "skipped");
+    else if (run.exitCode !== 0) setStatus(complete ? "Finished with failures" : "Stopped early", "failed");
+    else if (complete) setStatus("Passed", "passed");
+    else setStatus("Collected", "muted");
+    el("count").textContent = run.total === null
+      ? (running ? "Counting tests" : "Test count unavailable")
+      : `${number(done)} of ${number(run.total)} tests`;
+    el("fill").style.width = `${percent}%`;
+    el("track").setAttribute("aria-valuenow", percent);
+    el("track").setAttribute("aria-valuetext", el("count").textContent);
+    for (const key of ["passed", "failed", "skipped"]) el(key).textContent = number(run[key]);
+    el("remaining").textContent = run.total === null ? "-" : number(run.total - done);
+    el("activity").hidden = !running;
+    el("label").textContent = "Current test";
+    el("current").textContent = run.current || "Collecting tests...";
+    el("issues").hidden = !run.failures.length;
+    el("failures").replaceChildren();
+    el("marks").replaceChildren();
+    for (const issue of run.failures) {
+      const row = document.createElement("li");
+      const label = document.createElement("span");
+      label.className = "failed";
+      label.textContent = issue.number ? `#${number(issue.number)} · ${issue.phase}` : "Collection";
+      const name = document.createElement("code");
+      name.textContent = issue.test;
+      row.append(label, name);
+      el("failures").append(row);
+      if (issue.number && run.total) {
+        const mark = document.createElement("i");
+        mark.style.left = `${100 * (issue.number - .5) / run.total}%`;
+        mark.title = issue.test;
+        el("marks").append(mark);
+      }
+    }
+    tick();
+  }
+
+  function refresh() {
+    const script = document.createElement("script");
+    script.src = `../.pytest_cache/test-progress.js?t=${Date.now()}`;
+    script.onload = script.onerror = event => {
+      script.remove();
+      if (event.type === "error" && latest) {
+        latest = null;
+        setStatus("Updates unavailable", "skipped");
+        el("updated").textContent = "Showing the last known results. Waiting for a local snapshot.";
+      }
+      setTimeout(refresh, document.hidden ? 5000 : 1000);
+    };
+    document.head.append(script);
+  }
+  refresh();
+  setInterval(tick, 1000);
+</script>
+</body>
+</html>

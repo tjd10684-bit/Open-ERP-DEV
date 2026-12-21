@@ -186,6 +186,10 @@ Crystal Ball access in the main app; it does not reserve stock or change any ord
 
 ## Shop Board
 
+In Qt, open **Planning & Reports > Shop Board** directly. The board and Master Schedule use
+the same permissions and production data, with independent filters. In Tk, Board remains a
+Master Schedule tab.
+
 In API mode (the default; `OPEN_ERP_API=0` turns it off), the board snapshot, route review, production progress, history,
 work-center setup and machine-capacity changes run through the authenticated application API;
 the server rechecks board versions and source routes before writes. Shop-floor document discovery
@@ -197,6 +201,10 @@ Closed lines and Blanket commitments are excluded. Search, customer and schedule
 apply to the board and its load totals. Default columns are **New, Material, Saw,
 Lathe, Mill, Outsource, Inspection, Complete, Invoiced, Delivered**. **Add Work Center...** inserts an
 additional center before Complete; it does not change saved routes or operation types.
+These are persisted columns. **Paid** is reserved for Qt's always-visible view after Delivered; it
+contains only Delivered cards whose full invoice coverage is paid, without changing their saved
+board location, and cannot be added as a work center. Qt closes a line after 60 days in Paid (see
+**Automatic close** below), which removes its card.
 
 Cards show customer, PO/release, part/revision, full ordered quantity, due date, current
 operation, next station and progress. Prices do not appear on cards or the board summary.
@@ -205,7 +213,8 @@ job) means no operations have been performed; leaving New means IN PROCESS. Fini
 operation means COMPLETE. Explicitly moving the finished lot to Delivered means DELIVERED.
 Creating an invoice or recording payment never moves a card or changes production status.
 Moves never create invoices, record payment, close a PO line or change a traveler.
-Delivered cards are hidden unless **Show delivered** is checked.
+The Tk board hides Delivered cards unless **Show delivered** is checked. Qt always shows Delivered
+and Paid; clearing payment returns a card to Delivered on the next board refresh.
 
 Use **Invoiced** to distinguish billed lots awaiting delivery. Production remains COMPLETE
 until the lot moves to Delivered. Moving directly from Complete to Delivered is also allowed.
@@ -589,6 +598,13 @@ For a component, it opens the owning assembly review and selects that component 
   closed). **Reopen Line** undoes it (tick *Show closed* to find it). For single-line closes,
   check **Don't show this again this session** and choose Yes to skip later close
   confirmations until Open ERP exits. Choosing No does not turn off confirmations.
+- **Automatic close after 60 days in Paid (Qt):** when a full-access user opens or refreshes the
+  Qt Shop Board or Master Schedule, open lines that have sat in the board's Paid view for 60 days are closed, as
+  if Close Line had been chosen. The count starts on the latest of the final payment date, the
+  card's move to Delivered, and the line's last reopening, so a payment backdated more than 60 days
+  closes a long-delivered line at the next refresh. The card leaves the board, the Status reads
+  Closed, and the card history records "Closed automatically". Reopening restarts the 60 days.
+  Shop-floor sign-ins and the Tk client don't run the check, but show the result.
 - **Bulk close:** In **By Job**, Ctrl-click individual lines or Shift-click a range, then use
   **Close Selected Lines...**. In **By PO**, right-click the PO heading and choose **Close Eligible
   PO Lines...**. This targets the whole order, including filtered-out lines. Both actions always
@@ -599,12 +615,12 @@ For a component, it opens the owning assembly review and selects that component 
 The summary bar counts open lines only: open (not-yet-invoiced) value, late lines, lines due
 in the next 7 days, invoiced-but-not-yet-due dollars, and past-due invoices.
 
-`build_content(..., limited=True)` is the Shop Floor view used when the signed-in employee
+In Tk, `build_content(..., limited=True)` is the Shop Floor view used when the signed-in employee
 lacks the full Master Schedule permission: the Schedule, Blankets and Quotes tabs are hidden,
 Calendar opens first, the Billing filter, dollar summary and billing right-click actions are
 left out, and search filters Calendar/Board instead of switching tabs.
 
-## Quotes tab
+## Quotes tab (Tk)
 
 `quotes_view.QuotesView` (tab order: Schedule, Blankets, **Quotes**, Calendar, Board) lists every
 quote that has been sent, from Quote Builder's `FollowUpStore.list_sent()`. Generate Quote starts
@@ -638,7 +654,9 @@ screen, and the follow-up notepad still uses the local document folder.
 - `master_schedule_line_notes`: manual status + comment per PO line id (owned here).
 - `shop_board_*`: production route, progress, location and history; schedule schema v5
   normalizes endpoint names. No invoice or payment migration is performed.
-- `purchase_order_line_closures`: owned by PO Builder; written by Close/Reopen.
+- `purchase_order_line_closures`: owned by PO Builder; written by Close/Reopen and the Paid
+  auto-close. Reopen and auto-close also add `shop_board_events` history rows; the latest
+  "Line reopened" row restarts the Paid count.
 - `invoices.paid_date`: owned by Invoice Builder; written by Mark Paid.
 
 See [ADR 0015](../../docs/adr/0015-master-schedule-editable-fields-paid-and-closed-lines.md).
