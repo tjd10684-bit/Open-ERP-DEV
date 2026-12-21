@@ -1,8 +1,15 @@
-"""Run package test areas in separate pytest processes and publish dashboard progress."""
+"""Run package test areas in separate pytest processes and publish dashboard progress.
+
+Each run records how long every test file took (``.pytest_cache/test-timings.json``). The next run
+starts the longest work first and splits the slow areas listed in ``SPLIT_AREAS`` into groups of
+about ``SHARD_SECONDS`` that run at the same time.
+"""
 
 from __future__ import annotations
 
 import argparse
+import json
+import math
 import os
 import shutil
 import subprocess
@@ -19,6 +26,11 @@ from dashboard_helper import read_snapshot, write_snapshot
 
 CACHE = ROOT / ".pytest_cache"
 DASHBOARD = CACHE / "test-progress.js"
+# Qt tests run offscreen and keep their settings per process, so several can run at once.
+# Tk tests share real windows and keyboard focus, so Tk areas are never split.
+SPLIT_AREAS = {"master-qt"}
+SHARD_SECONDS = 180
+UNKNOWN_FILE_SECONDS = 30
 
 
 def areas():
@@ -34,7 +46,71 @@ def areas():
     return result
 
 
+def timings_path() -> Path:
+    return CACHE / "test-timings.json"
+
+
+def load_timings() -> dict[str, float]:
+    try:
+        timings = json.loads(timings_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return timings if isinstance(timings, dict) else {}
+
+
+def area_test_files(area: Path) -> list[Path]:
+    tests = area / "tests" if (area / "tests").is_dir() else area
+    return sorted(tests.rglob("test_*.py"))
+
+
+def plan(selected: dict[str, Path], timings: dict[str, float]) -> dict[str, list[Path]]:
+    """Areas to run, longest first, with each slow splittable area divided into balanced groups."""
+    planned = []
+    for name, area in selected.items():
+        files = area_test_files(area)
+        seconds = {
+            file: float(timings.get(file.relative_to(ROOT).as_posix(), UNKNOWN_FILE_SECONDS)) for file in files
+        }
+        total = sum(seconds.values())
+        groups = min(len(files), math.ceil(total / SHARD_SECONDS)) if name in SPLIT_AREAS else 1
+        if groups <= 1:
+            planned.append((total, name, [area]))
+            continue
+        shards = [[0.0, []] for _ in range(groups)]
+        for file in sorted(files, key=lambda item: seconds[item], reverse=True):
+            shard = min(shards, key=lambda item: item[0])
+            shard[0] += seconds[file]
+            shard[1].append(file)
+        planned.extend(
+            (estimate, f"{name}-{index}", sorted(group)) for index, (estimate, group) in enumerate(shards, 1)
+        )
+    planned.sort(key=lambda item: item[0], reverse=True)
+    return {name: targets for _, name, targets in planned}
+
+
+def record_timings(snapshots: list[Path]) -> None:
+    timings = load_timings()
+    for snapshot in snapshots:
+        data = read_snapshot(snapshot)
+        if data is not None:
+            timings.update(data.get("files") or {})
+    path = timings_path()
+    temporary = path.with_suffix(".tmp")
+    try:
+        temporary.write_text(json.dumps(timings, indent=1, sort_keys=True), encoding="utf-8")
+        os.replace(temporary, path)
+    except OSError as error:
+        print(f"Could not save test timings: {error}", file=sys.stderr, flush=True)
+
+
+def describe(targets: list[Path]) -> str:
+    if len(targets) == 1:
+        return str(targets[0].relative_to(ROOT))
+    return f"{targets[0].parent.relative_to(ROOT)} ({len(targets)} files)"
+
+
 def run(selected, workers):
+    selected = {name: targets if isinstance(targets, list) else [targets] for name, targets in selected.items()}
     CACHE.mkdir(exist_ok=True)
     run_dir = CACHE / "parallel-runs" / uuid.uuid4().hex
     run_dir.mkdir(parents=True)
@@ -50,12 +126,12 @@ def run(selected, workers):
     env["PYTHONPATH"] = os.pathsep.join(sources + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
     states = {
         name: {
-            "name": name, "path": str(path.relative_to(ROOT)), "status": "waiting",
+            "name": name, "path": describe(targets), "status": "waiting",
             "snapshot": run_dir / f"{name}.js", "log": run_dir / f"{name}.log",
             "temp": temp_root / str(index),
             "process": None, "result": None, "error": None,
         }
-        for index, (name, path) in enumerate(selected.items())
+        for index, (name, targets) in enumerate(selected.items())
     }
 
     def publish(finished=False):
@@ -105,7 +181,7 @@ def run(selected, workers):
                 command = [
                     sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                     f"--basetemp={state['temp']}",
-                    f"--dashboard-output={state['snapshot']}", str(selected[name]),
+                    f"--dashboard-output={state['snapshot']}", *map(str, selected[name]),
                 ]
                 try:
                     with state["log"].open("w", encoding="utf-8") as log:
@@ -151,12 +227,13 @@ def run(selected, workers):
         publish(finished=True)
         raise
     finally:
+        record_timings([state["snapshot"] for state in states.values()])
         shutil.rmtree(temp_root)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--workers", type=int, default=4, help="maximum concurrent areas (default: 4)")
+    parser.add_argument("--workers", type=int, default=6, help="maximum concurrent areas (default: 6)")
     parser.add_argument("--area", action="append", help="run this package area; may be supplied more than once")
     args = parser.parse_args()
     if args.workers < 1:
@@ -170,7 +247,7 @@ def main():
     else:
         selected = available
     print(f"Dashboard: {(ROOT / 'tests' / 'progress.html').as_uri()}", flush=True)
-    return run(selected, args.workers)
+    return run(plan(selected, load_timings()), args.workers)
 
 
 if __name__ == "__main__":

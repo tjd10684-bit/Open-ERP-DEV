@@ -214,6 +214,8 @@ def test_last(broken):
     assert len(final["recent"]) == 4 and len(final["slowest"]) == 4
     assert final["recent"][-1]["outcome"] == "failed"
     assert all(item["seconds"] >= 0 for item in final["recent"])
+    assert list(final["files"]) == ["test_probe.py"]
+    assert final["files"]["test_probe.py"] == pytest.approx(sum(item["seconds"] for item in final["recent"]))
 
 
 def test_dashboard_timing_history_is_bounded():
@@ -286,6 +288,7 @@ def test_parallel_runner_keeps_area_results_and_temporary_paths_separate(tmp_pat
                 "exitCode": 0, "elapsed": 1, "updated": 1, "failures": [],
                 "recent": [{"test": name, "seconds": 1, "finished": 1, "outcome": "passed"}],
                 "slowest": [{"test": name, "seconds": 1, "finished": 1, "outcome": "passed"}],
+                "files": {f"packages/{name}/tests/test_{name}.py": 2.5},
             })
 
         def poll(self):
@@ -305,6 +308,7 @@ def test_parallel_runner_keeps_area_results_and_temporary_paths_separate(tmp_pat
     assert (final["total"], final["passed"], final["exitCode"]) == (3, 3, 0)
     assert {area["name"] for area in final["areas"]} == set(paths)
     assert len(final["recent"]) == len(final["slowest"]) == 3
+    assert runner.load_timings() == {f"packages/{name}/tests/test_{name}.py": 2.5 for name in paths}
 
     class MissingSnapshot:
         def __init__(self, _command, **_kwargs):
@@ -331,6 +335,35 @@ def test_parallel_runner_ignores_module_template(tmp_path, monkeypatch):
     (tmp_path / "libs").mkdir()
     monkeypatch.setattr(runner, "ROOT", tmp_path)
     assert set(runner.areas()) == {"real-module", "test-infrastructure"}
+
+
+def test_parallel_runner_splits_only_qt_tests_into_balanced_groups_longest_first(tmp_path, monkeypatch):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("parallel_runner", REPO_ROOT / "tests" / "run_parallel.py")
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "SHARD_SECONDS", 300)
+    timings = {}
+    for area, seconds in (("master-qt", {"a": 300, "b": 200, "c": 100, "d": 100, "e": 50}),
+                          ("tk-screens", {"f": 200, "g": 60})):
+        (tmp_path / "packages" / area / "tests").mkdir(parents=True)
+        for name, value in seconds.items():
+            (tmp_path / "packages" / area / "tests" / f"test_{name}.py").touch()
+            timings[f"packages/{area}/tests/test_{name}.py"] = value
+    (tmp_path / "libs").mkdir()
+    (tmp_path / "tests").mkdir()
+
+    planned = runner.plan(runner.areas(), timings)
+
+    assert [(name, sorted(path.stem for path in targets)) for name, targets in planned.items()] == [
+        ("master-qt-1", ["test_a"]),  # 300 s
+        ("tk-screens", ["tk-screens"]),  # 260 s, whole: Tk tests share windows and focus
+        ("master-qt-2", ["test_b", "test_e"]),  # 250 s
+        ("master-qt-3", ["test_c", "test_d"]),  # 200 s
+        ("test-infrastructure", ["tests"]),
+    ]
 
 
 def test_dashboard_keeps_unrun_tests_after_early_stop(tmp_path):

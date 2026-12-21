@@ -13,6 +13,7 @@ from PySide6.QtCore import QByteArray, QPointF, QRectF, QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from .app_settings import app_settings
 from .widgets import hint
 
 HIGHLIGHT = "#ff8c00"
@@ -272,7 +273,7 @@ class DrawingWindow(QWidget):
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle(title)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.settings = settings if settings is not None else QSettings("OpenERP", "QtClient")
+        self.settings = settings if settings is not None else app_settings()
         self.resize(900, 650)
         saved = self.settings.value(GEOMETRY_KEY)
         if isinstance(saved, QByteArray):

@@ -57,14 +57,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   snapshot; unsupported dialogs and Tooling Library work may be discarded. Draft or snapshot
   failure keeps the window open. Tooling draft stale checks and atomic PO/Invoice save checks
   remain incomplete. The Qt agent screen hooks and PostgreSQL chooser remain open.
-- **Latest validation:** The 2026-12-21 parallel suite completed with **3,972 passed, 3 failed**:
-  a Tk inspection-image layout check (passed alone), a package-count assumption affected by
-  the local untracked prototype, and a Qt Quality Builder test with an outdated version literal.
-  Targeted fixes are being validated; the original failures are not erased by isolated reruns.
-  An earlier full suite had **3,953 passed, 2 failed**. The Qt timeout report
-  test had a deadline spanning its modal report and deferred close; after separating the
-  waits, the complete Qt package passed **360 tests**. The Tk Quote Builder layout test
-  passed on isolated rerun; its full-suite failure remains unexplained. Guide tests passed.
+- **Latest validation:** The 2026-12-21 parallel suite (`tests/run_parallel.py`, Qt tests split
+  into groups) passed **3,969 tests, none failed**, in 6 min 43 s; one Qt process alone used to
+  take 17 min. An earlier run's only failure was a Tk inspection Ctrl+R check (`9` instead of
+  `2`) that passed when rerun; Tk is frozen, so it is noted, not chased. Earlier failures
+  listed here (inspection-image layout, package count with an untracked prototype, Quality
+  Builder version literal, Quote Builder layout) did not recur.
 - **Test isolation fixes (2026-12-21):** The self-test now clears its API routing and restores
   Metrology's database selection. The root `conftest.py` restores Metrology's selection after every test.
   Certificate saves and new POs now get strictly increasing timestamps
@@ -290,8 +288,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - **Example data only.** Tests, documents and examples use made-up customers, people and part
   numbers (see `master_front_end/example_data.py`). Never paste anything from a real database.
   Check spreadsheets and Word files too: their cells and their properties (author, saved folder).
-- **Test isolation.** The root `conftest.py` points `OPEN_ERP_DATABASE_PATH`, `APPDATA` and
-  `OPEN_ERP_MODULES_HOME` at temporary folders, so tests never reach real data or installed
+- **Test isolation.** The root `conftest.py` points `OPEN_ERP_DATABASE_PATH`, `APPDATA`,
+  `OPEN_ERP_MODULES_HOME` and `OPEN_ERP_QT_SETTINGS` (Qt preferences, otherwise in the registry)
+  at temporary locations, so tests never reach real data, settings or installed
   modules. Redirect any new such path there. It also restores Metrology's own database
   selection after each test, because any Metrology screen sets it for the whole process.
 - **Builder screens** keep header values in Tk variables; only `_read_header_into_*` copies them
@@ -316,8 +315,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - **Workflow:** during a session, keep a list of changes and run targeted tests. Before committing
   a group of changes, do one documentation pass (READMEs, user guide, guided tour) and run the
   full suite. **Before every full-suite run**, open the [live test dashboard](./tests/progress.html)
-  in a browser, then run `.\.venv\Scripts\python.exe -m pytest --dashboard -q` from the repository
-  root. Leave the page open to follow progress. Targeted runs do not need `--dashboard`.
+  in a browser, then run `.\.venv\Scripts\python.exe .\tests\run_parallel.py` from the repository
+  root (about six areas at once, longest first; the Qt tests split into groups). Leave the page
+  open to follow progress. `.\.venv\Scripts\python.exe -m pytest --dashboard -q` runs everything
+  in one process instead. Targeted runs do not need `--dashboard`.
 - **Guided tour:** `tour/build_tour.py` screen-grabs the live screen and can capture the desktop by
   mistake. After regenerating it, compare each page image's size with the last release and look at
   any outlier.

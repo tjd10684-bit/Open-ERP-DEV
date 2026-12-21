@@ -343,15 +343,19 @@ in a browser, then run:
 .\.venv\Scripts\python.exe .\tests\run_parallel.py
 ```
 
-The runner starts up to four package areas at once; each runs its own tests sequentially in a
-separate process and temporary directory. The dashboard shows each area's current test and
+The runner starts up to six areas at once, longest first; each runs its own tests sequentially in a
+separate process and temporary directory. Every run records each test file's time in
+`.pytest_cache\test-timings.json`. The next run uses those times to order the work and to split
+`master-qt`, the slowest area, into groups of about three minutes that run side by side
+(`master-qt-1`, `master-qt-2`, ...). Tk areas are never split: Tk tests use real windows and
+keyboard focus. The dashboard shows each area's current test and
 results, plus the ten most recent and slowest test timings. Logs are retained under
 `.pytest_cache\parallel-runs`. A failed area remains failed even if a later rerun passes.
 GUI tests can interfere across processes, so investigate parallel-only failures rather than
 assuming they are harmless. Tests sharing process-wide state across different packages are
 not exercised together by this runner.
 
-Use `--workers 2` to reduce concurrency, or select specific areas:
+Use `--workers 4` to reduce concurrency, or select specific areas:
 
 ```powershell
 .\.venv\Scripts\python.exe .\tests\run_parallel.py --area master-qt --area erp-api

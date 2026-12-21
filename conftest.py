@@ -25,7 +25,10 @@ No real databases or settings: a test that opens a store without selecting a tem
 database would otherwise fall through to this computer's saved default, the live business
 database, and silently upgrade or change it. OPEN_ERP_DATABASE_PATH points at a missing file
 so such a test fails loudly instead, and APPDATA points at an empty folder so the real database
-list and settings are never read or written. Tests select their own database as before.
+list and settings are never read or written. The Qt client's preferences, normally kept in the
+Windows registry, go to an INI file in the session's temporary folder (OPEN_ERP_QT_SETTINGS), so
+tests never change them and parallel test processes never share them. Tests select their own
+database as before.
 
 No real measurement modules: OPEN_ERP_MODULES_HOME points at an empty folder, so a test that
 starts the module host never launches a module installed on this computer (a real helper
@@ -82,6 +85,7 @@ class _TestDashboard:
         self.duration = 0.0
         self.recent = []
         self.slowest = []
+        self.files = {}
 
     def pytest_sessionstart(self, session):
         try:
@@ -126,6 +130,10 @@ class _TestDashboard:
         if self.outcome is not None:
             self.counts[self.outcome] += 1
             record_timing(self.recent, self.slowest, self.current, self.duration, self.outcome)
+        if self.current is not None:
+            # Per-file totals let tests/run_parallel.py balance the groups it runs at once.
+            test_file = self.current.split("::", 1)[0]
+            self.files[test_file] = self.files.get(test_file, 0.0) + self.duration
         self.current = None
         self.current_started = None
 
@@ -143,6 +151,7 @@ class _TestDashboard:
             "total": self.total, **self.counts, "current": current, "exitCode": exit_code,
             "elapsed": time.monotonic() - self.started, "updated": time.time(), "failures": self.failures,
             "currentStarted": self.current_started, "recent": self.recent, "slowest": self.slowest,
+            "files": self.files,
         }
         # A local page can load a sibling script without a file:// fetch or an HTTP server.
         try:
@@ -228,6 +237,7 @@ def _no_real_database_or_settings(tmp_path_factory):
         patch.setenv("OPEN_ERP_DATABASE_PATH", str(basetemp / "no-database-selected.sqlite3"))
         patch.setenv("APPDATA", str(basetemp / "appdata"))
         patch.setenv("OPEN_ERP_MODULES_HOME", str(basetemp / "modules-home"))
+        patch.setenv("OPEN_ERP_QT_SETTINGS", str(basetemp / "qt-settings.ini"))
         yield
 
 

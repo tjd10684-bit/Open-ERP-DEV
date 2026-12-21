@@ -28,6 +28,7 @@ from qms_common.theme import DARK, LIGHT, PALETTES
 from qms_common.session_core import MAX_TIMEOUT_MINUTES, MIN_TIMEOUT_MINUTES, DraftRecord, DraftStore, get_timeout_minutes
 
 from .company_profile import CompanyProfileDialog
+from .app_settings import app_settings
 from .backups import BackupSettingsDialog, HostSnapshotsDialog, restored_message
 from .connection import WorkspaceSession
 from .cpi import CPIStartup
@@ -197,7 +198,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
         )
         self.resize(1300, 800)
         self.setMinimumSize(1000, 600)
-        self.settings = settings if settings is not None else QSettings("OpenERP", "QtClient")
+        self.settings = settings if settings is not None else app_settings()
         self.update_checker = UpdateChecker(self, self.confirm_close, self.close, QtModuleUpdates())
         self.cpi_startup = CPIStartup(
             self, session.client if session else None, access.employee_name,
