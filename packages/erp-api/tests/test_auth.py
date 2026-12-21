@@ -13,6 +13,7 @@ import uvicorn
 
 from employee_registry.persistence import Employee, EmployeeStore
 from erp_api import accounts, audit, auth_admin, server_pilot
+from erp_api.access_client import RemoteAccessStore
 from erp_api.app import create_app
 from erp_api.client import ApiClient, ApiError, RemoteBoardStore, RemoteMachineCapacityStore
 from erp_api.local import LocalApiServer
@@ -405,6 +406,10 @@ def test_server_pilot_only_exposes_administrator_setup_and_identity(auth_api_url
         with pytest.raises(ApiError) as error:
             client.master_schedule_rows()
         assert error.value.status == 403
+        # Desktop sign-in permissions are local only; server accounts get roles on the trusted host.
+        with pytest.raises(ApiError) as error:
+            RemoteAccessStore(client).load()
+        assert error.value.status == 404
     for read in (operator.company_profile, operator.server_documents, RemoteBackups(operator).policy):
         with pytest.raises(ApiError) as error:
             read()

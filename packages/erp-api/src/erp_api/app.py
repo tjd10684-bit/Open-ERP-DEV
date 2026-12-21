@@ -1520,10 +1520,11 @@ def create_app(
 
         return app
 
-    from . import agent_reads, blankets, documents, maintenance, settings
+    from . import agent_reads, blankets, desktop_access, documents, maintenance, settings
 
     agent_reads.register(app)
     blankets.register(app)
+    desktop_access.register(app)
     documents.register(app)
     maintenance.register(app)
     settings.register(app)

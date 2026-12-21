@@ -31,6 +31,10 @@ No real measurement modules: OPEN_ERP_MODULES_HOME points at an empty folder, so
 starts the module host never launches a module installed on this computer (a real helper
 program, possibly holding a real COM port, whose worker threads could crash the whole run with
 a Tcl_AsyncDelete error). Tests that need modules set the variable to their own folder.
+
+No leaked Metrology database: Metrology keeps its own process-wide database selection, which
+any Metrology screen sets. It is restored after every test, so a later test (or the API it
+starts) falls back to its own selected database instead of an earlier test's deleted file.
 """
 
 import gc
@@ -128,13 +132,24 @@ class _TestDashboard:
         pending = self.path.with_suffix(f".{os.getpid()}.tmp")
         try:
             pending.write_text(f"showProgress({json.dumps(snapshot)});", encoding="utf-8")
-            pending.replace(self.path)
+            self._replace(pending)
         except OSError as error:
             self._disable(error)
             try:
                 pending.unlink(missing_ok=True)
             except OSError as cleanup_error:
                 warnings.warn(pytest.PytestWarning(f"Could not remove dashboard temporary file: {cleanup_error}"))
+
+    def _replace(self, pending, attempts=20):
+        # Windows refuses the replace while the page is reading the last snapshot; that takes moments.
+        for attempt in range(attempts):
+            try:
+                pending.replace(self.path)
+                return
+            except PermissionError:
+                if attempt == attempts - 1:
+                    raise
+                time.sleep(0.025)
 
 
 def _uri_file_path(database):
@@ -215,6 +230,15 @@ def _no_real_database_or_settings(tmp_path_factory):
         patch.setenv("APPDATA", str(basetemp / "appdata"))
         patch.setenv("OPEN_ERP_MODULES_HOME", str(basetemp / "modules-home"))
         yield
+
+
+@pytest.fixture(autouse=True)
+def _restore_metrology_database_selection(monkeypatch):
+    try:
+        from inspection_tools import db as metrology_db
+    except ImportError:  # Metrology is not installed in this environment.
+        return
+    monkeypatch.setattr(metrology_db, "_database_path", metrology_db._database_path)
 
 
 @pytest.hookimpl(wrapper=True)

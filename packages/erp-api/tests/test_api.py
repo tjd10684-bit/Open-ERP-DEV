@@ -196,6 +196,35 @@ def test_shared_settings_and_document_identity_use_host_database(server, sample_
     assert document_store.load_root_setting().name == "Renamed"
 
 
+def test_users_and_permissions_round_trip_through_the_local_api(server, tmp_path, monkeypatch):
+    from erp_api.access_client import RemoteAccessStore
+    from master_front_end.access import ADMIN_ROLE, OFFICE_ROLE, SHOP_FLOOR_ROLE, AccessStore, Role
+
+    monkeypatch.setattr(suite_database, "_database_path", create_database_file(tmp_path / "access.sqlite3"))
+    admin = EmployeeStore.save(Employee(name="Avery Admin", employee_number="100"))
+    store = RemoteAccessStore(ApiClient(server.base_url, server.token))
+    config = store.load()
+    assert {role.role_id for role in config.roles} == {ADMIN_ROLE, OFFICE_ROLE, SHOP_FLOOR_ROLE}
+
+    # Turning sign-in on without an administrator would lock everyone out, so the host refuses it.
+    config.enabled = True
+    with pytest.raises(ValueError, match="Users & Permissions access"):
+        store.save(config)
+    assert not AccessStore.load().enabled
+
+    config.employee_roles[admin] = ADMIN_ROLE
+    config.overrides[admin] = {"finance": False}
+    config.roles.append(Role("Inspectors", {"inspection_front_end"}))
+    store.save(config)
+    saved = AccessStore.load()
+    assert saved.enabled and saved.employee_roles == {admin: ADMIN_ROLE}
+    assert "finance" not in saved.permissions_for(admin)
+    assert store.load() == saved
+    config.roles.append(Role("inspectors"))
+    with pytest.raises(ValueError, match="Role names must be different"):
+        store.save(config)
+
+
 def test_remote_expenses_roundtrip_bills_and_supplier_credit(server, tmp_path, monkeypatch):
     monkeypatch.setattr(suite_database, "_database_path", create_database_file(tmp_path / "expenses.sqlite3"))
     client = ApiClient(server.base_url, server.token)

@@ -1,27 +1,53 @@
 """Qt navigation shell; module content is migrated separately."""
 
+from collections.abc import Callable
 from dataclasses import replace
+import logging
+from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import QEvent, QSettings, QTimer
 from PySide6.QtGui import QAction, QColor, QKeySequence, QPalette
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QLabel, QMainWindow, QMenu, QMessageBox, QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton,
+    QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from master_front_end.access import ADMIN_PERMISSION, Access, FULL_ACCESS
+from erp_api.access_client import RemoteAccessStore
+from erp_api.maintenance_client import RemoteBackups
 from master_front_end.diagnostics import about_text, log_dir
 from master_front_end.module_registry import MODULES, set_api_client
+from master_front_end.todo_summary import skipped_today
 from qms_common.database import get_database_path
+from qms_common.document_cleanup import acknowledge_reminder, reminder_due
+from qms_common.document_store import DocumentRootNotConfigured, DocumentRootUnavailable, current_document_root
+from part_builder.folder_cleanup import root_identity as cleanup_root_identity
 from qms_common.measurement_modules.host import stop_measurement_modules
 from qms_common.theme import DARK, LIGHT, PALETTES
-from qms_common.session import get_timeout_minutes
+from qms_common.session import MAX_TIMEOUT_MINUTES, MIN_TIMEOUT_MINUTES, DraftRecord, DraftStore, get_timeout_minutes
 
+from .company_profile import CompanyProfileDialog
+from .backups import BackupSettingsDialog, HostSnapshotsDialog, restored_message
 from .connection import WorkspaceSession
+from . import folder_cleanup
+from .document_folder import DocumentFolderDialog
+from .document_inbox import DocumentInboxDialog
+from .drafts import DraftsDialog
+from .folder_cleanup import FolderCleanupDialog
+from .margin_colors import MarginColorsDialog
 from .opening import open_local_or_alert
-from .requests import Request, RequestOwner
-from .ribbon import NOT_MIGRATED, MenuRibbon, unavailable_action
+from .requests import Request, RequestOwner, api_context
+from .ribbon import MenuRibbon, unavailable_action
 from .sidebar import NavigationSidebar
+from .todo import TodoSettingsDialog, TodoWindow
+from .updates import QtModuleUpdates, UpdateChecker
+from .user_guide import open_guided_tour, show_user_guide
+from .users_permissions import UsersPermissionsDialog
+
+NEEDS_WORKSPACE = "Requires a connected workspace."
+LOCAL_ONLY = "Not available on a private server workspace yet."
+logger = logging.getLogger(__name__)
 
 
 STYLE = """
@@ -167,6 +193,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.resize(1300, 800)
         self.setMinimumSize(1000, 600)
         self.settings = settings if settings is not None else QSettings("OpenERP", "QtClient")
+        self.update_checker = UpdateChecker(self, self.confirm_close, self.close, QtModuleUpdates())
         saved_mode = self.settings.value("appearance/theme", DARK)
         self.theme_mode = saved_mode if saved_mode in PALETTES else DARK
         root = QWidget()
@@ -207,10 +234,17 @@ class MasterQtShell(RequestOwner, QMainWindow):
             sign_out.triggered.connect(self.close)
             self.ribbon.addAction(sign_out)
         self.todo_action: QAction | None = None
+        self.todo_window: TodoWindow | None = None
+        self.cleanup_notice: QWidget | None = None
+        self.cleanup_timer = QTimer(self)
+        self.cleanup_timer.timeout.connect(self.check_folder_cleanup)
         if access.module_allowed("master_schedule"):
             self.todo_action = QAction("To Do", self)
-            self.todo_action.setEnabled(False)
-            self.todo_action.setToolTip(NOT_MIGRATED)
+            if session is None or session.local_server is None:
+                self.todo_action.setEnabled(False)
+                self.todo_action.setToolTip(NEEDS_WORKSPACE if session is None else LOCAL_ONLY)
+            else:
+                self.todo_action.triggered.connect(lambda: self.show_todo())
             self.ribbon.addAction(self.todo_action)
 
         self.stack = QStackedWidget(root)
@@ -286,18 +320,25 @@ class MasterQtShell(RequestOwner, QMainWindow):
         QMessageBox.warning(self, "Server Session", str(error))
         self.close()
 
-    def closeEvent(self, event) -> None:
+    def confirm_close(self) -> bool:
+        """True when the window may close; pages holding unsaved work may ask first."""
         if any(request.running for request in self.findChildren(Request)):
             self.statusBar().showMessage("Wait for the workspace request to finish before closing.")
+            return False
+        # A page holding unsaved work (Quality Builder's recorded measurements) may keep the window open.
+        return all(getattr(page, "confirm_close", lambda: True)() for page in self.pages.values())
+
+    def closeEvent(self, event) -> None:
+        if not self.confirm_close():
             event.ignore()
-            if self.locked:
+            if self.locked and any(request.running for request in self.findChildren(Request)):
                 QTimer.singleShot(50, self.close)
             return
-        # A page holding unsaved work (Quality Builder's recorded measurements) may keep the window open.
-        if not all(getattr(page, "confirm_close", lambda: True)() for page in self.pages.values()):
-            event.ignore()
-            return
         self.session_timer.stop()
+        self.update_checker.stop()
+        self.cleanup_timer.stop()
+        if self.todo_window is not None:
+            self.todo_window.close()
         app = QApplication.instance()
         app.removeEventFilter(self)
         stop_measurement_modules()
@@ -336,32 +377,370 @@ class MasterQtShell(RequestOwner, QMainWindow):
     def _build_database_menu(self) -> QMenu:
         menu = QMenu("Database", self)
         menu.addAction("Current Database...").triggered.connect(self._show_database_location)
-        unavailable_action(menu, "Create Recovery Snapshot Now")
+        self._workspace_action(menu, "Create Recovery Snapshot Now", self.create_recovery_snapshot)
         if self.session is not None:
-            unavailable_action(menu, "Browse and Restore Host Snapshots...")
+            self._workspace_action(
+                menu, "Browse and Restore Host Snapshots...", self.show_host_snapshots, local_only=True,
+            )
         else:
-            unavailable_action(menu, "Restore Database from JSON Exports...")
-            unavailable_action(menu, "Open Backup Folder")
+            # The layout preview lists the commands Tk shows for a database opened without the API.
+            for text in ("Restore Database from JSON Exports...", "Open Backup Folder"):
+                self._workspace_action(menu, text, lambda: None)
         menu.addSeparator()
-        for text in ("Document Folder...", "Open Document Folder", "Document Inbox...", "Folder Cleanup..."):
-            unavailable_action(menu, text)
+        self._workspace_action(menu, "Document Folder...", self.show_document_folder, local_only=True)
+        self._workspace_action(menu, "Open Document Folder", self.open_document_folder, local_only=True)
+        self._workspace_action(menu, "Document Inbox...", self.show_document_inbox, local_only=True)
+        self._workspace_action(menu, "Folder Cleanup...", self.show_folder_cleanup, local_only=True)
         menu.addSeparator()
         if self.access.module_allowed("master_schedule"):
             for text in ("Agent API...", "Start Assistant", "Assistant Program..."):
                 unavailable_action(menu, text)
             menu.addSeparator()
-        for text in ("Company Profile...", "Session Timeout...", "Unsaved Drafts..."):
-            unavailable_action(menu, text)
+        self._workspace_action(menu, "Company Profile...", self.show_company_profile)
+        self._workspace_action(menu, "Session Timeout...", self.change_session_timeout, local_only=True)
+        self._workspace_action(menu, "Unsaved Drafts...", self.show_drafts, local_only=True)
         if self.access.allows(ADMIN_PERMISSION):
             menu.addSeparator()
-            for text in ("Users & Permissions...", "Backup Settings...", "To Do Settings...", "Margin Colors..."):
-                unavailable_action(menu, text)
+            self._workspace_action(menu, "Users & Permissions...", self.show_permissions, local_only=True)
+            self._workspace_action(menu, "Backup Settings...", self.show_backup_settings)
+            self._workspace_action(menu, "To Do Settings...", self.show_todo_settings, local_only=True)
+            self._workspace_action(menu, "Margin Colors...", self.show_margin_colors, local_only=True)
         return menu
+
+    def _workspace_action(self, menu: QMenu, text: str, slot, *, local_only: bool = False) -> QAction:
+        """A command that needs the connected workspace; greyed out in the layout-only preview.
+
+        ``local_only`` commands use API routes that a private server does not offer yet.
+        """
+        menu.setToolTipsVisible(True)
+        action = menu.addAction(text.replace("&", "&&"))
+        if self.session is None:
+            action.setEnabled(False)
+            action.setToolTip(NEEDS_WORKSPACE)
+        elif local_only and self.session.local_server is None:
+            action.setEnabled(False)
+            action.setToolTip(LOCAL_ONLY)
+        else:
+            action.triggered.connect(lambda: slot())
+        return action
+
+    def _report(self, title: str) -> Callable[[Exception], None]:
+        return lambda error: QMessageBox.critical(self, title, str(error))
+
+    def create_recovery_snapshot(self) -> None:
+        backups = RemoteBackups(self.session.client)
+
+        def created(snapshot: str | None) -> None:
+            self.statusBar().clearMessage()
+            QMessageBox.information(self, "Recovery Snapshot Created", f"Recovery snapshot saved on the API host:\n{snapshot}")
+
+        def failed(error: Exception) -> None:
+            self.statusBar().clearMessage()
+            QMessageBox.critical(self, "Recovery Snapshot Failed", str(error))
+
+        self.statusBar().showMessage("Creating a recovery snapshot...")
+        self.launch(lambda: backups.snapshot(automatic=False), created, failed, queue=True)
+
+    def show_host_snapshots(self) -> None:
+        backups = RemoteBackups(self.session.client)
+
+        def listed(names: list[str]) -> None:
+            if not names:
+                QMessageBox.information(self, "Recovery Snapshots", "No snapshots are available on the API host.")
+                return
+            dialog = HostSnapshotsDialog(self, backups, names)
+            dialog.exec()
+            restored = dialog.restored
+            dialog.deleteLater()
+            if restored is not None:
+                QMessageBox.information(self, "Database Restored", restored_message(*restored))
+
+        self.launch(backups.snapshots, listed, self._report("Recovery Snapshots"), queue=True)
+
+    def show_backup_settings(self) -> None:
+        backups = RemoteBackups(self.session.client)
+        server_setup = self.session.local_server is None
+
+        def opened(policy) -> None:
+            dialog = BackupSettingsDialog(self, backups, policy, server_setup=server_setup)
+            dialog.exec()
+            dialog.deleteLater()
+
+        self.launch(backups.policy, opened, self._report("Backup Settings"), queue=True)
+
+    def show_permissions(self) -> None:
+        client = self.session.client
+        store = RemoteAccessStore(client)
+
+        def opened(loaded) -> None:
+            config, employees = loaded
+            dialog = UsersPermissionsDialog(self, store, config, employees)
+            dialog.exec()
+            dialog.deleteLater()
+
+        self.launch(lambda: (store.load(), client.employees()), opened, self._report("Users & Permissions"),
+                    queue=True)
+
+    def show_company_profile(self) -> None:
+        client = self.session.client
+
+        def opened(profile) -> None:
+            dialog = CompanyProfileDialog(self, client, profile)
+            dialog.exec()
+            dialog.deleteLater()
+
+        self.launch(client.company_profile, opened, self._report("Company Profile"), queue=True)
+
+    def change_session_timeout(self) -> None:
+        client = self.session.client
+
+        def loaded(current: int) -> None:
+            minutes, accepted = QInputDialog.getInt(
+                self, "Session Timeout",
+                "Close Open ERP after this many minutes without keyboard or mouse use\n"
+                f"({MIN_TIMEOUT_MINUTES}-{MAX_TIMEOUT_MINUTES}). This applies to every computer using this database.",
+                current, MIN_TIMEOUT_MINUTES, MAX_TIMEOUT_MINUTES,
+            )
+            if not accepted:
+                return
+            self.launch(
+                lambda: client.save_timeout_minutes(minutes),
+                lambda _result: QMessageBox.information(
+                    self, "Session Timeout",
+                    f"The idle timeout is now {minutes} minutes for every computer using this workspace.",
+                ),
+                self._report("Session Timeout"), queue=True,
+            )
+
+        self.launch(client.timeout_minutes, loaded, self._report("Session Timeout"), queue=True)
+
+    def offer_drafts(self) -> None:
+        """At start-up, list drafts an earlier session left behind, if there are any."""
+        try:
+            if DraftStore().list():
+                self.show_drafts()
+        except (RuntimeError, OSError) as error:
+            logger.warning("Could not check for session drafts: %s", error)
+
+    def show_drafts(self) -> None:
+        try:
+            dialog = DraftsDialog(self, self.restore_draft, self._module_label)
+        except (RuntimeError, OSError) as error:
+            QMessageBox.critical(self, "Unsaved Drafts", str(error))
+            return
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _module_label(self, module_id: str) -> str:
+        entry = self.modules.get(module_id)
+        return entry.label if entry is not None else module_id
+
+    def show_todo(self, automatic: bool = False) -> None:
+        """Open the To Do window or bring it forward; the automatic start-up call respects "not today"."""
+        if self.todo_action is None or not self.todo_action.isEnabled():
+            return
+        if self.todo_window is not None:
+            self.todo_window.bring_forward()
+            return
+        if automatic and skipped_today():
+            return
+        self.todo_window = TodoWindow(
+            self, self.session.client, include_billing=not self.access.schedule_limited,
+            open_record=self.open_todo_record, only_salesperson=self.access.own_time_only or None,
+        )
+        self.todo_window.show()
+
+    def open_todo_record(self, kind: str, record_id: str) -> None:
+        module_id, label, opener = {
+            "po": ("po_builder", "PO Builder", "load_purchase_order"),
+            "invoice": ("invoicing", "Invoice Builder", "load_invoice"),
+            "quote": ("quote_builder", "Quote Builder", "load_quote"),
+        }[kind]
+        if module_id not in self.modules:
+            raise PermissionError(f"You don't have access to {label}.")
+        if self.open_module(module_id):
+            getattr(self.pages[module_id], opener)(record_id)
+
+    def show_todo_settings(self) -> None:
+        client = self.session.client
+
+        def opened(settings) -> None:
+            dialog = TodoSettingsDialog(self, client, settings)
+            dialog.exec()
+            dialog.deleteLater()
+
+        self.launch(client.todo_settings, opened, self._report("To Do Settings"), queue=True)
+
+    def show_margin_colors(self) -> None:
+        client = self.session.client
+
+        def opened(limits) -> None:
+            dialog = MarginColorsDialog(self, client, limits)
+            dialog.exec()
+            saved = dialog.saved
+            dialog.deleteLater()
+            if saved is not None:
+                self.apply_margin_limits(saved)
+
+        self.launch(client.crystal_ball_margin_limits, opened, self._report("Margin Colors"), queue=True)
+
+    def apply_margin_limits(self, limits) -> None:
+        """Recolor open Quote Builder and Pricing screens, as Tk does after a save."""
+        for page in self.pages.values():
+            for widget in (page, *page.findChildren(QWidget)):
+                apply = getattr(widget, "apply_margin_limits", None)
+                if callable(apply):
+                    apply(limits)
+
+    def show_document_folder(self) -> None:
+        dialog = DocumentFolderDialog(
+            self, self.session.client, self._workspace_location() or "", Path(get_database_path()),
+        )
+        dialog.exec()
+        dialog.deleteLater()
+
+    def with_document_root(self, title: str, use: Callable[[Path], None]) -> None:
+        """Find the workspace's document folder on this computer, or offer to set it up or locate it."""
+        client = self.session.client
+
+        def find() -> Path:
+            with api_context(client):
+                return current_document_root()
+
+        def missing(error: Exception) -> None:
+            if isinstance(error, DocumentRootUnavailable):
+                if QMessageBox.question(
+                    self, title, f"{error}\n\nOpen the Document Folder settings?",
+                ) == QMessageBox.StandardButton.Yes:
+                    self.show_document_folder()
+                return
+            QMessageBox.critical(self, title, str(error))
+
+        self.launch(find, use, missing, queue=True)
+
+    def open_document_folder(self) -> None:
+        self.with_document_root(
+            "Document Folder", lambda root: open_local_or_alert(self, "Document Folder", root, "the document folder"),
+        )
+
+    def show_document_inbox(self) -> None:
+        client = self.session.client
+
+        def opened(root: Path) -> None:
+            try:
+                dialog = DocumentInboxDialog(self, client, root)
+            except (OSError, RuntimeError) as error:
+                QMessageBox.critical(self, "Document Inbox", str(error))
+                return
+            dialog.exec()
+            dialog.deleteLater()
+
+        self.with_document_root("Document Inbox", opened)
+
+    def show_folder_cleanup(self) -> None:
+        client = self.session.client
+
+        def opened(found: tuple[Path, list]) -> None:
+            root, candidates = found
+            self.hide_cleanup_notice()
+            dialog = FolderCleanupDialog(self, client, root, candidates)
+            dialog.exec()
+            dialog.deleteLater()
+
+        self.with_document_root("Folder Cleanup", lambda root: self.launch(
+            lambda: (root, folder_cleanup.scan(client, root, acknowledge=True)), opened,
+            self._report("Folder Cleanup"), queue=True,
+        ))
+
+    def start_cleanup_reminders(self) -> None:
+        """Check now and hourly whether this month's folder cleanup review is due (local workspaces)."""
+        if self.session is None or self.session.local_server is None:
+            return
+        self.cleanup_timer.start(60 * 60 * 1000)
+        QTimer.singleShot(1500, self.check_folder_cleanup)
+
+    def check_folder_cleanup(self) -> None:
+        client = self.session.client
+
+        def due() -> bool:
+            with api_context(client):
+                return reminder_due(cleanup_root_identity(current_document_root()))
+
+        def failed(error: Exception) -> None:
+            self.hide_cleanup_notice()
+            if not isinstance(error, DocumentRootNotConfigured):
+                logger.warning("Could not check the monthly folder cleanup reminder: %s", error)
+
+        self.launch(due, lambda is_due: self.show_cleanup_notice() if is_due else self.hide_cleanup_notice(),
+                    failed, queue=True)
+
+    def show_cleanup_notice(self) -> None:
+        if self.cleanup_notice is not None:
+            return
+        notice = self.cleanup_notice = QWidget()
+        row = QHBoxLayout(notice)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(QLabel("Monthly folder cleanup review is due."))
+        for text, action in (("Review Folders...", self.show_folder_cleanup),
+                             ("Dismiss This Month", self.dismiss_cleanup_notice)):
+            control = QPushButton(text)
+            control.clicked.connect(lambda _checked=False, run=action: run())
+            row.addWidget(control)
+        self.statusBar().addPermanentWidget(notice)
+
+    def hide_cleanup_notice(self) -> None:
+        if self.cleanup_notice is not None:
+            self.statusBar().removeWidget(self.cleanup_notice)
+            self.cleanup_notice.deleteLater()
+            self.cleanup_notice = None
+
+    def dismiss_cleanup_notice(self) -> None:
+        client = self.session.client
+
+        def dismiss() -> None:
+            with api_context(client):
+                acknowledge_reminder(cleanup_root_identity(current_document_root()))
+
+        self.launch(dismiss, lambda _result: self.hide_cleanup_notice(),
+                    self._report("Folder Cleanup Reminder"), queue=True)
+
+    def restore_draft(self, record: DraftRecord) -> bool:
+        if record.module_id not in self.modules:
+            QMessageBox.critical(self, "Unsaved Drafts", f"You cannot open {self._module_label(record.module_id)}.")
+            return False
+        if not self.open_module(record.module_id):
+            return False
+        page = self.pages[record.module_id]
+        screen = next((
+            candidate for candidate in (page, *page.findChildren(QWidget))
+            if getattr(candidate, "session_key", None) == record.session_key
+            and callable(getattr(candidate, "session_restore", None))
+        ), None)
+        if screen is None:
+            QMessageBox.critical(
+                self, "Unsaved Drafts", f"{self._module_label(record.module_id)} has no screen for this draft.",
+            )
+            return False
+        # A screen that confirms its own replacement (Job Builder) is not asked twice.
+        if (not getattr(screen, "confirms_draft_restore", False)
+                and getattr(screen, "has_unsaved_changes", lambda: False)()
+                and QMessageBox.question(
+                    self, "Unsaved Drafts", "Replace the unsaved work on this screen with the draft?",
+                ) != QMessageBox.StandardButton.Yes):
+            return False
+        try:
+            screen.session_restore(record.draft)
+        except Exception as error:  # noqa: BLE001 - a stale draft must not crash the window.
+            logger.exception("Could not reopen draft %s", record.path)
+            QMessageBox.critical(self, "Unsaved Drafts", f"The draft could not be reopened:\n{error}")
+            return False
+        return True
 
     def _build_help_menu(self) -> QMenu:
         menu = QMenu("Help", self)
-        for text in ("User Guide...", "Guided Tour...", "Check for Updates..."):
-            unavailable_action(menu, text)
+        menu.addAction("User Guide...").triggered.connect(lambda: show_user_guide(self))
+        menu.addAction("Guided Tour...").triggered.connect(lambda: open_guided_tour(self))
+        menu.addAction("Check for Updates...").triggered.connect(lambda: self.update_checker.check(manual=True))
         menu.addAction("About Open ERP...").triggered.connect(self._show_about)
         menu.addAction("Open Error Log Folder").triggered.connect(self._open_log_folder)
         return menu

@@ -112,11 +112,19 @@ def test_about_text_carries_the_legal_notices(isolated_log, monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize("api_setting", ["0", "1"])
-def test_self_test_opens_every_module_and_restores_dialogs(isolated_log, monkeypatch, api_setting):
+def test_self_test_opens_every_module_and_restores_dialogs(isolated_log, monkeypatch, api_setting, tmp_path):
+    from inspection_front_end import stores
+    from inspection_tools import db as metrology_db
+
     monkeypatch.setenv("OPEN_ERP_API", api_setting)
+    metrology_before = tmp_path / "metrology-before.sqlite3"
+    monkeypatch.setattr(metrology_db, "_database_path", metrology_before)
     originals = (messagebox.showinfo, messagebox.askyesno)
     assert entry.run_self_test() == 0
     assert (messagebox.showinfo, messagebox.askyesno) == originals
+    # Shared screens must not keep using the stopped self-test API or its deleted database.
+    assert isinstance(stores.active().metrology, stores.LocalMetrologyLookups)
+    assert metrology_db._database_path == metrology_before
     for handler in diagnostics.logger.handlers:
         handler.flush()
     log_text = isolated_log.read_text(encoding="utf-8")

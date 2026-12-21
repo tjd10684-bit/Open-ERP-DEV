@@ -4,8 +4,9 @@ The application API every Open ERP client uses to reach shop data (see
 [ADR 0025](../../docs/adr/0025-application-api-for-every-client.md)). Screens, phones and Edgar
 use the API for connected business workflows. In local API mode (the default), module schema
 preparation runs on the API host. The chooser's SQLite file validation/selection and
-legacy sign-in still access that local database directly; Users & Permissions are not
-yet API-enforced. The loopback application token identifies the local app, not an employee.
+legacy employee-number sign-in still access that local database directly; Users & Permissions
+settings can be edited through the local API, but sign-in itself is not API-enforced.
+The loopback application token identifies the local app, not an employee.
 
 - **Single-user:** the desktop app starts the API on this PC with
   `erp_api.local.LocalApiServer`. It listens only on `127.0.0.1`, on a free port, with a new
@@ -145,6 +146,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET, PUT | `/v1/settings/{company,todo,timeout,document-root,cpi}` | Shared settings; document root changes compare the previous ID and name. |
 | PUT | `/v1/settings/margin-limits` | Save quote margin thresholds. |
 | POST | `/v1/settings/cpi/check` | Claim a CPI check before fetching data. |
+| GET, PUT | `/v1/access` | Local API only. Desktop employee-number sign-in: roles, each employee's role and personal changes. Saves use the desktop's rules, including keeping one administrator while sign-in is on. Server accounts get their business role on the trusted host instead. |
 | GET | `/v1/quote-history` | Price history by `part_number`. |
 | GET | `/v1/jobs/{job_id}/purchased-requirements` | Purchased components for traveler packets. |
 | GET, POST | `/v1/master-schedule/blankets/{po_id}/closeout` | Load or commit a reviewed closeout, including jobs and travelers. |

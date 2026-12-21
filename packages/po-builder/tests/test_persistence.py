@@ -55,6 +55,25 @@ def test_newest_id_returns_the_most_recently_created_po(selected_database):
     assert PurchaseOrderStore.newest_id(exclude_prefix="INT") == second.entity_id
 
 
+def test_newest_id_follows_save_order_within_one_clock_tick(selected_database, monkeypatch):
+    from datetime import datetime, timezone
+    from po_builder import persistence
+
+    class SameClockTick(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(persistence, "datetime", SameClockTick)
+    # Their ids sort opposite to save order, so a timestamp tie would pick the older PO.
+    older = PurchaseOrder(po_number="100", customer="Acme", entity_id="ffffffff-ffff-4fff-bfff-ffffffffffff")
+    newer = PurchaseOrder(po_number="200", customer="Acme", entity_id="00000000-0000-4000-8000-000000000000")
+    PurchaseOrderStore.save(older)
+    PurchaseOrderStore.save(newer)
+    PurchaseOrderStore.save(PurchaseOrderStore.load(older.entity_id))
+    assert PurchaseOrderStore.newest_id() == newer.entity_id
+
+
 def test_newest_id_can_skip_fully_closed_orders(selected_database):
     older = PurchaseOrder(po_number="100", customer="Acme")
     older.add_line_item("PART", "A", 5, "2027-01-01")

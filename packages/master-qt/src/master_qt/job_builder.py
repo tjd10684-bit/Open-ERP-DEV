@@ -184,6 +184,8 @@ def current_output(
 class JobBuilderPage(RequestOwner, QScrollArea):
     changed = Signal()
     session_key = "job_traveler.job"
+    # session_restore asks before replacing staged component edits, so the shell does not ask again.
+    confirms_draft_restore = True
 
     def __init__(self, client: ApiClient | None = None, *, stock_allowed: bool = False,
                  initial_line: tuple[str, str] | None = None) -> None:

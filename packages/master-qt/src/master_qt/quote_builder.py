@@ -839,6 +839,12 @@ class QuoteBuilderPage(BuilderPage):
         self.notice.setText("New quote" if new else f"Quote {quote.quote_number}")
         self.is_new, self.dirty = new, False
 
+    def apply_margin_limits(self, limits: MarginLimits) -> None:
+        """Recolor with limits just saved in Database > Margin Colors."""
+        self.margin_limits = limits
+        if self.quote is not None:
+            self.render_prices()
+
     def render_prices(self) -> None:
         quote = self.quote
         self.pricing.setMinimumHeight(

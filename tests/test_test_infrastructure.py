@@ -138,6 +138,20 @@ def test_measurement_modules_never_use_the_modules_installed_on_this_computer(tm
     assert modules_home().resolve().is_relative_to(tmp_path_factory.getbasetemp().resolve())
 
 
+def test_metrology_database_selection_does_not_leak_into_the_next_test(tmp_path):
+    result = _run_probe(tmp_path, """\
+from inspection_tools import db
+
+def test_first(tmp_path):
+    db.configure_database(tmp_path / "metrology.sqlite3")
+
+def test_next():
+    assert db._database_path is None
+""")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "2 passed" in result.stdout
+
+
 def test_durable_opt_out_restores_defaults_for_tmp_databases(tmp_path):
     env = {**os.environ, DURABLE_ENV: "1"}
     result = subprocess.run(
@@ -203,6 +217,23 @@ def test_dashboard_keeps_unrun_tests_after_early_stop(tmp_path):
     assert result.returncode == 1, result.stdout + result.stderr
     final = _progress(tmp_path / ".pytest_cache" / "test-progress.js")
     assert (final["total"], final["failed"], final["passed"], final["exitCode"]) == (2, 1, 0, 1)
+
+
+def test_dashboard_keeps_updating_while_the_page_reads_a_snapshot(tmp_path):
+    result = _run_probe(tmp_path, """\
+import shutil
+import threading
+
+def test_page_reads_snapshot():
+    reader = open(".pytest_cache/test-progress.js", "rb")
+    threading.Timer(0.2, reader.close).start()
+
+def test_next():
+    shutil.copy(".pytest_cache/test-progress.js", "live.js")
+""", "--dashboard")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Test dashboard stopped updating" not in result.stdout + result.stderr
+    assert _progress(tmp_path / "live.js")["current"].endswith("::test_next")
 
 
 def test_dashboard_warns_without_aborting_tests_if_cache_is_unavailable(tmp_path):

@@ -15,6 +15,7 @@ from uuid import uuid4
 from employee_registry.persistence import ensure_schema as ensure_employee_schema
 from qms_common.database import (
     DatabaseError,
+    begin_write,
     connect_existing,
     initialize_database,
     open_connection,
@@ -22,6 +23,7 @@ from qms_common.database import (
     schema_setup,
     table_names,
 )
+from qms_common.database_adapter import PostgreSQLConnection
 
 logger = logging.getLogger(__name__)
 
@@ -160,7 +162,9 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS access_roles "
         "(id TEXT PRIMARY KEY, name TEXT NOT NULL CHECK (length(trim(name)) > 0))"
     )
-    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS access_roles_name_idx ON access_roles (name COLLATE NOCASE)")
+    # PostgreSQL has no NOCASE collation; LOWER() keeps role names unique regardless of case there too.
+    name_key = "LOWER(name)" if isinstance(connection, PostgreSQLConnection) else "name COLLATE NOCASE"
+    connection.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS access_roles_name_idx ON access_roles ({name_key})")
     connection.execute(
         "CREATE TABLE IF NOT EXISTS access_role_permissions "
         "(role_id TEXT NOT NULL, permission TEXT NOT NULL, PRIMARY KEY (role_id, permission))"
@@ -195,7 +199,7 @@ def _read_config(connection: sqlite3.Connection) -> AccessConfig:
     enabled = connection.execute("SELECT value FROM access_settings WHERE key=?", (_ENABLED_KEY,)).fetchone()
     roles = {
         row[0]: Role(row[1], set(), row[0])
-        for row in connection.execute("SELECT id, name FROM access_roles ORDER BY name COLLATE NOCASE")
+        for row in connection.execute("SELECT id, name FROM access_roles ORDER BY LOWER(name), name")
     }
     for role_id, permission in connection.execute("SELECT role_id, permission FROM access_role_permissions"):
         if role_id in roles:
@@ -254,6 +258,8 @@ class AccessStore:
         try:
             with open_connection() as connection:
                 ensure_schema(connection)
+                connection.commit()
+                begin_write(connection)
                 validate(config, _sign_in_employees(connection))
                 connection.execute(
                     "INSERT INTO access_settings (key, value) VALUES (?, ?) "

@@ -19,9 +19,13 @@ from .models import CalibrationEvent, InspectionTool
 _database_path: Path | PostgreSQLTarget | None = None
 
 
-def configure_database(path: str | Path | PostgreSQLTarget) -> None:
+def configure_database(path: str | Path | PostgreSQLTarget | None) -> None:
+    """Select Metrology's database; ``None`` falls back to METROLOGY_DATABASE_PATH or the suite's."""
     global _database_path
-    _database_path = path if isinstance(path, PostgreSQLTarget) else Path(path).expanduser().resolve()
+    if path is None or isinstance(path, PostgreSQLTarget):
+        _database_path = path
+    else:
+        _database_path = Path(path).expanduser().resolve()
 
 
 def get_database_path(*, allow_suite_default: bool = True) -> Path | PostgreSQLTarget:

@@ -21,7 +21,7 @@ from crystal_ball.pricing import (
 )
 from crystal_ball.projection_model import PartRecord
 from erp_api.client import ApiClient, RemoteCrystalBallStore
-from quote_builder.margin import DEFAULT_LIMITS
+from quote_builder.margin import DEFAULT_LIMITS, MarginLimits
 
 from .charts import ChartView, pen, text
 from .crystal_ball_trend import CPI_ADJUSTED, DOLLAR_OPTIONS
@@ -249,6 +249,14 @@ class PricingPanel(QScrollArea):
 
     def adjusted(self) -> bool:
         return self.dollars.checkedId() == DOLLAR_OPTIONS.index(CPI_ADJUSTED)
+
+    def apply_margin_limits(self, limits: MarginLimits) -> None:
+        """Recolor with limits just saved in Database > Margin Colors."""
+        self.margin_limits = limits
+        if self.loaded is not None:
+            self.loaded = replace(self.loaded, margin_limits=limits)
+        self.show_key()
+        self.show_dollars()
 
     def show_key(self) -> None:
         for chip, (_band, label) in zip(self.key_chips, self.margin_limits.key):

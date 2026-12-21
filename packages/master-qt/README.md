@@ -47,9 +47,19 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
 - **Menu ribbon:** replicates Tk's top ribbon as a stopgap: Back/Forward, Database, View, the
   active module's menu (Part Builder, Quote Builder, PO Builder, Job Builder, Invoice Builder, Master Schedule,
   Shop Board, Material Planner, Crystal Ball or Quality Builder) and Help, with To Do at the
-  right for Master Schedule users. Items follow Tk's permission rules. Current Database...,
-  Dark Mode, About Open ERP... and Open Error Log Folder work; other commands are listed but
-  disabled until migrated. The connected workspace appears in the window title.
+  right for Master Schedule users. Items follow Tk's permission rules. The Help menu and the
+  Database menu work except the Agent API commands; some
+  Database commands are local-workspace only (see the [cutover checklist](#cutover-checklist)).
+  Other commands are listed but disabled until migrated, and the layout preview disables every
+  workspace command. The connected workspace appears in the window title.
+- **Help:** User Guide... opens the same bundled guide as Tk in a read-only window: type in
+  Search to highlight every match, Enter/Next and Shift+Enter/Previous step through them, and
+  Copy All or Ctrl+C copies text. Guided Tour... opens the bundled picture tour in the web
+  browser; its screenshots still show the Tk client. Check for Updates... uses Tk's release
+  checks and verified downloads, and an automatic check runs at most once a day at start-up.
+- **Start-up (local workspaces):** the company's window icon, then offers to restore session
+  drafts, the To Do window (unless "Don't show again today"), and the monthly folder cleanup
+  reminder in the status bar.
 - **Appearance:** View > Dark Mode; dark by default. The Qt preference is stored separately
   from Tk using `QSettings("OpenERP", "QtClient")`. Both use the existing shared color palettes.
   In both modes, selected rows, text and autocomplete suggestions use the same blue and white
@@ -312,9 +322,8 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
 - **Record pickers:** search across columns, click headings to sort, drag headings to reorder.
   Automatic row numbers are hidden. Column order resets when the picker is reopened.
 
-Use Tk for file-based quote follow-up notes, PO cancellation and document management, traveler
-PDFs and packets, Machine Capacity, Shop-floor Display, stock labels and Crystal Ball pricing
-exports. Unimplemented actions are disabled; other modules show placeholders.
+Commands not migrated yet are greyed out with a "Not yet migrated" tooltip; use Tk for them.
+The [cutover checklist](#cutover-checklist) lists them in working order.
 
 ## Connection limits and safety
 
@@ -362,8 +371,85 @@ edits, rankings, forecasts, customer comparison and background pricing, Quality 
 and creation, certificate attachment, plan setup and drawing, inspection with remeasure and failed
 parts, In Process checks, results and the close guard, employee/time (including calendar totals,
 overnight splits, 12-hour entry and employee scoping), contact and sales/expense/finance pages,
-metrology/certificate/tooling workflows, picker selection, and narrow layouts. Sales
+metrology/certificate/tooling workflows, picker selection, the user guide's search and topic jumps,
+update checks and downloads, Company Profile and icon cropping, the Database menu commands (drafts,
+To Do, document folder, inbox and cleanup, snapshots, backup and margin settings, users and
+permissions), and narrow
+layouts. Sales
 customer-folder and DOCX actions remain disabled pending a safe workspace-aware API contract.
+
+## Cutover checklist
+
+Every command still greyed out in a connected local workspace with full access, plus workspace
+setup. Work through them in this order and tick each one off when its Qt version and tests land.
+The Tk equivalent is named where the label differs.
+
+**Help**
+
+1. [x] **User Guide...** - searchable bundled guide, with topic jumps (Company Profile's logo
+   help uses one).
+2. [x] **Guided Tour...** - opens the bundled tour. Its screenshots show Tk until the tour is
+   rebuilt from Qt screens.
+   - [ ] Rebuild the tour from the Qt client (`packages/master-front-end/tour/build_tour.py`
+     captures Tk today).
+3. [x] **Check for Updates...** - manual check, plus the automatic check at start-up. Testers
+   get new versions this way.
+
+**Database menu**
+
+Commands marked *local* use API routes that a private server does not offer yet; on a server
+workspace they stay greyed out with a tooltip saying so.
+
+4. [x] **Company Profile...** - including the window icon, applied at start-up and after saving.
+5. [x] **Session Timeout...** (*local*)
+   - [ ] Idle timeout for local workspaces, with Tk's two-minute warning and save/draft report
+     (Qt only locks server sessions today).
+6. [x] **Unsaved Drafts...** (*local*) - plus Tk's offer to restore drafts at start-up.
+7. [x] **To Do** (ribbon button, Master Schedule users) and **To Do Settings...** (administrators),
+   including Tk's automatic To Do at start-up. (*local*)
+8. [x] **Document Folder...** and **Open Document Folder** (*local*)
+9. [x] **Document Inbox...** (*local*)
+10. [x] **Folder Cleanup...** (*local*) - plus Tk's monthly reminder, shown in the status bar.
+11. [x] **Create Recovery Snapshot Now** and **Browse and Restore Host Snapshots...** (*local*;
+    local Tk without the API shows **Restore Database from JSON Exports...** and **Open Backup
+    Folder** instead)
+12. [x] **Backup Settings...** (administrators)
+13. [x] **Users & Permissions...** (administrators, *local*) - through new local-API routes
+    (`/v1/access`); private servers don't offer them, because server accounts get their
+    business role on the trusted host (setup item 24).
+14. [x] **Margin Colors...** (administrators, *local*) - open Quote Builder and Pricing screens
+    recolor on save.
+15. [ ] **Agent API...**, **Start Assistant** and **Assistant Program...** (Master Schedule users) -
+    needs Qt versions of the assistant's screen requests: open a part, review a step edit, add
+    Material Planner lines, show parts in Crystal Ball, open a saved record, and show, list and
+    open record documents.
+
+**Module commands**
+
+16. [ ] Crystal Ball menu: **Update CPI Data...** (administrators), plus Tk's automatic CPI
+    refresh at start-up. Quote Builder's Qt menu already has this command; reuse it.
+17. [ ] Crystal Ball part right-click menu: **Print Stock Label...**
+18. [ ] Crystal Ball Pricing: **Save PDF + JSON**
+19. [ ] Master Schedule, Blankets tab: **Show on Schedule**
+20. [ ] Master Schedule, Blankets tab: **Temporary Traveler...**
+21. [ ] Master Schedule, Blankets tab: **Close Blanket...**
+22. [ ] Master Schedule and Shop Board: **Machine Capacity...**
+23. [ ] Master Schedule and Shop Board: **Shop-floor Display...**
+
+**Setup**
+
+24. [ ] Workspace setup and start-up, which Qt's chooser does not cover yet (it only opens an
+    existing local file or a private server):
+    - creating a new workspace, and the first-run example workspace (create or replace);
+    - **Recover Database...** from the chooser, and returning there when preparation fails;
+    - the out-of-date or open-elsewhere copy check's **Retry / Exit / Open Anyway** (Qt only
+      refuses);
+    - PostgreSQL workspaces in the local chooser;
+    - private-server setup and administration (accounts, roles, sessions);
+    - measurement modules at start-up (Qt starts them when Quality Builder opens) and the
+      automatic CPI refresh (item 16); the other start-up tasks above now run for local
+      workspaces;
+    - an error dialog and log entry for unexpected errors, as Tk's error handler does.
 
 ## Resume
 
