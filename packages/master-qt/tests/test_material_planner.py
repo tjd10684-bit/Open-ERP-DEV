@@ -389,7 +389,7 @@ def test_material_line_draft_waits_for_part_lookup(app, shop):
 
 def test_material_line_draft_opens_from_workspace_drafts(app, shop, tmp_path, monkeypatch):
     from master_qt.drafts import DraftsDialog
-    from qms_common.session import DraftStore, SessionSaveResult
+    from qms_common.session_core import DraftStore, SessionSaveResult
 
     server, *_ = shop
     client = ApiClient(server.base_url, server.token)

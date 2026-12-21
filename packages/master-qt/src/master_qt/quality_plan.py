@@ -71,7 +71,7 @@ from qms_common.document_store import (
     ensure_folder,
     list_documents,
 )
-from qms_common.session import jsonable
+from qms_common.session_core import jsonable
 
 from .quality_drawing import (
     DrawingCanvas,

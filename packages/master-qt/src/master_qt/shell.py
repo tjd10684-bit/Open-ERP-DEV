@@ -25,7 +25,7 @@ from qms_common.document_store import DocumentRootNotConfigured, DocumentRootUna
 from part_builder.folder_cleanup import root_identity as cleanup_root_identity
 from qms_common.measurement_modules.host import stop_measurement_modules
 from qms_common.theme import DARK, LIGHT, PALETTES
-from qms_common.session import MAX_TIMEOUT_MINUTES, MIN_TIMEOUT_MINUTES, DraftRecord, DraftStore, get_timeout_minutes
+from qms_common.session_core import MAX_TIMEOUT_MINUTES, MIN_TIMEOUT_MINUTES, DraftRecord, DraftStore, get_timeout_minutes
 
 from .company_profile import CompanyProfileDialog
 from .backups import BackupSettingsDialog, HostSnapshotsDialog, restored_message

@@ -373,7 +373,7 @@ def test_part_line_draft_opens_from_workspace_drafts(app, tmp_path, monkeypatch)
     from master_front_end.access import FULL_ACCESS
     from master_qt.connection import WorkspaceSession
     from master_qt.drafts import DraftsDialog
-    from qms_common.session import DraftStore, SessionSaveResult
+    from qms_common.session_core import DraftStore, SessionSaveResult
 
     monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "line-store.sqlite3"))
     monkeypatch.setattr(

@@ -34,7 +34,7 @@ from inspection_front_end.modules.tool_lookup import (
     asset_option_matches, asset_options_for_method, load_asset_tag_options,
 )
 from master_front_end import __version__
-from qms_common.session import DraftStore, SessionSaveResult, jsonable
+from qms_common.session_core import DraftStore, SessionSaveResult, jsonable
 
 from . import result_colors as colors
 from .flow_layout import flow_row

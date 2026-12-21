@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushB
 
 from erp_api.maintenance_client import RemoteBackups
 from master_front_end import __version__
-from qms_common.session import DraftStore, SessionSaveResult
+from qms_common.session_core import DraftStore, SessionSaveResult
 
 from .requests import Request
 

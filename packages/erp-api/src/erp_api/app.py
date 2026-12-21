@@ -2538,7 +2538,7 @@ def create_app(
 
     @app.get("/v1/finance/data")
     def get_finance_data() -> dict:
-        from qms_common.session import jsonable
+        from qms_common.session_core import jsonable
 
         with _finance_operation():
             return jsonable(load_finance_data())
@@ -2546,7 +2546,7 @@ def create_app(
     @app.get("/v1/finance/accounts-payable")
     def get_finance_accounts_payable(as_of: str) -> list[dict]:
         from qms_common.database import open_connection
-        from qms_common.session import jsonable
+        from qms_common.session_core import jsonable
 
         with _finance_operation():
             with open_connection() as connection:
@@ -2555,7 +2555,7 @@ def create_app(
 
     @app.get("/v1/finance/tax-report")
     def get_finance_tax_report(year: int, as_of: date) -> dict:
-        from qms_common.session import jsonable
+        from qms_common.session_core import jsonable
 
         with _finance_operation():
             return jsonable(load_finance_tax_report(year, as_of))
@@ -2572,7 +2572,7 @@ def create_app(
 
     @app.get("/v1/finance/scenarios/{entity_id}")
     def get_finance_scenario(entity_id: str) -> dict:
-        from qms_common.session import jsonable
+        from qms_common.session_core import jsonable
 
         with _finance_operation():
             try:
@@ -2593,7 +2593,7 @@ def create_app(
     @app.get("/v1/finance/document-root")
     def finance_document_root() -> dict | None:
         from qms_common.document_store import load_root_setting
-        from qms_common.session import jsonable
+        from qms_common.session_core import jsonable
 
         with _finance_operation():
             return jsonable(load_root_setting())
@@ -2605,7 +2605,7 @@ def create_app(
 
     @app.get("/v1/finance/ledger/report")
     def finance_ledger_report(name: str, start: date, end: date, account_id: str = "") -> list[dict]:
-        from qms_common.session import jsonable
+        from qms_common.session_core import jsonable
 
         with _finance_operation():
             if start > end:
@@ -2635,14 +2635,14 @@ def create_app(
 
     @app.get("/v1/finance/ledger/cash-postings")
     def finance_cash_preview(start: date, end: date) -> dict:
-        from qms_common.session import jsonable
+        from qms_common.session_core import jsonable
 
         with _finance_operation():
             return jsonable(LocalLedgerStore.preview_cash_postings(start.isoformat(), end.isoformat()))
 
     @app.post("/v1/finance/ledger/cash-postings")
     def finance_cash_post(payload: FinanceCashPostingIn) -> dict:
-        from qms_common.session import jsonable
+        from qms_common.session_core import jsonable
 
         with _finance_operation():
             return jsonable(LocalLedgerStore.post_cash_postings(
@@ -2666,7 +2666,7 @@ def create_app(
 
     @app.post("/v1/finance/ledger/opening-balances/preview")
     def finance_opening_preview(payload: FinanceOpeningBalancesIn) -> dict:
-        from qms_common.session import jsonable
+        from qms_common.session_core import jsonable
 
         with _finance_operation():
             return jsonable(LocalLedgerStore.preview_opening_balances(payload.balances))
@@ -2708,7 +2708,7 @@ def create_app(
         from finance.bank_import_files import verify_import_files
         from finance.reconciliation_store import LocalReconciliationStore
         from ledger.persistence import JournalStore
-        from qms_common.session import jsonable
+        from qms_common.session_core import jsonable
 
         actions = {
             "accounts": ReconciliationStore.accounts,

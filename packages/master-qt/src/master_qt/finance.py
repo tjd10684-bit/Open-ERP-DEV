@@ -45,7 +45,7 @@ from PySide6.QtWidgets import (
 from qms_common.document_store import (
     copy_into_folder, ensure_folder, make_link, receipts_folder,
 )
-from qms_common.session import jsonable
+from qms_common.session_core import jsonable
 from finance.ledger_pdf import export_ledger_pdf
 
 from .editing import edit_fields

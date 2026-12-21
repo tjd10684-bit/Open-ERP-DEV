@@ -28,8 +28,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 - **Direction ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)):** Qt replaces Tk. Tk is
   frozen: bug fixes only, no new features. Current step: make `erp_api` and `master_qt` load
-  without Tk by splitting mixed logic/Tk modules. Then close the remaining gaps, run a one-week
-  Qt shop trial and remove Tk.
+  without Tk by splitting mixed logic/Tk modules. The API already loads without Tk;
+  `tests/test_toolkit_boundaries.py` lists Qt's remaining Tk importers. Then close the
+  remaining gaps, run a one-week Qt shop trial and remove Tk.
 - **Qt migration:** Tk remains the production client until then; 0.4.0 is a Qt early-access pilot.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
   publishing. The workspace chooser remains available, so select a training
@@ -238,7 +239,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 - [ ] **Retire Tk** ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)), in order:
   1. Tk-free core: `erp_api` and `master_qt` import without tkinter, and Qt stops importing
-     `master_front_end`; then add a guard test.
+     `master_front_end`. The API is done (`qms_common.session_core`); Qt's remaining importers
+     are listed in `tests/test_toolkit_boundaries.py`.
   2. Remaining gaps from the
      [cutover checklist](./packages/master-qt/README.md#cutover-checklist): local-timeout draft
      safety, the in-process measurement accessory settings hook, the packaged self-test,
@@ -282,7 +284,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 - **Tk is frozen** ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)): fix Tk bugs only.
   Put new behaviour in plain modules that import neither tkinter nor Qt, used by the API and
-  Qt. Don't add tkinter or `master_front_end` imports to `erp_api` or `master_qt`.
+  Qt. Don't add tkinter or `master_front_end` imports to `erp_api` or `master_qt`;
+  `tests/test_toolkit_boundaries.py` fails on new tkinter importers. When a split removes one,
+  delete it from that test's list.
 - **Example data only.** Tests, documents and examples use made-up customers, people and part
   numbers (see `master_front_end/example_data.py`). Never paste anything from a real database.
   Check spreadsheets and Word files too: their cells and their properties (author, saved folder).
@@ -298,7 +302,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   key or focus handlers (it raises inside combobox drop-downs).
 - **Saving:** use `qms_common.save_shortcut.SaveButton` for normal Save actions; Ctrl+S presses the
   visible editor's button. Screens with a Save also implement the session protocol
-  (`qms_common/session.py`) so an idle timeout can save or draft their work.
+  (`qms_common/session_core.py`; Tk's unattended save is in `qms_common/session.py`) so an idle
+  timeout can save or draft their work.
 - **Tables:** use `qms_common.column_layout.ColumnLayout` for movable column headers, with a stable
   settings key per view. Plan Setup's Image column must stay visible; add type-specific columns
   only when needed (`_update_indicator_columns`).

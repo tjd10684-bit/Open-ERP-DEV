@@ -8,7 +8,7 @@ from enum import Enum, auto
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QMessageBox, QPushButton, QTreeWidgetItem, QVBoxLayout, QWidget
 
-from qms_common.session import DraftRecord, DraftStore
+from qms_common.session_core import DraftRecord, DraftStore
 
 from .widgets import hint, tree
 

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 
 from erp_api.client import ApiClient, RemoteOperationRates, RemotePartBuildStore
 from part_builder.part_model import ASSEMBLY_PRICING_POLICIES, ExpenseLine, OperationLine, PartBuild
-from qms_common.session import jsonable
+from qms_common.session_core import jsonable
 
 from .document_panel import DocumentStrip
 from .editing import BuilderPage, confirm_discard

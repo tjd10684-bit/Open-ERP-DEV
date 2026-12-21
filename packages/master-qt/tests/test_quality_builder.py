@@ -188,7 +188,7 @@ def test_inspection_draft_restores_incomplete_input_and_job(app, shop, messages,
 
 def test_local_timeout_keeps_unfinished_inspection_as_draft(app, shop, messages, monkeypatch):
     from erp_api.maintenance_client import RemoteBackups
-    from qms_common.session import DraftStore
+    from qms_common.session_core import DraftStore
 
     monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
     monkeypatch.setattr(RemoteBackups, "snapshot", lambda _self, *, automatic: "test-snapshot")
@@ -219,7 +219,7 @@ def test_local_timeout_keeps_unfinished_inspection_as_draft(app, shop, messages,
 def test_tk_draft_dialog_retains_actual_qt_inspection_draft(app, shop, monkeypatch):
     from master_front_end.session_timeout import DraftsDialog
     from master_front_end.shell import MasterShell
-    from qms_common.session import DraftStore, SessionSaveResult
+    from qms_common.session_core import DraftStore, SessionSaveResult
 
     monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
     page = QualityBuilderPage(None)
@@ -468,7 +468,7 @@ def test_pending_workbook_and_failed_decision_recover_in_order(app, shop, messag
 
 
 def test_recovered_results_can_be_kept_as_draft_if_workbook_changes(app, shop, messages, monkeypatch):
-    from qms_common.session import DraftStore
+    from qms_common.session_core import DraftStore
 
     monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
     path = job_workbook(shop.tmp, Characteristic(1, "Length", nominal=1))
@@ -505,7 +505,7 @@ def test_recovered_results_can_be_kept_as_draft_if_workbook_changes(app, shop, m
 
 
 def test_failed_keep_recovery_draft_preserves_window_state(app, shop, messages, monkeypatch):
-    from qms_common.session import DraftStore
+    from qms_common.session_core import DraftStore
 
     monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
     path = job_workbook(shop.tmp, Characteristic(1, "Length", nominal=1))
@@ -625,7 +625,7 @@ def test_recovery_refuses_a_workbook_changed_since_pending_save(app, shop, messa
 @pytest.mark.parametrize("problem", ["changed", "missing", "corrupt_workbook", "corrupt_draft"])
 def test_inspection_draft_stays_in_store_on_recovery_error(app, shop, messages, monkeypatch, problem):
     from master_qt.drafts import DraftsDialog
-    from qms_common.session import DraftStore, SessionSaveResult
+    from qms_common.session_core import DraftStore, SessionSaveResult
 
     monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
     path = job_workbook(shop.tmp, Characteristic(1, "Length", nominal=1))
@@ -938,7 +938,7 @@ def test_balloon_draft_is_retained_if_original_changes(app, shop, messages):
 
 def test_open_balloon_editor_reopens_from_drafts_dialog(app, shop, messages):
     from master_qt.drafts import DraftsDialog
-    from qms_common.session import DraftStore, SessionSaveResult
+    from qms_common.session_core import DraftStore, SessionSaveResult
 
     page = QualityBuilderPage(None)
     try:
@@ -1040,7 +1040,7 @@ def test_job_plan_draft_retains_source_and_resolves_relative_images(app, shop):
 
 def test_inspection_plan_draft_opens_from_workspace_drafts(app, shop, messages):
     from master_qt.drafts import DraftsDialog
-    from qms_common.session import DraftStore, SessionSaveResult
+    from qms_common.session_core import DraftStore, SessionSaveResult
 
     with LocalApiServer() as server:
         client = ApiClient(server.base_url, server.token)

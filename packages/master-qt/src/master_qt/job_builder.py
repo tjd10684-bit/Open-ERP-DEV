@@ -32,7 +32,7 @@ from qms_common.document_store import (
 from qms_common.part_stock import StockCounts, part_key as stock_key
 from qms_common.pdf_packet import combine_pdfs
 from qms_common.record_folders import JOB, move_record_folder, planned_move
-from qms_common.session import DraftRecord, DraftStore, SessionSaveResult
+from qms_common.session_core import DraftRecord, DraftStore, SessionSaveResult
 
 from .date_field import date_input_dialog
 from .document_panel import DocumentList, DocumentSource, DocumentStrip

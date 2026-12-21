@@ -18,7 +18,7 @@ from invoicing.pricing import PricingBasis
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.document_store import current_document_root, resolve_link
 from qms_common.documents import open_file
-from qms_common.session import jsonable
+from qms_common.session_core import jsonable
 
 from .editing import add_buttons, button, confirm_discard
 from .date_field import DateField, ISO_DATE_FORMAT

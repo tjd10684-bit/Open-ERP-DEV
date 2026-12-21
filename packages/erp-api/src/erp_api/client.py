@@ -74,7 +74,7 @@ from tooling_library.model import (
     SupplierPrice, ToolAssembly, ToolItem, assembly_from_dict, item_to_dict,
 )
 from qms_common.machines import Machine as SharedMachine
-from qms_common.session import jsonable
+from qms_common.session_core import jsonable
 
 # A child of the desktop's "open_erp" logger, so failures land in open-erp.log.
 logger = logging.getLogger("open_erp.api")

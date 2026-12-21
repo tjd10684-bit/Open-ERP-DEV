@@ -25,7 +25,7 @@ from material_planner.persistence import check_order_can_be_added, part_builder_
 from material_planner.report import write_plan_pdf
 from qms_common.document_store import PRODUCTION_FOLDER, ensure_folder
 from qms_common.number_input import positive_whole_number
-from qms_common.session import jsonable
+from qms_common.session_core import jsonable
 
 from .editing import BuilderPage, ValidatedDialog, add_buttons, button, confirm_discard
 from .flow_layout import flow_row

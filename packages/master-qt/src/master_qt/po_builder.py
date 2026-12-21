@@ -28,7 +28,7 @@ from qms_common.documents import add_documents, describe_added
 from qms_common.number_input import positive_whole_number
 from qms_common.part_stock import part_key
 from qms_common.record_folders import PURCHASE_ORDER, move_record_folder, planned_move
-from qms_common.session import jsonable
+from qms_common.session_core import jsonable
 
 from .document_panel import DocumentList, DocumentSource, DocumentStrip
 from .editing import BuilderPage, RefreshCombo, confirm_discard

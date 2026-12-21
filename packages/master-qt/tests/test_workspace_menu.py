@@ -27,7 +27,7 @@ from master_qt.widgets import colors_for
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common import database
-from qms_common.session import DraftStore, SessionSaveResult
+from qms_common.session_core import DraftStore, SessionSaveResult
 from qms_common.todo_settings import INVOICE, PO, QUOTE, TodoSettings
 from quote_builder.margin import MarginLimits
 

@@ -37,7 +37,7 @@ from qms_common.document_store import file_sha256
 from qms_common.pdf_packet import PdfDocument
 from qms_common.part_stock import part_key as stock_key
 from job_traveler.folders import ensure_job_folder_by_id
-from qms_common.session import DraftStore
+from qms_common.session_core import DraftStore
 
 
 @pytest.fixture(scope="module")
