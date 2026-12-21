@@ -39,6 +39,11 @@ NOTES = {
         "AGPL-3.0-or-later. The full text of the AGPL-3.0 is the LICENSE file in this folder. The source\n"
         "code for Open ERP is offered with every release."
     ),
+    "qtawesome": (
+        "QtAwesome bundles icon fonts that keep their own licences: Material Design Icons and Remix Icon\n"
+        "(Apache-2.0), Font Awesome and Elusive Icons (SIL Open Font License 1.1), Phosphor Icons (MIT) and\n"
+        "Codicons (CC-BY-4.0). Open ERP's Qt client draws its navigation icons from Material Design Icons."
+    ),
 }
 
 

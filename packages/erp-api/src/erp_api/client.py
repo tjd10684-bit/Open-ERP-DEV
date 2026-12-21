@@ -544,6 +544,17 @@ class ApiClient:
     def reopen_master_schedule_line(self, line_id: str) -> None:
         self._schedule_action("POST", f"rows/{quote(line_id, safe='')}/reopen")
 
+    def auto_close_paid_lines(self) -> list[str]:
+        """Close lines that have sat in the board's Paid view for 60 days and return their ids."""
+        payload = self._request("POST", "/v1/master-schedule/auto-close", payload={})
+        try:
+            line_ids = payload["line_ids"]
+            if not isinstance(line_ids, list) or not all(isinstance(line_id, str) for line_id in line_ids):
+                raise TypeError
+            return line_ids
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid auto-close response.") from error
+
     def part_build_summaries(self, *, include_obsolete: bool = True) -> list[dict[str, str]]:
         try:
             return [dict(item) for item in self._get(
@@ -760,6 +771,17 @@ class ApiClient:
             )
         except ApiError as error:
             if (error.status, _error_kind(error)) in ((400, "invalid"), (409, "conflict")):
+                raise ValueError(_error_message(error)) from error
+            raise
+
+    def save_time_session_checked(self, session: WorkSession, baseline: WorkSession | None) -> None:
+        try:
+            self._request(
+                "POST", f"/v1/time-sessions/{quote(session.entity_id, safe='')}/checked",
+                payload={"session": asdict(session), "baseline": asdict(baseline) if baseline is not None else None},
+            )
+        except ApiError as error:
+            if (error.status, _error_kind(error)) in ((400, "invalid"), (409, "conflict"), (409, "stale")):
                 raise ValueError(_error_message(error)) from error
             raise
 
@@ -2468,6 +2490,10 @@ class RemoteSessionStore:
 
     def save(self, session: WorkSession) -> str:
         self._client.save_time_session(session)
+        return session.entity_id
+
+    def save_checked(self, session: WorkSession, baseline: WorkSession | None) -> str:
+        self._client.save_time_session_checked(session, baseline)
         return session.entity_id
 
     def delete(self, entity_id: str) -> None:

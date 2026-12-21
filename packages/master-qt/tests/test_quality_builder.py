@@ -1,0 +1,1514 @@
+import json
+import os
+import time
+import tkinter as tk
+from concurrent.futures import Future
+from pathlib import Path
+from types import SimpleNamespace
+
+import fitz
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QFormLayout, QMessageBox, QPushButton
+
+from customer_registry.customer_model import Customer
+from customer_registry.persistence import CustomerStore
+from erp_api.client import ApiClient
+from erp_api.local import LocalApiServer
+from inspection_front_end.modules.excel_storage import (
+    TWO_GAUGE_MEASUREMENT_TYPE, Batch, Characteristic, Document, InspectionPlan, InspectionWorkbook,
+    Measurement, Part, create_plan_workbook, create_workbook, load_plan_workbook, load_workbook_data,
+    file_signature, save_workbook_data,
+)
+from inspection_front_end.modules.general_inspection import get_inspection_filename
+from inspection_front_end.traveler_jobs import sync_traveler_inspection
+from job_traveler import po_review
+from job_traveler.scanning import scan_payload
+from master_front_end import module_registry
+from master_front_end.access import FULL_ACCESS
+from master_qt import quality_builder, quality_inspection, quality_plan, shell
+from master_qt.connection import WorkspaceSession
+from master_qt.quality_builder import NO_WORKSPACE, NOT_PREPARED, OPENED, QualityBuilderPage
+from master_qt.quality_drawing import DrawingWindow, PdfDocument
+from master_qt.quality_equipment import EquipmentSetupDialog
+from master_qt.quality_results import NO_JOB
+from master_qt.shell import MasterQtShell
+from master_qt.widgets import RecordPicker
+from material_certificates import labels
+from material_certificates.persistence import Certificate, CertificateStore
+from part_builder.folders import ensure_part_build_folder
+from part_builder.part_model import OperationLine, PartBuild
+from part_builder.persistence import PartBuildStore
+from po_builder.persistence import PurchaseOrderStore
+from po_builder.po_model import PurchaseOrder
+from qms_common import database, document_store
+
+CALIPER = {"id": "A-1", "tag": "CAL-1", "name": "Caliper", "display": "CAL-1 - Caliper", "category": "Caliper"}
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def shop(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
+    monkeypatch.setattr(database, "_database_path", database.create_database_file(tmp_path / "shop.sqlite3"))
+    root = document_store.setup_document_root(tmp_path / "Documents")
+    CustomerStore.save(Customer(name="Example", customer_code="EX"))
+    build = PartBuild(
+        customer="Example", part_number="P-1", revision="A", operation_lines=[OperationLine(op_type="Inspect")],
+    )
+    PartBuildStore.save(build)
+    folder = ensure_part_build_folder(root, build)
+    create_plan_workbook(folder / get_inspection_filename("A"), InspectionPlan(
+        part_number="P-1", revision="A", customer="Example",
+        characteristics=[Characteristic(1, "Length", nominal=1, plus_tolerance=.01, minus_tolerance=.01)],
+    ))
+    started = []
+    monkeypatch.setattr(quality_builder, "start_measurement_modules", started.append)
+    monkeypatch.setattr(quality_inspection, "play_inspection_chime", lambda *_args, **_kwargs: None)
+    yield SimpleNamespace(build=build, folder=folder, started=started, tmp=tmp_path)
+    module_registry.set_api_client(None)
+
+
+@pytest.fixture
+def messages(monkeypatch):
+    """Record message boxes; questions answer from ``answers`` (Yes once it is empty)."""
+    shown, answers = [], []
+
+    def recorder(kind):
+        def show(_parent, title, text, *_args, **_kwargs):
+            shown.append((kind, title, text))
+            if kind == "question":
+                return answers.pop(0) if answers else QMessageBox.StandardButton.Yes
+            return QMessageBox.StandardButton.Ok
+        return show
+
+    for kind in ("information", "warning", "critical", "question"):
+        monkeypatch.setattr(QMessageBox, kind, recorder(kind))
+    return SimpleNamespace(shown=shown, answers=answers)
+
+
+def wait_for(app, condition):
+    deadline = time.monotonic() + 10
+    while not condition():
+        app.processEvents()
+        if time.monotonic() > deadline:
+            pytest.fail("Quality Builder did not finish")
+        time.sleep(0.01)
+    app.processEvents()
+
+
+def linked_inspection(build, quantity=8, number="78051"):
+    order = PurchaseOrder(customer="Example", po_number=number)
+    order.add_line_item("P-1", "A", quantity, "2026-11-01", build.entity_id)
+    PurchaseOrderStore.save(order)
+    line = order.line_items[0].entity_id
+    _job, traveler = po_review.save_reviewed(
+        order.entity_id, line, reviewed_version=po_review.source_version(order.entity_id, line),
+    )
+    job, _ = po_review.require_current(traveler.entity_id)
+    path, _note = sync_traveler_inspection(job, traveler)
+    return order, traveler, path
+
+
+def job_workbook(folder: Path, *characteristics: Characteristic, inspection_pdf: str = "") -> Path:
+    path = folder / "P-1 INSPECTION PO 9.xlsx"
+    create_workbook(path, InspectionWorkbook(
+        InspectionPlan(
+            part_number="P-1", revision="A", customer="Example", inspection_pdf=inspection_pdf,
+            characteristics=list(characteristics),
+        ),
+        Batch(
+            "B-1", part_number="P-1", revision="A", po_number="PO-9", expected_quantity=3,
+            inspection_date="2026-05-01", material_certificate="MC-7",
+        ),
+        documents=[Document("D-1", "B-1", "Material Certificate", "cert.pdf", relative_path="certs/cert.pdf")],
+    ))
+    return path
+
+
+def load(page, path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args, **_kwargs: (str(path), ""))
+    page.job_info.load_job()
+
+
+def plan_rows(page) -> list[list[str]]:
+    view = page.plan_view.view
+    return [
+        [view.topLevelItem(row).text(column) for column in range(view.columnCount())]
+        for row in range(view.topLevelItemCount())
+    ]
+
+
+def activate_for_recovery(panel, plan, batch, path=None):
+    panel.set_job(plan, batch, path)
+    panel.active = True
+    panel.equipment_reviewed = True
+    panel.state = "In Progress"
+    panel.characteristics = sorted(plan.characteristics, key=lambda item: item.balloon)
+    panel.show_current_characteristic()
+
+
+def test_inspection_draft_restores_incomplete_input_and_job(app, shop, messages, monkeypatch):
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    path = job_workbook(shop.tmp, Characteristic(1, "Width", "indirect", nominal=1))
+    workbook = load_workbook_data(path)
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    try:
+        inspection = page.inspection
+        activate_for_recovery(inspection, workbook.plan, workbook.batch, path)
+        inspection.part_id.setText("PART-07")
+        inspection.input_a_entry.setText("1.2")
+        inspection.input_b_entry.setText("incomplete")
+        draft = json.loads(json.dumps(inspection.session_draft()))
+
+        restored = restored_page.inspection
+        restored.session_restore(draft)
+        app.processEvents()
+        assert restored_page.job_info.current_job_path == path
+        assert restored_page.tabs.currentWidget() is restored_page.inspection_scroll
+        assert restored.part_id.text() == "PART-07"
+        assert (restored.input_a_entry.text(), restored.input_b_entry.text()) == ("1.2", "incomplete")
+        restored_page.tabs.setCurrentWidget(restored_page.job_info)
+        restored_page.tabs.setCurrentWidget(restored_page.inspection_scroll)
+        app.processEvents()
+        assert restored.input_b_entry.text() == "incomplete"
+        messages.answers.append(QMessageBox.StandardButton.No)
+        assert not restored.confirm_close()
+    finally:
+        page.close()
+        restored_page.close()
+
+
+def test_local_timeout_keeps_unfinished_inspection_as_draft(app, shop, messages, monkeypatch):
+    from erp_api.maintenance_client import RemoteBackups
+    from qms_common.session import DraftStore
+
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    monkeypatch.setattr(RemoteBackups, "snapshot", lambda _self, *, automatic: "test-snapshot")
+    path = job_workbook(shop.tmp, Characteristic(1, "Width", "indirect", nominal=1))
+    workbook = load_workbook_data(path)
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        window = MasterQtShell(session=WorkspaceSession(client, FULL_ACCESS, "Test", local_server=server))
+        window.show()
+        try:
+            wait_for(app, lambda: window.local_timeout.minutes is not None and not window.pages["part_builder"].busy)
+            assert window.open_module("inspection_front_end")
+            page = window.pages["inspection_front_end"]
+            panel = page.inspection
+            activate_for_recovery(panel, workbook.plan, workbook.batch, path)
+            panel.input_a_entry.setText("1.2")
+            panel.input_b_entry.setText("unfinished")
+            window.local_timeout.last_activity -= window.local_timeout.minutes * 60
+            window.local_timeout.check()
+            wait_for(app, lambda: not window.isVisible())
+            drafts = [record for record in DraftStore().list() if record.session_key == panel.session_key]
+            assert len(drafts) == 1
+            assert drafts[0].draft["inputs"]["input_b"] == "unfinished"
+        finally:
+            window.close()
+
+
+def test_tk_draft_dialog_retains_actual_qt_inspection_draft(app, shop, monkeypatch):
+    from master_front_end.session_timeout import DraftsDialog
+    from master_front_end.shell import MasterShell
+    from qms_common.session import DraftStore, SessionSaveResult
+
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    page = QualityBuilderPage(None)
+    root = tk.Tk()
+    root.withdraw()
+    monkeypatch.setattr(tk, "_default_root", root)
+    errors = []
+    monkeypatch.setattr("master_front_end.shell.messagebox.showerror", lambda _title, text, **_kwargs: errors.append(text))
+    try:
+        panel = page.in_process.inspection
+        activate_for_recovery(panel, InspectionPlan(
+            part_number="P-1", characteristics=[Characteristic(1, "Width", "indirect", nominal=1)],
+        ), Batch("B-1"))
+        panel.input_b_entry.setText("unfinished")
+        draft = json.loads(json.dumps(panel.session_draft()))
+        store = DraftStore()
+        path = store.save("inspection_front_end", SessionSaveResult(
+            panel.session_key, "In-process inspection", "draft", "", draft,
+        ))
+        tk_shell = MasterShell.__new__(MasterShell)
+        tk_shell.root = root
+        dialog = DraftsDialog(root, tk_shell.restore_draft, lambda _module: "Quality Builder", store)
+        dialog.open_selected()
+        assert path.exists() and dialog.window.winfo_exists()
+        assert store.list()[0].draft["inputs"]["input_b"] == "unfinished"
+        assert errors and "reopen it in the Qt client" in errors[0]
+        dialog.window.destroy()
+    finally:
+        root.destroy()
+        page.close()
+
+
+def test_inspection_draft_restores_ready_previous_part_controls(app, shop, monkeypatch):
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    try:
+        plan = InspectionPlan(part_number="P-1", characteristics=[Characteristic(1, "Length", nominal=1)])
+        inspection = page.in_process.inspection
+        activate_for_recovery(inspection, plan, Batch("B-1"))
+        inspection.part_id.setText("B-1-003")
+        inspection.pause_inspection()
+        inspection.start_previous_part()
+        assert inspection.state == "Ready" and inspection.active
+        restored = restored_page.in_process.inspection
+        restored.session_restore(json.loads(json.dumps(inspection.session_draft())))
+        assert restored.active and restored.state == "Ready"
+        assert restored.part_id.text() == "B-1-002"
+        assert restored.next_part_button.isEnabled() and restored.last_part_button.isEnabled()
+    finally:
+        page.close()
+        restored_page.close()
+
+
+def test_inactive_recovery_does_not_start_or_overwrite_part_id(app, shop, monkeypatch):
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    try:
+        plan = InspectionPlan(part_number="P-1", characteristics=[Characteristic(1, "Length", nominal=1)])
+        inspection = page.in_process.inspection
+        inspection.set_job(plan, Batch("B-1"))
+        inspection.part_id.setText("CUSTOM-09")
+        restored = restored_page.in_process.inspection
+        restored.session_restore(json.loads(json.dumps(inspection.session_draft())))
+        restored_page.in_process.start_inspection()
+        assert not restored.active and restored.part_id.text() == "CUSTOM-09"
+        assert "Assign Equipment" in restored.progress.text()
+    finally:
+        page.close()
+        restored_page.close()
+
+
+def test_in_process_draft_restores_temporary_results_without_workbook_writes(app, shop, monkeypatch):
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    try:
+        plan = InspectionPlan(part_number="P-1", characteristics=[
+            Characteristic(1, "Length", nominal=1), Characteristic(2, "Width", "indirect", nominal=2),
+        ])
+        page.plan_view.display_plan(plan, None)
+        page.in_process._sync_stock_check()
+        inspection = page.in_process.inspection
+        activate_for_recovery(inspection, inspection.plan, inspection.batch)
+        assert inspection._record_measurements([{
+            "characteristic": inspection.characteristics[0], "value": 1.0, "result": "PASS",
+            "input_a": None, "input_b": None, "calculation": "",
+        }])
+        inspection.current_index = 1
+        inspection.show_current_characteristic()
+        inspection.input_a_entry.setText("1.25")
+        draft = json.loads(json.dumps(inspection.session_draft()))
+        monkeypatch.setattr(
+            quality_inspection, "save_workbook_data",
+            lambda *_args, **_kwargs: pytest.fail("temporary recovery must not write a job workbook"),
+        )
+        monkeypatch.setattr(
+            quality_inspection, "save_workbook_in_background",
+            lambda *_args, **_kwargs: pytest.fail("temporary recovery must not queue a job workbook write"),
+        )
+        restored = restored_page.in_process.inspection
+        restored.session_restore(draft)
+        app.processEvents()
+        assert restored_page.tabs.currentWidget() is restored_page.in_process
+        assert restored.input_a_entry.text() == "1.25" and restored.current_index == 1
+        assert restored_page.in_process.current_part_results[1]["result"] == "PASS"
+        restored_page.in_process.start_inspection()
+        assert restored.input_a_entry.text() == "1.25"
+        assert restored_page.in_process.current_part_results[1]["value"] == 1.0
+    finally:
+        page.close()
+        restored_page.close()
+
+
+def test_restored_stock_check_is_not_discarded_when_plan_changes(app, shop, messages, monkeypatch):
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    try:
+        plan = InspectionPlan(part_number="P-1", characteristics=[Characteristic(1, "Length", nominal=1)])
+        inspection = page.in_process.inspection
+        activate_for_recovery(inspection, plan, Batch("STOCK"))
+        inspection.measurement_entry.setText("unfinished")
+        restored = restored_page.in_process.inspection
+        restored.session_restore(json.loads(json.dumps(inspection.session_draft())))
+        restored_page.plan_view.display_plan(
+            InspectionPlan(part_number="P-2", characteristics=[Characteristic(1, "Width", nominal=2)]), None,
+        )
+        messages.answers.append(QMessageBox.StandardButton.No)
+        restored_page.in_process.start_inspection()
+        assert restored.plan.part_number == "P-1"
+        assert restored.measurement_entry.text() == "unfinished"
+    finally:
+        restored_page.tabs.setCurrentWidget(restored_page.job_info)
+        app.processEvents()
+        page.close()
+        restored_page.close()
+
+
+def test_inspection_draft_recovers_open_failed_decision(app, shop, monkeypatch):
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    try:
+        plan = InspectionPlan(part_number="P-1", characteristics=[Characteristic(1, "Length", nominal=1)])
+        inspection = page.in_process.inspection
+        activate_for_recovery(inspection, plan, Batch("B-1"))
+        inspection._fail_current_part(inspection.characteristics[0], 1.5)
+        draft = json.loads(json.dumps(inspection.session_draft()))
+        inspection._close_decision_dialog()
+
+        restored = restored_page.in_process.inspection
+        restored.session_restore(draft)
+        assert restored.decision_open and restored.decision_dialog is not None
+        restored.decision_dialog.buttons["Fail"].click()
+        assert restored.measurement_records[0]["value"] == 1.5
+        assert restored.measurement_records[0]["result"] == "FAIL"
+    finally:
+        page.in_process.inspection._close_decision_dialog()
+        restored_page.in_process.inspection._close_decision_dialog()
+        page.close()
+        restored_page.close()
+
+
+def test_incomplete_accessory_capture_requires_a_new_reading(app, shop, monkeypatch):
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    try:
+        plan = InspectionPlan(part_number="P-1", characteristics=[Characteristic(1, "Width", "indirect", nominal=1)])
+        inspection = page.in_process.inspection
+        activate_for_recovery(inspection, plan, Batch("B-1"))
+        inspection.capture.registration = object()
+        inspection.input_a_entry.setText("1.234")
+        draft = json.loads(json.dumps(inspection.session_draft()))
+        assert draft["capture_cancelled"] and draft["inputs"]["input_a"] == ""
+
+        restored = restored_page.in_process.inspection
+        restored.session_restore(draft)
+        assert not restored.input_a_entry.text()
+        assert "capture a new reading" in restored.progress.text()
+    finally:
+        page.close()
+        restored_page.close()
+
+
+def test_failed_workbook_write_is_recovered_before_more_inspection(app, shop, messages, monkeypatch):
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    path = job_workbook(shop.tmp, Characteristic(1, "Length", nominal=1))
+    original = load_workbook_data(path)
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    try:
+        inspection = page.inspection
+        activate_for_recovery(inspection, original.plan, original.batch, path)
+        inspection._workbook = load_workbook_data(path)
+        inspection._workbook.measurements.append(Measurement("M-1", "B-1", "PART-1", 1, result="PASS"))
+        inspection._workbook_path = path
+        inspection._workbook_signature = file_signature(path)
+        failed = Future()
+        failed.set_exception(OSError("Workbook is locked"))
+        inspection._save_future = failed
+        draft = json.loads(json.dumps(inspection.session_draft()))
+
+        restored = restored_page.inspection
+        restored.session_restore(draft)
+        assert restored._recovery_pending and restored.recover_button.isVisibleTo(restored)
+        assert not restored.equipment_button.isEnabled() and not restored.asset_combo.isEnabled()
+        assert not restored.confirm_close()
+        assert not restored.record_measurement(restored.characteristics[0], 1.0, "PASS")
+        assert load_workbook_data(path).measurements == []
+        restored.save_recovered_results()
+        wait_for(app, lambda: not restored._recovery_pending)
+        assert [item.measurement_id for item in load_workbook_data(path).measurements] == ["M-1"]
+        assert restored._save_error is None
+        assert restored.equipment_button.isEnabled() and restored.asset_combo.isEnabled()
+    finally:
+        page.close()
+        restored_page.close()
+
+
+def test_pending_workbook_and_failed_decision_recover_in_order(app, shop, messages, monkeypatch):
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    path = job_workbook(shop.tmp, Characteristic(1, "Length", nominal=1))
+    workbook = load_workbook_data(path)
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    try:
+        inspection = page.inspection
+        activate_for_recovery(inspection, workbook.plan, workbook.batch, path)
+        inspection._workbook = load_workbook_data(path)
+        inspection._workbook.measurements.append(Measurement("M-1", "B-1", "OLD", 1, result="PASS"))
+        inspection._workbook_path = path
+        inspection._workbook_signature = file_signature(path)
+        inspection._save_future = Future()
+        inspection._save_future.set_exception(OSError("Workbook is locked"))
+        inspection._fail_current_part(inspection.characteristics[0], 1.5)
+        draft = json.loads(json.dumps(inspection.session_draft()))
+        inspection._close_decision_dialog()
+
+        restored = restored_page.inspection
+        restored.session_restore(draft)
+        assert restored._recovery_pending and restored.decision_open and restored.decision_dialog is None
+        restored.save_recovered_results()
+        wait_for(app, lambda: not restored._recovery_pending)
+        assert restored.decision_dialog is not None
+        assert restored._pending_decision["value"] == 1.5
+    finally:
+        page.inspection._close_decision_dialog()
+        restored_page.inspection._close_decision_dialog()
+        page.close()
+        restored_page.close()
+
+
+def test_recovered_results_can_be_kept_as_draft_if_workbook_changes(app, shop, messages, monkeypatch):
+    from qms_common.session import DraftStore
+
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    path = job_workbook(shop.tmp, Characteristic(1, "Length", nominal=1))
+    workbook = load_workbook_data(path)
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    try:
+        inspection = page.inspection
+        activate_for_recovery(inspection, workbook.plan, workbook.batch, path)
+        inspection._workbook = load_workbook_data(path)
+        inspection._workbook.measurements.append(Measurement("M-1", "B-1", "PART-1", 1, result="PASS"))
+        inspection._workbook_path = path
+        inspection._workbook_signature = file_signature(path)
+        inspection._save_future = Future()
+        inspection._save_future.set_exception(OSError("Workbook is locked"))
+        restored = restored_page.inspection
+        restored.session_restore(json.loads(json.dumps(inspection.session_draft())))
+        newer = load_workbook_data(path)
+        newer.batch.notes = "Changed after recovery"
+        save_workbook_data(path, newer)
+        restored.save_recovered_results()
+        assert restored._recovery_pending
+        assert "changed" in messages.shown[-1][2]
+
+        restored.keep_recovered_draft()
+        records = DraftStore().list()
+        assert len(records) == 1
+        assert records[0].draft["pending_workbook"]["measurements"][0]["measurement_id"] == "M-1"
+        assert not restored._recovery_pending and not restored.isEnabled()
+        assert restored.confirm_close()
+        assert load_workbook_data(path).batch.notes == "Changed after recovery"
+    finally:
+        page.close()
+        restored_page.close()
+
+
+def test_failed_keep_recovery_draft_preserves_window_state(app, shop, messages, monkeypatch):
+    from qms_common.session import DraftStore
+
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    path = job_workbook(shop.tmp, Characteristic(1, "Length", nominal=1))
+    workbook = load_workbook_data(path)
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    try:
+        inspection = page.inspection
+        activate_for_recovery(inspection, workbook.plan, workbook.batch, path)
+        inspection._workbook = load_workbook_data(path)
+        inspection._workbook.measurements.append(Measurement("M-1", "B-1", "PART-1", 1, result="PASS"))
+        inspection._workbook_path = path
+        inspection._workbook_signature = file_signature(path)
+        inspection._save_future = Future()
+        inspection._save_future.set_exception(OSError("Workbook is locked"))
+        restored = restored_page.inspection
+        restored.session_restore(json.loads(json.dumps(inspection.session_draft())))
+
+        def fail_save(*_args, **_kwargs):
+            raise OSError("Draft folder is unavailable")
+
+        monkeypatch.setattr(DraftStore, "save", fail_save)
+        restored.keep_recovered_draft()
+        assert restored._recovery_pending and restored.isEnabled()
+        assert restored._workbook.measurements[0].measurement_id == "M-1"
+        assert "Draft folder is unavailable" in messages.shown[-1][2]
+        assert not restored.confirm_close()
+    finally:
+        page.close()
+        restored_page.close()
+
+
+def test_queued_workbook_draft_recognizes_a_save_that_completed_later(app, shop, monkeypatch):
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    path = job_workbook(shop.tmp, Characteristic(1, "Length", nominal=1))
+    workbook = load_workbook_data(path)
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    try:
+        inspection = page.inspection
+        activate_for_recovery(inspection, workbook.plan, workbook.batch, path)
+        inspection._workbook = load_workbook_data(path)
+        inspection._workbook.measurements.append(Measurement("M-1", "B-1", "PART-1", 1, result="PASS"))
+        inspection._workbook_path = path
+        inspection._workbook_signature = file_signature(path)
+        inspection._save_future = Future()
+        draft = json.loads(json.dumps(inspection.session_draft()))
+        save_workbook_data(path, inspection._workbook)
+        inspection._save_future.set_result(file_signature(path))
+
+        restored = restored_page.inspection
+        restored.session_restore(draft)
+        assert not restored._recovery_pending
+        assert [item.measurement_id for item in load_workbook_data(path).measurements] == ["M-1"]
+    finally:
+        page.close()
+        restored_page.close()
+
+
+def test_recovered_last_measurement_finishes_part_only_on_next_part(app, shop, monkeypatch):
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    path = job_workbook(shop.tmp, Characteristic(1, "Length", nominal=1))
+    workbook = load_workbook_data(path)
+    workbook.parts.append(Part("B-1-001", "B-1", status="In Progress"))
+    workbook.measurements.append(Measurement("M-1", "B-1", "B-1-001", 1, result="PASS"))
+    save_workbook_data(path, workbook)
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    try:
+        inspection = page.inspection
+        activate_for_recovery(inspection, workbook.plan, workbook.batch, path)
+        inspection.current_index = 1
+        inspection.measurement_entry.setText("already recorded")
+        inspection.advance_timer.start(60_000)
+        draft = json.loads(json.dumps(inspection.session_draft()))
+        inspection.advance_timer.stop()
+
+        restored = restored_page.inspection
+        restored.session_restore(draft)
+        assert restored._recovered_completion_pending
+        assert restored.measurement_entry.text() == ""
+        assert load_workbook_data(path).parts[0].status == "In Progress"
+        assert restored.session_draft()["completion_pending"]
+        restored.start_next_part()
+        wait_for(app, lambda: restored._save_future is None)
+        assert load_workbook_data(path).parts[0].status == "PASS"
+        assert restored.part_id.text() == "B-1-002"
+    finally:
+        page.close()
+        restored_page.close()
+
+
+def test_recovery_refuses_a_workbook_changed_since_pending_save(app, shop, messages, monkeypatch):
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    path = job_workbook(shop.tmp, Characteristic(1, "Length", nominal=1))
+    original = load_workbook_data(path)
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    try:
+        inspection = page.inspection
+        activate_for_recovery(inspection, original.plan, original.batch, path)
+        inspection._workbook = load_workbook_data(path)
+        inspection._workbook.measurements.append(Measurement("M-1", "B-1", "PART-1", 1, result="PASS"))
+        inspection._workbook_path = path
+        inspection._workbook_signature = file_signature(path)
+        inspection._save_future = Future()
+        inspection._save_future.set_exception(OSError("Workbook is locked"))
+        draft = json.loads(json.dumps(inspection.session_draft()))
+        newer = load_workbook_data(path)
+        newer.measurements.append(Measurement("OTHER", "B-1", "PART-2", 1, result="FAIL"))
+        save_workbook_data(path, newer)
+        with pytest.raises(ValueError, match="draft was kept"):
+            restored_page.inspection.session_restore(draft)
+        assert [item.measurement_id for item in load_workbook_data(path).measurements] == ["OTHER"]
+        assert restored_page.job_info.current_job_path is None
+    finally:
+        page.close()
+        restored_page.close()
+
+
+@pytest.mark.parametrize("problem", ["changed", "missing", "corrupt_workbook", "corrupt_draft"])
+def test_inspection_draft_stays_in_store_on_recovery_error(app, shop, messages, monkeypatch, problem):
+    from master_qt.drafts import DraftsDialog
+    from qms_common.session import DraftStore, SessionSaveResult
+
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
+    path = job_workbook(shop.tmp, Characteristic(1, "Length", nominal=1))
+    workbook = load_workbook_data(path)
+    source = QualityBuilderPage(None)
+    try:
+        activate_for_recovery(source.inspection, workbook.plan, workbook.batch, path)
+        source.inspection.measurement_entry.setText("1.234")
+        store = DraftStore()
+        draft = source.inspection.session_draft()
+        if problem == "corrupt_draft":
+            draft["current_index"] = "invalid"
+        store.save("inspection_front_end", SessionSaveResult(
+            source.inspection.session_key, "Inspection", "draft", "Timed out", draft,
+        ))
+        if problem == "changed":
+            workbook.batch.notes = "Changed elsewhere"
+            save_workbook_data(path, workbook)
+        elif problem == "missing":
+            path.unlink()
+        elif problem == "corrupt_workbook":
+            path.write_bytes(b"not an Excel workbook")
+        with LocalApiServer() as server:
+            window = MasterQtShell(session=WorkspaceSession(
+                ApiClient(server.base_url, server.token), FULL_ACCESS, "Shop", local_server=server,
+            ))
+            try:
+                dialog = DraftsDialog(window, window.restore_draft, window._module_label, store)
+                dialog.open_selected()
+                assert len(store.list()) == 1
+                assert any(kind == "critical" for kind, _title, _text in messages.shown)
+                if problem == "changed":
+                    assert load_workbook_data(path).batch.notes == "Changed elsewhere"
+                elif problem == "corrupt_workbook":
+                    assert path.read_bytes() == b"not an Excel workbook"
+            finally:
+                window.close()
+    finally:
+        source.close()
+
+
+def test_load_job_fills_job_info_plan_inspection_and_results(app, shop, messages, monkeypatch):
+    (shop.tmp / "jobs").mkdir()
+    (shop.tmp / "jobs" / "b2.png").write_bytes(b"not checked here")
+    path = job_workbook(
+        shop.tmp / "jobs",
+        Characteristic(2, "Height", TWO_GAUGE_MEASUREMENT_TYPE, nominal=5, plus_tolerance=.02, minus_tolerance=.02,
+                       inspection_method="Height Gauge", indicator_method="Indicator", indicator_reversed=True,
+                       image="b2.png"),
+        Characteristic(1, "Length", nominal=1.25, plus_tolerance=.01, minus_tolerance=.01),
+    )
+    page = QualityBuilderPage(None, "Pat Inspector")
+    try:
+        assert shop.started == ["0.3.0"]
+        assert page.notice.text() == NO_WORKSPACE
+        assert not page.job_info.choose_po.isEnabled() and not page.job_info.use_traveler.isEnabled()
+        load(page, path, monkeypatch)
+        info = page.job_info
+        assert messages.shown[-1][:2] == ("information", "Job Loaded")
+        assert [field.text() for field in (
+            info.po_number, info.quantity, info.inspector, info.inspection_date, info.cert_number, info.cert_path,
+        )] == ["PO-9", "3", "Pat Inspector", "2026-05-01", "MC-7", os.path.normpath(path.parent / "certs/cert.pdf")]
+        assert info.open_cert.isEnabled()
+        assert page.plan_view.fields["part_number"].text() == "P-1"
+        assert plan_rows(page) == [
+            ["1", "1.25", "0.01", "0.01", "direct", "Length", "", "", "", "", "None"],
+            ["2", "5", "0.02", "0.02", TWO_GAUGE_MEASUREMENT_TYPE, "Height", "", "Height Gauge", "Indicator", "Yes",
+             "b2.png"],
+        ]
+        assert not page.plan_view.view.isColumnHidden(8)
+        assert not page.plan_view.show_drawing_action.isEnabled()
+        assert page.inspection.job_path == path and page.inspection.batch.inspector == "Pat Inspector"
+        assert page.results.source.text() == str(path)
+        assert page.results.summary.topLevelItemCount() == 2
+
+        messages.answers.append(QMessageBox.StandardButton.No)
+        info.new_job()
+        assert info.current_job_path == path
+        info.new_job()
+        assert messages.shown[-1][1:] == ("New Job", "Clear the current job information and start a new job?")
+        assert info.current_job_path is None and info.po_number.text() == ""
+        assert info.inspector.text() == "Pat Inspector"
+        assert page.inspection.job_path is None and page.results.source.text() == NO_JOB
+        assert page.plan_view.plan is not None  # New Job keeps the plan on view, as in Tk.
+    finally:
+        page.close()
+
+
+def test_in_process_uses_temporary_copies_and_never_writes_job_workbook(app, shop, monkeypatch):
+    source = job_workbook(
+        shop.tmp,
+        Characteristic(1, "Length", nominal=1, plus_tolerance=.01, minus_tolerance=.01, asset_tag="CAL-1"),
+    )
+    workbook = load_workbook_data(source)
+    page = QualityBuilderPage(None)
+    try:
+        page.in_process.set_job(workbook.plan, workbook.batch, source)
+        inspection = page.in_process.inspection
+        assert inspection.plan is not workbook.plan
+        assert inspection.plan.characteristics[0] is not workbook.plan.characteristics[0]
+
+        monkeypatch.setattr(
+            quality_inspection, "load_workbook_data",
+            lambda *_args, **_kwargs: pytest.fail("temporary checks must not reload the job workbook"),
+        )
+        monkeypatch.setattr(
+            quality_inspection, "save_workbook_data",
+            lambda *_args, **_kwargs: pytest.fail("temporary checks must not save the job workbook"),
+        )
+        monkeypatch.setattr(
+            quality_inspection, "save_workbook_in_background",
+            lambda *_args, **_kwargs: pytest.fail("temporary checks must not queue a workbook save"),
+        )
+
+        characteristic = inspection.plan.characteristics[0]
+        characteristic.asset_tag = "TEMP-2"
+        assert inspection._persist_asset_tags([characteristic], wait_for_save=True)
+        assert inspection._complete_current_part("PASS")
+        assert inspection._record_measurements([{
+            "characteristic": characteristic,
+            "value": 1.005,
+            "result": "PASS",
+            "input_a": None,
+            "input_b": None,
+        }])
+        assert page.in_process.current_part_results[1]["value"] == 1.005
+        assert workbook.plan.characteristics[0].asset_tag == "CAL-1"
+        assert load_workbook_data(source).measurements == []
+        assert page.in_process.results.topLevelItem(0).text(9) == "PASS"
+    finally:
+        page.close()
+
+
+def test_in_process_stock_check_tracks_selected_plan_without_job_path(app, shop):
+    page = QualityBuilderPage(None)
+    try:
+        plan = InspectionPlan(
+            part_number="P-1",
+            revision="A",
+            characteristics=[Characteristic(1, "Length", nominal=1, plus_tolerance=.01, minus_tolerance=.01)],
+        )
+        page.plan_view.display_plan(plan, None)
+        page.in_process._sync_stock_check()
+        inspection = page.in_process.inspection
+        assert inspection.batch.batch_id == "STOCK"
+        assert inspection.job_path is None
+
+        page.in_process._update_part_results([{
+            "balloon": 1, "value": 1.0, "result": "PASS", "input_a": None, "input_b": None,
+        }])
+        page.plan_view.plan.characteristics[0].nominal = 2
+        page.in_process._sync_stock_check()
+        assert page.in_process.current_part_results == {}
+        assert inspection.plan.characteristics[0].nominal == 2
+    finally:
+        page.close()
+
+
+def test_inspection_plan_editor_saves_reusable_plan(app, shop, messages):
+    page = QualityBuilderPage(None)
+    try:
+        editor = page.plan_view
+        editor.display_plan(InspectionPlan(part_number="P-1", revision="A", customer="Example"), None)
+        editor.current_folder = shop.tmp
+        editor._add_characteristics([
+            Characteristic(2, "Height", nominal=2, plus_tolerance=.02, minus_tolerance=.01),
+        ])
+        editor.view.setCurrentItem(editor.view.topLevelItem(0))
+        original = editor.selected_characteristic()
+        dialog = quality_plan.CharacteristicDialog(editor, original)
+        dialog.fields["nominal"].setText("2.5")
+        dialog.accept()
+        assert dialog.result is not None
+        editor._replace_characteristic(original, dialog.result)
+        editor.fields["customer"].setText("Example Customer")
+        assert editor.has_unsaved_changes()
+
+        editor.save_plan()
+        assert not editor.isEnabled()
+        wait_for(app, lambda: not editor.busy and not editor.has_unsaved_changes())
+        saved = shop.tmp / get_inspection_filename("A")
+        plan = load_plan_workbook(saved)
+        assert editor.isEnabled() and editor.current_plan_file == saved
+        assert messages.shown[-1] == ("information", "Saved", f"Inspection Plan Saved\n\n{saved}")
+        assert plan.customer == "Example Customer"
+        assert [(item.balloon, item.description, item.nominal) for item in plan.characteristics] == [
+            (2, "Height", 2.5),
+        ]
+    finally:
+        page.close()
+
+
+def test_inspection_plan_draft_restores_fields_balloons_and_extracted_dimensions(app, shop, messages):
+    page = QualityBuilderPage(None)
+    restored_page = QualityBuilderPage(None)
+    try:
+        editor = page.plan_view
+        editor.display_plan(InspectionPlan(part_number="P-1", revision="A"), None)
+        editor.fields["customer"].setText("  unfinished customer  ")
+        editor._add_characteristics([
+            Characteristic(3, "Length", nominal=1.5, pdf_page=2, pdf_x=24, image="detail.png"),
+        ])
+        editor.pending_dimensions = [quality_plan.ProposedDimension("2.0", 2.0, page=1, x=42)]
+        draft = json.loads(json.dumps(editor.session_draft()))
+
+        restored = restored_page.plan_view
+        restored.session_restore(draft)
+        assert restored.fields["customer"].text() == "  unfinished customer  "
+        characteristic = restored.get_current_plan().characteristics[0]
+        assert (characteristic.balloon, characteristic.pdf_page, characteristic.pdf_x, characteristic.image) == (
+            3, 2, 24, "detail.png",
+        )
+        assert restored.pending_dimensions == [quality_plan.ProposedDimension("2.0", 2.0, page=1, x=42)]
+        assert restored.has_unsaved_changes()
+        messages.answers.append(QMessageBox.StandardButton.No)
+        assert not restored_page.confirm_close()
+        assert restored_page.confirm_close()
+    finally:
+        page.close()
+        restored_page.close()
+
+
+@pytest.mark.parametrize("editing", [False, True])
+def test_inspection_plan_draft_recovers_open_balloon_editor(app, shop, messages, editing):
+    page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
+    captured, seen = [], []
+    try:
+        editor = page.plan_view
+        job = shop.tmp / "job.xlsx"
+        editor.display_plan(InspectionPlan(
+            part_number="P-1",
+            characteristics=[Characteristic(1, "Original", nominal=1, image="detail.png")],
+        ), job)
+        if editing:
+            editor.view.setCurrentItem(editor.view.topLevelItem(0))
+
+        def capture():
+            dialog = editor._balloon_editor[0]
+            dialog.fields["nominal"].setText("1.")
+            dialog.fields["description"].setText("  unfinished  ")
+            dialog.units.setCurrentText("custom")
+            captured.append(json.loads(json.dumps(editor.session_draft())))
+            dialog.reject()
+
+        QTimer.singleShot(0, capture)
+        editor.edit_characteristic() if editing else editor.add_characteristic()
+        restored = restored_page.plan_view
+        restored.session_restore(captured[0])
+        assert restored.has_unsaved_changes() and restored._pending_balloon is not None
+        assert restored.session_draft()["balloon_editor"] == captured[0]["balloon_editor"]
+        restored.save_plan()
+        assert messages.shown[-1][0:2] == ("warning", "Save Plan")
+
+        def resume():
+            dialog = restored._balloon_editor[0]
+            seen.append((dialog.fields["nominal"].text(), dialog.fields["description"].text(),
+                         dialog.units.currentText(), dialog.characteristic.image))
+            dialog.fields["nominal"].setText("1.2")
+            dialog.accept()
+
+        QTimer.singleShot(0, resume)
+        restored.resume_characteristic()
+        assert seen[0][:3] == ("1.", "  unfinished  ", "custom")
+        if editing:
+            assert seen[0][3] == str(shop.tmp / "detail.png")
+        assert restored._pending_balloon is None
+        result = restored.get_current_plan().characteristics
+        assert len(result) == (1 if editing else 2)
+        assert next(item for item in result if item.description == "unfinished").nominal == 1.2
+    finally:
+        page.close()
+        restored_page.close()
+
+
+def test_balloon_draft_is_retained_if_original_changes(app, shop, messages):
+    page = QualityBuilderPage(None)
+    try:
+        editor = page.plan_view
+        editor.display_plan(InspectionPlan(
+            part_number="P-1", characteristics=[Characteristic(1, "Original", nominal=1)],
+        ), None)
+        editor.view.setCurrentItem(editor.view.topLevelItem(0))
+        captured = []
+
+        def capture():
+            dialog = editor._balloon_editor[0]
+            dialog.fields["nominal"].setText("incomplete")
+            captured.append(json.loads(json.dumps(editor.session_draft())))
+            dialog.reject()
+
+        QTimer.singleShot(0, capture)
+        editor.edit_characteristic()
+        editor.session_restore(captured[0])
+        editor.plan.characteristics[0].description = "Changed"
+        editor._render_characteristics()
+        retained = json.loads(json.dumps(editor.session_draft()))
+        editor.resume_characteristic()
+        assert editor._pending_balloon == retained["balloon_editor"]
+        assert messages.shown[-1][0:2] == ("warning", "Resume Balloon Draft")
+        editor.session_restore(retained)
+        assert editor._pending_balloon["editor"]["fields"]["nominal"] == "incomplete"
+        messages.answers.append(QMessageBox.StandardButton.No)
+        editor.discard_characteristic_draft()
+        assert editor._pending_balloon is not None
+        editor.discard_characteristic_draft()
+        assert editor._pending_balloon is None
+    finally:
+        page.close()
+
+
+def test_open_balloon_editor_reopens_from_drafts_dialog(app, shop, messages):
+    from master_qt.drafts import DraftsDialog
+    from qms_common.session import DraftStore, SessionSaveResult
+
+    page = QualityBuilderPage(None)
+    try:
+        editor = page.plan_view
+        editor.display_plan(InspectionPlan(part_number="P-1"), None)
+        store = DraftStore()
+
+        def capture():
+            dialog = editor._balloon_editor[0]
+            dialog.fields["balloon"].setText("unfinished")
+            store.save("inspection_front_end", SessionSaveResult(
+                editor.session_key, "Plan", "draft", "Timed out", editor.session_draft(),
+            ))
+            dialog.reject()
+
+        QTimer.singleShot(0, capture)
+        editor.add_characteristic()
+        with LocalApiServer() as server:
+            window = MasterQtShell(session=WorkspaceSession(
+                ApiClient(server.base_url, server.token), FULL_ACCESS, "Shop", local_server=server,
+            ))
+            try:
+                dialog = DraftsDialog(window, window.restore_draft, window._module_label, store)
+                dialog.open_selected()
+                restored = window.pages["inspection_front_end"].plan_view
+                assert restored._pending_balloon["editor"]["fields"]["balloon"] == "unfinished"
+                assert not store.list()
+            finally:
+                window.close()
+    finally:
+        page.close()
+
+
+def test_recovered_inspection_plan_can_save_if_original_is_unchanged(app, shop, messages, monkeypatch):
+    path = shop.tmp / "plan.xlsx"
+    create_plan_workbook(path, InspectionPlan(part_number="P-1", revision="A"))
+    page = QualityBuilderPage(None)
+    restored_page = QualityBuilderPage(None)
+    try:
+        editor = page.plan_view
+        editor._plan_loaded(path, load_plan_workbook(path), False)
+        editor.fields["customer"].setText("Recovered")
+        restored = restored_page.plan_view
+        restored.session_restore(json.loads(json.dumps(editor.session_draft())))
+        messages.answers.extend([QMessageBox.StandardButton.No, QMessageBox.StandardButton.No])
+        restored.refresh_balloon_table()
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args, **_kwargs: (str(path), ""))
+        restored.load_plan()
+        assert restored.fields["customer"].text() == "Recovered"
+        assert not restored.busy
+        restored.save_plan()
+        wait_for(app, lambda: not restored.busy)
+        assert load_plan_workbook(path).customer == "Recovered"
+        assert not restored.has_unsaved_changes()
+        assert messages.shown[-1][0:2] == ("information", "Saved")
+        restored.refresh_balloon_table()
+        wait_for(app, lambda: not restored.busy)
+        assert restored.fields["customer"].text() == "Recovered"
+        assert restored.session_draft()["original_signature"] is not None
+    finally:
+        page.close()
+        restored_page.close()
+
+
+def test_inspection_plan_draft_does_not_replace_an_open_job(app, shop):
+    page = QualityBuilderPage(None)
+    try:
+        editor = page.plan_view
+        editor.fields["part_number"].setText("Draft")
+        draft = editor.session_draft()
+        editor.display_plan(InspectionPlan(part_number="Open job"), shop.tmp / "job.xlsx")
+        with pytest.raises(ValueError, match="Close the current inspection job"):
+            editor.session_restore(draft)
+        assert editor.fields["part_number"].text() == "Open job"
+    finally:
+        page.close()
+
+
+def test_job_plan_draft_retains_source_and_resolves_relative_images(app, shop):
+    page = QualityBuilderPage(None)
+    restored_page = QualityBuilderPage(None)
+    try:
+        job = shop.tmp / "jobs" / "job.xlsx"
+        editor = page.plan_view
+        editor.display_plan(InspectionPlan(
+            part_number="P-1", characteristics=[Characteristic(1, image="detail.png")],
+        ), job)
+        editor.fields["customer"].setText("Draft customer")
+        restored = restored_page.plan_view
+        restored.session_restore(json.loads(json.dumps(editor.session_draft())))
+        assert restored.job_path is None
+        assert restored.get_current_plan().characteristics[0].image == str(job.parent / "detail.png")
+        assert str(job) in restored.status.text() and "open the job separately" in restored.status.text()
+        assert restored.session_draft()["source_job_path"] == str(job)
+    finally:
+        page.close()
+        restored_page.close()
+
+
+def test_inspection_plan_draft_opens_from_workspace_drafts(app, shop, messages):
+    from master_qt.drafts import DraftsDialog
+    from qms_common.session import DraftStore, SessionSaveResult
+
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        window = MasterQtShell(session=WorkspaceSession(client, FULL_ACCESS, "Shop", local_server=server))
+        try:
+            assert window.open_module("inspection_front_end")
+            editor = window.pages["inspection_front_end"].plan_view
+            editor.fields["part_number"].setText("Recovered part")
+            store = DraftStore()
+            store.save("inspection_front_end", SessionSaveResult(
+                editor.session_key, editor.session_title(), "draft", "Timed out", editor.session_draft(),
+            ))
+            editor.display_plan(None, None)
+            dialog = DraftsDialog(window, window.restore_draft, window._module_label, store)
+            dialog.open_selected()
+            assert store.list() == []
+            assert editor.fields["part_number"].text() == "Recovered part"
+            assert editor.has_unsaved_changes()
+        finally:
+            window.close()
+
+
+def test_recovered_inspection_plan_refuses_to_overwrite_changed_file(app, shop, messages, monkeypatch):
+    path = shop.tmp / "plan.xlsx"
+    create_plan_workbook(path, InspectionPlan(part_number="P-1", revision="A"))
+    page = QualityBuilderPage(None)
+    restored_page = QualityBuilderPage(None)
+    try:
+        editor = page.plan_view
+        editor._plan_loaded(path, load_plan_workbook(path), False)
+        editor.fields["customer"].setText("Draft customer")
+        draft = json.loads(json.dumps(editor.session_draft()))
+
+        external = InspectionPlan(part_number="P-1", revision="A", customer="Changed elsewhere")
+        quality_plan.save_plan_workbook(path, external)
+        stat = path.stat()
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+        restored = restored_page.plan_view
+        restored.session_restore(draft)
+        restored.save_plan()
+        wait_for(app, lambda: not restored.busy)
+        assert messages.shown[-1][0:2] == ("critical", "Save Plan Error")
+        assert "changed" in messages.shown[-1][2]
+        assert restored.fields["customer"].text() == "Draft customer"
+        assert load_plan_workbook(path).customer == "Changed elsewhere"
+
+        copy = shop.tmp / "recovered.xlsx"
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args, **_kwargs: (str(copy), ""))
+        restored.save_plan_as()
+        wait_for(app, lambda: not restored.busy)
+        assert load_plan_workbook(copy).customer == "Draft customer"
+        assert load_plan_workbook(path).customer == "Changed elsewhere"
+        assert not restored.has_unsaved_changes()
+
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args, **_kwargs: (str(path), ""))
+        restored.save_plan_as()
+        wait_for(app, lambda: not restored.busy)
+        assert messages.shown[-1][0:2] == ("critical", "Save Plan Error")
+        assert load_plan_workbook(path).customer == "Changed elsewhere"
+    finally:
+        page.close()
+        restored_page.close()
+
+
+def test_saving_a_plan_keeps_the_loaded_job(app, shop, messages):
+    page = QualityBuilderPage(None)
+    try:
+        editor = page.plan_view
+        job = shop.tmp / "job.xlsx"
+        editor.display_plan(InspectionPlan(part_number="P-1", revision="A", customer="Example"), job)
+        editor.current_folder = shop.tmp
+        editor.save_plan()
+        wait_for(app, lambda: editor.current_plan_file is not None and not editor.busy)
+        assert editor.job_path == job
+        assert editor.current_plan_file == shop.tmp / get_inspection_filename("A")
+    finally:
+        page.close()
+
+
+def test_failed_plan_load_keeps_the_job_and_edits(app, shop, messages, monkeypatch):
+    broken = shop.tmp / "broken.xlsx"
+    broken.write_text("not a workbook")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args, **_kwargs: (str(broken), ""))
+    page = QualityBuilderPage(None)
+    try:
+        editor = page.plan_view
+        replaced = []
+        editor.plan_replaced = lambda: replaced.append(True)
+        editor.display_plan(InspectionPlan(part_number="P-1", revision="A", customer="Example"), None)
+        editor.fields["customer"].setText("Edited")
+        editor.load_plan()
+        assert not editor.isEnabled()
+        wait_for(app, lambda: editor.isEnabled() and not editor.busy)
+        assert messages.shown[-1][:2] == ("critical", "Load Plan Error")
+        assert replaced == [] and editor.fields["customer"].text() == "Edited"
+    finally:
+        page.close()
+
+
+def test_inspection_plan_select_part_loads_existing_plan(app, shop, monkeypatch):
+    def select_build(self):
+        self.selected_id = shop.build.entity_id
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(quality_builder.RecordPicker, "exec", select_build)
+    page = QualityBuilderPage(None)
+    try:
+        page.plan_view.select_part()
+        assert not page.plan_view.isEnabled()
+        wait_for(app, lambda: page.plan_view.view.topLevelItemCount() == 1)
+        assert page.plan_view.fields["part_number"].text() == "P-1"
+        assert page.plan_view.fields["revision"].text() == "A"
+        assert page.plan_view.current_plan_file == shop.folder / get_inspection_filename("A")
+        assert page.plan_view.view.topLevelItemCount() == 1
+        wait_for(app, lambda: page.plan_view.isEnabled())
+    finally:
+        page.close()
+
+
+def test_inspection_plan_groups_actions_into_menus_and_part_number_button(app, shop, monkeypatch):
+    page = QualityBuilderPage(None)
+    try:
+        plan = page.plan_view
+        form = plan.layout().itemAt(0).layout()
+        label_item = form.itemAt(0, QFormLayout.ItemRole.LabelRole)
+        assert label_item.widget() is plan.part_button and plan.part_button.text() == "Part Number"
+        assert form.itemAt(0, QFormLayout.ItemRole.FieldRole).widget() is plan.fields["part_number"]
+
+        menus = {button.text(): [a.text() for a in button.menu().actions() if not a.isSeparator()]
+                 for button in plan.findChildren(QPushButton) if button.menu() is not None}
+        assert menus == {
+            "Plan": ["New Plan", "Load Plan", "Save Plan", "Save Plan As..."],
+            "Balloons": ["Add Balloon", "Remove Balloon", "Refresh Balloons",
+                         "Set Location...", "Set Image...", "Clear Image"],
+            "PDF": ["Browse...", "Show Drawing", "Open PDF", "Scan PDF", "Review Extracted"],
+        }
+
+        picked = []
+        monkeypatch.setattr(plan, "select_part", lambda: picked.append(True))
+        plan.part_button.click()
+        assert picked == [True]
+    finally:
+        page.close()
+
+
+def test_pdf_location_transform_round_trips_rotated_pages(tmp_path):
+    path = tmp_path / "rotated.pdf"
+    with fitz.open() as document:
+        page = document.new_page(width=200, height=100)
+        page.set_rotation(90)
+        document.save(path)
+    document = PdfDocument(path)
+    try:
+        original = (20.0, 15.0, 80.0, 40.0)
+        displayed = document.displayed_box(1, original)
+        restored = document.stored_box(1, displayed)
+        assert restored == pytest.approx(original)
+    finally:
+        document.close()
+
+
+def test_stock_image_manager_uploads_without_deleting_source(app, shop, tmp_path, monkeypatch):
+    source = tmp_path / "stock.png"
+    with fitz.open() as document:
+        page = document.new_page(width=200, height=100)
+        page.draw_rect((20, 20, 180, 80), color=(0, 0, 1))
+        page.get_pixmap().save(source)
+    folder = tmp_path / "shared-images"
+    folder.mkdir()
+    monkeypatch.setattr(quality_plan.QFileDialog, "getOpenFileName", lambda *_args, **_kwargs: (str(source), ""))
+    monkeypatch.setattr(
+        quality_plan.QFileDialog, "getExistingDirectory", lambda *_args, **_kwargs: str(folder),
+    )
+    page = QualityBuilderPage(None)
+    try:
+        manager = quality_plan.StockImageManager(page, folder)
+        manager.upload_button.click()
+        copied = folder / source.name
+        assert copied.is_file() and source.is_file()
+        assert manager.files.count() == 1
+        assert manager._selected_path() == copied
+        manager.close()
+    finally:
+        page.close()
+
+
+def test_stock_image_manager_clears_the_preview_without_errors(app, tmp_path, monkeypatch):
+    folder = tmp_path / "shared-images"
+    folder.mkdir()
+    with fitz.open() as document:
+        document.new_page(width=200, height=100).draw_rect((20, 20, 180, 80), color=(0, 0, 1))
+        document[0].get_pixmap().save(folder / "stock.png")
+    errors = []
+    monkeypatch.setattr("sys.excepthook", lambda *args: errors.append(args))
+    manager = quality_plan.StockImageManager(None, folder)
+    manager.files.setCurrentRow(0)
+    assert not manager.preview.pixmap().isNull()
+    manager.refresh()
+    assert manager.preview.pixmap().isNull()
+    assert manager.preview.text() == "Select a stock image to preview."
+    assert errors == []
+    manager.deleteLater()
+
+
+def test_choose_po_opens_linked_inspection_and_hides_closed_lines(app, shop, messages, monkeypatch):
+    order, _traveler, path = linked_inspection(shop.build)
+    closed = order.line_items[0].entity_id
+    PurchaseOrderStore.set_line_closed(closed, True)
+    open_order = PurchaseOrder(customer="Example", po_number="OPEN")
+    open_order.add_line_item("P-1", "A", 4, "2026-12-01", shop.build.entity_id)
+    PurchaseOrderStore.save(open_order)
+    pickers = []
+
+    class Picker:
+        def __init__(self, parent, records, **options):
+            self.parent, self.records, self.options = parent, records, options
+            self.selected_id = pickers_choice.pop(0)
+            pickers.append(self)
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+    pickers_choice = [closed, open_order.line_items[0].entity_id]
+    monkeypatch.setattr(quality_builder, "RecordPicker", Picker)
+    with LocalApiServer() as server:
+        page = QualityBuilderPage(ApiClient(server.base_url, server.token), "Pat Inspector")
+        try:
+            info = page.job_info
+            info.choose_po_inspection()
+            wait_for(app, lambda: info.current_job_path == path and not info.busy)
+            options = pickers[0].options
+            assert (options["title"], options["action"]) == ("Choose PO / Inspection", "Open / Prepare")
+            label, keep = options["filter_toggle"]
+            records = {record["id"]: record for record in pickers[0].records}
+            assert label == "Hide closed lines"
+            assert records[closed]["status"] == "Closed" and not keep(records[closed])
+            assert keep(records[open_order.line_items[0].entity_id])
+            assert info.po_number.text() == order.display_number and info.quantity.text() == "8"
+            assert page.plan_view.fields["part_number"].text() == "P-1"
+            assert [row[5] for row in plan_rows(page)] == ["Length"]
+
+            real = RecordPicker(page, pickers[0].records, **options)
+            assert real.model.rowCount() == 1
+            real.filter_switch.setChecked(False)
+            assert real.model.rowCount() == 2
+            real.deleteLater()
+
+            messages.answers.append(QMessageBox.StandardButton.No)
+            info.choose_po_inspection()
+            wait_for(app, lambda: len(pickers) == 2 and not info.busy)
+            assert messages.shown[-1] == (
+                "question", "Create Job", NOT_PREPARED.format(source="PO line"),
+            )
+            assert info.current_job_path == path
+            pickers_choice.append(open_order.line_items[0].entity_id)
+            info.create_button.click()
+            wait_for(app, lambda: not info.busy)
+            assert info.current_job_path != path and info.po_number.text() == "OPEN", messages.shown
+            info.save_details("New Inspector", "2026-12-16", "4")
+            wait_for(app, lambda: not info.busy)
+            saved = load_workbook_data(info.current_job_path)
+            assert saved.batch.inspector == "New Inspector"
+            assert saved.batch.inspection_date == "2026-12-16"
+            assert saved.plan.characteristics[0].description == "Length"
+            assert quality_builder.inspection_line_id(info.current_job_path) == open_order.line_items[0].entity_id
+        finally:
+            page.close()
+
+
+def test_material_tag_preserves_queued_measurements_and_rejects_stale_headers(app, shop, messages, monkeypatch):
+    order, _, path = linked_inspection(shop.build)
+    pdf = shop.tmp / "heat.pdf"
+    pdf.write_bytes(b"%PDF certificate")
+    record, _ = CertificateStore.register(Certificate(cert_number="MC-42", heat_number="123"), pdf)
+    with LocalApiServer() as server:
+        page = QualityBuilderPage(ApiClient(server.base_url, server.token), "Pat Inspector")
+        try:
+            load(page, path, monkeypatch)
+            info = page.job_info
+            workbook = load_workbook_data(path)
+            batch_id = workbook.batch.batch_id
+            workbook.parts.append(Part("P1", batch_id, status="PASS"))
+            workbook.measurements.append(Measurement("M1", batch_id, "P1", 1, final_measurement=1.005, result="PASS"))
+            workbook.documents.append(Document("D1", batch_id, "Drawing", "drawing.pdf"))
+            page.inspection._queue_workbook_save(workbook)
+            info.tag.setText(labels.scan_payload(record))
+            info.use_tag_button.click()
+            wait_for(app, lambda: not info.busy)
+            saved = load_workbook_data(path)
+            assert saved.batch.material_certificate == "MC-42", messages.shown
+            assert saved.measurements[0].final_measurement == 1.005
+            assert [doc.document_id for doc in saved.documents] == ["D1", record.entity_id]
+            assert Path(info.cert_path.text()).samefile(CertificateStore.pdf(record))
+            assert page.inspection.batch.material_certificate == "MC-42"
+            assert quality_builder.inspection_line_id(path) == order.line_items[0].entity_id
+            saved.batch.inspector = "Other Inspector"
+            save_workbook_data(path, saved)
+            info.save_details("Pat Inspector", "", "8")
+            wait_for(app, lambda: not info.busy)
+            assert "Reload" in messages.shown[-1][2]
+            assert load_workbook_data(path).batch.inspector == "Other Inspector"
+        finally:
+            page.close()
+
+
+def test_scan_traveler_opens_inspection_and_needs_new_job_before_another(app, shop, messages):
+    order, traveler, path = linked_inspection(shop.build)
+    with LocalApiServer() as server:
+        page = QualityBuilderPage(ApiClient(server.base_url, server.token), "Pat Inspector")
+        try:
+            info = page.job_info
+            info.scan.setText(scan_payload(traveler.entity_id))
+            info.scan_traveler()
+            wait_for(app, lambda: info.current_job_path == path and not info.busy)
+            assert info.scan.text() == "" and info.scan_status.text() == OPENED
+            assert info.po_number.text() == order.display_number
+
+            info.scan.setText(scan_payload(traveler.entity_id))
+            info.scan_traveler()
+            assert "Use New Job before scanning another traveler" in info.scan_status.text()
+            assert messages.shown[-1][:2] == ("critical", "Scan Traveler")
+
+            info.new_job()
+            info.scan.setText(scan_payload(traveler.entity_id))
+            messages.answers.append(QMessageBox.StandardButton.No)
+            info.scan_traveler()
+            wait_for(app, lambda: not info.busy)
+            assert messages.shown[-1][1] == "Change Inspection Plan"
+            assert info.current_job_path is None
+
+            info.scan_traveler()
+            wait_for(app, lambda: info.current_job_path == path and not info.busy)
+        finally:
+            page.close()
+
+
+def test_inspection_records_pass_remeasure_and_fail_then_results_show_them(app, shop, messages, monkeypatch):
+    monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [CALIPER])
+    monkeypatch.setattr("master_qt.quality_equipment.load_asset_tag_options", lambda: [CALIPER])
+    monkeypatch.setattr(quality_inspection, "asset_evidence", lambda tag, _when, _method, asset_id="": SimpleNamespace(
+        current_tag=tag, asset_id=asset_id, name="Caliper", event_id="E-1", certificate_number="C-1",
+        certificate_path="",
+    ))
+
+    def run(dialog):
+        dialog.tree.selectAll()
+        dialog._assign_selected(0)
+        dialog.save()
+        return dialog.saved
+
+    monkeypatch.setattr(EquipmentSetupDialog, "run", run)
+    path = job_workbook(
+        shop.tmp,
+        Characteristic(1, "Length", nominal=1, plus_tolerance=.01, minus_tolerance=.01, inspection_method="Caliper"),
+        Characteristic(2, "Width", nominal=2, plus_tolerance=.01, minus_tolerance=.01, inspection_method="Caliper"),
+    )
+    page = QualityBuilderPage(None, "Pat Inspector")
+    page.resize(1100, 800)
+    page.show()
+    inspection = page.inspection
+    try:
+        load(page, path, monkeypatch)
+        page.tabs.setCurrentWidget(page.inspection_scroll)
+        wait_for(app, lambda: inspection.active)
+        assert [item.asset_tag for item in page.plan_view.plan.characteristics] == ["CAL-1", "CAL-1"]
+
+        def measure(value: str) -> None:
+            wait_for(app, lambda: not inspection.advance_pending)
+            # Offscreen windows lose focus when dialogs close; clicking the field resumes.
+            inspection.resume_inspection()
+            inspection.measurement_entry.setText(value)
+            inspection.evaluate_measurement()
+
+        measure("1.005")
+        measure("2.5")
+        assert inspection.decision_open
+        inspection.decision_dialog.buttons["Remeasure (Ctrl+R)"].click()
+        assert not inspection.decision_open and inspection.measurement_entry.text() == ""
+        measure("2.004")
+        wait_for(app, lambda: inspection.state == "Complete")
+        inspection.start_next_part()
+        assert inspection.part_id.text() == "B-1-002"
+        measure("1.5")
+        inspection.decision_dialog.buttons["Fail"].click()
+        assert inspection.part_id.text() == "B-1-003"
+
+        page.tabs.setCurrentWidget(page.results)
+        results = page.results
+        assert results.summary.topLevelItem(0).text(4) == "1.2525"
+        assert results.summary.topLevelItem(1).text(4) == "2.004"
+        assert results.part_label.text() == "Part Number: B-1-001 (1 of 2)"
+        assert [results.detail.topLevelItem(row).text(7) for row in range(2)] == ["PASS", "PASS"]
+        assert results.detail.topLevelItem(0).text(8) == "CAL-1"
+        results.show_next_part()
+        assert [results.detail.topLevelItem(row).text(7) for row in range(2)] == ["FAIL", "SKIP"]
+        assert page.confirm_close()
+        saved = load_workbook_data(path)
+        assert {part.part_id: part.status for part in saved.parts} == {"B-1-001": "PASS", "B-1-002": "FAIL"}
+    finally:
+        page.close()
+
+
+def test_plan_drawing_outlines_the_selected_balloon(app, shop, messages, monkeypatch):
+    import fitz
+
+    document = fitz.open()
+    document.new_page(width=400, height=300)
+    document.save(shop.tmp / "drawing.pdf")
+    document.close()
+    settings = QSettings(str(shop.tmp / "drawing.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(
+        quality_plan, "DrawingWindow", lambda parent, title: DrawingWindow(parent, title, settings),
+    )
+    path = job_workbook(
+        shop.tmp,
+        Characteristic(1, "Length", nominal=1, pdf_page=1, pdf_x=100, pdf_y=50, pdf_width=20, pdf_height=10),
+        inspection_pdf="drawing.pdf",
+    )
+    page = QualityBuilderPage(None)
+    try:
+        load(page, path, monkeypatch)
+        plan = page.plan_view
+        assert plan.pdf_path() == shop.tmp / "drawing.pdf" and plan.show_drawing_action.isEnabled()
+        plan.show_drawing()
+        window = plan.drawing_window
+        assert window.windowTitle() == "Inspection Plan Drawing - P-1 rev A"
+        plan.view.setCurrentItem(plan.view.topLevelItem(0))
+        assert window.view.box == (100, 50, 120, 60)
+        assert window.status.text() == "Balloon 1: Length"
+        window.close()
+        app.processEvents()
+        assert plan.drawing_window is None
+    finally:
+        page.close()
+
+
+def test_quality_builder_opens_in_shell_fits_and_guards_close(app, shop, tmp_path, monkeypatch):
+    stopped = []
+    monkeypatch.setattr(shell, "stop_measurement_modules", lambda: stopped.append(True))
+    with LocalApiServer() as server:
+        session = WorkspaceSession(ApiClient(server.base_url, server.token), FULL_ACCESS, "Test API")
+        window = MasterQtShell(
+            session=session, settings=QSettings(str(tmp_path / "layout.ini"), QSettings.Format.IniFormat),
+        )
+        window.resize(1000, 600)
+        window.show()
+        try:
+            assert window.open_module("inspection_front_end")
+            page = window.stack.currentWidget()
+            assert isinstance(page, QualityBuilderPage)
+            for index in range(page.tabs.count()):
+                page.tabs.setCurrentIndex(index)
+                app.processEvents()
+                assert page.horizontalScrollBar().maximum() == 0, page.tabs.tabText(index)
+                assert page.widget().height() >= page.widget().minimumSizeHint().height()
+            assert [page.tabs.tabText(index) for index in range(page.tabs.count())] == [
+                "Job Info", "Inspection Plan", "In Process", "Inspection", "Results",
+            ]
+            menu = window.module_menus["inspection_front_end"]
+            assert menu.title() == "Settings"
+            assert [(action.text(), action.isEnabled()) for action in menu.actions()] == [
+                ("Stock Inspection Images...", True), ("Measurement Devices...", True),
+            ]
+            monkeypatch.setattr(page, "confirm_close", lambda: False)
+            window.close()
+            assert window.isVisible() and not stopped
+            monkeypatch.setattr(page, "confirm_close", lambda: True)
+        finally:
+            window.close()
+    assert stopped == [True]

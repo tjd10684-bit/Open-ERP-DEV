@@ -76,12 +76,9 @@ def test_window_title_and_help_menu_show_version(tmp_path, monkeypatch):
         root.update()
         assert root.title() == f"Open ERP {__version__}"
         menu = shell._menu_model
-        labels = [menu.entrycget(index, "label") for index in range(menu.index("end") + 1)]
-        assert labels[-1] == "Help"
-        help_menu = root.nametowidget(menu.entrycget(menu.index("end"), "menu"))
-        about_index = next(index for index in range(help_menu.index("end") + 1)
-                           if help_menu.entrycget(index, "label") == "About Open ERP...")
-        help_menu.invoke(about_index)
+        assert menu.entrycget("end", "label") == "Help"
+        help_menu = root.nametowidget(menu.entrycget("end", "menu"))
+        help_menu.invoke("About Open ERP...")
     finally:
         root.destroy()
     assert f"version {__version__}" in shown[0]
@@ -115,11 +112,19 @@ def test_about_text_carries_the_legal_notices(isolated_log, monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize("api_setting", ["0", "1"])
-def test_self_test_opens_every_module_and_restores_dialogs(isolated_log, monkeypatch, api_setting):
+def test_self_test_opens_every_module_and_restores_dialogs(isolated_log, monkeypatch, api_setting, tmp_path):
+    from inspection_front_end import stores
+    from inspection_tools import db as metrology_db
+
     monkeypatch.setenv("OPEN_ERP_API", api_setting)
+    metrology_before = tmp_path / "metrology-before.sqlite3"
+    monkeypatch.setattr(metrology_db, "_database_path", metrology_before)
     originals = (messagebox.showinfo, messagebox.askyesno)
     assert entry.run_self_test() == 0
     assert (messagebox.showinfo, messagebox.askyesno) == originals
+    # Shared screens must not keep using the stopped self-test API or its deleted database.
+    assert isinstance(stores.active().metrology, stores.LocalMetrologyLookups)
+    assert metrology_db._database_path == metrology_before
     for handler in diagnostics.logger.handlers:
         handler.flush()
     log_text = isolated_log.read_text(encoding="utf-8")

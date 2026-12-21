@@ -54,7 +54,7 @@ def default_work_center(op_type: str) -> str:
 
 def validate_work_center(value: str) -> str:
     if (not isinstance(value, str) or value != value.strip() or len(value) > 40
-            or value.casefold() in ("new", "delivered", "not started", "complete", "shipped")
+            or value.casefold() in ("new", "delivered", "not started", "complete", "shipped", "invoiced")
             or any(ord(char) < 32 for char in value)):
         raise ValueError("Work center must be blank or a work-center type of at most 40 characters, not a status.")
     return value
@@ -85,7 +85,8 @@ def work_center_choices() -> tuple[str, ...]:
         if exists:
             return tuple(row[0] for row in connection.execute(
                 """SELECT name FROM shop_board_stages
-                   WHERE name NOT IN ('New','Delivered','Not Started','Complete','Shipped') ORDER BY position"""
+                   WHERE name NOT IN ('New','Delivered','Not Started','Complete','Shipped','Invoiced')
+                   ORDER BY position"""
             ))
     return WORK_CENTER_TYPES
 

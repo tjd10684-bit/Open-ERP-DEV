@@ -373,6 +373,11 @@ class ScheduleCloseIn(BaseModel):
     line_ids: list[Annotated[str, Field(min_length=1, max_length=128)]]
 
 
+class ScheduleAutoCloseOut(BaseModel):
+    line_ids: list[str]
+
+
+
 class PartOperationLineModel(BaseModel):
     op_type: str = ""
     description: str = ""
@@ -672,6 +677,11 @@ class EmployeeList(BaseModel):
 
 class WorkSessionList(BaseModel):
     sessions: list[WorkSession]
+
+
+class CheckedWorkSession(BaseModel):
+    session: WorkSession
+    baseline: WorkSession | None
 
 
 class PartBuildStatusIn(BaseModel):
@@ -1515,10 +1525,11 @@ def create_app(
 
         return app
 
-    from . import agent_reads, blankets, documents, maintenance, settings
+    from . import agent_reads, blankets, desktop_access, documents, maintenance, settings
 
     agent_reads.register(app)
     blankets.register(app)
+    desktop_access.register(app)
     documents.register(app)
     maintenance.register(app)
     settings.register(app)
@@ -1769,6 +1780,10 @@ def create_app(
         except StaleRecordError as error:
             raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
 
+    @app.post("/v1/master-schedule/auto-close")
+    def auto_close_paid_lines() -> ScheduleAutoCloseOut:
+        return ScheduleAutoCloseOut(line_ids=ScheduleStore.auto_close_paid_lines())
+
     @app.get("/v1/quotes")
     def quote_summaries() -> QuoteList:
         return QuoteList(quotes=QuoteStore.list_summaries())
@@ -1947,6 +1962,20 @@ def create_app(
             # The database's overlap guard catches a session saved concurrently by another PC.
             raise HTTPException(409, {"error": "conflict", "message": str(error)}) from error
         return payload
+
+    @app.post("/v1/time-sessions/{entity_id}/checked")
+    def save_checked_time_session(payload: CheckedWorkSession, entity_id: stored_id) -> WorkSession:
+        if payload.session.entity_id != entity_id:
+            raise HTTPException(400, {"error": "invalid", "message": "Work session ID does not match the URL."})
+        try:
+            SessionStore.save_checked(payload.session, payload.baseline)
+        except StaleRecordError as error:
+            raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+        except (DatabaseError, sqlite3.Error) as error:
+            raise HTTPException(409, {"error": "conflict", "message": str(error)}) from error
+        return payload.session
 
     @app.delete("/v1/time-sessions/{entity_id}", status_code=204)
     def delete_time_session(entity_id: stored_id) -> None:

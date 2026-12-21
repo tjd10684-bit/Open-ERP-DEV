@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -62,6 +63,22 @@ def test_create_database_and_open_connection_enable_foreign_keys(tmp_path):
             assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     finally:
         configure_database(None)
+
+
+def test_create_database_does_not_replace_file_created_at_same_time(tmp_path, monkeypatch):
+    path = (tmp_path / "workspace.sqlite3").resolve()
+    original_open = Path.open
+
+    def competing_create(self, mode="r", *args, **kwargs):
+        if self == path and mode == "xb":
+            with original_open(self, "wb") as existing:
+                existing.write(b"other workspace")
+        return original_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", competing_create)
+    with pytest.raises(FileExistsError, match="already exists"):
+        create_database_file(path)
+    assert path.read_bytes() == b"other workspace"
 
 
 def test_database_registry_remembers_and_forgets_selected_database(tmp_path):

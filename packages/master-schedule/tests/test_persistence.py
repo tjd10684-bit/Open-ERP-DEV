@@ -1,4 +1,5 @@
 import pytest
+from datetime import date, timedelta
 
 from qms_common import database as suite_database
 from qms_common.database import create_database_file, open_connection
@@ -8,8 +9,8 @@ from invoicing.persistence import InvoiceStore
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 
-from master_schedule.persistence import ScheduleStore, ensure_schema
-from master_schedule.schedule_model import BLANKET, COMPLETE, NEW, PAID
+from master_schedule.persistence import AUTO_CLOSED, LINE_REOPENED, ScheduleStore, ensure_schema
+from master_schedule.schedule_model import BLANKET, CLOSED, COMPLETE, NEW, PAID
 
 
 @pytest.fixture
@@ -196,6 +197,31 @@ def test_bulk_close_rechecks_all_lines_before_writing(purchase_order, selected_d
     ScheduleStore.close_confirmed_lines(confirmed)
     assert PurchaseOrderStore.closed_line_ids() == set(confirmed)
     assert [row.line_id for row in ScheduleStore.load_rows()] == [other.entity_id]
+
+
+def test_lines_close_after_60_days_in_paid_and_reopening_restarts_the_count(purchase_order, selected_database):
+    po, invoice = purchase_order
+    line = po.line_items[2]
+    with open_connection(selected_database) as connection:
+        connection.execute("INSERT INTO shop_board_cards VALUES (?, 'Delivered', 1, '', ?)",
+                           (line.entity_id, "2026-07-20T12:00:00+00:00"))
+    assert ScheduleStore.auto_close_paid_lines(date(2027, 1, 1)) == []  # delivered but unpaid
+    InvoiceStore.set_paid_date(invoice.entity_id, "2026-08-01")
+    assert ScheduleStore.auto_close_paid_lines(date(2026, 9, 29)) == []
+    assert ScheduleStore.auto_close_paid_lines(date(2026, 9, 30)) == [line.entity_id]
+    assert PurchaseOrderStore.closed_line_ids() == {line.entity_id}
+    assert _by_part(ScheduleStore.load_rows(include_closed=True))["INVOICED"].status == CLOSED
+    assert ScheduleStore.auto_close_paid_lines(date(2027, 1, 1)) == []
+
+    ScheduleStore.reopen_confirmed_line(line.entity_id)
+    today = date.today()
+    assert ScheduleStore.paid_lines_to_close(today + timedelta(days=59)) == []
+    assert ScheduleStore.auto_close_paid_lines(today + timedelta(days=60)) == [line.entity_id]
+    ScheduleStore.set_line_closed(line.entity_id, False)
+    with open_connection(selected_database) as connection:
+        actions = [record["action"] for record in connection.execute(
+            "SELECT action FROM shop_board_events WHERE line_id=? ORDER BY id", (line.entity_id,))]
+    assert actions == [AUTO_CLOSED, LINE_REOPENED, AUTO_CLOSED, LINE_REOPENED]
 
 def test_schema_v2_marks_imported_blanket_balances_once(selected_database):
     po = PurchaseOrder(po_number="78051", customer="Sampleton", date_received="2026-07-10")

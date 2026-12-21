@@ -9,7 +9,7 @@ import os
 import sqlite3
 import threading
 from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Callable, Iterator
@@ -429,6 +429,24 @@ def begin_write(connection: Connection) -> None:
         connection.execute("BEGIN IMMEDIATE")
 
 
+def stamp_after(previous: str | None, now: datetime) -> str:
+    """UTC ISO timestamp for a write: ``now``, or one microsecond after ``previous`` if the clock
+    has not passed it.
+
+    Saves within one clock tick would otherwise share a stamp, so a stale-save version check or
+    a newest-first sort could not tell them apart. Read ``previous`` inside the write transaction."""
+    stamp = now.astimezone(timezone.utc)
+    if previous:
+        try:
+            earlier = datetime.fromisoformat(previous)
+        except ValueError:
+            return stamp.isoformat()
+        if earlier.tzinfo is None:
+            earlier = earlier.replace(tzinfo=timezone.utc)
+        stamp = max(stamp, earlier.astimezone(timezone.utc) + timedelta(microseconds=1))
+    return stamp.isoformat()
+
+
 # Schema setup runs on almost every store call. Each setup function runs once per process for a
 # given database file and schema state, then is skipped, so reads stay reads. The key includes
 # the file identity (catches a restored or replaced file), SQLite's schema cookie (bumped by any
@@ -693,9 +711,12 @@ def has_suite_schema(connection: Connection) -> bool:
 
 def create_database_file(path: str | Path) -> Path:
     database_path = Path(path).expanduser().resolve()
-    if database_path.exists():
-        raise FileExistsError(f"Database file already exists: {database_path}")
     database_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with database_path.open("xb"):
+            pass
+    except FileExistsError:
+        raise FileExistsError(f"Database file already exists: {database_path}") from None
     try:
         connection = sqlite3.connect(database_path)
         try:

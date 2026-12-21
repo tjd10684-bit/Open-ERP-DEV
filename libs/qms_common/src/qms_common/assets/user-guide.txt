@@ -11,6 +11,13 @@ Right-click the Logo area in Company Profile for help on that topic.
 New to the program? In the suite, Help > Guided Tour opens a picture tour of the job pipeline in your web browser:
 hover a highlighted button to see what it does. It ends with a tester checklist.
 
+Qt evaluation: this guide and the picture tour describe the Tk client. Qt screens
+and commands can differ; some commands are not available yet. In a local Qt
+workspace, the idle-timeout warning appears two minutes before closing. Supported
+unfinished work is kept as drafts; Tooling Library work and unsupported dialogs
+may be lost. If a draft or automatic snapshot fails, Qt stays open and reports it.
+Automatic snapshots are skipped when disabled in Backup Settings.
+
 CONTENTS
   Getting Started and Shared Settings
     Keyboard Shortcuts and Foot Pedals
@@ -1452,7 +1459,7 @@ What it is for
 Invoice Builder bills shipped quantities against one customer PO or release,
 makes the invoice PDF and packing labels, gathers shipping documents and records
 payment. Saved invoices set the Master Schedule billing status (NOT INVOICED,
-PARTIAL, INVOICED or PAID), decide when a board card may move to Delivered, and
+PARTIAL, INVOICED or PAID), decide when a board card may move to Invoiced or Delivered, and
 feed Finance revenue (by invoice date) and receivables. An invoiced PO cannot be
 deleted in PO Builder. The Invoice Builder menu has no settings yet.
 
@@ -1838,9 +1845,9 @@ terms are saved.
 
 Shop Board
 The Board tab shows one card per open production PO line and per manufactured
-component job. A component's card finishes at Complete (never Delivered) and has its
+component job. A component's card finishes at Complete (never Invoiced or Delivered) and has its
 own route, progress and history. Columns start as New,
-Material, Saw, Lathe, Mill, Outsource, Inspection, Complete and Delivered.
+Material, Saw, Lathe, Mill, Outsource, Inspection, Complete, Invoiced and Delivered.
 Customer/search/status filters apply. Closed lines and Blanket commitments are
 excluded. Show delivered reveals cards normally hidden after delivery.
 
@@ -1855,11 +1862,13 @@ PARTIAL, INVOICED or PAID. Creating an invoice or paying it does not move a card
 Lines without saved board progress are NEW; old manual production notes do not
 override the board. CLOSED and BLANKET retain their special meanings.
 
-Delivered requires saved invoices linked to the exact PO line covering the full
+Move a billed lot to Invoiced while it awaits delivery. Production stays COMPLETE.
+You can also move a finished, fully billed lot straight to Delivered.
+Invoiced and Delivered require saved invoices linked to the exact PO line covering the full
 ordered quantity, plus a reviewed, unchanged, finished route. Several invoices
 can cover the lot; a partial invoice alone is not enough. Invoice coverage and
 delivery eligibility appear on a card once its route is finished and it sits in
-Complete; the selected-card detail line shows it at any stage. Invoice PDFs are
+Complete or Invoiced; the selected-card detail line shows it at any stage. Invoice PDFs are
 optional. The move rechecks coverage, so a changed invoice cannot bypass the
 requirement.
 Close Line requires Delivered production and Paid billing. Its confirmation can
@@ -1950,7 +1959,7 @@ Operation corrects an accidental check-off. No timers or employee sign-offs.
 
 Move Only changes location without completing work. Drag to the next station:
 Yes finishes the operation, No only relocates, Cancel changes nothing. Unexpected
-drops only relocate. Finish the route before Complete or Delivered. These shop moves
+drops only relocate. Finish the route before Complete, Invoiced or Delivered. These shop moves
 never create invoices, record payment or change traveler instructions.
 
 Each card's top header shows the part number and revision, colored to match the

@@ -16,7 +16,7 @@ def register(app: FastAPI) -> None:
         BoardActionIn, BoardAdvanceIn, BoardAssignmentsIn, BoardCardModel, BoardProposalOut,
         BoardRelocateIn, BoardReviewIn, BoardSnapshotOut, BoardStationIn, BoardStepModel, MachineModel,
         ScheduleCloseIn, ScheduleCommentIn, ScheduleRowOut, ScheduleRowsOut, ScheduleStatusIn,
-        StaleRecordError, _board_call, database_backend,
+        ScheduleAutoCloseOut, StaleRecordError, _board_call, database_backend,
     )
 
     @app.get("/v1/master-schedule/rows")
@@ -231,3 +231,13 @@ def register(app: FastAPI) -> None:
             )
         except StaleRecordError as error:
             raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
+
+    @app.post("/v1/master-schedule/auto-close")
+    def auto_close_paid_lines(
+        request: Request, role: Annotated[accounts.AccessRole, Depends(auth.require_schedule_full)],
+    ) -> ScheduleAutoCloseOut:
+        return ScheduleAutoCloseOut(line_ids=ScheduleStore.auto_close_paid_lines(
+            audit=lambda line_ids: audit.business_before_commit(
+                request, role, "master_schedule.lines.auto_close", line_ids,
+            ),
+        ))

@@ -192,17 +192,25 @@ Crystal Ball access in the main app; it does not reserve stock or change any ord
 
 ## Shop Board
 
+In Qt, open **Planning & Reports > Shop Board** directly. The board and Master Schedule use
+the same permissions and production data, with independent filters. In Tk, Board remains a
+Master Schedule tab.
+
 In API mode (the default; `OPEN_ERP_API=0` turns it off), the board snapshot, route review, production progress, history,
 work-center setup and machine-capacity changes run through the authenticated application API;
 the server rechecks board versions and source routes before writes. Shop-floor document discovery
 still uses the configured local document folder.
 
 **Board** is an operation-aware Kanban view: one card per open Standard/Release PO line
-and manufactured component job. Component jobs finish at Complete, never Delivered.
+and manufactured component job. Component jobs finish at Complete, never Invoiced or Delivered.
 Closed lines and Blanket commitments are excluded. Search, customer and schedule-status filters
 apply to the board and its load totals. Default columns are **New, Material, Saw,
-Lathe, Mill, Outsource, Inspection, Complete, Delivered**. **Add Work Center...** inserts an
+Lathe, Mill, Outsource, Inspection, Complete, Invoiced, Delivered**. **Add Work Center...** inserts an
 additional center before Complete; it does not change saved routes or operation types.
+These are persisted columns. **Paid** is reserved for Qt's always-visible view after Delivered; it
+contains only Delivered cards whose full invoice coverage is paid, without changing their saved
+board location, and cannot be added as a work center. Qt closes a line after 60 days in Paid (see
+**Automatic close** below), which removes its card.
 
 Cards show customer, PO/release, part/revision, full ordered quantity, due date, current
 operation, next station and progress. Prices do not appear on cards or the board summary.
@@ -211,9 +219,12 @@ job) means no operations have been performed; leaving New means IN PROCESS. Fini
 operation means COMPLETE. Explicitly moving the finished lot to Delivered means DELIVERED.
 Creating an invoice or recording payment never moves a card or changes production status.
 Moves never create invoices, record payment, close a PO line or change a traveler.
-Delivered cards are hidden unless **Show delivered** is checked.
+The Tk board hides Delivered cards unless **Show delivered** is checked. Qt always shows Delivered
+and Paid; clearing payment returns a card to Delivered on the next board refresh.
 
-Delivery requires a frozen, unchanged, finished route and saved invoices linked to this
+Use **Invoiced** to distinguish billed lots awaiting delivery. Production remains COMPLETE
+until the lot moves to Delivered. Moving directly from Complete to Delivered is also allowed.
+Both moves require a frozen, unchanged, finished route and saved invoices linked to this
 exact PO line covering its full ordered quantity. Several partial invoices may supply the
 coverage; one partially billed lot is not eligible. Coverage is checked again inside the move's
 write transaction, even if invoices changed since the card was displayed. Both board views show
@@ -223,7 +234,9 @@ Invoice PDFs do not have to be generated for a saved invoice to count.
 Existing Not Started/Shipped columns and card locations migrate to New/Delivered without
 resetting steps, estimates or history. Old recovery exports receive the same conversion.
 Historical event descriptions retain their original wording. A conflicting custom column named
-New or Delivered reports an explicit migration error rather than merging columns.
+New, Invoiced or Delivered reports an explicit migration error rather than merging columns.
+Existing boards gain Invoiced before Delivered. Upgrade all clients sharing a workspace
+together so older clients do not mistake it for a work center (see [ADR 0026](../../docs/adr/0026-invoiced-board-column.md)).
 
 ### Automatic routing and optional review
 
@@ -233,7 +246,7 @@ operation after the current one (Complete after the final operation); finished c
 their current column color. There is no separate Next line. Colors remain consistent in
 light/dark themes and when selected; custom work centers receive stable colors too.
 Invoice status appears on cards only after every operation is finished and the card is in
-Complete. Selected-card invoice details and delivery safeguards remain available.
+Complete or Invoiced. Selected-card invoice details and delivery safeguards remain available.
 
 Complete routes can move immediately, without a separate review confirmation. A single saved traveler supplies its frozen operation
 order, otherwise the linked Part Build supplies a provisional planning route. Note-only and
@@ -271,8 +284,8 @@ frozen routes, manual overrides and progress are retained; they are not replaced
   the one the card moves to (or **Complete**) and confirm. Everything before it is finished.
 - **Move Only...** changes physical location without finishing work. Dragging to the next
   center asks **Yes** to finish, **No** to relocate only, or **Cancel**. An unexpected drop
-  offers relocation only. Unfinished work cannot be moved into Complete or Delivered.
-  Delivered also requires full invoice coverage. A card with completed operations cannot
+  offers relocation only. Unfinished work cannot be moved into Complete, Invoiced or Delivered.
+  Invoiced and Delivered also require full invoice coverage. A card with completed operations cannot
   return to New without reopening those operations or explicitly resetting its route.
 - **Reopen Last Operation** corrects an accidental check-off and returns to that operation's
   work center. Finish actions, moves and route resets are timestamped in **History...**.
@@ -591,6 +604,13 @@ For a component, it opens the owning assembly review and selects that component 
   closed). **Reopen Line** undoes it (tick *Show closed* to find it). For single-line closes,
   check **Don't show this again this session** and choose Yes to skip later close
   confirmations until Open ERP exits. Choosing No does not turn off confirmations.
+- **Automatic close after 60 days in Paid (Qt):** when a full-access user opens or refreshes the
+  Qt Shop Board or Master Schedule, open lines that have sat in the board's Paid view for 60 days are closed, as
+  if Close Line had been chosen. The count starts on the latest of the final payment date, the
+  card's move to Delivered, and the line's last reopening, so a payment backdated more than 60 days
+  closes a long-delivered line at the next refresh. The card leaves the board, the Status reads
+  Closed, and the card history records "Closed automatically". Reopening restarts the 60 days.
+  Shop-floor sign-ins and the Tk client don't run the check, but show the result.
 - **Bulk close:** In **By Job**, Ctrl-click individual lines or Shift-click a range, then use
   **Close Selected Lines...**. In **By PO**, right-click the PO heading and choose **Close Eligible
   PO Lines...**. This targets the whole order, including filtered-out lines. Both actions always
@@ -601,12 +621,12 @@ For a component, it opens the owning assembly review and selects that component 
 The summary bar counts open lines only: open (not-yet-invoiced) value, late lines, lines due
 in the next 7 days, invoiced-but-not-yet-due dollars, and past-due invoices.
 
-`build_content(..., limited=True)` is the Shop Floor view used when the signed-in employee
+In Tk, `build_content(..., limited=True)` is the Shop Floor view used when the signed-in employee
 lacks the full Master Schedule permission: the Schedule, Blankets and Quotes tabs are hidden,
 Calendar opens first, the Billing filter, dollar summary and billing right-click actions are
 left out, and search filters Calendar/Board instead of switching tabs.
 
-## Quotes tab
+## Quotes tab (Tk)
 
 `quotes_view.QuotesView` (tab order: Schedule, Blankets, **Quotes**, Calendar, Board) lists every
 quote that has been sent, from Quote Builder's `FollowUpStore.list_sent()`. Generate Quote starts
@@ -640,7 +660,9 @@ screen, and the follow-up notepad still uses the local document folder.
 - `master_schedule_line_notes`: manual status + comment per PO line id (owned here).
 - `shop_board_*`: production route, progress, location and history; schedule schema v5
   normalizes endpoint names. No invoice or payment migration is performed.
-- `purchase_order_line_closures`: owned by PO Builder; written by Close/Reopen.
+- `purchase_order_line_closures`: owned by PO Builder; written by Close/Reopen and the Paid
+  auto-close. Reopen and auto-close also add `shop_board_events` history rows; the latest
+  "Line reopened" row restarts the Paid count.
 - `invoices.paid_date`: owned by Invoice Builder; written by Mark Paid.
 
 See [ADR 0015](../../docs/adr/0015-master-schedule-editable-fields-paid-and-closed-lines.md).

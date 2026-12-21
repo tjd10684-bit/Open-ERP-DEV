@@ -21,6 +21,7 @@ from qms_common.database import (
     run_script,
     schema_setup,
     begin_write,
+    stamp_after,
     table_columns,
     table_exists,
     table_names,
@@ -558,7 +559,8 @@ class PurchaseOrderStore:
             str(uuid4()) if as_new else line_item.entity_id
             for line_item in purchase_order.line_items
         ]
-        now = datetime.now(timezone.utc).isoformat()
+        clock = datetime.now(timezone.utc)
+        now = clock.isoformat()
         try:
             with open_connection() as connection:
                 ensure_schema(connection)
@@ -617,7 +619,12 @@ class PurchaseOrderStore:
                         ) + 1
                         connection.execute("UPDATE purchase_orders SET release_counter=? WHERE id=?",
                                            (release_number, purchase_order.blanket_order_id))
-                created_at = previous["created_at"] if previous else now
+                if previous:
+                    created_at = previous["created_at"]
+                else:
+                    # newest_id() sorts by created_at, so a new PO must follow every earlier one.
+                    latest = connection.execute("SELECT MAX(created_at) FROM purchase_orders").fetchone()[0]
+                    created_at = now = stamp_after(latest, clock)
                 connection.execute(
                     """
                     INSERT INTO purchase_orders (

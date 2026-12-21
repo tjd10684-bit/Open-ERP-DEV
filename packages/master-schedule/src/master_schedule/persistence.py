@@ -8,9 +8,9 @@ and marking an invoice paid write through the owning modules' stores so every mo
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from customer_registry.persistence import ensure_schema as ensure_customer_schema
 from invoicing.persistence import ensure_schema as ensure_invoice_schema
@@ -32,8 +32,15 @@ from qms_common.database import (
 )
 from quote_builder.persistence import ensure_schema as ensure_quote_schema
 
-from .schedule_model import MANUAL_STATUSES, InvoiceRef, ScheduleRow, manual_status_choices
+from .schedule_model import (
+    MANUAL_STATUSES, PAID_AUTO_CLOSE_DAYS, InvoiceRef, ScheduleRow, due_to_auto_close, local_day,
+    manual_status_choices,
+)
 from .board_schema import ensure_board_schema, migrate_board_stages
+
+# Board history actions. A reopening restarts the Paid auto-close count, so keep this text stable.
+LINE_REOPENED = "Line reopened"
+AUTO_CLOSED = "Closed automatically"
 
 
 def ensure_schema(connection: sqlite3.Connection) -> None:
@@ -200,7 +207,7 @@ class ScheduleStore:
         include_closed: bool = False, *, connection: sqlite3.Connection | None = None,
         include_components: bool = False, prepare: bool = True, include_financials: bool = True,
         include_comments: bool = True, include_traveler_sync: bool = True,
-        include_invoice_quantities: bool = False,
+        include_invoice_quantities: bool = False, purchase_order_ids: Collection[str] | None = None,
     ) -> list[ScheduleRow]:
         """Financial callers get PO lines only; production views opt into internal jobs.
 
@@ -211,7 +218,13 @@ class ScheduleStore:
         traveler/build comparison data.
         ``include_invoice_quantities=True`` reads invoiced quantities and blanket closeouts without
         invoice amounts when financial details are disabled.
+        ``purchase_order_ids`` limits the result to those orders' lines. Whole orders are read so
+        blanket release allocation stays the same as in a full load.
         """
+        order_ids = None if purchase_order_ids is None else list(dict.fromkeys(purchase_order_ids))
+        if order_ids == []:
+            return []
+        order_filter = "" if order_ids is None else f"WHERE li.purchase_order_id IN ({','.join('?' * len(order_ids))})"
         with nullcontext(connection) if connection is not None else open_connection() as connection:
             if prepare:
                 ensure_schema(connection)
@@ -242,8 +255,10 @@ class ScheduleStore:
                 FROM purchase_order_line_items li
                 JOIN purchase_orders po ON po.id = li.purchase_order_id
                 LEFT JOIN purchase_orders parent ON parent.id=po.blanket_order_id
+                {order_filter}
                 ORDER BY po.id, li.position
-                """
+                """,
+                tuple(order_ids or ()),
             ).fetchall()
             closed_ids = {
                 row[0]
@@ -426,7 +441,12 @@ class ScheduleStore:
 
     @staticmethod
     def set_line_closed(line_id: str, closed: bool) -> None:
-        PurchaseOrderStore.set_line_closed(line_id, closed)
+        if closed:
+            PurchaseOrderStore.set_line_closed(line_id, True)
+            return
+        with schedule_write_connection() as connection:
+            if PurchaseOrderStore.reopen_line(connection, line_id):
+                _record_line_events(connection, [line_id], LINE_REOPENED, _REOPEN_DETAIL)
 
     @staticmethod
     def close_confirmed_lines(
@@ -455,6 +475,84 @@ class ScheduleStore:
             ).fetchone()
             if not exists or not PurchaseOrderStore.reopen_line(connection, line_id):
                 raise StaleRecordError("This line is no longer closed or was removed. Refresh the schedule.")
+            _record_line_events(connection, [line_id], LINE_REOPENED, _REOPEN_DETAIL)
+
+    @staticmethod
+    def paid_lines_to_close(today: date, *, connection: Connection | None = None) -> list[str]:
+        """Open lines that have been in the board's Paid view for ``PAID_AUTO_CLOSE_DAYS`` by ``today``."""
+        own = connection is None
+        with open_connection() if own else nullcontext(connection) as connection:
+            if own and database_backend() != "postgresql":
+                ensure_schema(connection)
+                ensure_customer_schema(connection)
+            # Every Paid date is on or after the move to Delivered and the last reopening, so lines
+            # whose card moved or reopened too recently are skipped before the full row load.
+            cutoff = today - timedelta(days=PAID_AUTO_CLOSE_DAYS)
+            cards = {record["line_id"]: (record["purchase_order_id"], record["updated_at"])
+                     for record in connection.execute(
+                         """SELECT c.line_id, c.updated_at, li.purchase_order_id
+                            FROM shop_board_cards c
+                            JOIN purchase_order_line_items li ON li.id=c.line_id
+                            LEFT JOIN purchase_order_line_closures x ON x.purchase_order_line_item_id=c.line_id
+                            WHERE c.location='Delivered' AND x.purchase_order_line_item_id IS NULL""")}
+            reopened: dict[str, list[str]] = {}
+            for record in connection.execute(
+                "SELECT line_id, happened_at FROM shop_board_events WHERE action=?", (LINE_REOPENED,),
+            ):
+                if record["line_id"] in cards:
+                    reopened.setdefault(record["line_id"], []).append(record["happened_at"])
+            candidates = {
+                line_id: (delivered_at, reopened.get(line_id, []))
+                for line_id, (_order_id, delivered_at) in cards.items()
+                if all(day is not None and day <= cutoff for day in map(
+                    local_day, (delivered_at, *reopened.get(line_id, [])),
+                ))
+            }
+            if not candidates:
+                return []
+            rows = ScheduleStore.load_rows(
+                connection=connection, prepare=False, include_comments=False, include_traveler_sync=False,
+                purchase_order_ids={cards[line_id][0] for line_id in candidates},
+            )
+        return [row.line_id for row in rows
+                if row.line_id in candidates and due_to_auto_close(row, *candidates[row.line_id], today)]
+
+    @staticmethod
+    def auto_close_paid_lines(
+        today: date | None = None, *,
+        audit: Callable[[list[str]], Callable[[Connection], None]] | None = None,
+    ) -> list[str]:
+        """Close every line ``paid_lines_to_close`` finds and return their ids.
+
+        The check is repeated inside the write transaction, so a payment cleared meanwhile keeps
+        its line open. ``audit`` builds the audit hook for the lines actually closed; it is not
+        called when nothing closes.
+        """
+        today = today or date.today()
+        if not ScheduleStore.paid_lines_to_close(today):
+            return []
+        closed: list[str] = []
+
+        def before_commit(connection: Connection) -> None:
+            if closed and audit is not None:
+                audit(list(closed))(connection)
+
+        with schedule_write_connection(before_commit) as connection:
+            closed.extend(ScheduleStore.paid_lines_to_close(today, connection=connection))
+            PurchaseOrderStore.close_lines(connection, closed)
+            _record_line_events(connection, closed, AUTO_CLOSED, f"After {PAID_AUTO_CLOSE_DAYS} days in Paid")
+        return closed
+
+
+_REOPEN_DETAIL = f"Reopened in Master Schedule; Paid closes it again after {PAID_AUTO_CLOSE_DAYS} days"
+
+
+def _record_line_events(connection: Connection, line_ids: list[str], action: str, detail: str) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    connection.executemany(
+        "INSERT INTO shop_board_events(line_id,happened_at,action,detail) VALUES (?,?,?,?)",
+        [(line_id, now, action, detail) for line_id in line_ids],
+    )
 
 
 def _upsert_note(connection: sqlite3.Connection, line_id: str, column: str, value: str) -> None:

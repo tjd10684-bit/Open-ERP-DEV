@@ -10,7 +10,7 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import landscape, letter
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import inch
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import LayoutError, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from .model import MaterialPlan, format_inches, material_colors, material_totals, normalize_material
 
@@ -56,7 +56,7 @@ def write_plan_pdf(plan: MaterialPlan, path: Path,
             Paragraph(bar_text, cell),
             "-" if total.bars is None else str(total.bars), _optional(total.bar_feet),
             f"{total.total_ft:,.2f}", str(total.quantity),
-            ", ".join(format_inches(cut) for cut in total.max_cuts), _optional(total.drop_in),
+            Paragraph(", ".join(format_inches(cut) for cut in total.max_cuts), cell), _optional(total.drop_in),
             Paragraph(_escape("; ".join(total.problems())) or "OK", cell),
         ])
     story.append(_table(rows, [2.4, 0.7, 0.5, 0.7, 0.7, 0.6, 1.1, 0.8, 2.3], shading))
@@ -84,12 +84,15 @@ def write_plan_pdf(plan: MaterialPlan, path: Path,
         str(path), pagesize=landscape(letter), leftMargin=0.5 * inch, rightMargin=0.5 * inch,
         topMargin=0.5 * inch, bottomMargin=0.5 * inch, title=f"Material Plan {plan.name}",
     )
-    document.build(story)
+    try:
+        document.build(story)
+    except LayoutError as error:
+        raise ValueError("The cut sheet could not fit on the page. Check for unusually long entries.") from error
     return path
 
 
 def _table(rows: list[list], widths: list[float], shading: list[tuple[int, str]] = ()) -> Table:
-    table = Table(rows, colWidths=[width * inch for width in widths], repeatRows=1)
+    table = Table(rows, colWidths=[width * inch for width in widths], repeatRows=1, splitInRow=1)
     table.setStyle(_TABLE_STYLE)
     for row, color in shading:
         table.setStyle([("BACKGROUND", (0, row), (-1, row), colors.HexColor(color))])

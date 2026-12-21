@@ -1,0 +1,484 @@
+import gc
+import os
+import sqlite3
+import sys
+import threading
+import time
+from contextlib import closing
+from unittest.mock import Mock
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
+
+from erp_api.client import ApiError
+from master_front_end.access import Access, FULL_ACCESS
+from master_front_end.workspace_connection import ServerProfiles
+from master_qt.connection import (
+    StaleCopyDialog, WorkspaceDialog, WorkspaceSession, connect_local, connect_private_server,
+)
+from master_qt.shell import MasterQtShell
+from master_qt import __main__ as qt_main, quality_builder
+from qms_common import database, sync_guard
+from qms_common.database import DatabaseRegistry, create_database_file
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def collect_dialogs_on_gui_thread(app):
+    yield
+    gc.collect()
+    app.processEvents()
+
+
+@pytest.fixture
+def chooser_settings(tmp_path, monkeypatch):
+    registry = DatabaseRegistry(tmp_path / "databases.json")
+    example = tmp_path / "example" / "Example.sqlite3"
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
+    monkeypatch.setattr("master_qt.connection.DatabaseRegistry", lambda: registry)
+    monkeypatch.setattr("master_qt.connection.ServerProfiles", lambda: ServerProfiles(tmp_path / "servers.json"))
+    monkeypatch.setattr("master_qt.connection.example_database_path", lambda: example)
+    return registry, example
+
+
+def wait_for_request(app, dialog):
+    deadline = time.monotonic() + 30
+    while dialog.busy:
+        app.processEvents()
+        if time.monotonic() > deadline and dialog.busy:
+            pytest.fail("Workspace request did not finish")
+        time.sleep(0.01)
+    app.processEvents()
+
+
+def test_private_connection_reuses_verified_profiles_and_business_access(tmp_path, monkeypatch):
+    client = Mock(base_url="https://shop.example")
+    client.health.return_value = {"status": "ok", "api_version": "1"}
+    client.workspace.return_value = {
+        "workspace_id": "c5525fbf-6977-43a8-8465-22dba79477da", "backend": "postgresql", "api_version": "1",
+    }
+    client.current_user.return_value = {"id": "user1", "username": "operator", "is_admin": False, "role": "shop_floor"}
+    monkeypatch.setattr("erp_api.client.ApiClient.for_server", lambda url: client)
+    profiles = ServerProfiles(tmp_path / "servers.json")
+    session = connect_private_server(profiles, client.base_url, "operator", "test-password")
+    assert session.access.module_allowed("master_schedule")
+    assert not session.access.module_allowed("part_builder")
+    assert profiles.load() == {client.base_url: client.workspace.return_value["workspace_id"]}
+    session.close()
+    client.logout.assert_called_once()
+    client.logout.reset_mock()
+    client.current_user.return_value["role"] = None
+    with pytest.raises(ValueError, match="no business role"):
+        connect_private_server(profiles, client.base_url, "operator", "test-password")
+    client.logout.assert_called_once()
+
+
+def test_local_connection_checks_access_and_uses_existing_startup(tmp_path, monkeypatch):
+    path = create_database_file(tmp_path / "workspace.sqlite3")
+    monkeypatch.setattr(database, "_database_path", None)
+    monkeypatch.setattr("master_qt.connection.sign_in", Mock(return_value=FULL_ACCESS))
+    monkeypatch.setattr("master_qt.connection.sync_guard.check_stale", lambda path: None)
+    monkeypatch.setattr("master_qt.connection.sync_guard.open_elsewhere", lambda path: None)
+    begin = Mock()
+    end = Mock()
+    monkeypatch.setattr("master_qt.connection.sync_guard.begin_session", begin)
+    monkeypatch.setattr("master_qt.connection.sync_guard.end_session", end)
+    client = Mock()
+    client.workspace.return_value = {"workspace_id": "c5525fbf-6977-43a8-8465-22dba79477da"}
+    server = Mock()
+    startup = Mock(return_value=(server, client))
+    monkeypatch.setattr("master_front_end.__main__._start_local_api", startup)
+    session = connect_local(path, "42", DatabaseRegistry(tmp_path / "databases.json"))
+    startup.assert_called_once_with(path)
+    begin.assert_called_once_with(path)
+    assert session.client is client and session.local_server is server
+    session.close()
+    server.stop.assert_called_once()
+    end.assert_called_once()
+    assert database._database_path is None
+
+
+def test_stale_copy_requires_confirmation_and_rechecks_changing_warnings(app, monkeypatch, chooser_settings, tmp_path):
+    registry, _example = chooser_settings
+    path = create_database_file(tmp_path / "workspace.sqlite3")
+    registry.remember(path)
+    stamp = sync_guard.SaveStamp(1, "2026-01-01", "Other PC")
+    stale1 = sync_guard.StaleCopy(stamp, None)
+    stale2 = sync_guard.StaleCopy(sync_guard.SaveStamp(2, "2026-01-02", "Other PC"), None)
+    marker1 = sync_guard.InUseMarker("PC1", "operator", "2026-01-01", 1)
+    marker2 = sync_guard.InUseMarker("PC2", "operator", "2026-01-01", 2)
+    monkeypatch.setattr("master_qt.connection.sign_in", lambda *_args: FULL_ACCESS)
+    monkeypatch.setattr(sync_guard, "check_stale", Mock(side_effect=[stale1, stale2, stale2, stale2, stale2]))
+    monkeypatch.setattr(sync_guard, "open_elsewhere", Mock(side_effect=[marker1, marker2, marker2]))
+    begin = Mock()
+    monkeypatch.setattr(sync_guard, "begin_session", begin)
+    monkeypatch.setattr(sync_guard, "end_session", Mock())
+    server, client = Mock(), Mock()
+    client.workspace.return_value = {"workspace_id": "c5525fbf-6977-43a8-8465-22dba79477da"}
+    monkeypatch.setattr("master_front_end.__main__._start_local_api", lambda _path: (server, client))
+    stale_prompts, marker_prompts = [], []
+
+    def approve_stale(dialog):
+        assert not dialog.open_button.isEnabled()
+        dialog._finish("open")
+        assert dialog.choice == "exit"
+        dialog.confirmation.setText("open")
+        assert dialog.open_button.isEnabled()
+        stale_prompts.append(dialog.windowTitle())
+        dialog._finish("open")
+        return dialog.DialogCode.Accepted
+
+    monkeypatch.setattr(StaleCopyDialog, "exec", approve_stale)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: marker_prompts.append(args[2]) or QMessageBox.StandardButton.Yes)
+    parent = QWidget()
+    dialog = WorkspaceDialog(parent)
+    try:
+        dialog.connect()
+        wait_for_request(app, dialog)
+        assert len(stale_prompts) == 2 and len(marker_prompts) == 2
+        assert "PC1" in marker_prompts[0] and "PC2" in marker_prompts[1]
+        assert dialog.session is not None
+        begin.assert_called_once_with(path, adopt=True)
+    finally:
+        if dialog.session is not None:
+            dialog.session.close()
+        dialog.close()
+        parent.close()
+
+
+def test_stale_retry_and_in_use_rejection_do_not_open(app, monkeypatch, chooser_settings, tmp_path):
+    registry, _example = chooser_settings
+    path = create_database_file(tmp_path / "workspace.sqlite3")
+    registry.remember(path)
+    stale = sync_guard.StaleCopy(sync_guard.SaveStamp(1, "", "Other PC"), None)
+    marker = sync_guard.InUseMarker("Other PC", "", "", 1)
+    monkeypatch.setattr("master_qt.connection.sign_in", lambda *_args: FULL_ACCESS)
+    check = Mock(side_effect=[stale, None])
+    monkeypatch.setattr(sync_guard, "check_stale", check)
+    monkeypatch.setattr(sync_guard, "open_elsewhere", lambda _path: marker)
+    start = Mock()
+    monkeypatch.setattr("master_front_end.__main__._start_local_api", start)
+    monkeypatch.setattr(StaleCopyDialog, "exec", lambda dialog: dialog._finish("retry"))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+    parent = QWidget()
+    dialog = WorkspaceDialog(parent)
+    try:
+        dialog.connect()
+        wait_for_request(app, dialog)
+        assert check.call_count == 2 and dialog.session is None
+        assert "not opened" in dialog.status.text()
+        start.assert_not_called()
+    finally:
+        dialog.close()
+        parent.close()
+
+
+def test_chooser_failed_sign_in_clears_password_and_keeps_dialog_open(app, monkeypatch, chooser_settings, tmp_path):
+    chooser_settings[0].remember(tmp_path / "existing.sqlite3")
+    parent = MasterQtShell()
+    dialog = WorkspaceDialog(parent)
+    monkeypatch.setattr("master_qt.connection.connect_private_server",
+                        Mock(side_effect=ApiError("Sign-in refused")))
+    try:
+        dialog.tabs.setCurrentIndex(1)
+        dialog.password.setText("test-password")
+        dialog.connect()
+        assert not dialog.password.text()
+        deadline = time.monotonic() + 5
+        while dialog.request.running:
+            app.processEvents()
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        app.processEvents()
+        assert "Sign-in refused" in dialog.status.text()
+        assert dialog.open_button.isEnabled()
+        assert dialog.session is None
+    finally:
+        dialog.close()
+        parent.close()
+
+
+def test_chooser_creates_local_workspace_without_overwriting(app, monkeypatch, chooser_settings, tmp_path):
+    registry, _example = chooser_settings
+    registry.remember(tmp_path / "existing.sqlite3")
+    path = tmp_path / "new.sqlite3"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(path), ""))
+    session = Mock()
+    connect = Mock(return_value=session)
+    monkeypatch.setattr("master_qt.connection.connect_local", connect)
+    parent = QWidget()
+    dialog = WorkspaceDialog(parent)
+    try:
+        dialog.create_local()
+        wait_for_request(app, dialog)
+        assert path.is_file()
+        assert registry.load()["default"] == str(path.resolve())
+        connect.assert_called_once_with(path.resolve(), "", registry)
+        assert dialog.session is session
+        dialog.session = None
+        dialog.create_local()
+        assert "already exists" in dialog.status.text()
+        assert connect.call_count == 1
+    finally:
+        dialog.close()
+        parent.close()
+
+
+def test_chooser_creates_and_opens_local_workspace_through_api(app, monkeypatch, chooser_settings, tmp_path):
+    registry, _example = chooser_settings
+    registry.remember(tmp_path / "existing.sqlite3")
+    path = tmp_path / "new.sqlite3"
+    monkeypatch.setattr(database, "_database_path", None)
+    monkeypatch.setattr("master_front_end.__main__.refresh_cpi", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("master_front_end.__main__.refresh_example_dates", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(path), ""))
+    parent = QWidget()
+    dialog = WorkspaceDialog(parent)
+    try:
+        dialog.create_local()
+        wait_for_request(app, dialog)
+        assert dialog.session is not None, dialog.status.text()
+        assert dialog.session.client.health()["status"] == "ok"
+        assert dialog.session.client.workspace()["backend"] == "sqlite"
+    finally:
+        if dialog.session is not None:
+            dialog.session.close()
+        dialog.close()
+        parent.close()
+
+
+def test_workspace_preparation_failure_returns_to_chooser(app, monkeypatch, chooser_settings, tmp_path):
+    registry, _example = chooser_settings
+    path = create_database_file(tmp_path / "broken-preparation.sqlite3")
+    registry.remember(path)
+    monkeypatch.setattr(database, "_database_path", None)
+    monkeypatch.setattr("master_front_end.__main__._start_local_api", Mock(side_effect=RuntimeError("schema failure")))
+    parent = QWidget()
+    dialog = WorkspaceDialog(parent)
+    try:
+        dialog.connect()
+        wait_for_request(app, dialog)
+        assert "schema failure" in dialog.status.text() and "Recover Database" in dialog.status.text()
+        assert dialog.session is None and dialog.tabs.isEnabled() and dialog.open_button.isEnabled()
+        assert database._database_path is None
+    finally:
+        dialog.close()
+        parent.close()
+
+
+def test_first_run_and_example_replacement_require_confirmation(app, monkeypatch, chooser_settings):
+    registry, example = chooser_settings
+    parent = QWidget()
+    dialog = WorkspaceDialog(parent)
+    try:
+        wait_for_request(app, dialog)
+        assert example.is_file() and registry.load()["default"] == str(example.resolve())
+        assert dialog.path.currentText() == str(example)
+        with closing(sqlite3.connect(example)) as connection:
+            connection.execute("CREATE TABLE user_changes (value TEXT)")
+            connection.execute("INSERT INTO user_changes VALUES ('keep')")
+            connection.commit()
+        session = Mock()
+        monkeypatch.setattr("master_qt.connection.connect_local", lambda *_args: session)
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Cancel)
+        dialog.open_example()
+        with closing(sqlite3.connect(example)) as connection:
+            assert connection.execute("SELECT value FROM user_changes").fetchone()[0] == "keep"
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+        dialog.open_example()
+        wait_for_request(app, dialog)
+        with closing(sqlite3.connect(example)) as connection:
+            assert connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='user_changes'"
+            ).fetchone() is None
+        assert dialog.session is session
+    finally:
+        dialog.close()
+        parent.close()
+
+
+def test_first_run_keeps_existing_example(app, chooser_settings):
+    registry, example = chooser_settings
+    create_database_file(example)
+    with closing(sqlite3.connect(example)) as connection:
+        connection.execute("CREATE TABLE user_changes (value TEXT)")
+        connection.execute("INSERT INTO user_changes VALUES ('keep')")
+        connection.commit()
+    parent = QWidget()
+    dialog = WorkspaceDialog(parent)
+    try:
+        wait_for_request(app, dialog)
+        with closing(sqlite3.connect(example)) as connection:
+            assert connection.execute("SELECT value FROM user_changes").fetchone()[0] == "keep"
+        assert registry.load()["default"] == str(example.resolve())
+    finally:
+        dialog.close()
+        parent.close()
+
+
+def test_first_run_creation_failure_is_visible_and_retryable(app, monkeypatch, chooser_settings):
+    monkeypatch.setattr("master_qt.connection.create_example_database", Mock(side_effect=OSError("disk unavailable")))
+    parent = QWidget()
+    dialog = WorkspaceDialog(parent)
+    try:
+        wait_for_request(app, dialog)
+        assert "disk unavailable" in dialog.status.text()
+        assert dialog.open_button.isEnabled() and dialog.tabs.isEnabled()
+        assert not chooser_settings[0].load()["databases"]
+    finally:
+        dialog.close()
+        parent.close()
+
+
+def test_chooser_recovers_sqlite_to_new_file_without_overwriting(app, monkeypatch, chooser_settings, tmp_path):
+    registry, _example = chooser_settings
+    registry.remember(tmp_path / "existing.sqlite3")
+    backup = create_database_file(tmp_path / "backup.sqlite3")
+    with closing(sqlite3.connect(backup)) as connection:
+        connection.execute("CREATE TABLE user_data (value TEXT)")
+        connection.execute("INSERT INTO user_data VALUES ('preserved')")
+        connection.commit()
+    target = tmp_path / "recovered.sqlite3"
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(backup), ""))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(target), ""))
+    notices = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: notices.append(args[2]))
+    session = Mock()
+    monkeypatch.setattr("master_qt.connection.connect_local", lambda *_args: session)
+    parent = QWidget()
+    dialog = WorkspaceDialog(parent)
+    try:
+        dialog.recover()
+        wait_for_request(app, dialog)
+        assert target.is_file() and backup.is_file() and dialog.session is session
+        assert registry.load()["default"] == str(target.resolve())
+        assert "original files were preserved" in notices[0]
+        with closing(sqlite3.connect(target)) as connection:
+            assert connection.execute("SELECT value FROM user_data").fetchone()[0] == "preserved"
+        dialog.session = None
+        dialog.recover()
+        wait_for_request(app, dialog)
+        assert "already exists" in dialog.status.text()
+        assert backup.is_file() and target.is_file() and dialog.session is None
+    finally:
+        dialog.close()
+        parent.close()
+
+
+def test_chooser_recovery_reports_old_snapshot_missing_exports(app, monkeypatch, chooser_settings, tmp_path):
+    registry, _example = chooser_settings
+    registry.remember(tmp_path / "existing.sqlite3")
+    folder = tmp_path / "snapshot"
+    folder.mkdir()
+    target = tmp_path / "recovered.sqlite3"
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(folder))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(target), ""))
+    monkeypatch.setattr("master_qt.connection.missing_known_module_exports", lambda _folder: ["finance.json"])
+    restore = Mock(side_effect=lambda path, _folder: create_database_file(path))
+    monkeypatch.setattr("master_qt.connection.restore_database_from_exports", restore)
+    notices = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: notices.append(args[2]))
+    monkeypatch.setattr("master_qt.connection.connect_local", lambda *_args: Mock())
+    parent = QWidget()
+    dialog = WorkspaceDialog(parent)
+    try:
+        dialog.recover()
+        wait_for_request(app, dialog)
+        restore.assert_called_once_with(target, folder)
+        assert "finance.json" in notices[0]
+    finally:
+        dialog.close()
+        parent.close()
+
+
+def test_unexpected_error_is_logged_and_shown_on_gui_thread(app, monkeypatch, tmp_path):
+    log = Mock()
+    shown = []
+    monkeypatch.setattr(qt_main, "log_exception", log)
+    monkeypatch.setattr(qt_main, "log_path", lambda: tmp_path / "open-erp.log")
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: shown.append((args, threading.current_thread())))
+    reporter = qt_main.ErrorReporter(app)
+    error = RuntimeError("Unexpected problem")
+    worker = threading.Thread(target=lambda: reporter.report(type(error), error, None))
+    worker.start()
+    worker.join()
+    app.processEvents()
+    log.assert_called_once_with("Unhandled error in the Open ERP window", RuntimeError, error, None)
+    assert "Unexpected problem" in shown[0][0][2]
+    assert str(tmp_path / "open-erp.log") in shown[0][0][2]
+    assert shown[0][1] is threading.current_thread()
+
+
+def test_main_starts_measurements_after_connect_and_reports_startup_failure(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["open-erp-qt"])
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    monkeypatch.setattr(qt_main, "setup_logging", Mock())
+    monkeypatch.setattr(qt_main, "apply_window_icon", Mock())
+    application = Mock()
+    application.exec.return_value = 0
+    monkeypatch.setattr(qt_main, "QApplication", lambda *_args: application)
+    reporter = Mock()
+    monkeypatch.setattr(qt_main, "ErrorReporter", lambda _app: reporter)
+    session = Mock()
+    session.access = FULL_ACCESS
+    session.local_server = None
+    chooser = Mock()
+    chooser.exec.return_value = qt_main.QDialog.DialogCode.Accepted
+    chooser.session = session
+    monkeypatch.setattr(qt_main, "WorkspaceDialog", lambda _preview: chooser)
+    preview, window = Mock(), Mock()
+    shell = Mock(side_effect=[preview, window])
+    monkeypatch.setattr(qt_main, "MasterQtShell", shell)
+    start = Mock()
+    monkeypatch.setattr(quality_builder, "start_measurement_helpers", start)
+    stop = Mock()
+    monkeypatch.setattr(qt_main, "stop_measurement_modules", stop)
+    assert qt_main.main() == 0
+    start.assert_called_once_with()
+    stop.assert_called_once_with()
+    session.close.assert_called_once_with()
+    window.show.assert_called_once_with()
+    log = Mock()
+    monkeypatch.setattr(qt_main, "log_exception", log)
+    shell.side_effect = RuntimeError("Cannot create window")
+    assert qt_main.main() == 1
+    assert log.call_count == 1
+    reporter.show_error.assert_called_once_with("Cannot create window")
+
+
+def test_expired_server_session_closes_shell(app, monkeypatch):
+    client = Mock()
+    remote = Mock()
+    remote.account_id = "user1"
+    remote.username = "operator"
+    remote.is_admin = False
+    remote.role = "office"
+    window = MasterQtShell(session=WorkspaceSession(client, FULL_ACCESS, "test", server_session=remote))
+    window.show()
+    monkeypatch.setattr("master_qt.shell.QMessageBox.warning", Mock())
+    try:
+        window.lock_session(ApiError("Session expired"))
+        assert window.locked
+        assert not window.isVisible()
+        assert not window.session_timer.isActive()
+    finally:
+        window.close()
+
+
+def test_shell_uses_session_permissions_even_without_explicit_access(app):
+    session = WorkspaceSession(Mock(), Access(permissions=frozenset({"master_schedule"})), "Shop floor")
+    window = MasterQtShell(session=session)
+    try:
+        assert list(window.modules) == ["master_schedule", "shop_board"]
+        assert not window.open_module("part_builder")
+    finally:
+        window.close()

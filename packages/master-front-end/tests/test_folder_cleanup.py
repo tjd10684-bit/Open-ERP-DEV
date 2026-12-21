@@ -98,7 +98,7 @@ def test_monthly_banner_and_manual_menu_are_wired_and_review_dismisses_reminder(
     shell._cancel_backup()
     shell._check_folder_cleanup()
     assert shell._cleanup_notice is not None
-    menu_name = shell._menu_model.entrycget(0, "menu")
+    menu_name = shell._menu_model.entrycget("Database", "menu")
     menu = shell._menu_model.nametowidget(menu_name)
     labels = [menu.entrycget(i, "label") for i in range(menu.index("end") + 1) if menu.type(i) != "separator"]
     assert "Folder Cleanup..." in labels

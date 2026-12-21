@@ -336,7 +336,9 @@ def file_signature(path: str | Path) -> tuple[int, int] | None:
     return status.st_mtime_ns, status.st_size
 
 
-def save_workbook_in_background(path: str | Path, inspection: InspectionWorkbook) -> Future:
+def save_workbook_in_background(
+    path: str | Path, inspection: InspectionWorkbook, *, expected_signature: tuple[int, int] | None = None,
+) -> Future:
     """Queue a complete write of ``inspection``, which the caller must not change afterwards.
 
     The future's result is the written file's :func:`file_signature`, or ``None`` when a newer
@@ -349,6 +351,8 @@ def save_workbook_in_background(path: str | Path, inspection: InspectionWorkbook
         with _queued_lock:
             if _queued.get(key) is not holder[0]:
                 return None
+        if expected_signature is not None and file_signature(path) != expected_signature:
+            raise ExcelStorageError("The inspection workbook changed. Reopen it before recovering results.")
         _save_workbook_now(path, inspection)
         return file_signature(path)
 

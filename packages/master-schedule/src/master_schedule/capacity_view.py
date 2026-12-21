@@ -6,6 +6,7 @@ from tkinter import messagebox, ttk
 from qms_common.gui_helpers import center_window
 from qms_common.save_shortcut import SaveButton
 
+from .board_model import FIXED_STAGES
 from .capacity import CapacityStore, Machine, MachineCapacityActions, WEEKDAYS, daily_hours
 
 
@@ -48,7 +49,7 @@ class MachineCapacityDialog(tk.Toplevel):
                                                 ("Available Hours/Day", self.hours))):
             ttk.Label(form, text=label).grid(row=0, column=col, sticky=tk.W)
             widget = ttk.Combobox(form, textvariable=variable, state="readonly", values=("", *(
-                stage for stage in stages if stage not in ("New", "Complete", "Delivered")
+                stage for stage in stages if stage not in FIXED_STAGES
             ))) if variable is self.station else ttk.Entry(form, textvariable=variable)
             widget.grid(row=1, column=col, sticky="ew", padx=(0, 8))
             form.columnconfigure(col, weight=1)

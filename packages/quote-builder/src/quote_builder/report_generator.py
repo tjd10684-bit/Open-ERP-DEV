@@ -36,6 +36,7 @@ def generate_report(
         from reportlab.platypus import (
             Flowable,
             HRFlowable,
+            LayoutError,
             PageBreakIfNotEmpty,
             Paragraph,
             SimpleDocTemplate,
@@ -275,7 +276,10 @@ def generate_report(
         canvas.drawString(doc.leftMargin, 0.45 * inch, "Call or email for expedited delivery")
         canvas.restoreState()
 
-    document.build(story, onFirstPage=footer, onLaterPages=footer, canvasmaker=NumberedCanvas)
+    try:
+        document.build(story, onFirstPage=footer, onLaterPages=footer, canvasmaker=NumberedCanvas)
+    except LayoutError as error:
+        raise ValueError("The quote could not fit on the page. Check for unusually long entries.") from error
     return destination
 
 

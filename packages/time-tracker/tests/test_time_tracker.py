@@ -1,10 +1,14 @@
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date
+from threading import Barrier
 
 import pytest
 
 from employee_registry.persistence import Employee, EmployeeStore
 from qms_common import database
+from qms_common.database import StaleRecordError
 from time_tracker.persistence import (
     SessionStore, WorkSession, daily_minutes, ensure_schema, hours_text, validate_session, week_number,
 )
@@ -54,6 +58,42 @@ def test_multiple_sessions_roundtrip_edit_and_delete(employee):
     assert SessionStore.list_sessions(employee.entity_id, date(2026, 10, 17), date(2026, 10, 17)) == [second]
     with pytest.raises(ValueError, match="no longer exists"):
         SessionStore.delete(first.entity_id)
+
+
+def test_checked_save_refuses_changed_deleted_or_existing_sessions(employee):
+    original = work(employee, notes="Original")
+    SessionStore.save_checked(original, None)
+    with pytest.raises(StaleRecordError):
+        SessionStore.save_checked(original, None)
+    changed = replace(original, notes="Changed elsewhere")
+    SessionStore.save(changed)
+    with pytest.raises(StaleRecordError):
+        SessionStore.save_checked(replace(original, notes="Old draft"), original)
+    assert SessionStore.load(original.entity_id) == changed
+    SessionStore.save_checked(replace(changed, notes="Reviewed"), changed)
+    SessionStore.delete(original.entity_id)
+    with pytest.raises(StaleRecordError):
+        SessionStore.save_checked(original, changed)
+    assert SessionStore.load(original.entity_id) is None
+
+
+def test_checked_saves_allow_only_one_concurrent_editor(employee):
+    original = work(employee)
+    SessionStore.save(original)
+    start = Barrier(2)
+
+    def save(note):
+        start.wait()
+        try:
+            SessionStore.save_checked(replace(original, notes=note), original)
+        except StaleRecordError:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(save, ("First", "Second")))
+    assert sorted(results) == [False, True]
+    assert SessionStore.load(original.entity_id).notes in ("First", "Second")
 
 
 @pytest.mark.parametrize("start,end", [

@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-16
+Last updated: 2026-12-21
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -26,6 +26,39 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Qt migration:** Tk remains the production client.
+  The PySide6 shell now has a folding QtAwesome sidebar, a temporary Tk-style ribbon and
+  View > Dark Mode. The builders, schedule, inspection, planning, finance and registry screens
+  use the existing workspace services. Test writes and document generation on a disposable
+  local workspace. Private-server access remains limited to Schedule/Calendar/Board.
+  See [master-qt/README.md](./packages/master-qt/README.md) for launch commands, tests and
+  remaining gaps. Validate hardware capture, session handling and packaging before cutover;
+  bundle QtAwesome's font data and licences when packaging the Qt client.
+  PO Builder now supports line cancellations and rescheduling with evidence. Job Builder
+  adds component drafts, job documents and traveler PDF packets. **Planning & Reports >
+  Shop Board** opens separately from Master Schedule in Qt. A full-access refresh of either
+  closes lines after 60 days in Paid. See [ADR 0026](./docs/adr/0026-invoiced-board-column.md).
+  Upgrade clients sharing a workspace together. Only Qt shows the board column as the
+  Schedule status; production and billing remain separate.
+  The Help menu and every Database command except the Agent API now work in Qt (cutover
+  checklist items 1-14), with Tk's start-up tasks for local workspaces: update check, drafts,
+  To Do and the folder cleanup reminder. Commands whose API routes a private server lacks stay
+  greyed out there. Users & Permissions uses new local-only `/v1/access` routes; server accounts
+  keep getting their business role on the trusted host.
+  Local Qt timeout now warns and keeps supported drafts before taking the configured automatic
+  snapshot; unsupported dialogs and Tooling Library work may be discarded. Draft or snapshot
+  failure keeps the window open. Tooling draft stale checks and atomic PO/Invoice save checks
+  remain incomplete. The Qt agent screen hooks and PostgreSQL chooser remain open.
+- **Latest validation:** Full suite: **3,953 passed, 2 failed**. The Qt timeout report
+  test had a deadline spanning its modal report and deferred close; after separating the
+  waits, the complete Qt package passed **360 tests**. The Tk Quote Builder layout test
+  passed on isolated rerun; its full-suite failure remains unexplained. Guide tests passed.
+- **Test follow-up (Qt branch):** Full suite on 2026-12-21: **3,845 passed**, none failed or
+  skipped. The self-test now clears its API routing and restores Metrology's database
+  selection. The root `conftest.py` restores Metrology's selection after every test.
+  Certificate saves and new POs now get strictly increasing timestamps
+  (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
+  sorting correct. The live dashboard retries while the open page is reading its snapshot.
 - Latest tester release: **0.3.0** (2026-12-16). The version lives in `packages/master-front-end/src/master_front_end/__init__.py`.
   This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
@@ -86,11 +119,14 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   PostgreSQL tooling validation was not run because no local PostgreSQL server tools were available.
   Tooling Library: 106 focused tests passed; Part Builder tooling churn: 10 passed; API round-trip
   and shell API-wiring tests: 1 passed each.
-  Users & Permissions still uses SQLite-only `COLLATE NOCASE`.
+  Users & Permissions now indexes role names with `LOWER(name)` on PostgreSQL (SQLite keeps
+  `COLLATE NOCASE`) and saves under the write lock; its local-API routes passed a round trip on a
+  disposable PostgreSQL 17 cluster.
   On PostgreSQL, driver errors escaping `open_connection` stay
   `sqlite3.Error` rather than becoming `DatabaseError`, so some screens' error handling misses them.
-  Local SQLite file selection, legacy employee-number sign-in and Users & Permissions still
-  use direct access. Phases 1 (local workspaces) and 2 (identity and setup) now have stable
+  Local SQLite file selection, legacy employee-number sign-in and Tk's Users & Permissions still
+  use direct access (Qt's Users & Permissions uses the local API). Phases 1 (local workspaces)
+  and 2 (identity and setup) now have stable
   workspace IDs, a copy action, and a private HTTPS server setup pilot. The server pilot uses
   its own user accounts and revocable sessions. The first Phase 3 slice provides role-gated
   Schedule, Calendar, and Board views; server accounts get the built-in Shop Floor, Office,
@@ -190,6 +226,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Open work
 
+- [ ] **Qt cutover:** work through the ordered
+  [cutover checklist](./packages/master-qt/README.md#cutover-checklist): every greyed-out Qt
+  command, then workspace setup. Keep Tk as the installed client until it is done.
 - [ ] **API / PostgreSQL:** verify API workflows and pre-delete snapshots on PostgreSQL, and
   continue schema-migration and read/write parity work. Invoicing historical Quote/Part pricing
   and Part Builder deletion are now API-backed; employee profile editing and local PDF/document
@@ -228,7 +267,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Check spreadsheets and Word files too: their cells and their properties (author, saved folder).
 - **Test isolation.** The root `conftest.py` points `OPEN_ERP_DATABASE_PATH`, `APPDATA` and
   `OPEN_ERP_MODULES_HOME` at temporary folders, so tests never reach real data or installed
-  modules. Redirect any new such path there.
+  modules. Redirect any new such path there. It also restores Metrology's own database
+  selection after each test, because any Metrology screen sets it for the whole process.
 - **Builder screens** keep header values in Tk variables; only `_read_header_into_*` copies them
   into the model. Calling `_write_header_from_*` without reading first (or a confirmed discard)
   wipes what was typed.
@@ -249,7 +289,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   zero); use `is_interim` and `balance_summary`.
 - **Workflow:** during a session, keep a list of changes and run targeted tests. Before committing
   a group of changes, do one documentation pass (READMEs, user guide, guided tour) and run the
-  full suite.
+  full suite. **Before every full-suite run**, open the [live test dashboard](./tests/progress.html)
+  in a browser, then run `.\.venv\Scripts\python.exe -m pytest --dashboard -q` from the repository
+  root. Leave the page open to follow progress. Targeted runs do not need `--dashboard`.
 - **Guided tour:** `tour/build_tour.py` screen-grabs the live screen and can capture the desktop by
   mistake. After regenerating it, compare each page image's size with the last release and look at
   any outlier.

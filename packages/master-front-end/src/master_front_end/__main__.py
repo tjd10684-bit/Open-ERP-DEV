@@ -212,8 +212,10 @@ def run_self_test() -> int:
 def _run_self_test_session(modules) -> list[str]:
     import tempfile
     from qms_common import database
+    from .module_registry import set_api_client
 
     previous_database = database._database_path
+    previous_metrology_database = metrology_db._database_path
     failures: list[str] = []
     local_api_server = None
     with tempfile.TemporaryDirectory(prefix="open-erp-self-test-") as folder:
@@ -251,9 +253,12 @@ def _run_self_test_session(modules) -> list[str]:
             failures.append(f"startup: {error}")
         finally:
             root.destroy()
+            # The shell routed shared screens through this temporary API and database.
+            set_api_client(None)
             if local_api_server is not None:
                 local_api_server.stop()
             configure_database(previous_database)
+            metrology_db.configure_database(previous_metrology_database)
     return failures
 
 

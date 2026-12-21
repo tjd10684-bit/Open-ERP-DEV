@@ -59,7 +59,7 @@ def ensure_board_schema(connection: sqlite3.Connection) -> None:
 
 
 def migrate_board_stages(connection: sqlite3.Connection) -> None:
-    """Rename legacy endpoints without changing route progress or historical events."""
+    """Rename legacy endpoints and add Invoiced, without changing route progress or historical events."""
     for old, new in (("Not Started", "New"), ("Shipped", "Delivered")):
         names = {row[0] for row in connection.execute("SELECT name FROM shop_board_stages")}
         if old not in names:
@@ -71,6 +71,28 @@ def migrate_board_stages(connection: sqlite3.Connection) -> None:
             )
         connection.execute("UPDATE shop_board_stages SET name=? WHERE name=?", (new, old))
         connection.execute("UPDATE shop_board_cards SET location=? WHERE location=?", (new, old))
+    _add_invoiced_stage(connection)
+
+
+def _add_invoiced_stage(connection: sqlite3.Connection) -> None:
+    """Insert the Invoiced column just before Delivered on boards created before it existed."""
+    positions = {row[0]: row[1] for row in connection.execute("SELECT name,position FROM shop_board_stages")}
+    delivered = positions.get("Delivered")
+    if delivered is None:
+        return
+    invoiced = positions.get("Invoiced")
+    if invoiced is not None and positions.get("Complete", -1) < invoiced < delivered:
+        return
+    if any(name.casefold() == "invoiced" for name in positions):
+        raise DatabaseError(
+            "Cannot add the Invoiced board column: a work center already uses that name. "
+            "Resolve the column conflict before upgrading."
+        )
+    # Positions are UNIQUE, so shift from the end backwards before inserting.
+    for name, position in sorted(positions.items(), key=lambda item: item[1], reverse=True):
+        if position >= delivered:
+            connection.execute("UPDATE shop_board_stages SET position=? WHERE name=?", (position + 1, name))
+    connection.execute("INSERT INTO shop_board_stages VALUES (?,?)", ("Invoiced", delivered))
 
 
 def board_stages(connection: sqlite3.Connection) -> tuple[str, ...]:

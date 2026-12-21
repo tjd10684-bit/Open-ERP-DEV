@@ -19,7 +19,6 @@ from employee_registry.persistence import EmployeeStore
 from employee_registry.gui import show_registry
 from part_builder.operation_rates import OperationRates
 from part_builder.part_model import ASSEMBLY_PRICING_POLICIES
-from dataclasses import replace
 from qms_common.database import DatabaseError
 from qms_common.date_picker import DatePicker as _DatePicker
 from qms_common.document_store import DocumentStoreError, copy_into_folder
@@ -948,13 +947,6 @@ class QuoteBuilderFrame(ttk.Frame):
             return
         current_markup = self.quote.quantity_tiers[tier_index].markup_percent
 
-        def price_for_markup(markup):
-            quote = replace(self.quote, quantity_tiers=[
-                replace(tier, markup_percent=markup) if index == tier_index else tier
-                for index, tier in enumerate(self.quote.quantity_tiers)
-            ])
-            return quote.price_tier(quote.quantity_tiers[tier_index], self.rounding_increment)
-
         _MarkupReferenceDialog(
             self,
             self.quote.pricing_value_add_cost,
@@ -964,7 +956,7 @@ class QuoteBuilderFrame(ttk.Frame):
             quantity=self.quote.quantity_tiers[tier_index].quantity,
             service_operations=self.quote.service_operations,
             rounding_increment=self.rounding_increment,
-            price_for_markup=price_for_markup,
+            price_for_markup=lambda markup: self.quote.price_for_markup(tier_index, markup, self.rounding_increment),
         )
 
     def _set_tier_markup(self, index: int, markup: float) -> None:

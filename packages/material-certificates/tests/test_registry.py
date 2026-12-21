@@ -63,9 +63,18 @@ def test_registry_sorts_certificate_number_and_supplier_case_insensitively(store
     ]
 
 
-def test_versioned_metadata_saves_refuse_to_overwrite_a_newer_save(store, tmp_path):
+def test_versioned_metadata_saves_refuse_to_overwrite_a_newer_save(store, tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from material_certificates import persistence
     from material_certificates.persistence import StaleCertificateError
 
+    class SameClockTick(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+
+    # Every save lands in one clock tick, so the version stamp must still change.
+    monkeypatch.setattr(persistence, "datetime", SameClockTick)
     record, _ = CertificateStore.register(Certificate(cert_number="123"), pdf(tmp_path / "cert.pdf"))
     mine, theirs = CertificateStore.load(record.entity_id), CertificateStore.load(record.entity_id)
     theirs.notes = "Theirs"

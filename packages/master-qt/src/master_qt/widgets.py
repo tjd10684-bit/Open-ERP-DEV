@@ -1,0 +1,458 @@
+"""Shared read-only tables, saved-record selection and small page helpers."""
+
+from collections.abc import Callable, Iterator, Sequence
+from typing import TypeVar
+
+from PySide6.QtCore import (
+    QAbstractAnimation, QCoreApplication, QEasingCurve, QEvent, QRect, QSize, QSortFilterProxyModel, Qt,
+    QVariantAnimation,
+)
+from PySide6.QtGui import QFont, QPalette, QStandardItem, QStandardItemModel
+from PySide6.QtWidgets import (
+    QAbstractItemView, QButtonGroup, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
+    QPushButton, QSizePolicy, QTableView, QTableWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QWidget,
+)
+
+import qtawesome  # after PySide6, so QtAwesome's qtpy layer binds to the same Qt
+from qms_common.theme import DARK, LIGHT, PALETTES
+
+from .toggle_switch import ToggleSwitch
+
+W = TypeVar("W", bound=QWidget)
+
+
+class SlideAnimation(QVariantAnimation):
+    """Slide a drawer or rail, reversing in place if toggled part-way."""
+
+    def __init__(self, parent: QWidget, start: float = 0.0, end: float = 1.0) -> None:
+        super().__init__(parent)
+        self.setStartValue(start)
+        self.setEndValue(end)
+        self.setDuration(300)
+        self.setEasingCurve(QEasingCurve.Type.InOutSine)
+
+    def set_expanded(self, expanded: bool, animate: bool = True) -> None:
+        self.setDirection(QAbstractAnimation.Direction.Forward if expanded else QAbstractAnimation.Direction.Backward)
+        if not animate:
+            self.stop()
+            self.setCurrentTime(self.duration() if expanded else 0)
+        elif self.state() != QAbstractAnimation.State.Running:
+            self.start()
+
+
+class SlideDrawer(QWidget):
+    """Slide one widget open below a header, clipping it so it is uncovered rather than squeezed.
+
+    The content keeps its own height. The drawer grows from nothing to `gap` plus that height with a
+    `SlideAnimation`, so it eases and reverses like the sidebar's drawers; follow `animation.valueChanged`
+    (0 to 1) to move anything else with it, such as a `DisclosureButton`.
+    """
+
+    def __init__(self, content: QWidget, gap: int = 0, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.content = content
+        self.gap = gap
+        content.setParent(self)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.animation = SlideAnimation(self)
+        self.animation.valueChanged.connect(self._slide)
+        self._slide(0.0)
+
+    def set_expanded(self, expanded: bool, animate: bool = True) -> None:
+        self.animation.set_expanded(expanded, animate)
+
+    def _slide(self, progress: float) -> None:
+        self.setFixedHeight(round(progress * (self.gap + self.content.height())))
+        self.setVisible(progress > 0)
+        # Qt lays out one ancestor per event-loop pass, so a frame could paint the header squeezed by a
+        # parent that has not grown yet; settle the whole chain now instead.
+        widget = self.parentWidget()
+        while widget is not None:
+            QCoreApplication.sendPostedEvents(widget, QEvent.Type.LayoutRequest)
+            widget = widget.parentWidget()
+
+    def resizeEvent(self, event) -> None:
+        self.content.setGeometry(0, self.gap, self.width(), self.content.height())
+        super().resizeEvent(event)
+
+
+class PageLayout(QVBoxLayout):
+    # QScrollArea grows a height-for-width page to its preferred height; hiding that keeps the
+    # page filling the viewport while the box layout still sizes wrapped rows itself.
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._width = 0
+
+    def hasHeightForWidth(self) -> bool:
+        return False
+
+    def minimumSize(self) -> QSize:
+        # Wrapped rows report one line as their minimum, so count fixed rows at their wrapped height for
+        # the current width; stretching rows keep their own minimum.
+        size = super().minimumSize()
+        margins = self.contentsMargins()
+        width = self._width - margins.left() - margins.right()
+        if width <= 0:
+            return size
+        rows = [(self.itemAt(index), self.stretch(index)) for index in range(self.count())]
+        rows = [(item, stretch) for item, stretch in rows if not item.isEmpty()]
+        height = sum(
+            item.heightForWidth(width) if stretch == 0 and item.hasHeightForWidth() else item.minimumSize().height()
+            for item, stretch in rows
+        )
+        height += max(0, self.spacing()) * max(0, len(rows) - 1) + margins.top() + margins.bottom()
+        return QSize(size.width(), max(size.height(), height))
+
+    def setGeometry(self, rect: QRect) -> None:
+        resized = rect.width() != self._width
+        self._width = rect.width()
+        super().setGeometry(rect)
+        if resized and self.parentWidget() is not None:
+            # The wrapped minimum depends on width, so let the scroll area re-read it.
+            self.parentWidget().updateGeometry()
+
+
+class SortItem(QTreeWidgetItem):
+    """Sorts by typed keys (dates, numbers) instead of display text."""
+
+    def __init__(self, parent, columns: Sequence[str], values: dict[str, str],
+                 sort_values: dict[str, object] | None = None) -> None:
+        super().__init__(parent)
+        self.columns = columns
+        self.sort_values = sort_values or {}
+        for index, column in enumerate(columns):
+            self.setText(index, values.get(column, ""))
+
+    def __lt__(self, other: QTreeWidgetItem) -> bool:
+        column = self.treeWidget().sortColumn() if self.treeWidget() is not None else 0
+        key = self.columns[column]
+        mine, theirs = self.sort_values.get(key), getattr(other, "sort_values", {}).get(key)
+        if mine is not None and theirs is not None:
+            try:
+                return mine < theirs
+            except TypeError:
+                pass
+        return self.text(column).casefold() < other.text(column).casefold()
+
+
+def tree(columns: tuple[tuple[str, str, int], ...], *, flat: bool = True) -> QTreeWidget:
+    widget = QTreeWidget()
+    widget.setColumnCount(len(columns))
+    widget.setHeaderLabels([heading for _, heading, _ in columns])
+    widget.setRootIsDecorated(not flat)
+    widget.setUniformRowHeights(True)
+    widget.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    widget.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    widget.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+    header = widget.header()
+    header.setStretchLastSection(False)
+    header.setSectionsMovable(True)
+    for index, (_, _, width) in enumerate(columns):
+        header.resizeSection(index, width)
+    widget.setSortingEnabled(True)
+    return widget
+
+
+def tree_items(view: QTreeWidget) -> Iterator[QTreeWidgetItem]:
+    pending = [view.topLevelItem(index) for index in range(view.topLevelItemCount())]
+    while pending:
+        item = pending.pop()
+        yield item
+        pending.extend(item.child(index) for index in range(item.childCount()))
+
+
+class RecordPicker(QDialog):
+    def __init__(
+        self, parent: QWidget, summaries: list[dict[str, str]], *,
+        title: str = "Open Part Build",
+        columns: tuple[tuple[str, str], ...] = (
+            ("Part #", "part_number"), ("Revision", "revision"), ("Customer", "customer"),
+            ("Description", "description"), ("Status", "status"),
+        ),
+        action: str = "Open", prompt: str = "", multiple: bool = False,
+        filter_toggle: tuple[str, Callable[[dict[str, str]], bool]] | None = None,
+    ) -> None:
+        """``filter_toggle`` is a (label, keep) pair; while it is checked only rows ``keep`` accepts are listed."""
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(820, 440)
+        self.selected_id: str | None = None
+        self.selected_ids: list[str] = []
+        self.summaries = summaries
+        self.columns = columns
+        self.filter_toggle = filter_toggle
+        layout = QVBoxLayout(self)
+        if prompt:
+            layout.addWidget(hint(prompt))
+        search_row = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search saved records...")
+        self.search.setAccessibleName("Search saved records")
+        search_row.addWidget(self.search, 1)
+        self.filter_switch: ToggleSwitch | None = None
+        if filter_toggle is not None:
+            self.filter_switch = ToggleSwitch(filter_toggle[0])
+            self.filter_switch.setChecked(True)
+            self.filter_switch.toggled.connect(lambda _checked: self._populate())
+            search_row.addWidget(self.filter_switch)
+        layout.addLayout(search_row)
+        self.model = QStandardItemModel(self)
+        self.model.setHorizontalHeaderLabels([heading for heading, _ in columns])
+        self.proxy = QSortFilterProxyModel(self)
+        self.proxy.setSourceModel(self.model)
+        self.proxy.setFilterKeyColumn(-1)
+        self.proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.search.textChanged.connect(self.proxy.setFilterFixedString)
+        self.table = QTableView()
+        self.table.setModel(self.proxy)
+        self.table.verticalHeader().hide()
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection if multiple
+            else QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSortingEnabled(True)
+        self.table.horizontalHeader().setSectionsMovable(True)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table)
+        buttons = QHBoxLayout()
+        self.open_button = QPushButton(action)
+        self.open_button.setEnabled(False)
+        self.table.selectionModel().selectionChanged.connect(self._selection_changed)
+        self.open_button.clicked.connect(self.open_selected)
+        self.table.doubleClicked.connect(self.open_selected)
+        buttons.addWidget(self.open_button)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        layout.addLayout(buttons)
+        self._populate()
+
+    def _populate(self) -> None:
+        self.model.removeRows(0, self.model.rowCount())
+        keep = self.filter_toggle[1] if self.filter_switch is not None and self.filter_switch.isChecked() else None
+        for summary in self.summaries:
+            if keep is not None and not keep(summary):
+                continue
+            items = [QStandardItem(str(summary.get(key, ""))) for _, key in self.columns]
+            items[0].setData(summary["id"], Qt.ItemDataRole.UserRole)
+            self.model.appendRow(items)
+        self._selection_changed()
+
+    def _selection_changed(self) -> None:
+        self.open_button.setEnabled(bool(self.table.selectionModel().selectedRows()))
+
+    def open_selected(self) -> None:
+        rows = self.table.selectionModel().selectedRows()
+        if rows:
+            self.selected_ids = [row.data(Qt.ItemDataRole.UserRole) for row in sorted(rows, key=lambda row: row.row())]
+            self.selected_id = self.selected_ids[0]
+            self.accept()
+
+
+def table(headers: list[str], *, multiple: bool = False) -> QTableWidget:
+    widget = QTableWidget(0, len(headers))
+    widget.setHorizontalHeaderLabels(headers)
+    widget.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    widget.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    widget.setSelectionMode(
+        QAbstractItemView.SelectionMode.ExtendedSelection if multiple
+        else QAbstractItemView.SelectionMode.SingleSelection
+    )
+    widget.verticalHeader().hide()
+    widget.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+    widget.setMinimumHeight(100)
+    return widget
+
+
+def hint(text: str = "") -> QLabel:
+    label = QLabel(text)
+    label.setObjectName("hint")
+    label.setWordWrap(True)
+    return label
+
+
+class ElidedLabel(QLabel):
+    """A one-line hint that shortens its text with "..." to fit, so a long message never widens the page.
+
+    `text()` returns the whole message and the tooltip shows it unless `setToolTip` gave another.
+    """
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._full = ""
+        self._tooltip = ""
+        self.setObjectName("hint")
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setText(text)
+
+    def text(self) -> str:
+        return self._full
+
+    def setText(self, text: str) -> None:
+        self._full = text
+        super().setToolTip(self._tooltip or text)
+        self._elide()
+
+    def setToolTip(self, text: str) -> None:
+        self._tooltip = text
+        super().setToolTip(text or self._full)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._elide()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._elide()
+
+    def _elide(self) -> None:
+        super().setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, self.width()))
+
+
+def warning_label(text: str = "") -> QLabel:
+    """A wrapped message in the theme's warning colour, for validation problems."""
+    label = hint(text)
+    label.setObjectName("warning")
+    return label
+
+
+def segmented(
+    choices: Sequence[str], changed: Callable[[str], None] | None = None, *, initial: str | None = None,
+) -> tuple[QWidget, QButtonGroup]:
+    """A Tk PillSwitch look-alike: one checked button among a few choices.
+
+    `changed` hears only the user's clicks, not `setChecked`. The group's button ids are the choice indexes.
+    """
+    box = QWidget()
+    layout = QHBoxLayout(box)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(0)
+    group = QButtonGroup(box)
+    group.setExclusive(True)
+    selected = initial if initial is not None else choices[0]
+    for index, choice in enumerate(choices):
+        button = QPushButton(choice)
+        button.setCheckable(True)
+        button.setChecked(choice == selected)
+        button.setObjectName("segment")
+        group.addButton(button, index)
+        layout.addWidget(button)
+    if changed is not None:
+        group.idClicked.connect(lambda index: changed(choices[index]))
+    return box, group
+
+
+class IconButton(QToolButton):
+    """A compact icon-only button. The tooltip names it and says what it does; the glyph follows the theme.
+
+    `glyph` is a QtAwesome name such as "mdi6.arrow-up". The icon is redrawn when the palette changes, so it
+    stays readable after a light/dark switch and greys out with the button.
+    """
+
+    def __init__(self, glyph: str, text: str, detail: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.glyph = glyph
+        self._tints: tuple[str, str] | None = None
+        self.setObjectName("iconButton")
+        self.setAccessibleName(text)
+        self.setToolTip(f"{text}: {detail}" if detail else text)
+        self._refresh_icon()
+    def changeEvent(self, event: QEvent) -> None:
+        if event.type() == QEvent.Type.PaletteChange:
+            self._refresh_icon()
+        super().changeEvent(event)
+
+    def _refresh_icon(self) -> None:
+        palette = self.palette()
+        tints = (
+            palette.color(QPalette.ColorGroup.Active, QPalette.ColorRole.ButtonText).name(),
+            palette.color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText).name(),
+        )
+        if tints != self._tints:
+            self._tints = tints
+            self.setIcon(qtawesome.icon(self.glyph, color=tints[0], color_disabled=tints[1]))
+
+
+class DisclosureButton(QToolButton):
+    """A bold section title whose chevron turns from right to down as its section slides open.
+
+    Feed it the slide's progress (0 to 1) with `set_progress`; the glyph follows the theme like `IconButton`.
+    """
+
+    GLYPH = "mdi6.chevron-right"
+
+    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._angle = 0
+        bold(self)
+        self.setText(text)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setAutoRaise(True)
+        self._refresh_icon()
+
+    def set_progress(self, progress: float) -> None:
+        angle = round(90 * progress)
+        if angle != self._angle:
+            self._angle = angle
+            self._refresh_icon()
+
+    def changeEvent(self, event: QEvent) -> None:
+        if event.type() == QEvent.Type.PaletteChange:
+            self._refresh_icon()
+        super().changeEvent(event)
+
+    def _refresh_icon(self) -> None:
+        palette = self.palette()
+        self.setIcon(qtawesome.icon(
+            self.GLYPH, rotated=self._angle,
+            color=palette.color(QPalette.ColorGroup.Active, QPalette.ColorRole.ButtonText).name(),
+            color_disabled=palette.color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText).name(),
+        ))
+
+
+def menu_button(menu: QMenu) -> QPushButton:
+    """A push button that opens `menu` and is labelled with its title, to fold related actions into one button."""
+    button = QPushButton(menu.title())
+    button.setAccessibleName(f"{menu.title()} menu")
+    button.setMenu(menu)
+    return button
+
+
+def colors_for(widget: QWidget) -> dict[str, str]:
+    return PALETTES[DARK if widget.palette().color(QPalette.ColorRole.Window).lightness() < 128 else LIGHT]
+
+
+def restyle(widget: QWidget) -> None:
+    """Re-apply the stylesheet after changing an object name or a property it matches."""
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+    widget.update()
+
+
+def set_style_property(widget: QWidget, name: str, value: object) -> None:
+    """Change a property that stylesheet selectors match, then restyle the widget."""
+    if widget.property(name) == value:
+        return
+    widget.setProperty(name, value)
+    restyle(widget)
+
+
+def set_notice(label: QLabel, text: str, *, warning: bool = False) -> None:
+    """Show a status message in the theme's hint or warning colour."""
+    label.setText(text)
+    label.setObjectName("warning" if warning else "hint")
+    restyle(label)
+
+
+def bold(widget: W, size: int | None = None) -> W:
+    """Make a widget's text bold (optionally at a point size) and return it for chaining."""
+    font = QFont(widget.font())
+    font.setBold(True)
+    if size is not None:
+        font.setPointSize(size)
+    widget.setFont(font)
+    return widget

@@ -9,8 +9,9 @@ status. PO Builder or Quote Builder supplies a price for lines not yet invoiced.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from invoicing.invoice_model import invoice_due_date
 from po_builder.po_model import order_display_number
@@ -39,6 +40,8 @@ ALL_STATUSES: tuple[str, ...] = (
 _FINISHED = (DELIVERED, CLOSED)
 
 DUE_SOON_DAYS = 5
+# A line left this many days in the board's Paid view is closed automatically.
+PAID_AUTO_CLOSE_DAYS = 60
 
 TAG_LATE = "late"
 TAG_SOON = "soon"
@@ -280,10 +283,15 @@ class ScheduleRow:
         return max(self.quantity - self.quantity_invoiced - released, 0) * unit_price
 
     @property
+    def in_paid_view(self) -> bool:
+        """Delivered with full invoice coverage, all paid: the board shows it under Paid."""
+        return not self.is_component_job and self.status == DELIVERED and self.billing_status == PAID
+
+    @property
     def can_close(self) -> bool:
         if self.is_closed_out_balance:
             return not self.closed and not self.unpaid_invoices
-        return not self.is_component_job and self.status == DELIVERED and self.billing_status == PAID
+        return self.in_paid_view
 
     @property
     def is_finished(self) -> bool:
@@ -320,6 +328,33 @@ class ScheduleRow:
         if days is not None and days <= DUE_SOON_DAYS:
             return TAG_SOON
         return ""
+
+
+def local_day(timestamp: str) -> date | None:
+    """The local calendar day of a stored ISO timestamp, or None if it can't be read."""
+    try:
+        return datetime.fromisoformat((timestamp or "").strip()).astimezone().date()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def paid_view_start(row: ScheduleRow, delivered_at: str, reopened_at: Sequence[str] = ()) -> date | None:
+    """The day ``row`` entered the board's Paid view: the latest of its final payment date, its
+    move to Delivered (``delivered_at``) and any reopening (``reopened_at`` timestamps).
+
+    None when the row is not in Paid or any of those dates can't be read, so it never auto-closes
+    on a guess.
+    """
+    if not row.in_paid_view:
+        return None
+    days = [_parse_date(invoice.paid_date) for invoice in row.invoices]
+    days.extend(local_day(timestamp) for timestamp in (delivered_at, *reopened_at))
+    return None if None in days else max(days)
+
+
+def due_to_auto_close(row: ScheduleRow, delivered_at: str, reopened_at: Sequence[str], today: date) -> bool:
+    start = paid_view_start(row, delivered_at, reopened_at)
+    return start is not None and (today - start).days >= PAID_AUTO_CLOSE_DAYS
 
 
 @dataclass(frozen=True)

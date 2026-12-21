@@ -15,7 +15,7 @@ from qms_common.gui_helpers import center_window
 from qms_common.save_shortcut import SaveButton
 from qms_common.theme import add_theme_listener, palette
 
-from .board_model import BoardCard, estimated_minutes, station_loads
+from .board_model import FINISHED_STAGES, FIXED_STAGES, BoardCard, estimated_minutes, station_loads
 from .board_store import BoardStore, BoardStoreActions
 from .schedule_model import ScheduleRow
 from .capacity import (
@@ -29,7 +29,7 @@ def work_center_color(station: str) -> str:
     colors = {
         "New": "#526170", "Material": "#76551b", "Saw": "#246b45",
         "Lathe": "#235fa0", "Mill": "#7546a0", "Outsource": "#9a451c",
-        "Inspection": "#126b75", "Complete": "#356331", "Delivered": "#575757",
+        "Inspection": "#126b75", "Complete": "#356331", "Invoiced": "#2c4f86", "Delivered": "#575757",
     }
     if station in colors:
         return colors[station]
@@ -203,7 +203,7 @@ class ShopBoard(ttk.Frame):
                 f"Upcoming {load.upcoming_minutes / 60:.1f} h"
                 f"{' + ? (' + str(load.upcoming_unknown) + ')' if load.upcoming_unknown else ''}"
             )).pack(anchor=tk.W, pady=(0, 4))
-            if stage not in ("New", "Complete", "Delivered"):
+            if stage not in FIXED_STAGES:
                 ttk.Label(box, text=capacity_text(self.machines, stage, date.today()),
                           wraplength=225, style="Hint.TLabel").pack(anchor=tk.W, pady=(0, 4))
                 self._capacity_bar(box, stage, load)
@@ -231,7 +231,8 @@ class ShopBoard(ttk.Frame):
             "? = unknown or blocked operations. Complete source routes freeze automatically on first move. "
             "Loads include all filtered open cards, even hidden delivered cards."
             " Bars compare filtered queued work with one week's shop capacity, not scheduled utilization."
-            " To deliver: finish/review the route, use Schedule > Open in Invoice Builder..., then move to Delivered."
+            " To deliver: finish/review the route, use Schedule > Open in Invoice Builder..., then move to"
+            " Invoiced and Delivered."
         ))
         self._selection_changed()
         if self._display is not None and self._display.winfo_exists():
@@ -278,7 +279,8 @@ class ShopBoard(ttk.Frame):
         if current and has_machine_choice(self.machines, current.station):
             machine = assigned_machine(current, self.machines)
             operation += f"\nMachine: {machine.name if machine else 'any (unassigned)'}"
-        invoice = f"\n{card.invoice_text}" if card.location == "Complete" and card.steps and current is None else ""
+        invoice = (f"\n{card.invoice_text}" if card.location in ("Complete", "Invoiced")
+                   and card.steps and current is None else "")
         return (f"{row.display_number} | {row.customer}\n"
                 + (f"Component of {row.assembly_context}\n" if row.is_component_job else "")
                 + f"Qty {row.quantity} | Due {row.due_date or '?'}\n{operation}\n"
@@ -298,7 +300,7 @@ class ShopBoard(ttk.Frame):
     def _card_warning(card: BoardCard) -> bool:
         late = card.row.days_until_due(date.today())
         return bool(card.warning) or (
-            late is not None and late < 0 and card.location not in ("Complete", "Delivered")
+            late is not None and late < 0 and card.location not in FINISHED_STAGES
         )
 
     @staticmethod
@@ -543,7 +545,7 @@ class ShopBoard(ttk.Frame):
         minutes = tk.StringVar(dialog)
         ttk.Label(fields, text="Work Center").pack(side=tk.LEFT)
         ttk.Combobox(fields, textvariable=station, state="readonly", width=18, values=tuple(
-            name for name in self.stages if name not in ("New", "Complete", "Delivered")
+            name for name in self.stages if name not in FIXED_STAGES
         )).pack(side=tk.LEFT, padx=6)
         machine_label = ttk.Label(fields, text="Machine")
         machine_box = ttk.Combobox(fields, textvariable=machine, state="readonly", width=16)
@@ -806,7 +808,7 @@ class ShopBoard(ttk.Frame):
             load = loads[stage]
             ttk.Label(box, text=f"Here {load.here_minutes / 60:.1f} h | Upcoming {load.upcoming_minutes / 60:.1f} h\n"
                       f"Unknown ops: {load.here_unknown + load.upcoming_unknown}", font=("", 12)).pack(anchor=tk.W)
-            if stage not in ("New", "Complete", "Delivered"):
+            if stage not in FIXED_STAGES:
                 ttk.Label(box, text=capacity_text(self.machines, stage, date.today()),
                           font=("", 12)).pack(anchor=tk.W)
                 self._capacity_bar(box, stage, load, large=True)

@@ -380,6 +380,12 @@ class Quote:
         raw_price = sum((row[3] for row in self.assembly_breakdown(tier, policy)), Decimal("0"))
         return QuantityTier.round_price(raw_price, rounding_increment)
 
+    def price_for_markup(self, tier_index: int, markup: float, rounding_increment: float) -> float:
+        """Preview a tier change, including components whose required quantity uses that tier."""
+        tiers = self.quantity_tiers.copy()
+        tiers[tier_index] = replace(tiers[tier_index], markup_percent=markup)
+        return replace(self, quantity_tiers=tiers).price_tier(tiers[tier_index], rounding_increment)
+
     def apply_quantity_preset(self, preset_name: str) -> None:
         try:
             quantities = QUANTITY_PRESETS[preset_name]

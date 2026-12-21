@@ -18,6 +18,7 @@ from qms_common.database import (
     record_schema_version,
     run_script,
     schema_setup,
+    stamp_after,
     table_columns,
     table_exists,
 )
@@ -332,23 +333,24 @@ class CertificateStore:
         try:
             with open_connection() as connection:
                 ensure_schema(connection)
-                now = datetime.now(timezone.utc).isoformat()
-                cursor = connection.execute(
+                connection.commit()
+                begin_write(connection)
+                stored = connection.execute(
+                    "SELECT updated_at FROM material_certificates WHERE id=?", (record.entity_id,)
+                ).fetchone()
+                if stored is None:
+                    raise ValueError("The selected certificate is no longer in the registry.")
+                if record.updated_at and stored["updated_at"] != record.updated_at:
+                    raise StaleCertificateError(record.cert_number.strip())
+                # updated_at is the stale-save version, so every save must change it.
+                now = stamp_after(stored["updated_at"], datetime.now(timezone.utc))
+                connection.execute(
                     "UPDATE material_certificates SET "
                     + ", ".join(f"{name}=?" for name in _FIELDS)
-                    + ", is_finished=?, updated_at=? WHERE id=?"
-                    + (" AND updated_at=?" if record.updated_at else ""),
+                    + ", is_finished=?, updated_at=? WHERE id=?",
                     (*(getattr(record, name).strip() for name in _FIELDS),
-                     int(record.is_finished), now, record.entity_id,
-                     *((record.updated_at,) if record.updated_at else ())),
+                     int(record.is_finished), now, record.entity_id),
                 )
-                if cursor.rowcount != 1:
-                    exists = connection.execute(
-                        "SELECT 1 FROM material_certificates WHERE id=?", (record.entity_id,)
-                    ).fetchone()
-                    if exists is None:
-                        raise ValueError("The selected certificate is no longer in the registry.")
-                    raise StaleCertificateError(record.cert_number.strip())
         except sqlite3.Error as error:
             raise DatabaseError(f"Could not save certificate: {error}") from error
         record.updated_at = now

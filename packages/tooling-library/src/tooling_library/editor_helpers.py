@@ -10,6 +10,8 @@ from qms_common.database import DatabaseError
 from qms_common.gui_helpers import center_window
 from qms_common.unsaved_changes import confirm_unsaved_changes
 
+from .catalog import parse_price as _price
+
 if TYPE_CHECKING:
     from .gui import ToolingLibraryFrame
 
@@ -35,19 +37,6 @@ def _scrolled_tree(parent: tk.Misc, columns: tuple[tuple[str, str, int], ...], *
     frame.columnconfigure(0, weight=1)
     frame.rowconfigure(0, weight=1)
     return tree
-
-
-def _price(text: str) -> float | None:
-    value = text.strip().replace("$", "").replace(",", "")
-    if not value:
-        return None
-    try:
-        price = float(value)
-    except ValueError:
-        raise ValueError("Price must be a dollar amount.") from None
-    if price < 0:
-        raise ValueError("Price can't be negative.")
-    return price
 
 
 def _dialog(parent: tk.Misc, title: str) -> tk.Toplevel:

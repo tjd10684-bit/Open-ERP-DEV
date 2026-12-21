@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import math
 
-from .model import ToolItem, new_id
+from .model import COMPONENT_TYPES, ToolItem, new_id
+
+
+def consumables(items: dict[str, ToolItem], component_types: set[str] | frozenset[str]) -> dict[str, ToolItem]:
+    excluded = ({*COMPONENT_TYPES, *component_types} - {"Insert"}) | {"Probe", ""}
+    return {key: item for key, item in items.items() if item.is_active and item.item_type not in excluded}
 
 
 def checked_number(value: float, label: str, *, minimum: float = 0, positive: bool = False) -> float:
@@ -69,6 +74,10 @@ class WearLine:
         checked_number(operation_minutes, "Part Builder time")
         return checked_number(operation_minutes * (self.usage_percent / 100), "Tool time")
 
+    def adjusted_usage(self, total_minutes: float | None) -> bool:
+        return (total_minutes is not None and total_minutes > 0 and self.fusion_minutes is not None
+                and abs(self.usage_percent - self.fusion_minutes / total_minutes * 100) > 1e-6)
+
     def life_fraction(self, operation_minutes: float) -> float:
         self.validate()
         assert self.life_minutes is not None
@@ -102,6 +111,25 @@ class ChurnProfile:
 
     def assigned_percent(self) -> float:
         return sum(line.usage_percent for line in self.lines)
+
+    def duplicate(self) -> ChurnProfile:
+        return replace(self, name=f"{self.name} (copy)", entity_id=new_id(),
+                       lines=[replace(line, entity_id=new_id()) for line in self.lines])
+
+    def update_prices(self, items: dict[str, ToolItem]) -> None:
+        """Validate the entire refresh before replacing any saved price or supplier."""
+        updates = []
+        for line in self.lines:
+            item = items.get(line.item_id)
+            snapshot = WearLine.from_item(item) if item else None
+            if snapshot is None or snapshot.unit_cost is None:
+                raise ValueError(f"{line.description}: no catalog item or price; edit this estimate manually.")
+            checked_number(snapshot.unit_cost, "Catalog price")
+            updates.append((line, snapshot))
+        for line, snapshot in updates:
+            line.unit_cost, line.supplier, line.supplier_part = (
+                snapshot.unit_cost, snapshot.supplier, snapshot.supplier_part,
+            )
 
     def calculate_percentages(self) -> None:
         if self.fusion_total_minutes is None:

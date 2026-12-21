@@ -16,7 +16,9 @@ from job_traveler.po_review import out_of_sync_lines
 from part_builder.operation_rates import default_routing_minutes, validate_routing_minutes
 from part_builder.part_model import SUB_COMPONENT_OP_TYPE
 
-from .board_model import BoardCard, BoardStep, STAGES, estimated_minutes, suggested_station
+from .board_model import (
+    FINISHED_STAGES, FIXED_STAGES, INVOICE_STAGES, BoardCard, BoardStep, STAGES, estimated_minutes, suggested_station,
+)
 from po_builder.persistence import require_active_line
 
 from .schedule_model import ScheduleRow
@@ -48,7 +50,7 @@ def validate_restored_board(connection: sqlite3.Connection) -> None:
     for record in connection.execute("SELECT * FROM shop_board_machines"):
         try:
             machine = machine_from_record(record)
-            if machine.station and (machine.station not in stages or machine.station in ("New", "Complete", "Delivered")):
+            if machine.station and (machine.station not in stages or machine.station in FIXED_STAGES):
                 raise ValueError("Machine must belong to an existing work-center type.")
         except ValueError as error:
             raise DatabaseError(f"Machine capacity export: {error}") from error
@@ -61,9 +63,7 @@ def validate_restored_board(connection: sqlite3.Connection) -> None:
     cards = {row["line_id"]: row for row in connection.execute("SELECT * FROM shop_board_cards")}
     steps_by_card = {}
     for step in connection.execute("SELECT * FROM shop_board_steps ORDER BY line_id,position"):
-        if step["line_id"] not in cards or step["station"] not in stages or step["station"] in (
-            "New", "Complete", "Delivered",
-        ):
+        if step["line_id"] not in cards or step["station"] not in stages or step["station"] in FIXED_STAGES:
             raise DatabaseError("Shop board export has an invalid operation/card/work-center relationship.")
         steps_by_card.setdefault(step["line_id"], []).append(step)
     for line_id, card in cards.items():
@@ -77,8 +77,8 @@ def validate_restored_board(connection: sqlite3.Connection) -> None:
             if unfinished and step["completed"]:
                 raise DatabaseError("Shop board export has completed operations after unfinished operations.")
             unfinished = unfinished or not step["completed"]
-        if unfinished and card["location"] in ("Complete", "Delivered"):
-            raise DatabaseError("Shop board export marks unfinished work Complete or Delivered.")
+        if unfinished and card["location"] in FINISHED_STAGES:
+            raise DatabaseError("Shop board export marks unfinished work Complete, Invoiced or Delivered.")
     stations = {(step["line_id"], step["position"]): step["station"]
                 for steps in steps_by_card.values() for step in steps}
     machine_stations = {row["id"]: row["station"] for row in connection.execute(
@@ -378,7 +378,7 @@ def _component_source(
 def _route_warning(steps: list[BoardStep], stages: tuple[str, ...]) -> str:
     if not steps:
         return "No saved operations. Add a Part Build or traveler route first."
-    if any(step.station not in stages or step.station in ("New", "Complete", "Delivered") for step in steps):
+    if any(step.station not in stages or step.station in FIXED_STAGES for step in steps):
         return "Review Route: choose a valid work center for every operation."
     if any(step.minutes_each is None for step in steps):
         return "Review Route: traveler and Part Build times cannot be matched, or estimates are blank."
@@ -502,8 +502,7 @@ def _save_assignments(connection: sqlite3.Connection, line_id: str, steps: list[
 def _save_route(connection: sqlite3.Connection, card: BoardCard, source: str,
                 steps: list[BoardStep], *, automatic: bool = False) -> BoardCard:
     stages = _stages(connection)
-    if not steps or any(step.station not in stages or step.station in ("New", "Complete", "Delivered")
-                        for step in steps):
+    if not steps or any(step.station not in stages or step.station in FIXED_STAGES for step in steps):
         raise ValueError("Choose a work center for every operation, not a start/end column.")
     _check_machines(connection, steps)
     checked = [replace(step, minutes_each=estimated_minutes(step.minutes_each), completed=False) for step in steps]
@@ -617,17 +616,17 @@ class BoardStore:
     ) -> None:
         with _connection(write=True, before_commit=before_commit) as connection:
             current = _check(connection, card)
-            if card.row.is_component_job and station == "Delivered":
-                raise ValueError("Component jobs are not customer PO lines and cannot be marked Delivered.")
+            if card.row.is_component_job and station in INVOICE_STAGES:
+                raise ValueError(f"Component jobs are not customer PO lines and cannot be marked {station}.")
             if not current.route_ready:
                 raise ValueError(current.warning or "Review Route before relocating this card.")
             if station not in _stages(connection):
                 raise ValueError("That column no longer exists.")
-            if station in ("Complete", "Delivered") and current.current is not None:
-                raise ValueError("Finish the route before marking Complete or Delivered. Use Finish through... if appropriate.")
+            if station in FINISHED_STAGES and current.current is not None:
+                raise ValueError(f"Finish the route before marking {station}. Use Finish through... if appropriate.")
             if station == "New" and any(step.completed for step in current.steps):
                 raise ValueError("New means no operations completed. Reopen completed operations or review/reset the route first.")
-            if station == "Delivered":
+            if station in INVOICE_STAGES:
                 invoiced = connection.execute(
                     """SELECT COALESCE(SUM(il.quantity_invoiced),0) FROM invoice_line_items il
                        JOIN invoices i ON i.id=il.invoice_id WHERE il.purchase_order_line_item_id=?
@@ -635,8 +634,9 @@ class BoardStore:
                     (card.row.line_id, card.row.purchase_order_id),
                 ).fetchone()[0]
                 if current.row.quantity <= 0 or invoiced < current.row.quantity:
+                    action = "Delivery requires" if station == "Delivered" else "Invoiced requires"
                     raise ValueError(
-                        f"Delivery requires saved invoices covering the full ordered quantity "
+                        f"{action} saved invoices covering the full ordered quantity "
                         f"({invoiced}/{current.row.quantity} invoiced). Create or update the invoice, then refresh."
                     )
             if not current.reviewed:
@@ -708,6 +708,8 @@ class BoardStore:
             raise ValueError("Enter a work center name between 1 and 40 characters.")
         if name.casefold() in ("not started", "shipped"):
             raise ValueError("That name is a legacy board status, not a work center. Use New or Delivered.")
+        if name.casefold() == "paid":
+            raise ValueError("Paid is an automatic Qt board view, not a work center.")
         with _connection(write=True, before_commit=before_commit) as connection:
             if any(stage.casefold() == name.casefold() for stage in _stages(connection)):
                 raise ValueError("That column already exists.")
