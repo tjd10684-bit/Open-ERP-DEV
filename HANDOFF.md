@@ -26,7 +26,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Qt migration:** Tk remains the production client; 0.4.0 is a Qt early-access pilot.
+- **Direction ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)):** Qt replaces Tk. Tk is
+  frozen: bug fixes only, no new features. Current step: make `erp_api` and `master_qt` load
+  without Tk by splitting mixed logic/Tk modules. Then close the remaining gaps, run a one-week
+  Qt shop trial and remove Tk.
+- **Qt migration:** Tk remains the production client until then; 0.4.0 is a Qt early-access pilot.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
   publishing. The workspace chooser remains available, so select a training
   workspace and document copy manually. The packaged `--self-test` still checks Tk, not Qt.
@@ -60,9 +64,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   test had a deadline spanning its modal report and deferred close; after separating the
   waits, the complete Qt package passed **360 tests**. The Tk Quote Builder layout test
   passed on isolated rerun; its full-suite failure remains unexplained. Guide tests passed.
-- **Test follow-up (Qt branch):** Full suite on 2026-12-21: **3,845 passed**, none failed or
-  skipped. The self-test now clears its API routing and restores Metrology's database
-  selection. The root `conftest.py` restores Metrology's selection after every test.
+- **Test isolation fixes (2026-12-21):** The self-test now clears its API routing and restores
+  Metrology's database selection. The root `conftest.py` restores Metrology's selection after every test.
   Certificate saves and new POs now get strictly increasing timestamps
   (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
   sorting correct. The live dashboard retries while the open page is reading its snapshot.
@@ -233,9 +236,17 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Open work
 
-- [ ] **Qt cutover:** work through the ordered
-  [cutover checklist](./packages/master-qt/README.md#cutover-checklist): every greyed-out Qt
-  command, then workspace setup. Keep Tk as the installed client until it is done.
+- [ ] **Retire Tk** ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)), in order:
+  1. Tk-free core: `erp_api` and `master_qt` import without tkinter, and Qt stops importing
+     `master_front_end`; then add a guard test.
+  2. Remaining gaps from the
+     [cutover checklist](./packages/master-qt/README.md#cutover-checklist): local-timeout draft
+     safety, the in-process measurement accessory settings hook, the packaged self-test,
+     gauge capture on real hardware and the Qt guided tour.
+  3. One-week Qt shop trial on both PCs; the 0.3.x Tk installer stays available.
+  4. Remove Tk screens, tests, the standalone Metrology/Inspection launchers and Tk/Tcl.
+  5. Redesign testing: a parallel test set with a log of run times and failures.
+  The assistant hooks (item 15), PostgreSQL chooser and server administration don't block it.
 - [ ] **API / PostgreSQL:** verify API workflows and pre-delete snapshots on PostgreSQL, and
   continue schema-migration and read/write parity work. Invoicing historical Quote/Part pricing
   and Part Builder deletion are now API-backed; employee profile editing and local PDF/document
@@ -269,6 +280,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Conventions
 
+- **Tk is frozen** ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)): fix Tk bugs only.
+  Put new behaviour in plain modules that import neither tkinter nor Qt, used by the API and
+  Qt. Don't add tkinter or `master_front_end` imports to `erp_api` or `master_qt`.
 - **Example data only.** Tests, documents and examples use made-up customers, people and part
   numbers (see `master_front_end/example_data.py`). Never paste anything from a real database.
   Check spreadsheets and Word files too: their cells and their properties (author, saved folder).

@@ -35,7 +35,8 @@ The incremental [Qt desktop client](./packages/master-qt/README.md) is under dev
 Its folding sidebar opens API-backed editors, the shop board,
 inspection, planning, finance and registry screens. **Saves change the connected workspace.**
 Use a training copy for evaluation. The 0.4.0 installer is intended to launch Qt for an
-early-access pilot; the existing Tk release remains the production client.
+early-access pilot; the existing Tk release remains the production client until Qt replaces it
+([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)). Tk now receives bug fixes only.
 
 ```
 Open_ERP/

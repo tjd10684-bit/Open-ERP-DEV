@@ -2,7 +2,8 @@
 
 Incremental PySide6/Qt Widgets replacement for the desktop client.
 The 0.4.0 installer launches Qt for an early-access pilot. Use a training workspace and document
-copy; this is not a release-ready replacement.
+copy; this is not a release-ready replacement yet. Qt will replace the Tk client
+([ADR 0027](../../docs/adr/0027-qt-only-desktop-client.md)); Tk is frozen.
 
 ## Run from source
 
@@ -483,7 +484,9 @@ The Master Schedule menu opens Machine Capacity and Shop-floor Display through t
 
 ## Resume
 
-Continue replacing screens incrementally using existing API contracts and local helpers.
-Record gaps and defer enhancements; stop for gaps that block critical existing workflows.
-Before cutover, prove measurement capture, workflow parity, session handling, packaging,
-and all deferred actions. No Tk/Qt embedding or production cutover is attempted yet.
+Follow [ADR 0027](../../docs/adr/0027-qt-only-desktop-client.md)'s order. First make Qt
+load without Tk: stop importing `master_front_end` and tkinter-importing `qms_common` modules
+by splitting their logic into plain modules. Then close the remaining checklist gaps that block
+retiring Tk (item 5's draft safety, the in-process measurement accessory settings hook,
+the packaged self-test, gauge capture and the guided tour). Item 15 and the PostgreSQL and server
+setup items can follow Tk's removal. No Tk/Qt embedding or production cutover is attempted yet.
