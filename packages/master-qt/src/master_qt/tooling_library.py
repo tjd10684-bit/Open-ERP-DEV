@@ -359,7 +359,15 @@ class ToolingLibraryPage(RequestOwner, QScrollArea):
             drafts[self.dialog.session_key] = self.dialog.session_draft()
         return drafts
 
+    def has_unsaved_changes(self) -> bool:
+        return bool(self.session_draft())
+
+    def session_title(self) -> str:
+        return "Tooling Library drafts"
+
     def session_restore(self, drafts: dict) -> None:
+        if self.busy or self.dialog:
+            raise RuntimeError("Close the current Tooling Library dialog before restoring drafts.")
         self.drafts = deepcopy(drafts)
         self._controls()
         self.status.setText("Restored Tooling drafts. Use Resume Draft on each tab to review them.")

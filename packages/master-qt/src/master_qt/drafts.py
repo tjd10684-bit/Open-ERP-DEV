@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from enum import Enum, auto
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QMessageBox, QPushButton, QTreeWidgetItem, QVBoxLayout, QWidget
@@ -14,9 +15,13 @@ from .widgets import hint, tree
 COLUMNS = (("module", "Module", 150), ("title", "Screen", 260), ("saved", "Timed Out", 150), ("computer", "Computer", 120))
 
 
+class RestoreResult(Enum):
+    DEFERRED = auto()
+
+
 class DraftsDialog(QDialog):
     def __init__(
-        self, parent: QWidget, restore: Callable[[DraftRecord], bool], module_label: Callable[[str], str],
+        self, parent: QWidget, restore: Callable[[DraftRecord], bool | RestoreResult], module_label: Callable[[str], str],
         store: DraftStore | None = None,
     ) -> None:
         super().__init__(parent)
@@ -78,7 +83,12 @@ class DraftsDialog(QDialog):
 
     def open_selected(self) -> None:
         record = self.selected()
-        if record is not None and self.restore(record):
+        if record is None:
+            return
+        result = self.restore(record)
+        if result is RestoreResult.DEFERRED:
+            self.accept()
+        elif result:
             self.store.delete(record)
             self.accept()
 

@@ -7,7 +7,7 @@ import pytest
 from master_front_end import session_timeout as timeout_module
 from master_front_end.shell import MasterShell
 from qms_common import database
-from qms_common.session import DraftStore, get_timeout_minutes
+from qms_common.session import DraftStore, SessionSaveResult, get_timeout_minutes
 
 
 class Clock:
@@ -177,6 +177,34 @@ def test_draft_reopens_in_its_module_from_the_drafts_dialog(shell):
     assert finance.has_unsaved_changes()
     assert DraftStore().list() == []
     assert not dialog.window.winfo_exists()
+
+
+def test_tk_keeps_incompatible_qt_drafts_instead_of_discarding_extra_state(shell, monkeypatch):
+    shell, _clock, _closed = shell
+    errors = []
+    monkeypatch.setattr("master_front_end.shell.messagebox.showerror", lambda _title, text, **_kwargs: errors.append(text))
+    examples = (
+        ("part_builder", "part_builder.part", "line_editor"),
+        ("quote_builder", "quote_builder.quote", "saved_customer"),
+        ("po_builder", "po_builder.purchase_order", "baseline"),
+        ("invoicing", "invoicing.invoice", "data"),
+        ("expense_tracker", "expense_tracker.purchase", "snapshot"),
+        ("finance", "finance.scenario", "original_scenario"),
+        ("material_planner", "material_planner.plan", "baseline"),
+        ("material_certificates", "material_certificates.certificate", "original_certificate"),
+        ("inspection_front_end", "inspection_front_end.plan", "original_signature"),
+        ("inspection_front_end", "inspection_front_end.inspection", "source_signature"),
+        ("inspection_front_end", "inspection_front_end.in_process", "source_signature"),
+    )
+    store = DraftStore()
+    for module, key, marker in examples:
+        path = store.save(module, SessionSaveResult(key, "Qt draft", "draft", "", {marker: None}))
+        dialog = shell.show_drafts()
+        dialog.open_selected()
+        assert path.exists() and dialog.window.winfo_exists()
+        assert "reopen it in the Qt client" in errors[-1]
+        dialog.window.destroy()
+        store.delete(store.list()[0])
 
 
 def test_session_timeout_setting_applies_to_the_running_timer(shell, monkeypatch):

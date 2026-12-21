@@ -100,6 +100,28 @@ class StepDialog(ValidatedDialog):
         self.op_type.currentTextChanged.connect(self.refresh)
         self.refresh()
 
+    def session_draft(self) -> dict:
+        return {
+            "op_type": self.op_type.currentText(),
+            "description": self.description.text(),
+            "minutes": self.minutes.text(),
+            "charge": self.charge.text(),
+            "work_center": self.work_center.currentText(),
+        }
+
+    def session_restore(self, draft: dict) -> None:
+        if not isinstance(draft, dict) or set(draft) != {
+            "op_type", "description", "minutes", "charge", "work_center",
+        } or not all(isinstance(value, str) for value in draft.values()):
+            raise ValueError("The recovered build step has invalid fields.")
+        self.op_type.setCurrentText(draft["op_type"])
+        if self.work_center.findText(draft["work_center"]) < 0:
+            self.work_center.addItem(draft["work_center"])
+        self.work_center.setCurrentText(draft["work_center"])
+        self.description.setText(draft["description"])
+        self.minutes.setText(draft["minutes"])
+        self.charge.setText(draft["charge"])
+
     def refresh(self) -> None:
         op_type = self.op_type.currentText().strip()
         operation = self.book.get(op_type)
@@ -156,6 +178,11 @@ class ExpenseDialog(ValidatedDialog):
     """Add or edit one Additional Expense: flat, purchased component, bar stock or plate stock."""
 
     MODES = (("flat", "Flat cost"), ("component", "Purchased component"), ("bar", "Bar stock"), ("plate", "Plate stock"))
+    DRAFT_FIELDS = (
+        "name", "cost", "package_quantity", "assembly_quantity", "cost_per_package",
+        "bar_ft", "bar_in", "cut_in", "parts_per_bar", "cost_per_bar",
+        "part_x", "part_y", "plate_x", "plate_y", "parts_per_plate", "cost_per_plate",
+    )
 
     def __init__(self, parent: QWidget, book: RateBook, expense: ExpenseLine | None = None) -> None:
         linked = expense is not None and expense.linked_operation_id is not None
@@ -214,6 +241,22 @@ class ExpenseDialog(ValidatedDialog):
         self.mode_group.idClicked.connect(self.pages.setCurrentIndex)
         self.pages.setCurrentIndex(self.mode_group.checkedId())
         self.refresh_previews()
+
+    def session_draft(self) -> dict:
+        return {"mode": self.mode, "fields": {name: getattr(self, name).text() for name in self.DRAFT_FIELDS}}
+
+    def session_restore(self, draft: dict) -> None:
+        if not isinstance(draft, dict) or set(draft) != {"mode", "fields"}:
+            raise ValueError("The recovered expense has invalid fields.")
+        fields = draft["fields"]
+        if (draft["mode"] not in self.mode_buttons or not isinstance(fields, dict)
+                or set(fields) != set(self.DRAFT_FIELDS)
+                or not all(isinstance(value, str) for value in fields.values())):
+            raise ValueError("The recovered expense has invalid fields.")
+        self.mode_buttons[draft["mode"]].setChecked(True)
+        self.pages.setCurrentIndex(self.mode_group.checkedId())
+        for name, value in fields.items():
+            getattr(self, name).setText(value)
 
     def _field(self, text: str) -> QLineEdit:
         field_ = QLineEdit(text)

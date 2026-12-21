@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from erp_api.client import ApiClient, RemoteExpenseStore, RemoteFinanceStore, RemoteReconciliationStore
 from expense_tracker.expense_model import ExpenseLine, Purchase, ZERO, money, number
-from finance.finance_model import REVENUE_BASES, Adjustment, BudgetItem, FinanceData, Scenario, forecast
+from finance.finance_model import REVENUE_BASES, Adjustment, BudgetItem, FinanceData, Scenario, forecast, scenario_from_dict
 from finance.ledger_sync import PostingPreview
 from finance.opening_balances import OPENING_DATE, OpeningBalancePreview
 from finance.period_close import period_lock_token
@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 from qms_common.document_store import (
     copy_into_folder, ensure_folder, make_link, receipts_folder,
 )
+from qms_common.session import jsonable
 from finance.ledger_pdf import export_ledger_pdf
 
 from .editing import edit_fields
@@ -73,6 +74,8 @@ def _scroll_tab(body: QWidget) -> QScrollArea:
 
 class FinancePage(RequestOwner, QWidget):
     """Finance P&L, source breakdowns and saved forecast scenarios."""
+
+    session_key = "finance.scenario"
 
     def __init__(
         self, client: ApiClient | None = None, *, period_actor: str = "", can_reopen_periods: bool = True,
@@ -103,6 +106,49 @@ class FinancePage(RequestOwner, QWidget):
     @property
     def dirty(self) -> bool:
         return self._dirty or self._scenario_fields() != self._scenario_snapshot
+
+    def has_unsaved_changes(self) -> bool:
+        return self.dirty
+
+    def session_title(self) -> str:
+        return f"Finance scenario - {self.scenario_name.text().strip() or self.scenario.name}"
+
+    def session_draft(self) -> dict:
+        return {
+            "scenario": jsonable(self.scenario),
+            "fields": {
+                "name": self.scenario_name.text(), "year": self.scenario_year.text(),
+                "start": self.start_month.currentText(), "tax": self.tax_percent.text(),
+                "revenue": self.monthly_revenue.text(), "purchases": self.monthly_purchases.text(),
+                "schedule": self.include_schedule.isChecked(),
+            },
+            "original_scenario": jsonable(self._original_scenario),
+        }
+
+    def session_restore(self, draft: dict) -> None:
+        if self.busy:
+            raise RuntimeError("Wait for Finance to finish loading before restoring the draft.")
+        if "original_scenario" not in draft:
+            raise ValueError("This draft does not contain the original scenario needed for safe conflict checks.")
+        scenario = scenario_from_dict(draft["scenario"])
+        original = scenario_from_dict(draft["original_scenario"]) if draft["original_scenario"] is not None else None
+        fields = draft["fields"]
+        start = self.start_month.findText(fields["start"])
+        if start < 0:
+            raise ValueError("The draft has an unknown forecast start.")
+        self._set_scenario(scenario)
+        self._original_scenario = original
+        self.scenario_name.setText(fields["name"])
+        self.scenario_year.setText(fields["year"])
+        self.start_month.setCurrentIndex(start)
+        self.tax_percent.setText(fields["tax"])
+        self.monthly_revenue.setText(fields["revenue"])
+        self.monthly_purchases.setText(fields["purchases"])
+        self.include_schedule.setChecked(fields["schedule"])
+        self._dirty = True
+        self._render_assumptions()
+        self.tabs.setCurrentIndex(2)
+        self.status.setText("Recovered draft - check it, then Save.")
 
     def confirm_close(self) -> bool:
         if self.busy:

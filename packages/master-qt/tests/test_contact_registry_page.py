@@ -90,6 +90,31 @@ def test_contact_registry_restores_unsaved_company_and_contact_draft(app, worksp
         page.close()
 
 
+def test_contact_draft_rejects_stale_save_without_explicit_replacement(app, workspace, monkeypatch):
+    customer = workspace.save_customer(Customer(name="Draft Contact", customer_code="DRAFT"), as_new=True)
+    page = ContactRegistryPage(workspace)
+    prompts = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda dialog: prompts.append(dialog.text()) or 0)
+    try:
+        wait_for(app, page)
+        page.records.setCurrentItem(page.records.topLevelItem(0))
+        page.open_selected()
+        wait_for(app, page)
+        page.fields["name"].setText("Unfinished edit")
+        draft = page.session_draft()
+        updated = workspace.customer(customer.entity_id)
+        updated.phone = "Changed elsewhere"
+        workspace.save_customer(updated)
+        page.session_restore(draft)
+        page.save()
+        wait_for(app, page)
+        assert prompts and "Cancel" in prompts[0]
+        assert workspace.customer(customer.entity_id).phone == "Changed elsewhere"
+        assert page.fields["name"].text() == "Unfinished edit" and page.has_unsaved_changes()
+    finally:
+        page.close()
+
+
 def test_contact_registry_keeps_api_linked_delete_protection(app, tmp_path, monkeypatch):
     database_path = database.create_database_file(tmp_path / "linked-contacts.sqlite3")
     monkeypatch.setattr(database, "_database_path", database_path)

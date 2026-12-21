@@ -711,9 +711,12 @@ def has_suite_schema(connection: Connection) -> bool:
 
 def create_database_file(path: str | Path) -> Path:
     database_path = Path(path).expanduser().resolve()
-    if database_path.exists():
-        raise FileExistsError(f"Database file already exists: {database_path}")
     database_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with database_path.open("xb"):
+            pass
+    except FileExistsError:
+        raise FileExistsError(f"Database file already exists: {database_path}") from None
     try:
         connection = sqlite3.connect(database_path)
         try:

@@ -1,7 +1,6 @@
 """Qt Crystal Ball through the API: Projections, Rankings, Forecasting and Pricing.
 
 Update Stock, Edit Part Info, Edit History, Add Part and revision changes save through the API.
-Print Stock Label, the pricing PDF and Update CPI Data stay in the Tk client for now.
 """
 
 from calendar import month_abbr
@@ -20,10 +19,14 @@ from crystal_ball.forecast_model import DemandOutlook, ForecastGroup, demand_out
 from crystal_ball.projection_model import (
     AVERAGE_YEARS, QUANTITY, REVENUE, PartRecord, filter_parts, rank_parts, summarize,
 )
+from crystal_ball.stock_label import average_text, label_title, save_stock_label
 from erp_api.client import ApiClient, RemoteCrystalBallStore
+from master_front_end.access import ADMIN_PERMISSION, FULL_ACCESS, Access
+from qms_common.cpi_updates import UPDATE_LABEL
 from qms_common.inflation import refresh_cpi
 
 from .charts import ChartView, pen, text
+from .cpi import update_cpi
 from .crystal_ball_comparison import CustomerComparisonPanel
 from .crystal_ball_dialogs import FormDialog, HistoryDialog, notes_box
 from .crystal_ball_pricing import PricingPanel
@@ -31,8 +34,8 @@ from .crystal_ball_trend import RankingTrendPanel
 from .editing import add_buttons
 from .flow_layout import flow_row, labelled
 from .formatting import money
+from .generated_files import GeneratedFilesDialog
 from .requests import RequestOwner, api_context
-from .ribbon import NOT_MIGRATED, unavailable_action
 from .toggle_switch import ToggleSwitch
 from .widgets import PageLayout, SortItem, bold, colors_for, hint, set_notice, tree, tree_items
 
@@ -423,10 +426,14 @@ class ForecastChart(ChartView):
 
 class CrystalBallPage(RequestOwner, QScrollArea):
     changed = Signal()
+    cpi_updated = Signal()
 
-    def __init__(self, client: ApiClient | None = None) -> None:
+    def __init__(self, client: ApiClient | None = None, *, access: Access = FULL_ACCESS,
+                 cpi_available: bool = True) -> None:
         super().__init__()
         self.client = client
+        self.access = access
+        self.cpi_available = cpi_available
         self.store = RemoteCrystalBallStore(client) if client is not None else None
         self.parts: list[PartRecord] = []
         self.parts_by_id: dict[str, PartRecord] = {}
@@ -657,8 +664,32 @@ class CrystalBallPage(RequestOwner, QScrollArea):
     def ribbon_menu(self) -> QMenu:
         menu = QMenu("Crystal Ball", self)
         menu.addAction("Combine / Set Revision...", self.combine_revisions).setEnabled(self.store is not None)
-        unavailable_action(menu, "Update CPI Data...")
+        cpi = menu.addAction(UPDATE_LABEL)
+        cpi.setEnabled(self.client is not None and self.cpi_available and self.access.allows(ADMIN_PERMISSION))
+        if not self.cpi_available:
+            cpi.setToolTip("Not available on a private server workspace yet.")
+        cpi.triggered.connect(self.update_cpi)
         return menu
+
+    def update_cpi(self) -> None:
+        if self.client is None or not self.cpi_available or not self.access.allows(ADMIN_PERMISSION) or self.busy:
+            return
+
+        def finished(year: int) -> None:
+            self._set_notice(f"Workspace CPI data updated through {year}.", warning=False)
+            self.refresh_cpi_views()
+            self.cpi_updated.emit()
+
+        self._set_notice("Checking published annual CPI data...", warning=False)
+        self.launch(
+            lambda: update_cpi(self.client, self.access.employee_name, manual=True), finished,
+            lambda error: self._set_notice(f"Could not update CPI data: {error}", warning=True),
+        )
+
+    def refresh_cpi_views(self) -> None:
+        with api_context(self.client):
+            self.trend.render()
+        self.pricing.show_dollars()
 
     # -- data ---------------------------------------------------------------------------
 
@@ -836,9 +867,7 @@ class CrystalBallPage(RequestOwner, QScrollArea):
         enabled = self.selected_part() is not None and self.client is not None
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
-        label = menu.addAction("Print Stock Label...")
-        label.setEnabled(False)
-        label.setToolTip(NOT_MIGRATED)
+        menu.addAction("Print Stock Label...", self.print_stock_label).setEnabled(enabled)
         menu.addSeparator()
         for name, action in (("Update Stock...", self.update_stock), ("Edit Part Info...", self.edit_part_info),
                              ("Edit History...", self.edit_history)):
@@ -851,6 +880,36 @@ class CrystalBallPage(RequestOwner, QScrollArea):
             return
         self.table.setCurrentItem(item)
         self.part_menu().exec(self.table.viewport().mapToGlobal(position))
+
+    def print_stock_label(self) -> None:
+        part, store = self.selected_part(), self.store
+        if part is None or store is None or self.busy:
+            return
+        customer, number, revision = part.customer, part.part_number, part.revision
+        year, average = self.year, part.average(self.year)
+
+        def generate():
+            return save_stock_label(
+                customer, number, revision, year, average, company=store.load_stock_label_settings(),
+            )
+
+        def saved(paths):
+            png, _pdf = paths
+            GeneratedFilesDialog(
+                self, "Stock Label Saved", png, folder=png.parent,
+                erp_message="Temporary stock label; no ERP copy is kept.",
+                details=(
+                    f"{label_title(number, revision)}   {year} AVG {average_text(average)}\n"
+                    "A PDF is saved beside the PNG. Brother QL-800: import the PNG into P-touch Editor "
+                    "on the 62 mm roll, 25 mm long, at Actual Size / 100% (not Fit). "
+                    "The barcode is the part number."
+                ),
+            ).show()
+
+        self.launch(generate, saved, lambda error: QMessageBox.critical(
+            self, "Print Stock Label",
+            f"{error}\n\nIf saving failed, some label files may already exist in Downloads.",
+        ))
 
     # -- edits ----------------------------------------------------------------------------
 

@@ -1,7 +1,7 @@
 # Open ERP Qt client migration
 
-Incremental PySide6/Qt Widgets replacement for the desktop client, developed on
-`feature/qt-client-rework`. The existing Tk application remains the production client.
+Incremental PySide6/Qt Widgets replacement for the desktop client.
+The existing Tk application remains the production client.
 This is not a release-ready replacement.
 
 ## Run from source
@@ -57,9 +57,11 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   Copy All or Ctrl+C copies text. Guided Tour... opens the bundled picture tour in the web
   browser; its screenshots still show the Tk client. Check for Updates... uses Tk's release
   checks and verified downloads, and an automatic check runs at most once a day at start-up.
-- **Start-up (local workspaces):** the company's window icon, then offers to restore session
-  drafts, the To Do window (unless "Don't show again today"), and the monthly folder cleanup
-  reminder in the status bar.
+- **Start-up:** installed measurement modules start after connecting. Local workspaces also apply
+  the company's window icon, offer session drafts and the To Do window (unless "Don't show again
+  today"), and show the monthly folder cleanup reminder in the status bar. The local idle timeout
+  warns two minutes before closing; supported unfinished work is kept as drafts. Tooling Library
+  drafts and other unsupported screens or dialogs may be lost.
 - **Appearance:** View > Dark Mode; dark by default. The Qt preference is stored separately
   from Tk using `QSettings("OpenERP", "QtClient")`. Both use the existing shared color palettes.
   In both modes, selected rows, text and autocomplete suggestions use the same blue and white
@@ -80,9 +82,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   calendar button, accepts typed dates, supports optional blank dates and keyboard day/month
   stepping, and can be used in `edit_fields` via its `date_fields` option. Use
   `date_field.date_input_dialog` when a date is needed in a focused prompt.
-- **Workspace chooser:** local existing SQLite files and employee-number access, or private
-  HTTPS server username/password sign-in. Reuses Tk's local preparation, saved workspace list,
-  verified server profiles, and business-role mapping.
+- **Workspace chooser:** create or open local SQLite files, restore backups into a new file, or
+  sign in to a private HTTPS server. A first-run example is created or reused; replacing it
+  requires confirmation. Reuses Tk's local preparation, workspace list and server profiles.
 - **Part Builder:** create, edit, save, **Save As** (new part # and revision, optionally copying
   manufacturing drawings) or delete builds, and mark them obsolete or reactivate them with a
   reason. Obsolete parts are hidden from searches unless included. The identity (customer, part
@@ -223,7 +225,7 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   line's saved inspection. If missing, confirm creation from a matching saved plan. Edit Job
   updates inspector, date and quantity. Choose a registered material certificate or scan a tag.
   Inspection Plan: the **Part Number** button (where the part number label sits) selects a saved
-  part build; the **Plan** menu (New, Load, Save), **Balloons** menu (add, remove, refresh, set
+  part build; the **Plan** menu (New, Load, Save, Save Plan As), **Balloons** menu (add, remove, refresh, set
   location, set or clear image) and **PDF** menu (Browse, Show Drawing, Open PDF, Scan PDF, Review
   Extracted) replace the row of buttons. Show Drawing opens a PyMuPDF page view with the selected
   balloon outlined (zoom, pan, Fit), and Open PDF launches the drawing. Inspection: the Tk
@@ -241,8 +243,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
 - **Time Tracker:** record and review manual time sessions through the API. Its Sunday-first month
   grid shows worked hours and Sunday-Saturday weekly totals, including adjacent-month and overnight
   hours. The session editor uses a 12-hour clock picker, independent Set Current Time buttons and
-  Ctrl+S; save and delete errors are shown explicitly. Access is scoped to the signed-in employee;
-  Qt does not expose another employee's time records.
+  Ctrl+S; save and delete errors are shown explicitly. Saves atomically check the original session,
+  including after draft recovery; older drafts without an original cannot be reopened safely.
+  Access is scoped to the signed-in employee; Qt does not expose another employee's time records.
 - **Contact Registry:** browse and edit companies and contacts through the API. Deleting a
  company with linked contacts is guarded rather than silently removing those relationships.
 - **Sales:** browse customers from the API. Customer-folder and DOCX actions are disabled because
@@ -332,10 +335,10 @@ workspace data. **Saves affect the connected workspace.** Use a disposable train
 document folder for migration evaluation. The editors use existing API routes. Inspection
 results, plans and document files remain in the shared document folder.
 
-Out-of-date or possibly already-open local copies are refused; Tk's override dialogs are not
-migrated. Workspace creation, recovery, and server setup/admin screens remain in the Tk client.
-Opening Quality Builder starts the installed measurement modules; closing the window stops them.
-Running Tk and Qt at the same time starts them from both clients.
+Out-of-date or possibly already-open local copies require explicit confirmation before opening.
+Opening an out-of-date copy anyway can overwrite newer work. Server setup/admin screens remain
+in the Tk client. Closing Qt stops its measurement modules; running Tk and Qt at the same time
+starts them from both clients.
 
 Server sign-in uses the existing HTTPS checks, workspace identity validation, and server-issued
 role. Passwords are cleared from the dialog on submission and are not saved in profiles.
@@ -402,8 +405,30 @@ workspace they stay greyed out with a tooltip saying so.
 
 4. [x] **Company Profile...** - including the window icon, applied at start-up and after saving.
 5. [x] **Session Timeout...** (*local*)
-   - [ ] Idle timeout for local workspaces, with Tk's two-minute warning and save/draft report
-     (Qt only locks server sessions today).
+   - [ ] Idle timeout for local workspaces, with a two-minute warning and draft report.
+     - [x] 1. Recover Quality Builder plans, measurements and pending workbook writes.
+       - [x] Inspection-plan drafts preserve unfinished fields, balloons and extracted dimensions.
+         A changed source plan is not overwritten; Save Plan As saves the draft to a new file.
+       - [x] Inspection and in-process drafts preserve unfinished readings and temporary results.
+         Pending workbook writes require explicit recovery; changed workbooks are not knowingly
+         overwritten and the draft can be kept for later. The version check is not an
+         interprocess lock. Interrupted device captures require a fresh reading.
+     - [ ] 2. Verify existing Qt draft recovery and stale-record protection. Unfinished Tk drafts that
+       cannot be opened in Qt will need to be reentered.
+       - [ ] Verify Qt drafts retain their original record versions or baselines and do not
+         overwrite records or files changed since the draft was captured.
+         Time Tracker drafts now retain their original session and use an atomic save check.
+         Recovered Tooling Library item drafts can overwrite later edits; other Tooling editors
+         still need verification. PO and Invoice compare their baselines before saving, but the
+         check and write are separate, not atomic.
+       - [ ] Test Qt recovery, cancellation and failures, retaining drafts when their contents
+         cannot be safely restored.
+     - [x] 3. Connect local timeout to the warning, existing draft recovery, recovery snapshot,
+       report and closure. Unfinished Tooling Library work and unsupported dialogs may be discarded;
+       the warning says so. If a draft or snapshot fails, Qt stays open and reports the failure.
+       When automatic backups are disabled, the report notes that no snapshot was created.
+     - [ ] 4. Test recovery and failure cases, including the combined-run PO selection test failure.
+     Local timeout is enabled; the remaining draft-safety and failure checks are still open.
 6. [x] **Unsaved Drafts...** (*local*) - plus Tk's offer to restore drafts at start-up.
 7. [x] **To Do** (ribbon button, Master Schedule users) and **To Do Settings...** (administrators),
    including Tk's automatic To Do at start-up. (*local*)
@@ -420,36 +445,41 @@ workspace they stay greyed out with a tooltip saying so.
 14. [x] **Margin Colors...** (administrators, *local*) - open Quote Builder and Pricing screens
     recolor on save.
 15. [ ] **Agent API...**, **Start Assistant** and **Assistant Program...** (Master Schedule users) -
-    needs Qt versions of the assistant's screen requests: open a part, review a step edit, add
-    Material Planner lines, show parts in Crystal Ball, open a saved record, and show, list and
-    open record documents.
+    the existing Agent API and assistant are not yet connected to the Qt shell; all three
+    commands remain disabled. Agent/API integration is being handled in the agent and API
+    workspace. Qt provides `MasterQtShell.agent_api_modules()` and `agent_open_module(module_id)`
+    for v1 module navigation; the integration must dispatch them to the Qt GUI thread and verify
+    workspace identity. They reject locked or closed sessions and open modal dialogs. Record
+    loaders are asynchronous and must report completion before their capabilities are advertised.
+    Qt still needs compatible hooks for the assistant's screen requests: open a part,
+    review a step edit, add Material Planner lines, show parts in Crystal Ball, open a saved
+    record, and show, list and open record documents.
 
 **Module commands**
 
-16. [ ] Crystal Ball menu: **Update CPI Data...** (administrators), plus Tk's automatic CPI
-    refresh at start-up. Quote Builder's Qt menu already has this command; reuse it.
-17. [ ] Crystal Ball part right-click menu: **Print Stock Label...**
-18. [ ] Crystal Ball Pricing: **Save PDF + JSON**
-19. [ ] Master Schedule, Blankets tab: **Show on Schedule**
-20. [ ] Master Schedule, Blankets tab: **Temporary Traveler...**
-21. [ ] Master Schedule, Blankets tab: **Close Blanket...**
-22. [ ] Master Schedule and Shop Board: **Machine Capacity...**
-23. [ ] Master Schedule and Shop Board: **Shop-floor Display...**
+16. [x] Crystal Ball menu: **Update CPI Data...** (administrators), plus Tk's automatic quarterly
+    CPI refresh at start-up. Quote Builder and Crystal Ball share the update logic. These commands
+    and the automatic check are unavailable on private server workspaces until CPI routes are exposed there.
+17. [x] Crystal Ball part right-click menu: **Print Stock Label...**
+18. [x] Crystal Ball Pricing: **Save PDF + JSON** in the part revision's ERP document folder.
+19. [x] Master Schedule, Blankets tab: **Show on Schedule**
+20. [x] Master Schedule, Blankets tab: **Temporary Traveler...**
+21. [x] Master Schedule, Blankets tab: **Close Blanket...**
+22. [x] Master Schedule and Shop Board: **Machine Capacity...** (disabled while the board is read-only).
+23. [x] Master Schedule and Shop Board: **Shop-floor Display...** (read-only, with manual refresh).
+
+The Master Schedule menu opens Machine Capacity and Shop-floor Display through the shared Shop Board.
 
 **Setup**
 
-24. [ ] Workspace setup and start-up, which Qt's chooser does not cover yet (it only opens an
-    existing local file or a private server):
-    - creating a new workspace, and the first-run example workspace (create or replace);
-    - **Recover Database...** from the chooser, and returning there when preparation fails;
-    - the out-of-date or open-elsewhere copy check's **Retry / Exit / Open Anyway** (Qt only
-      refuses);
-    - PostgreSQL workspaces in the local chooser;
-    - private-server setup and administration (accounts, roles, sessions);
-    - measurement modules at start-up (Qt starts them when Quality Builder opens) and the
-      automatic CPI refresh (item 16); the other start-up tasks above now run for local
-      workspaces;
-    - an error dialog and log entry for unexpected errors, as Tk's error handler does.
+24. [ ] Workspace setup and start-up:
+    - [x] Creating a new workspace, and the first-run example workspace (create or replace).
+    - [x] **Recover Database...** from the chooser, and returning there when preparation fails.
+    - [x] Out-of-date and open-elsewhere copy warnings, with explicit confirmation and rechecks.
+    - [ ] PostgreSQL workspaces in the local chooser.
+    - [ ] Private-server setup and administration (accounts, roles, sessions).
+    - [x] Measurement modules and automatic CPI refresh (item 16) at start-up.
+    - [x] An error dialog and log entry for unexpected errors.
 
 ## Resume
 

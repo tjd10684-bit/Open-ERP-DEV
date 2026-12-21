@@ -1,11 +1,12 @@
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QMessageBox, QPlainTextEdit, QTextEdit, QToolButton
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPlainTextEdit, QTextEdit, QToolButton
 from PySide6.QtCore import QAbstractAnimation, QSettings, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QSignalSpy, QTest
@@ -87,6 +88,74 @@ def test_navigation_reuses_pages_and_history(app, tmp_path):
         assert window.back_history == ["part_builder"]
     finally:
         window.close()
+
+
+def test_agent_module_hook_uses_v1_contract_and_preserves_pages(app, tmp_path):
+    from master_schedule.agent_api import open_erp_module
+
+    access = Access(permissions=frozenset({"master_schedule", "part_builder", "material_planner", "employee_registry"}))
+    session = WorkspaceSession(None, access, "test workspace")
+    window = MasterQtShell(settings=QSettings(str(tmp_path / "agent.ini"), QSettings.Format.IniFormat), session=session)
+    try:
+        part = window.pages["part_builder"]
+        part.part_number.setText("unfinished")
+        modules = window.agent_api_modules()
+        assert "employee_registry" not in modules and "shop_board" not in modules
+        assert "finance" not in modules
+        result = open_erp_module(access, {"module": "Material Planner"}, window.agent_open_module, modules)
+        assert result == {"module": "material_planner", "label": "Material Planner", "opened": True}
+        assert window.active_module_id == "material_planner"
+        assert window.pages["part_builder"] is part and part.part_number.text() == "unfinished"
+        with pytest.raises(PermissionError):
+            window.agent_open_module("employee_registry")
+        with pytest.raises(PermissionError):
+            window.agent_open_module("finance")
+    finally:
+        window.close()
+
+
+def test_agent_module_hook_rejects_unsafe_contexts(app, tmp_path):
+    access = Access(permissions=frozenset({"master_schedule"}))
+    window = MasterQtShell(
+        settings=QSettings(str(tmp_path / "agent-safety.ini"), QSettings.Format.IniFormat),
+        session=WorkspaceSession(None, access, "test workspace"),
+    )
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with pytest.raises(RuntimeError, match="GUI thread"):
+                executor.submit(window.agent_open_module, "master_schedule").result()
+        dialog = QDialog(window)
+        dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+        dialog.show()
+        app.processEvents()
+        with pytest.raises(RuntimeError, match="dialog"):
+            window.agent_open_module("master_schedule")
+        dialog.close()
+        window.locked = True
+        with pytest.raises(RuntimeError, match="not accepting"):
+            window.agent_open_module("master_schedule")
+        window.locked = False
+    finally:
+        window.close()
+    with pytest.raises(RuntimeError, match="not accepting"):
+        window.agent_open_module("master_schedule")
+
+    preview = MasterQtShell(settings=QSettings(str(tmp_path / "agent-preview.ini"), QSettings.Format.IniFormat))
+    try:
+        with pytest.raises(RuntimeError, match="not accepting"):
+            preview.agent_api_modules()
+    finally:
+        preview.close()
+    access = Access(permissions=frozenset({"part_builder"}))
+    restricted = MasterQtShell(
+        settings=QSettings(str(tmp_path / "agent-access.ini"), QSettings.Format.IniFormat),
+        session=WorkspaceSession(None, access, "test workspace"),
+    )
+    try:
+        with pytest.raises(PermissionError, match="Agent API access"):
+            restricted.agent_api_modules()
+    finally:
+        restricted.close()
 
 
 def test_resource_modules_open_their_qt_pages_and_keep_time_access(app, tmp_path):
@@ -204,6 +273,7 @@ def test_ribbon_shows_tk_items_only_to_permitted_employees(app, tmp_path):
 
 def test_current_database_reports_the_connected_workspace(app, tmp_path, monkeypatch):
     shown = []
+    monkeypatch.setattr("master_qt.shell.LocalTimeout", lambda _window: None)
     monkeypatch.setattr(QMessageBox, "information", lambda _parent, title, text: shown.append((title, text)))
     monkeypatch.setattr(database, "_database_path", tmp_path / "local.sqlite3")
     settings = QSettings(str(tmp_path / "ribbon.ini"), QSettings.Format.IniFormat)

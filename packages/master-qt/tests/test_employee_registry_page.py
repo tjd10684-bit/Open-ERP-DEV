@@ -81,6 +81,31 @@ def test_employee_registry_retains_invalid_draft_and_requires_saved_identity_for
         page.close()
 
 
+def test_employee_draft_rejects_stale_save_without_explicit_replacement(app, workspace, monkeypatch):
+    client, employee = workspace
+    page = EmployeeRegistryPage(client)
+    prompts = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda dialog: prompts.append(dialog.text()) or 0)
+    try:
+        wait_for(app, page)
+        page.records.setCurrentItem(page.records.topLevelItem(0))
+        page.open_selected()
+        wait_for(app, page)
+        page.fields["name"].setText("Unfinished edit")
+        draft = page.session_draft()
+        updated = client.employee(employee.entity_id)
+        updated.job_title = "Changed elsewhere"
+        client.save_employee(updated)
+        page.session_restore(draft)
+        page.save()
+        wait_for(app, page)
+        assert prompts and "Cancel" in prompts[0]
+        assert client.employee(employee.entity_id).job_title == "Changed elsewhere"
+        assert page.fields["name"].text() == "Unfinished edit" and page.has_unsaved_changes()
+    finally:
+        page.close()
+
+
 def test_employee_registry_surfaces_stale_edit_and_allows_explicit_replace(app, workspace, monkeypatch):
     client, employee = workspace
     page = EmployeeRegistryPage(client)

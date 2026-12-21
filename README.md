@@ -31,8 +31,8 @@ particular purpose. See [LICENSE](./LICENSE) for the full text.
 
 ## Layout
 
-The incremental [Qt desktop client](./packages/master-qt/README.md) is under development on
-`feature/qt-client-rework`. Its folding sidebar opens API-backed editors, the shop board,
+The incremental [Qt desktop client](./packages/master-qt/README.md) is under development.
+Its folding sidebar opens API-backed editors, the shop board,
 inspection, planning, finance and registry screens. **Saves change the connected workspace.**
 Use a training copy for evaluation and keep using the Tk client for production.
 

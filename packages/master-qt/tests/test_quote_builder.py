@@ -1,3 +1,4 @@
+import json
 import os
 import time
 from datetime import date
@@ -322,6 +323,31 @@ def test_new_quote_uses_registry_choices_and_preserves_manual_entries(app, works
         window.close()
 
 
+def test_quote_draft_preserves_invalid_fields_and_stale_version(app, workspace):
+    client, _ = workspace
+    quote = client.save_quote(Quote(quote_number="Q-DRAFT"), as_new=True)
+    page = QuoteBuilderPage(client)
+    try:
+        page.load_quote(quote.entity_id)
+        wait_for(app, lambda: not page.busy)
+        page.fields["requested_by"].setText("Local edit")
+        page.fields["lead_time"].setText("unfinished")
+        draft = json.loads(json.dumps(page.session_draft()))
+        quote.requested_by = "Concurrent change"
+        client.save_quote(quote)
+        page.session_restore(draft)
+        assert page.fields["lead_time"].text() == "unfinished"
+        assert page.fields["requested_by"].text() == "Local edit"
+        assert page.has_unsaved_changes()
+        page.fields["lead_time"].setText("4")
+        page.save()
+        wait_for(app, lambda: not page.busy)
+        assert "changed after you opened" in page.notice.text()
+        assert client.quote(quote.entity_id).requested_by == "Concurrent change"
+    finally:
+        page.close()
+
+
 def test_historical_salesperson_and_stale_quote_keep_the_draft(app, workspace, monkeypatch):
     client, _ = workspace
     employee = client.save_employee(Employee(name="Previous salesperson"))
@@ -475,12 +501,37 @@ def test_history_uses_selected_line_and_filters_the_table_and_cpi_plot(app, work
         assert len(visible) == 1 and visible[0].text(3) == "(unknown)"
         assert dialog.chart.base_year == year and len(dialog.chart.hover_points) == 1
         assert "Other" in dialog.chart.hover_points[0][2]
+        reloads = []
+        original_load = dialog.load
+        monkeypatch.setattr(dialog, "load", lambda **kwargs: (reloads.append(kwargs), original_load(**kwargs))[1])
+        monkeypatch.setattr(inflation, "fetch_annual_cpi", lambda: {year: 321.5})
+        page.update_cpi()
+        wait_for(app, lambda: not page.busy and not dialog.busy)
+        assert client.cpi_values()[str(year)] == 321.5
+        assert reloads == [{"queue": True}]
+        assert dialog.loaded_number == "P-4" and dialog.adjusted.isChecked()
         dialog.filters["customer"].setCurrentText("A")
         app.processEvents()
         assert not dialog.chart.hover_points and not page.dirty
         dialog.close()
     finally:
         page.close()
+
+
+def test_quote_cpi_command_requires_admin_and_local_workspace(app, workspace):
+    client, _ = workspace
+    no_workspace = QuoteBuilderPage()
+    restricted = QuoteBuilderPage(client, access=Access(permissions=frozenset({"quote_builder"})))
+    private = QuoteBuilderPage(client, cpi_available=False)
+    try:
+        wait_for(app, lambda: not restricted.busy and not private.busy)
+        assert not no_workspace.ribbon_menu().actions()[1].isEnabled()
+        assert not restricted.ribbon_menu().actions()[1].isEnabled()
+        assert not private.ribbon_menu().actions()[1].isEnabled()
+    finally:
+        no_workspace.close()
+        restricted.close()
+        private.close()
 
 
 def test_unsaved_pdf_uses_workspace_records_and_waits_for_first_successful_save(app, workspace, tmp_path):

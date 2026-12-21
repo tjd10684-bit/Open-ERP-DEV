@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import calendar
+from dataclasses import asdict, replace
 from datetime import date, datetime
 
 from PySide6.QtCore import Qt
@@ -57,6 +58,7 @@ class TimeTrackerPage(RequestOwner, QWidget):
         self.weeks: list[list[date]] = []
         self.loaded_key: tuple[str, int, int] | None = None
         self.current = WorkSession(employee_id=self.employee_id)
+        self._baseline: WorkSession | None = None
         self._reload_pending = False
         self._building = False
         self._saved_snapshot: dict = {}
@@ -387,6 +389,7 @@ class TimeTrackerPage(RequestOwner, QWidget):
                 self.sessions_view.addTopLevelItem(row)
 
     def _use(self, session: WorkSession | None = None) -> None:
+        self._baseline = replace(session) if session is not None else None
         if session is None:
             session = WorkSession(
                 employee_id=self.employee_id,
@@ -447,7 +450,7 @@ class TimeTrackerPage(RequestOwner, QWidget):
             entity_id=self.current.entity_id, employee_id=self.employee_id,
             start=f"{self.start_date.text().strip()}T{self.start_picker.time_text()}",
             end=f"{self.end_date.text().strip()}T{self.end_picker.time_text()}",
-            notes=self.notes.toPlainText(),
+            notes=self.notes.toPlainText().strip(),
         )
         validate_session(session)
         return session
@@ -468,7 +471,11 @@ class TimeTrackerPage(RequestOwner, QWidget):
             self._load_month()
             self.tabs.setCurrentIndex(0)
 
-        self._run(lambda: self.session_store.save(session), saved, editor=True, failure_title="Save Session")
+        baseline = self._baseline
+        self._run(
+            lambda: self.session_store.save_checked(session, baseline),
+            saved, editor=True, failure_title="Save Session",
+        )
 
     def cancel_edit(self) -> None:
         if self._confirm_discard():
@@ -505,14 +512,24 @@ class TimeTrackerPage(RequestOwner, QWidget):
         self.save_session()
 
     def session_draft(self) -> dict:
-        return {"entity_id": self.current.entity_id, "fields": self._snapshot()}
+        return {
+            "entity_id": self.current.entity_id,
+            "baseline": asdict(self._baseline) if self._baseline is not None else None,
+            "fields": self._snapshot(),
+        }
 
     def session_restore(self, draft: dict) -> None:
         fields = draft["fields"]
         if self.locked_employee_id and fields["employee_id"] != self.locked_employee_id:
             raise ValueError("This draft is another employee's time. An administrator can reopen it.")
+        if "baseline" not in draft:
+            raise ValueError("This draft lacks the original work session needed for safe conflict checks.")
+        baseline = WorkSession(**draft["baseline"]) if draft["baseline"] is not None else None
+        if baseline is not None and baseline.entity_id != draft["entity_id"]:
+            raise ValueError("The work session draft has inconsistent original record identifiers.")
         self.employee_id = fields["employee_id"]
         self.current = WorkSession(entity_id=draft["entity_id"], employee_id=self.employee_id)
+        self._baseline = baseline
         if not self.locked_employee_id:
             index = self.employee_box.findData(self.employee_id)
             if index >= 0:

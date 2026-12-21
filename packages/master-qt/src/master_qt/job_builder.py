@@ -867,6 +867,13 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         review = self.line_review
         if not self.has_unsaved_changes() or review is None or self.order is None:
             raise ValueError("There are no staged Job Builder component changes to keep.")
+        selected = self.components.selectedItems()
+        selection = ""
+        if selected:
+            data = selected[0].data(0, Qt.ItemDataRole.UserRole)
+            if data:
+                kind, path = data
+                selection = ("job:" if kind == "Manufactured" else "req:") + "/".join(path)
         return {
             "po_id": self.order.entity_id,
             "line_id": self.line_id,
@@ -876,7 +883,7 @@ class JobBuilderPage(RequestOwner, QScrollArea):
                 "dates": [{"path": list(path), "value": value} for path, value in self._due_date_overrides.items()],
                 "receipts": [{"path": list(path), "value": value} for path, value in self._received_overrides.items()],
             },
-            "component_selection": self._selected_component_id(),
+            "component_selection": selection,
         }
 
     def save_session_draft(self) -> Path | None:
@@ -945,14 +952,20 @@ class JobBuilderPage(RequestOwner, QScrollArea):
     def session_restore(self, draft: dict[str, Any]) -> None:
         self._begin_draft_restore(draft, None)
 
-    def _begin_draft_restore(self, draft: dict[str, Any], record: DraftRecord | None) -> None:
+    def restore_draft_record(self, record: DraftRecord) -> bool:
+        return self._begin_draft_restore(record.draft, record)
+
+    def _begin_draft_restore(self, draft: dict[str, Any], record: DraftRecord | None) -> bool:
         if self.busy or self.store is None:
             raise RuntimeError("Wait for the Job Builder request to finish before restoring a draft.")
         normalized = self._normalize_component_draft(draft)
         if self.has_unsaved_changes() and not self._confirm_discard_component_edits():
-            return
+            return False
+        if self.busy or self.store is None:
+            raise RuntimeError("Wait for the Job Builder request to finish before restoring a draft.")
         self._pending_draft_restore = normalized, record
         self.load_order(normalized["po_id"], normalized["line_id"], normalized["traveler_id"] or None)
+        return True
 
     @staticmethod
     def _normalize_component_draft(draft: dict[str, Any]) -> dict[str, Any]:
@@ -1046,7 +1059,7 @@ class JobBuilderPage(RequestOwner, QScrollArea):
             self._show_components(draft["selection"])
             self._update_output_actions()
             self.set_status("Restored component draft. Save with Create / Update Traveler before printing.", "warning")
-            self._saved_draft_snapshot = self.session_draft()
+            self._saved_draft_snapshot = None
             if record is not None:
                 try:
                     DraftStore.delete(record)
@@ -1282,6 +1295,8 @@ class JobBuilderPage(RequestOwner, QScrollArea):
             ])
             item.setData(0, Qt.ItemDataRole.UserRole, ("Purchased", component_path))
             item.setData(0, COMPONENT_BASE_ROLE, requirement.received)
+            if selected_id == "req:" + "/".join(component_path):
+                self.components.setCurrentItem(item)
 
         def job_item(parent, node: JobTree) -> None:
             job = node.job
@@ -1293,7 +1308,7 @@ class JobBuilderPage(RequestOwner, QScrollArea):
             item.setData(0, Qt.ItemDataRole.UserRole, ("Manufactured", node.component_path))
             item.setData(0, COMPONENT_JOB_ROLE, job.entity_id)
             item.setData(0, COMPONENT_BASE_ROLE, job.due_date)
-            if job.entity_id == selected_id:
+            if selected_id in (job.entity_id, "job:" + "/".join(node.component_path)):
                 self.components.setCurrentItem(item)
             for requirement in node.purchased_requirements:
                 requirement_item(item, requirement, node.component_path)

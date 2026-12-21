@@ -10,7 +10,7 @@ from erp_api.client import ApiClient, RemoteExpenseStore
 from erp_api.client import RemoteFinanceStore
 from expense_tracker.expense_model import (
     BUSINESS_FUNDS, CHARGE_CATEGORIES, PAID_FROM, CreditAllocation, ExpenseLine,
-    Purchase, iso_date, money, number, purchase_to_dict,
+    Purchase, iso_date, money, number, purchase_from_dict, purchase_to_dict,
 )
 from expense_tracker.reporting import expense_rows
 from PySide6.QtCore import QEvent, Qt
@@ -56,6 +56,8 @@ def _shrinkable(combo: QComboBox, characters: int = 12) -> QComboBox:
 class ExpenseTrackerPage(RequestOwner, QWidget):
     """Purchase entry and a compact API-backed purchase overview."""
 
+    session_key = "expense_tracker.purchase"
+
     def __init__(self, client: ApiClient | None = None) -> None:
         super().__init__()
         self.client = client
@@ -94,6 +96,72 @@ class ExpenseTrackerPage(RequestOwner, QWidget):
     @property
     def dirty(self) -> bool:
         return self._snapshot() != self._saved_snapshot
+
+    def has_unsaved_changes(self) -> bool:
+        return self.dirty or bool(
+            self.category.currentData() or self.part.text() or self.description.toPlainText()
+            or self.pricing_mode.currentText() != "Per Unit" or self.quantity.text() != "1" or self.price.text()
+        )
+
+    def session_title(self) -> str:
+        supplier = self.supplier.currentText().strip() or "new purchase"
+        reference = self.reference.text().strip()
+        return f"Expense - {supplier}" + (f" ({reference})" if reference else "")
+
+    def session_draft(self) -> dict:
+        return {
+            "snapshot": self._snapshot(),
+            "original": purchase_to_dict(self._original) if self._original is not None else None,
+            "receipt_source": str(self._receipt_source) if self._receipt_source is not None else None,
+            "item": {
+                "category_id": self.category.currentData(), "part": self.part.text(),
+                "description": self.description.toPlainText(), "mode": self.pricing_mode.currentText(),
+                "quantity": self.quantity.text(), "price": self.price.text(),
+                "selected_row": self.lines.currentRow(),
+            },
+        }
+
+    def session_restore(self, draft: dict) -> None:
+        if self.busy:
+            raise RuntimeError("Wait for Expense Tracker to finish loading before restoring the draft.")
+        snapshot, item = draft["snapshot"], draft["item"]
+        purchase = purchase_from_dict(snapshot["purchase"])
+        original = purchase_from_dict(draft["original"]) if draft["original"] is not None else None
+        supplier_index = self.supplier.findText(snapshot["supplier_name"])
+        category_index = self.category.findData(item["category_id"]) if item["category_id"] else 0
+        if supplier_index < 0 or category_index < 0:
+            raise ValueError("The draft's supplier or item category is no longer available.")
+        row = item["selected_row"]
+        if not isinstance(row, int) or row < -1 or row >= len(purchase.lines):
+            raise ValueError("The draft's selected expense line is invalid.")
+        self.purchase, self._original = purchase, original
+        self._write_purchase()
+        self.supplier.setCurrentIndex(supplier_index)
+        self.kind.setCurrentText(snapshot["kind"])
+        self.date.setText(snapshot["date"])
+        self.reference.setText(snapshot["reference"])
+        self.notes.setText(snapshot["notes"])
+        self.paid_from.setCurrentText(snapshot["paid_from"])
+        self.bill.setChecked(snapshot["bill"])
+        self.due_date.setText(snapshot["due_date"])
+        self.tax.setText(snapshot["tax"])
+        self.shipping.setText(snapshot["shipping"])
+        self.receipt_path.setText(snapshot["receipt"])
+        self._receipt_source = draft["receipt_source"]
+        self.category.setCurrentIndex(category_index)
+        self.part.setText(item["part"])
+        self.description.setPlainText(item["description"])
+        self.pricing_mode.setCurrentText(item["mode"])
+        self.quantity.setText(item["quantity"])
+        self.price.setText(item["price"])
+        if row >= 0:
+            self.lines.selectRow(row)
+        else:
+            self.lines.clearSelection()
+            self.lines.setCurrentCell(-1, -1)
+        self._saved_snapshot = None
+        self.tabs.setCurrentWidget(self.entry_tab)
+        self.status.setText("Recovered draft - check it, then Save.")
 
     def confirm_close(self) -> bool:
         if self.busy:

@@ -9,7 +9,7 @@ from datetime import date, datetime, time, timedelta
 from uuid import uuid4
 
 from employee_registry.persistence import ensure_schema as ensure_employee_schema
-from qms_common.database import open_connection, record_schema_version, schema_setup
+from qms_common.database import StaleRecordError, open_connection, record_schema_version, schema_setup
 from qms_common.database_adapter import PostgreSQLConnection
 
 
@@ -202,6 +202,33 @@ class SessionStore:
                    start=excluded.start,"end"=excluded."end",notes=excluded.notes""",
                 (session.entity_id, session.employee_id, session.start, session.end, session.notes.strip()),
             )
+        return session.entity_id
+
+    @staticmethod
+    def save_checked(session: WorkSession, baseline: WorkSession | None) -> str:
+        """Insert a new session or atomically replace the saved values that were opened."""
+        validate_session(session)
+        if baseline is not None and baseline.entity_id != session.entity_id:
+            raise ValueError("The original work session ID does not match.")
+        values = (session.employee_id, session.start, session.end, session.notes.strip())
+        with open_connection() as connection:
+            ensure_schema(connection)
+            if not connection.execute("SELECT 1 FROM employees WHERE id=?", (session.employee_id,)).fetchone():
+                raise ValueError("This employee no longer exists. Refresh the employee list.")
+            if baseline is None:
+                result = connection.execute(
+                    """INSERT INTO work_sessions(id,employee_id,start,"end",notes) VALUES (?,?,?,?,?)
+                       ON CONFLICT(id) DO NOTHING""",
+                    (session.entity_id, *values),
+                )
+            else:
+                result = connection.execute(
+                    """UPDATE work_sessions SET employee_id=?,start=?,"end"=?,notes=?
+                       WHERE id=? AND employee_id=? AND start=? AND "end"=? AND notes=?""",
+                    (*values, session.entity_id, baseline.employee_id, baseline.start, baseline.end, baseline.notes),
+                )
+            if result.rowcount != 1:
+                raise StaleRecordError("This work session changed or was deleted. Reopen it before saving.")
         return session.entity_id
 
     @staticmethod

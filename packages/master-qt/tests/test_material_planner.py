@@ -1,11 +1,14 @@
+import json
 import os
 import time
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, QTimer, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
@@ -250,6 +253,177 @@ def test_manual_line_fill_and_return_from_part_builder(app, shop, monkeypatch):
         wait_for(app, parts)
         assert parts.is_new and parts.part_number.text() == "Missing" and parts.customer.currentText() == "Shop"
     finally:
+        window.close()
+
+
+def test_material_plan_draft_preserves_stale_write_protection(app, shop):
+    server, *_ = shop
+    client = ApiClient(server.base_url, server.token)
+    plan = MaterialPlan(name="Recovered plan", lines=[PlanLine(part_number="A100", quantity=2)])
+    client.save_material_plan(plan)
+    page = MaterialPlannerPage(client)
+    try:
+        wait_for(app, page)
+        page.load_plan(plan.entity_id)
+        wait_for(app, page)
+        page.notes.setText("Local unfinished edit")
+        draft = json.loads(json.dumps(page.session_draft()))
+        plan.notes = "Changed elsewhere"
+        client.save_material_plan(plan)
+        page.session_restore(draft)
+        assert page.notes.text() == "Local unfinished edit"
+        assert page.plan.lines[0].part_number == "A100"
+        assert page.has_unsaved_changes()
+        page.save()
+        wait_for(app, page)
+        assert "changed" in page.notice.text().lower()
+        assert client.material_plan(plan.entity_id).notes == "Changed elsewhere"
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("editing", [False, True])
+def test_material_line_dialog_draft_recovers_incomplete_fields(app, shop, monkeypatch, editing):
+    server, *_ = shop
+    client = ApiClient(server.base_url, server.token)
+    page, restored = MaterialPlannerPage(client), MaterialPlannerPage(client)
+    try:
+        wait_for(app, page)
+        wait_for(app, restored)
+        page.display(MaterialPlan(name="Plan", lines=[PlanLine(part_number="A100", quantity=2)]), new=True)
+        if editing:
+            page.lines.setCurrentItem(page.lines.topLevelItem(0))
+        monkeypatch.setattr(page, "run", lambda action, finished: finished(action()))
+        monkeypatch.setattr(restored, "run", lambda action, finished: finished(action()))
+        captured, seen = [], []
+
+        def capture():
+            dialog = page._active_line_editor[0]
+            dialog.part.setText("A100")
+            dialog.quantity.setText("unfinished")
+            dialog.cut.setText("1/")
+            dialog.material.setCurrentText("  custom alloy  ")
+            dialog.line = replace(dialog.line, part_number="A100", stock_note="Filled stock", part_build_id="build-id")
+            captured.append(json.loads(json.dumps(page.session_draft())))
+            dialog.reject()
+
+        QTimer.singleShot(0, capture)
+        page.edit_line(new=not editing)
+        restored.session_restore(captured[0])
+        assert restored.has_unsaved_changes()
+        assert restored.session_draft()["line_editor"] == captured[0]["line_editor"]
+
+        def resume():
+            dialog = restored._active_line_editor[0]
+            seen.append((dialog.quantity.text(), dialog.cut.text(), dialog.material.currentText(),
+                         dialog.line.stock_note, dialog.line.part_build_id))
+            dialog.quantity.setText("3")
+            dialog.cut.setText("2")
+            dialog.accept()
+
+        QTimer.singleShot(0, resume)
+        restored.resume_line_editor()
+        assert seen == [("unfinished", "1/", "  custom alloy  ", "Filled stock", "build-id")]
+        assert restored._pending_line_editor is None
+        assert len(restored.plan.lines) == (1 if editing else 2)
+        line = next(line for line in restored.plan.lines if line.quantity == 3)
+        assert line.max_cut_in == 2 and line.material == "custom alloy"
+        assert line.stock_note == "Filled stock" and line.part_build_id == "build-id"
+    finally:
+        page.close()
+        restored.close()
+
+
+def test_material_line_draft_kept_when_original_changes(app, shop, monkeypatch):
+    server, *_ = shop
+    client = ApiClient(server.base_url, server.token)
+    page, restored = MaterialPlannerPage(client), MaterialPlannerPage(client)
+    warnings = []
+    try:
+        wait_for(app, page)
+        wait_for(app, restored)
+        page.display(MaterialPlan(name="Plan", lines=[PlanLine(part_number="A100")]), new=True)
+        page.lines.setCurrentItem(page.lines.topLevelItem(0))
+        monkeypatch.setattr(page, "run", lambda action, finished: finished(action()))
+        monkeypatch.setattr(restored, "run", lambda action, finished: finished(action()))
+        monkeypatch.setattr(QMessageBox, "warning", lambda _parent, title, text, *_args: warnings.append(title))
+        captured = []
+
+        def capture():
+            dialog = page._active_line_editor[0]
+            dialog.quantity.setText("unfinished")
+            captured.append(page.session_draft())
+            dialog.reject()
+
+        QTimer.singleShot(0, capture)
+        page.edit_line()
+        restored.session_restore(captured[0])
+        restored.save()
+        assert warnings[-1] == "Save Material Plan"
+        QTimer.singleShot(0, lambda: restored._active_line_editor[0].reject())
+        restored.resume_line_editor()
+        assert restored._pending_line_editor["editor"]["fields"]["quantity"] == "unfinished"
+        restored.plan.lines[0].quantity = 4
+        restored.resume_line_editor()
+        assert warnings[-1] == "Resume Material Line"
+        assert restored.session_draft()["line_editor"]["editor"]["fields"]["quantity"] == "unfinished"
+    finally:
+        page.close()
+        restored.close()
+
+
+def test_material_line_draft_waits_for_part_lookup(app, shop):
+    server, *_ = shop
+    page = MaterialPlannerPage(ApiClient(server.base_url, server.token))
+    try:
+        wait_for(app, page)
+        dialog = LineDialog(page, PlanLine(), [])
+        dialog.request = SimpleNamespace(running=True)
+        with pytest.raises(RuntimeError, match="lookup to finish"):
+            dialog.session_draft()
+        dialog.request = None
+        dialog.deleteLater()
+    finally:
+        page.close()
+
+
+def test_material_line_draft_opens_from_workspace_drafts(app, shop, tmp_path, monkeypatch):
+    from master_qt.drafts import DraftsDialog
+    from qms_common.session import DraftStore, SessionSaveResult
+
+    server, *_ = shop
+    client = ApiClient(server.base_url, server.token)
+    page = MaterialPlannerPage(client)
+    window = MasterQtShell(
+        session=WorkspaceSession(client, FULL_ACCESS, "Training", local_server=server),
+        settings=QSettings(str(tmp_path / "draft-settings.ini"), QSettings.Format.IniFormat),
+    )
+    try:
+        wait_for(app, page)
+        errors = []
+        monkeypatch.setattr(QMessageBox, "critical", lambda _parent, _title, text: errors.append(text))
+        monkeypatch.setattr(page, "run", lambda action, finished: finished(action()))
+        store = DraftStore()
+
+        def capture():
+            dialog = page._active_line_editor[0]
+            dialog.part.setText("unfinished part")
+            store.save("material_planner", SessionSaveResult(
+                page.session_key, "Material plan", "draft", "Timed out", page.session_draft(),
+            ))
+            dialog.reject()
+
+        QTimer.singleShot(0, capture)
+        page.edit_line(new=True)
+        dialog = DraftsDialog(window, window.restore_draft, window._module_label, store)
+        dialog.open_selected()
+        restored = window.pages["material_planner"]
+        wait_for(app, restored)
+        assert not errors
+        assert restored._pending_line_editor["editor"]["fields"]["part"] == "unfinished part"
+        assert not store.list()
+    finally:
+        page.close()
         window.close()
 
 

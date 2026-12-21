@@ -1,5 +1,7 @@
+import json
 import os
 import time
+import tkinter as tk
 from pathlib import Path
 
 import pytest
@@ -21,6 +23,7 @@ from job_traveler.persistence import JobStore
 from master_front_end.access import FULL_ACCESS
 from master_qt import generated_files, job_builder
 from master_qt.connection import WorkspaceSession
+from master_qt.drafts import DraftsDialog
 from master_qt.job_builder import JobBuilderPage
 from master_qt.shell import MasterQtShell
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
@@ -386,6 +389,7 @@ def test_job_builder_draft_resumes_staged_component_edits(app, shop, tmp_path, m
             assert not page.actions["Generate PDF"].isEnabled()
             assert LocalDraftStore().list() == []
         finally:
+            page._clear_component_edits()
             page.close()
 
 
@@ -423,6 +427,122 @@ def test_stale_component_draft_is_retained_and_not_applied(app, shop, tmp_path, 
             assert not page.has_unsaved_changes()
             assert LocalDraftStore().list()
         finally:
+            page.close()
+
+
+@pytest.mark.parametrize("outcome", ["success", "stale", "load_failure"])
+def test_draft_dialog_waits_for_job_restore_and_preserves_cancelled_or_stale_draft(
+    app, shop, tmp_path, monkeypatch, outcome,
+):
+    line = add_assembly_components(shop)
+    monkeypatch.setattr(job_builder, "date_input_dialog", lambda *_args: "2026-12-24")
+    answer = [QMessageBox.StandardButton.No]
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: answer[0])
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
+    with LocalApiServer() as server:
+        window = MasterQtShell(session=WorkspaceSession(ApiClient(server.base_url, server.token), FULL_ACCESS, "Test"))
+        try:
+            window.open_module("job_traveler")
+            page = window.pages["job_traveler"]
+            wait_for(app, lambda: not page.busy)
+            page.load_order(shop.entity_id, line.entity_id)
+            wait_for(app, lambda: not page.busy)
+            component = next(item for item in tree_items(page.components) if item.text(0) == "Manufactured")
+            page.edit_component(component, 4)
+            page.save_session_draft()
+            store = DraftStore()
+            dialog = DraftsDialog(window, window.restore_draft, window._module_label, store)
+
+            dialog.open_selected()
+            assert page.has_unsaved_changes() and len(store.list()) == 1
+            assert dialog.result() != QDialog.DialogCode.Accepted
+
+            if outcome == "stale":
+                build = PartBuildStore.load(line.part_build_id)
+                build.operation_lines[0].description = "Changed after draft"
+                PartBuildStore.save(build)
+            elif outcome == "load_failure":
+                def unavailable(*_args):
+                    raise OSError("Connection lost")
+
+                monkeypatch.setattr(job_builder, "read_order", unavailable)
+            answer[0] = QMessageBox.StandardButton.Yes
+            dialog.open_selected()
+            assert dialog.result() == QDialog.DialogCode.Accepted
+            assert len(store.list()) == 1
+            wait_for(app, lambda: not page.busy and page._pending_draft_restore is None)
+            if outcome == "stale":
+                assert len(store.list()) == 1 and not page.has_unsaved_changes()
+                assert warnings and "Records changed since this component draft" in warnings[0]
+            elif outcome == "load_failure":
+                assert len(store.list()) == 1 and not page.has_unsaved_changes()
+                assert "Connection lost" in page.review_status.text()
+            else:
+                assert store.list() == [] and page.has_unsaved_changes()
+                restored = next(item for item in tree_items(page.components) if item.text(0) == "Manufactured")
+                assert restored.text(4) == "2026-12-24"
+                monkeypatch.setattr(QMessageBox, "exec", lambda _prompt: QMessageBox.StandardButton.Cancel)
+                assert not page.confirm_close()
+        finally:
+            page._clear_component_edits()
+            window.close()
+
+
+def test_job_component_drafts_round_trip_between_qt_and_tk_with_stale_checks(app, shop, monkeypatch):
+    from tkinter import messagebox
+
+    from job_traveler.review_screen import POReviewFrame
+
+    line = add_assembly_components(shop)
+    monkeypatch.setattr(job_builder, "date_input_dialog", lambda *_args: "2026-12-24")
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(messagebox, "askyesno", lambda *_args, **_kwargs: True)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
+    root = tk.Tk()
+    root.withdraw()
+    monkeypatch.setattr(tk, "_default_root", root)
+    with LocalApiServer() as server:
+        page = JobBuilderPage(ApiClient(server.base_url, server.token), initial_line=(shop.entity_id, line.entity_id))
+        frame = POReviewFrame(root)
+        try:
+            wait_for(app, lambda: not page.busy)
+            component = next(item for item in tree_items(page.components) if item.text(0) == "Manufactured")
+            page.components.setCurrentItem(component)
+            page.edit_component(component, 4)
+            purchased = next(item for item in tree_items(page.components) if item.text(0) == "Purchased")
+            page.edit_component(purchased, 5)
+            qt_draft = json.loads(json.dumps(page.session_draft()))
+            frame.session_restore(qt_draft)
+            assert frame.has_unsaved_changes()
+            assert frame._due_date_overrides == {tuple(qt_draft["component_edits"]["dates"][0]["path"]): "2026-12-24"}
+            assert frame._received_overrides == {tuple(qt_draft["component_edits"]["receipts"][0]["path"]): True}
+            assert frame.component_tree.selection() == (qt_draft["component_selection"],)
+
+            frame._due_date_overrides[next(iter(frame._due_date_overrides))] = "2026-12-25"
+            frame._refresh_job_tree()
+            tk_draft = json.loads(json.dumps(frame.session_draft()))
+            page.session_restore(tk_draft)
+            wait_for(app, lambda: not page.busy and page._pending_draft_restore is None)
+            restored = next(item for item in tree_items(page.components) if item.text(0) == "Manufactured")
+            assert restored.text(4) == "2026-12-25"
+            restored_purchase = next(item for item in tree_items(page.components) if item.text(0) == "Purchased")
+            assert restored_purchase.text(5) == "Received"
+            assert page.components.currentItem() is restored
+
+            build = PartBuildStore.load(line.part_build_id)
+            build.operation_lines[0].description = "Changed after draft"
+            PartBuildStore.save(build)
+            with pytest.raises(ValueError, match="Records changed"):
+                frame.session_restore(qt_draft)
+            page.session_restore(tk_draft)
+            wait_for(app, lambda: not page.busy and page._pending_draft_restore is None)
+            assert warnings and "Records changed since this component draft" in warnings[-1]
+            assert not page.has_unsaved_changes()
+        finally:
+            frame.destroy()
+            root.destroy()
             page.close()
 
 

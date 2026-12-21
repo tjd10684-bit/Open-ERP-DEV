@@ -28,6 +28,7 @@ from qms_common.documents import add_documents, describe_added
 from qms_common.number_input import positive_whole_number
 from qms_common.part_stock import part_key
 from qms_common.record_folders import PURCHASE_ORDER, move_record_folder, planned_move
+from qms_common.session import jsonable
 
 from .document_panel import DocumentList, DocumentSource, DocumentStrip
 from .editing import BuilderPage, RefreshCombo, confirm_discard
@@ -327,6 +328,8 @@ def check_save_requirements(
 
 
 class PurchaseOrderBuilderPage(BuilderPage):
+    session_key = "po_builder.purchase_order"
+
     def __init__(self, client: ApiClient | None = None, employee_id: str = "", employee_name: str = "") -> None:
         super().__init__(client)
         self.employee_id, self.employee_name = employee_id, employee_name
@@ -959,6 +962,80 @@ class PurchaseOrderBuilderPage(BuilderPage):
 
     def entry_pending(self) -> bool:
         return any(field.text().strip() for field in self.entry_fields)
+
+    def has_unsaved_changes(self) -> bool:
+        return self.dirty or self.entry_pending() or bool(self.documents.pending)
+
+    def session_title(self) -> str:
+        return f"PO - {self.po_number.text().strip() or 'new PO'}"
+
+    def session_draft(self) -> dict:
+        if self.purchase_order is None:
+            raise ValueError("There is no purchase order to recover.")
+        return {
+            "entity_id": None if self.is_new else self.purchase_order.entity_id,
+            "purchase_order": jsonable(self.purchase_order),
+            "baseline": jsonable(self.baseline),
+            "fields": {
+                "po_number": self.po_number.text(), "customer": self.customer.currentText(),
+                "date_received": self.date_received.text(), "order_type": self.order_type.currentText(),
+                "blanket": self.blanket.currentText(), "blanket_id": self.selected_blanket_id(),
+                "part_number": self.part_number.text(), "revision": self.revision.text(),
+                "line_quantity": self.quantity.text(), "line_due_date": self.due_date.text(),
+                "line_unit_price": self.unit_price.text(),
+            },
+            "staged_part_build_id": self.part_id, "staged_part_customer": self.part_customer,
+            "part_build_label": self.part_build_label.text(),
+            "pending_customer_files": [str(path) for path in self.documents.pending],
+        }
+
+    def session_restore(self, draft: dict) -> None:
+        if self.busy or self.documents.busy:
+            raise RuntimeError("Wait for PO Builder to finish before restoring the draft.")
+        if "baseline" not in draft:
+            raise ValueError("This draft does not contain the original PO needed for safe conflict checks.")
+
+        def order_from_dict(data: dict) -> PurchaseOrder:
+            values = dict(data)
+            lines = [PurchaseOrderLineItem(**line) for line in values.pop("line_items")]
+            return PurchaseOrder(**values, line_items=lines)
+
+        order = order_from_dict(draft["purchase_order"])
+        baseline = order_from_dict(draft["baseline"]) if draft["baseline"] is not None else None
+        if draft["entity_id"] != (baseline.entity_id if baseline else None):
+            raise ValueError("The PO draft has inconsistent original record identifiers.")
+        if baseline is not None and order.entity_id != baseline.entity_id:
+            raise ValueError("The PO draft has inconsistent record identifiers.")
+        fields = draft["fields"]
+        if fields["order_type"] not in ORDER_TYPES:
+            raise ValueError("The PO draft has an unknown order type.")
+        self.show_purchase_order(order, new=baseline is None)
+        self.baseline = baseline
+        self.po_number.setText(fields["po_number"])
+        self.customer.setCurrentText(fields["customer"])
+        self.date_received.setText(fields["date_received"])
+        self.order_type.setCurrentText(fields["order_type"])
+        blanket_id = fields["blanket_id"]
+        if blanket_id and self.blanket.findData(blanket_id) < 0:
+            self.blanket.addItem(fields["blanket"], blanket_id)
+        if blanket_id:
+            self.blanket.setCurrentIndex(self.blanket.findData(blanket_id))
+        else:
+            self.blanket.setEditText(fields["blanket"])
+        for field, key in (
+            (self.part_number, "part_number"), (self.revision, "revision"),
+            (self.quantity, "line_quantity"), (self.due_date, "line_due_date"),
+            (self.unit_price, "line_unit_price"),
+        ):
+            field.setText(fields[key])
+        self.part_id = draft["staged_part_build_id"]
+        self.part_customer = draft["staged_part_customer"]
+        self.part_build_label.setText(draft["part_build_label"])
+        self.documents.pending = [Path(path) for path in draft["pending_customer_files"]]
+        self.documents.render()
+        self.obsolete_part_approvals.clear()
+        self.mark_dirty()
+        self.notice.setText("Recovered draft - check it, then Save.")
 
     def confirm_close(self) -> bool:
         if not self.dirty and (self.entry_pending() or self.documents.pending):

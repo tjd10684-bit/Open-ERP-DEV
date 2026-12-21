@@ -8,7 +8,7 @@ from datetime import date
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
+    QAbstractItemView, QComboBox, QDialog, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
     QInputDialog, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QTabWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -16,6 +16,9 @@ from PySide6.QtWidgets import (
 import qtawesome  # after PySide6, so QtAwesome's qtpy layer binds to the same Qt
 
 from erp_api.client import ApiClient, RemoteBoardStore, RemoteCrystalBallStore, RemoteQuoteFollowUpStore
+from erp_api.blankets import RemoteBlanketActions
+from master_front_end import module_registry
+from master_schedule.blanket_traveler import save_to_downloads
 from master_schedule.board_model import STAGES, BoardCard
 from master_schedule.calendar_view import (
     _QUOTES_HINT, _SCHEDULE_HINT, INVOICE_DUE, PO_DUE, QUOTES, group_due_rows, quote_reminders,
@@ -33,9 +36,12 @@ from master_schedule.schedule_model import (
 from qms_common.part_stock import StockCounts
 
 from .flow_layout import flow_row, labelled
+from .blanket_dialogs import BlanketCloseoutDialog, BlanketTravelerDialog
 from .formatting import money
+from .generated_files import GeneratedFilesDialog
 from .kanban_board import Board, KanbanBoard, UndoBar, drop_choices, needs_invoice, read_board
 from .toggle_switch import ToggleSwitch
+from .requests import api_context
 from .widgets import PageLayout, SortItem, bold, colors_for, hint, restyle, segmented, set_notice, tree, tree_items
 
 ANY = "(All)"
@@ -285,6 +291,7 @@ class ScheduleWorkspace(QObject):
         self.board.launch(
             lambda: read_board(client), self._board_data,
             lambda error: self.board.notify(f"The board could not be reloaded: {error}", error=True),
+            queue=True,
         )
 
 
@@ -296,7 +303,7 @@ class _PlanningPage(QScrollArea):
     def __init__(
         self, client: ApiClient | None = None, *, limited: bool = False, server_workspace: bool = False,
         only_salesperson: str | None = None, open_invoice=None, open_job=None, open_quote=None,
-        workspace: ScheduleWorkspace | None = None,
+        workspace: ScheduleWorkspace | None = None, inspection_open=None, open_board_tool=None,
     ) -> None:
         super().__init__()
         self.workspace = workspace or ScheduleWorkspace(
@@ -310,6 +317,8 @@ class _PlanningPage(QScrollArea):
         self.open_invoice = open_invoice if not server_workspace and not limited else None
         self.open_job = open_job if not server_workspace and not limited else None
         self.open_quote = open_quote if not server_workspace and not limited else None
+        self.inspection_open = inspection_open
+        self.open_board_tool = open_board_tool
         self.board.open_invoice = self.open_invoice
         self.board.open_job = self.open_job
         self.rows: list[ScheduleRow] = []
@@ -588,6 +597,15 @@ class MasterSchedulePage(_PlanningPage):
             f"Red = past its end date   Green = covered by stock   Amber = ends within {BLANKET_EXPIRING_DAYS} days"
             "   Gray = used up or closed out",
         ))
+        for name, action in (
+            ("Show on Schedule", self.show_blanket_on_schedule),
+            ("Temporary Traveler...", self.create_blanket_traveler),
+            ("Close Blanket...", self.close_blanket),
+        ):
+            self.actions[name].setToolTip("")
+            self.actions[name].clicked.connect(action)
+        self.blanket_tree.itemSelectionChanged.connect(self._update_blanket_actions)
+        self.blanket_tree.itemDoubleClicked.connect(lambda _item, _column: self.show_blanket_on_schedule())
         return page
 
     def _build_quotes(self) -> QWidget:
@@ -713,7 +731,18 @@ class MasterSchedulePage(_PlanningPage):
 
     def ribbon_menu(self) -> QMenu:
         menu = QMenu("Master Schedule", self)
-        menu.addAction("(No additional settings yet)").setEnabled(False)
+        capacity = menu.addAction("Machine Capacity...")
+        display = menu.addAction("Shop-floor Display...")
+        capacity.triggered.connect(lambda: self.open_board_tool("capacity"))
+        display.triggered.connect(lambda: self.open_board_tool("display"))
+
+        def update():
+            available = self.open_board_tool is not None and self.snapshot is not None and self.snapshot.board is not None
+            display.setEnabled(available)
+            capacity.setEnabled(available and not self.board.read_only.isChecked() and not self.busy)
+
+        menu.aboutToShow.connect(update)
+        update()
         return menu
 
     # -- data ---------------------------------------------------------------------------
@@ -1061,6 +1090,8 @@ class MasterSchedulePage(_PlanningPage):
     def _populate_blankets(self) -> None:
         today = date.today()
         view = self.blanket_tree
+        selected = self.selected_blanket()
+        selected_key = selected.key if selected else None
         columns = [column for column, *_ in BLANKET_COLUMNS]
         view.setSortingEnabled(False)
         view.clear()
@@ -1069,9 +1100,160 @@ class MasterSchedulePage(_PlanningPage):
             item = SortItem(view, columns, values, sort_values)
             item.setData(0, Qt.ItemDataRole.UserRole, blanket.key)
             self._color(item, BLANKET_COLOR_ROLES.get(blanket.tag(today)), len(columns))
+            if blanket.key == selected_key:
+                view.setCurrentItem(item)
         view.setSortingEnabled(True)
+        self._update_blanket_actions()
         if self.tabs.currentIndex() == 1:
             self._write_summary()
+
+    def selected_blanket(self) -> BlanketLine | None:
+        items = self.blanket_tree.selectedItems()
+        if len(items) != 1:
+            return None
+        key = items[0].data(0, Qt.ItemDataRole.UserRole)
+        return next((blanket for blanket in self.blankets if blanket.key == key), None)
+
+    def _update_blanket_actions(self) -> None:
+        blanket = self.selected_blanket()
+        self.actions["Show on Schedule"].setEnabled(blanket is not None)
+        self.actions["Temporary Traveler..."].setEnabled(bool(blanket and blanket.is_open and self.client))
+        close = self.actions["Close Blanket..."]
+        close.setText("Open Closeout Invoice" if blanket and blanket.closed_out else "Close Blanket...")
+        close.setEnabled(bool(blanket and self.open_invoice and self.client))
+
+    def show_blanket_on_schedule(self) -> None:
+        blanket = self.selected_blanket()
+        if blanket is None or not blanket.balance_lines:
+            return
+        line = next((row for row in blanket.balance_lines if not row.closed), blanket.balance_lines[0])
+        self.tabs.setCurrentIndex(0)
+        target = next((item for item in tree_items(self.schedule_tree)
+                       if item.data(0, Qt.ItemDataRole.UserRole) == line.line_id), None)
+        if target is None:
+            self.search.clear()
+            for combo in (self.customer, self.production, self.billing):
+                combo.setCurrentText(ANY)
+            if line.closed:
+                self.show_closed.setChecked(True)
+            self.populate()
+            target = next((item for item in tree_items(self.schedule_tree)
+                           if item.data(0, Qt.ItemDataRole.UserRole) == line.line_id), None)
+        if target is not None:
+            parent = target.parent()
+            while parent is not None:
+                parent.setExpanded(True)
+                parent = parent.parent()
+            self.schedule_tree.setCurrentItem(target)
+            self.schedule_tree.scrollToItem(target)
+
+    def create_blanket_traveler(self) -> None:
+        blanket = self.selected_blanket()
+        if blanket is None or not blanket.is_open or self.client is None or self.busy:
+            return
+        client = self.client
+        actions = RemoteBlanketActions(client)
+        title = "Temporary Blanket Traveler"
+
+        def ready(plan):
+            dialog = BlanketTravelerDialog(self, plan.snapshot)
+            if dialog.exec() != QDialog.DialogCode.Accepted or dialog.quantity is None:
+                return
+            quantity = dialog.quantity
+
+            def generate():
+                return save_to_downloads(plan, quantity, company=client.company_profile())
+
+            def saved(path):
+                GeneratedFilesDialog(
+                    self, title, path, folder=path.parent,
+                    erp_message="Temporary blanket traveler; no ERP copy is kept.",
+                    details="This is not an approved job traveler and has no inspection QR code.",
+                ).show()
+
+            self.board.launch(generate, saved, lambda error: QMessageBox.critical(
+                self, title, f"Could not save the traveler to Downloads:\n{error}",
+            ))
+
+        self.board.launch(lambda: actions.temporary_traveler(blanket.key), ready,
+                          lambda error: QMessageBox.critical(self, title, str(error)))
+
+    def close_blanket(self) -> None:
+        blanket = self.selected_blanket()
+        if blanket is None or self.open_invoice is None or self.client is None or self.busy:
+            return
+        actions, title = RemoteBlanketActions(self.client), "Close Blanket"
+        po_id, display = blanket.purchase_order_id, blanket.display_number
+
+        def preview():
+            existing = actions.existing_closeout(po_id)
+            return existing, None if existing else actions.preview_closeout(po_id)
+
+        def ready(result):
+            existing, plan = result
+            if existing is not None:
+                invoice_id, number = existing
+                if QMessageBox.question(
+                    self, title, f"Blanket PO {display} was already closed out on invoice {number}.\n\n"
+                    "Open that invoice?", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                ) == QMessageBox.StandardButton.Yes:
+                    self.open_invoice(po_id, "", invoice_id)
+                return
+            dialog = BlanketCloseoutDialog(self, plan)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            self.board.launch(lambda: actions.save_closeout(plan),
+                              lambda invoice_id: self._closeout_saved(plan, invoice_id),
+                              lambda error: QMessageBox.critical(
+                                  self, title, f"Could not confirm the closeout was saved:\n{error}\n\n"
+                                  "Refresh and check for an existing closeout invoice before retrying.",
+                              ))
+
+        self.board.launch(preview, ready, lambda error: QMessageBox.critical(self, title, str(error)))
+
+    def _closeout_saved(self, plan, invoice_id: str) -> None:
+        po_id = plan.purchase_order_id
+        window = self.window()
+        was_enabled = window.isEnabled()
+
+        def finish(notes):
+            window.setEnabled(was_enabled)
+            self.refresh()
+            if notes:
+                QMessageBox.warning(
+                    self, "Closeout Saved - Inspection Setup Needs Attention",
+                    f"Closeout invoice {plan.invoice.invoice_number} and its jobs were saved.\n\n"
+                    + "\n\n".join(notes)
+                    + "\n\nOpen the closeout job in Job Builder and Update Traveler to retry inspection setup.",
+                )
+            self.open_invoice(po_id, "", invoice_id)
+
+        if not plan.jobs:
+            finish([])
+            return
+        if self.inspection_open is not None and self.inspection_open():
+            finish(["Close Quality Builder before retrying inspection setup for the closeout jobs."])
+            return
+        client = self.client
+        set_notice(self.notice, "Closeout saved. Setting up inspections...")
+        window.setEnabled(False)
+
+        def sync_inspections():
+            notes = []
+            with api_context(client):
+                module_registry.set_api_client(client)
+                for planned in plan.jobs:
+                    job, traveler = planned.tree.job, planned.tree.traveler
+                    try:
+                        path, note = module_registry._sync_traveler_inspection(job, traveler)
+                        if path is None or "setup needed" in note.casefold():
+                            notes.append(f"{job.part_number}: {note}")
+                    except (RuntimeError, OSError, ValueError) as error:
+                        notes.append(f"{job.part_number}: {error}")
+            return notes
+
+        self.board.launch(sync_inspections, finish, lambda error: finish([str(error)]))
 
     # -- Quotes -------------------------------------------------------------------------
 

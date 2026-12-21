@@ -197,6 +197,40 @@ def test_certificate_registration_separate_material_line_and_stale_metadata(app,
         page.close()
 
 
+def test_certificate_draft_preserves_pdf_and_stale_metadata_protection(app, workspace, tmp_path):
+    client, _root = workspace
+    pdf = tmp_path / "certificate.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n%%EOF")
+    page = MaterialCertificatesPage(client)
+    store = RemoteCertificateStore(client)
+    try:
+        wait_for(app, page)
+        page.fields["cert_number"].setText("CERT-DRAFT")
+        page.fields["material"].setText("316L")
+        page.source = str(pdf)
+        draft = json.loads(json.dumps(page.session_draft()))
+        page.display(None)
+        page.session_restore(draft)
+        assert page.source == str(pdf)
+        assert page.fields["material"].text() == "316L"
+        page.register_pdf()
+        wait_for(app, page)
+
+        page.notes.setPlainText("Local edit")
+        draft = json.loads(json.dumps(page.session_draft()))
+        external = store.load(page.current.entity_id)
+        external.notes = "Changed elsewhere"
+        store.save_metadata(external)
+        page.session_restore(draft)
+        page.save_metadata()
+        wait_for(app, page)
+        assert "changed by someone else" in page.status.text()
+        assert page.notes.toPlainText() == "Local edit"
+        assert store.load(external.entity_id).notes == "Changed elsewhere"
+    finally:
+        page.close()
+
+
 def test_tooling_catalog_fusion_import_and_churn_profile_use_remote_store(app, workspace, tmp_path, monkeypatch):
     client, _root = workspace
     store = RemoteToolingStore(client)
@@ -470,6 +504,30 @@ def test_tooling_catalog_filters_sort_within_groups_and_keep_expanded_groups(app
         assert list(browser.rows) == [retired.entity_id]
         browser.type_filter.setCurrentText("Drill")
         assert browser.series_filter.currentText() == "All series"
+    finally:
+        page.close()
+
+
+def test_tooling_open_editor_can_be_captured_and_restored(app, workspace):
+    client, _root = workspace
+    page = ToolingLibraryPage(client)
+    try:
+        wait_for(app, page)
+        page.add_item()
+        editor = page.dialog
+        editor.description.setText("Unfinished cutter")
+        editor.pack_qty.setText("incomplete")
+        assert page.has_unsaved_changes()
+        draft = json.loads(json.dumps(page.session_draft()))
+        with pytest.raises(RuntimeError, match="Close the current"):
+            page.session_restore(draft)
+        editor.keep_draft()
+        page.drafts.clear()
+        page.session_restore(draft)
+        page.resume_item.click()
+        assert page.dialog.description.text() == "Unfinished cutter"
+        assert page.dialog.pack_qty.text() == "incomplete"
+        page.dialog.keep_draft()
     finally:
         page.close()
 

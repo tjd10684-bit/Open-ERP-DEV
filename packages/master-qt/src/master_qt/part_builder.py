@@ -13,10 +13,11 @@ from PySide6.QtWidgets import (
 )
 
 from erp_api.client import ApiClient, RemoteOperationRates, RemotePartBuildStore
-from part_builder.part_model import ASSEMBLY_PRICING_POLICIES, PartBuild
+from part_builder.part_model import ASSEMBLY_PRICING_POLICIES, ExpenseLine, OperationLine, PartBuild
+from qms_common.session import jsonable
 
 from .document_panel import DocumentStrip
-from .editing import BuilderPage
+from .editing import BuilderPage, confirm_discard
 from .part_churn import PartChurnDialog, load_churn_context
 from .opening import open_local_or_alert
 from .part_dialogs import ExpenseDialog, RateBook, SaveAsDialog, StepDialog, SubComponentDialog, load_rate_book
@@ -184,10 +185,14 @@ class StepMoveButton(IconButton):
 
 
 class PartBuilderPage(BuilderPage):
+    session_key = "part_builder.part"
+
     def __init__(self, client: ApiClient | None = None) -> None:
         super().__init__(client)
         self.build: PartBuild | None = None
         self.picker: PartPicker | None = None
+        self._active_line_editor = None
+        self._pending_line_editor = None
         self.setWidgetResizable(True)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
         self.actions: dict[str, QPushButton | QToolButton] = {}
@@ -226,6 +231,16 @@ class PartBuilderPage(BuilderPage):
         top_row.addLayout(actions, 1)
         top_row.addWidget(self.include_obsolete, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(top_row)
+        recovery = QHBoxLayout()
+        self.resume_line = QPushButton("Resume Part Line Draft...")
+        self.resume_line.clicked.connect(self.resume_line_editor)
+        self.discard_line = QPushButton("Discard Part Line Draft...")
+        self.discard_line.clicked.connect(self.discard_line_editor)
+        for control in (self.resume_line, self.discard_line):
+            control.hide()
+            recovery.addWidget(control)
+        recovery.addStretch()
+        layout.addLayout(recovery)
         self.suggestions = QStringListModel(self)
         drawings = DocumentStrip(client, DRAWINGS)
         self.drawing_panel = drawings.panel
@@ -394,12 +409,124 @@ class PartBuilderPage(BuilderPage):
             assembly_pricing_policy=list(ASSEMBLY_PRICING_POLICIES)[self.assembly_policy.currentIndex()],
         )
 
+    def has_unsaved_changes(self) -> bool:
+        return (self.dirty or self._active_line_editor is not None or self._pending_line_editor is not None
+                or any(dialog.isVisible() for dialog in self.findChildren(QDialog)))
+
+    def confirm_close(self) -> bool:
+        if self.busy or (self.has_unsaved_changes() and not confirm_discard(self, "Unsaved Changes")):
+            return False
+        self._set_pending_line(None)
+        return True
+
+    def _set_pending_line(self, pending: dict | None) -> None:
+        self._pending_line_editor = pending
+        self.resume_line.setVisible(pending is not None)
+        self.discard_line.setVisible(pending is not None)
+
+    def session_title(self) -> str:
+        part = self.part_number.text().strip() or "new part"
+        revision = self.revision.text().strip()
+        return f"Part - {part}" + (f" Rev {revision}" if revision else "")
+
+    def session_draft(self) -> dict:
+        if self.build is None:
+            raise ValueError("There is no part build to recover.")
+        if self.busy or any(dialog.isVisible() and (
+            self._active_line_editor is None or dialog is not self._active_line_editor[0]
+        ) for dialog in self.findChildren(QDialog)):
+            raise RuntimeError("Close the current Part Builder dialog and wait for its work to finish first.")
+        line_editor = deepcopy(self._pending_line_editor)
+        if self._active_line_editor is not None:
+            dialog, kind, original = self._active_line_editor
+            line_editor = {"kind": kind, "original": jsonable(original) if original is not None else None,
+                           "fields": dialog.session_draft()}
+        return {
+            "entity_id": None if self.is_new else self.build.entity_id,
+            "part_build": jsonable(self.build),
+            "fields": {
+                "part_number": self.part_number.text(), "revision": self.revision.text(),
+                "description": self.description.text(), "customer": self.customer.currentText(),
+                "assembly_pricing_policy": self.assembly_policy.currentText(),
+            },
+            "line_editor": line_editor,
+        }
+
+    def session_restore(self, draft: dict) -> None:
+        if self.client is None:
+            raise ValueError("Connect to a workspace before restoring a part draft.")
+        if self.busy or any(dialog.isVisible() for dialog in self.findChildren(QDialog)):
+            raise RuntimeError("Close the current Part Builder dialog and wait for its work to finish first.")
+        build = PartBuild.from_dict(draft["part_build"])
+        fields = draft["fields"]
+        build.part_number = fields["part_number"]
+        build.revision = fields["revision"]
+        build.description = fields["description"]
+        build.customer = fields["customer"]
+        policy = next(
+            (key for key, label in ASSEMBLY_PRICING_POLICIES.items() if label == fields["assembly_pricing_policy"]),
+            None,
+        )
+        if policy is None:
+            raise ValueError("The part draft has an unknown assembly pricing policy.")
+        build.assembly_pricing_policy = policy
+        is_new = not draft["entity_id"]
+        if not is_new and draft["entity_id"] != build.entity_id:
+            raise ValueError("The part draft has inconsistent record identifiers.")
+        line_editor = draft.get("line_editor")
+        if line_editor is not None:
+            if not isinstance(line_editor, dict) or set(line_editor) != {"kind", "original", "fields"}:
+                raise ValueError("The part draft has an invalid line editor.")
+            original_data = line_editor["original"]
+            if original_data is not None and (
+                not isinstance(original_data, dict) or not isinstance(original_data.get("entity_id"), str)
+                or not original_data["entity_id"]
+            ):
+                raise ValueError("The recovered part line has an invalid original identity.")
+            if line_editor["kind"] == "step":
+                original = OperationLine(**original_data) if original_data is not None else None
+                editor = StepDialog(self, RateBook(), original)
+            elif line_editor["kind"] == "expense":
+                original = ExpenseLine(**original_data) if original_data is not None else None
+                if original is not None and original.is_sub_component:
+                    raise ValueError("The recovered expense is a sub-component.")
+                editor = ExpenseDialog(self, RateBook(), original)
+            else:
+                raise ValueError("The part draft has an unknown line editor.")
+            try:
+                editor.session_restore(line_editor["fields"])
+            finally:
+                editor.deleteLater()
+        operations = [
+            [str(index), line.op_type if line.step_kind == "operation" else line.step_kind.title(),
+             line.description, str(line.total_minutes), "", str(line.line_charge), "..."]
+            for index, line in enumerate(build.operation_lines, 1)
+        ]
+        expenses = [[expense.name, "", "..."] for expense in build.expense_lines]
+        self.show_part(
+            PartDetails(build, operations, expenses, "Calculating...", "Calculating...", "", "",
+                        [line.step_kind for line in build.operation_lines], list(range(len(expenses)))),
+            new=is_new,
+        )
+        self._set_pending_line(deepcopy(line_editor))
+        self.mark_dirty()
+
+        def calculated(details: PartDetails) -> None:
+            self.show_part(details, new=is_new)
+            self.mark_dirty()
+            self.notice.setText("Recovered draft - check it, then Save.")
+
+        self.run(lambda: calculate_part(self.client, deepcopy(build)), calculated)
+
     def new(self) -> None:
         if self.confirm_close():
             self.run(lambda: calculate_part(self.client, PartBuild()), lambda result: self.show_part(result, new=True))
 
     def save(self, *, as_new: bool = False) -> None:
         if self.busy:
+            return
+        if self._pending_line_editor is not None:
+            QMessageBox.warning(self, "Save Part Build", "Resume or discard the recovered part line before saving.")
             return
         client = self.client
         draft = self.draft()
@@ -570,13 +697,15 @@ class PartBuilderPage(BuilderPage):
 
         self.run(lambda: load_churn_context(client), opened)
 
-    def recalculate(self, draft: PartBuild, row: int = -1, *, keep_dirty: bool = True) -> None:
+    def recalculate(self, draft: PartBuild, row: int = -1, *, keep_dirty: bool = True, on_success=None) -> None:
         def calculated(details):
             self.show_part(details, new=self.is_new)
             if keep_dirty:
                 self.mark_dirty()
             if row >= 0:
                 self.operations.selectRow(row)
+            if on_success is not None:
+                on_success()
 
         self.run(lambda: calculate_part(self.client, draft), calculated)
 
@@ -587,6 +716,9 @@ class PartBuilderPage(BuilderPage):
     def edit_step(self, edit: bool = False) -> None:
         if self.client is None or self.busy:
             return
+        if self._pending_line_editor is not None:
+            self.notice.setText("Resume or discard the recovered part line before editing another.")
+            return
         draft = self.draft()
         index = self.operations.currentRow() if edit else len(draft.operation_lines)
         if edit and not 0 <= index < len(draft.operation_lines):
@@ -594,11 +726,8 @@ class PartBuilderPage(BuilderPage):
             return
 
         def choose(book: RateBook) -> None:
-            dialog = StepDialog(self, book, draft.operation_lines[index] if edit else None)
-            if dialog.exec() and dialog.result is not None:
-                draft.operation_lines[index:index + 1] = [dialog.result]
-                self.recalculate(draft, index)
-            dialog.deleteLater()
+            original = draft.operation_lines[index] if edit else None
+            self._edit_line_dialog(StepDialog(self, book, original), "step", original, draft, index)
 
         self.with_rates(choose)
 
@@ -630,6 +759,9 @@ class PartBuilderPage(BuilderPage):
     def edit_expense(self, edit: bool = False) -> None:
         if self.client is None or self.busy:
             return
+        if self._pending_line_editor is not None:
+            self.notice.setText("Resume or discard the recovered part line before editing another.")
+            return
         draft = self.draft()
         index = len(draft.expense_lines)
         if edit:
@@ -646,13 +778,62 @@ class PartBuilderPage(BuilderPage):
                 return
 
         def choose(book: RateBook) -> None:
-            dialog = ExpenseDialog(self, book, draft.expense_lines[index] if edit else None)
-            if dialog.exec() and dialog.result is not None:
-                draft.expense_lines[index:index + 1] = [dialog.result]
-                self.recalculate(draft)
-            dialog.deleteLater()
+            original = draft.expense_lines[index] if edit else None
+            self._edit_line_dialog(ExpenseDialog(self, book, original), "expense", original, draft, index)
 
         self.with_rates(choose)
+
+    def _edit_line_dialog(self, dialog, kind: str, original, draft: PartBuild, index: int, *, resume=False) -> None:
+        self._active_line_editor = (dialog, kind, original)
+        try:
+            if dialog.exec() and dialog.result is not None:
+                if resume:
+                    self._set_pending_line({
+                        "kind": kind, "original": jsonable(original) if original is not None else None,
+                        "fields": dialog.session_draft(),
+                    })
+                lines = draft.operation_lines if kind == "step" else draft.expense_lines
+                lines[index:index + 1] = [dialog.result]
+                self.recalculate(
+                    draft, index if kind == "step" else -1,
+                    on_success=(lambda: self._set_pending_line(None)) if resume else None,
+                )
+        finally:
+            self._active_line_editor = None
+            dialog.deleteLater()
+
+    def resume_line_editor(self) -> None:
+        if self.client is None or self.busy or self._pending_line_editor is None:
+            return
+
+        def choose(book: RateBook) -> None:
+            pending = self._pending_line_editor
+            if pending is None:
+                return
+            draft = self.draft()
+            kind, original_data = pending["kind"], pending["original"]
+            lines = draft.operation_lines if kind == "step" else draft.expense_lines
+            index = len(lines)
+            original = None
+            if original_data is not None:
+                matches = [(index, line) for index, line in enumerate(lines)
+                           if line.entity_id == original_data["entity_id"]]
+                if len(matches) != 1 or jsonable(matches[0][1]) != original_data:
+                    QMessageBox.warning(self, "Resume Part Line", "The original line changed; the draft was kept.")
+                    return
+                index, original = matches[0]
+            dialog = StepDialog(self, book, original) if kind == "step" else ExpenseDialog(self, book, original)
+            dialog.session_restore(pending["fields"])
+            self._edit_line_dialog(dialog, kind, original, draft, index, resume=True)
+
+        self.with_rates(choose)
+
+    def discard_line_editor(self) -> None:
+        if self._pending_line_editor is not None and QMessageBox.question(
+            self, "Discard Part Line Draft", "Discard the recovered part line editor?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes:
+            self._set_pending_line(None)
 
     def remove_expense(self) -> None:
         row = self.expenses.currentRow()

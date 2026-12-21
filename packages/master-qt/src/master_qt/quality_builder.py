@@ -7,6 +7,7 @@ tab shows its plan read-only. New jobs use an existing plan; results stay in the
 from __future__ import annotations
 
 from collections.abc import Callable
+import copy
 from datetime import date
 import logging
 import os
@@ -233,6 +234,7 @@ class JobInfoPanel(RequestOwner, QWidget):
         self.loaded: Callable[[Path, InspectionWorkbook], None] | None = None
         self.cleared: Callable[[], None] | None = None
         self.before_write: Callable[[], bool] = lambda: True
+        self.before_change: Callable[[], bool] = lambda: True
         # Tk also asks before replacing a plan that New Job left on view.
         self.plan_shown: Callable[[], bool] = lambda: False
         layout = QVBoxLayout(self)
@@ -461,6 +463,8 @@ class JobInfoPanel(RequestOwner, QWidget):
         self._start("Save Job", "Saving job...", write, saved)
 
     def _open(self, path: Path, inspection: InspectionWorkbook) -> None:
+        if not self.before_change():
+            return
         self._show(path, inspection)
         if self.loaded is not None:
             self.loaded(path, inspection)
@@ -484,6 +488,8 @@ class JobInfoPanel(RequestOwner, QWidget):
         if self.current_job_path is not None and QMessageBox.question(
             self, "New Job", "Clear the current job information and start a new job?",
         ) != QMessageBox.StandardButton.Yes:
+            return
+        if not self.before_change():
             return
         self.clear_fields()
         if self.cleared is not None:
@@ -633,6 +639,7 @@ class QualityBuilderPage(QScrollArea):
         self.results = ResultsPanel(client)
         self.job_info.loaded = self._job_loaded
         self.job_info.before_write = self.inspection.confirm_close
+        self.job_info.before_change = self._before_job_change
         self.job_info.cleared = self._job_cleared
         self.job_info.plan_shown = (
             lambda: self.plan_view.plan is not None or self.plan_view.has_unsaved_changes()
@@ -641,6 +648,9 @@ class QualityBuilderPage(QScrollArea):
         self.plan_view.plan_replaced = self._plan_replaced
         self.inspection.plan_changed = self._plan_changed
         self.results.before_read = self.inspection.wait_for_saves
+        for inspection in (self.inspection, self.in_process.inspection):
+            inspection.restore_context = self._prepare_inspection_recovery
+            inspection.restore_finished = self._inspection_recovered
 
         self.tabs = QTabWidget()
         self.job_info.busy_changed.connect(self.tabs.setDisabled)
@@ -670,12 +680,18 @@ class QualityBuilderPage(QScrollArea):
     def busy(self) -> bool:
         return self.job_info.busy or self.results.busy or self.plan_view.busy
 
-    def confirm_close(self) -> bool:
+    def confirm_close(self, *, check_plan: bool = True) -> bool:
         """Do not close until recorded measurements are safely written."""
         if self.plan_view.busy:
             QMessageBox.information(
                 self, "Inspection Plan", "Wait for the part selection to finish before closing Quality Builder.",
             )
+            return False
+        if check_plan and self.plan_view.has_unsaved_changes() and QMessageBox.question(
+            self, "Inspection Plan", "Discard the unsaved inspection plan changes?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
             return False
         return self.inspection.confirm_close() and self.in_process.inspection.confirm_close()
 
@@ -684,6 +700,36 @@ class QualityBuilderPage(QScrollArea):
         self.inspection.set_job(inspection.plan, inspection.batch, path)
         self.in_process.set_job(inspection.plan, inspection.batch, path)
         self.results.set_job(path)
+
+    def _before_job_change(self) -> bool:
+        return self.inspection.confirm_close() and self.in_process.inspection.confirm_close()
+
+    def _prepare_inspection_recovery(
+        self, panel: InspectionPanel, path: Path | None, workbook: InspectionWorkbook | None,
+    ) -> None:
+        if self.busy:
+            raise RuntimeError("Wait for Quality Builder to finish before opening an inspection draft.")
+        current = self.job_info.current_job_path
+        if current is not None:
+            if path is None or current.resolve() != path.resolve():
+                raise ValueError("Close the current inspection job before opening this draft.")
+            return
+        other = self.in_process.inspection if panel is self.inspection else self.inspection
+        if other.has_unsaved_changes() or self.plan_view.has_unsaved_changes():
+            raise ValueError("Save the other Quality Builder work before opening this draft.")
+        if path is not None:
+            if workbook is None:
+                raise ValueError("The inspection workbook is unavailable.")
+            snapshot = copy.deepcopy(workbook)
+            self.job_info._show(path, snapshot)
+            self._job_loaded(path, snapshot)
+
+    def _inspection_recovered(self, panel: InspectionPanel) -> None:
+        if panel is self.in_process.inspection:
+            self.in_process.restored()
+            self.tabs.setCurrentWidget(self.in_process)
+        else:
+            self.tabs.setCurrentWidget(self.inspection_scroll)
 
     def _job_cleared(self) -> None:
         # Like Tk, New Job keeps the plan on view and clears the job's inspection and results.
@@ -705,7 +751,7 @@ class QualityBuilderPage(QScrollArea):
             QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
             return False
-        return self.confirm_close()
+        return self.confirm_close(check_plan=False)
 
     def _plan_replaced(self) -> None:
         if self.job_info.current_job_path is not None:

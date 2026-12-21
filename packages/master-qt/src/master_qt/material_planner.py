@@ -9,7 +9,7 @@ from dataclasses import replace
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QFormLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
+    QAbstractItemView, QComboBox, QDialog, QFormLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
     QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
@@ -19,14 +19,15 @@ from erp_api.client import (
 )
 from material_planner.model import (
     MaterialPlan, PlanLine, format_inches, material_colors, material_totals, normalize_material, parse_bar_length,
-    parse_inches,
+    parse_inches, plan_from_dict,
 )
 from material_planner.persistence import check_order_can_be_added, part_builder_stock, refresh_from_part_builder
 from material_planner.report import write_plan_pdf
 from qms_common.document_store import PRODUCTION_FOLDER, ensure_folder
 from qms_common.number_input import positive_whole_number
+from qms_common.session import jsonable
 
-from .editing import BuilderPage, ValidatedDialog, add_buttons, button
+from .editing import BuilderPage, ValidatedDialog, add_buttons, button, confirm_discard
 from .flow_layout import flow_row
 from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
 from .requests import RequestOwner, api_context
@@ -65,6 +66,8 @@ def selected_keys(view: QTreeWidget) -> set[str]:
 
 
 class LineDialog(RequestOwner, ValidatedDialog):
+    DRAFT_FIELDS = ("customer", "part", "rev", "quantity", "cut", "bar")
+
     def __init__(self, page: MaterialPlannerPage, line: PlanLine, suggestions: list[str]) -> None:
         super().__init__(page, "Edit Line" if line.part_number else "Add Line", min_width=430)
         self.page = page
@@ -96,6 +99,33 @@ class LineDialog(RequestOwner, ValidatedDialog):
         form.addRow(self.message)
         form.addRow(self.error)
         add_buttons(self, form)
+
+    def session_draft(self) -> dict:
+        if self.busy:
+            raise RuntimeError("Wait for the Part Builder lookup to finish before keeping the line draft.")
+        return {
+            "line": jsonable(self.line),
+            "fields": {name: getattr(self, name).text() for name in self.DRAFT_FIELDS},
+            "material": self.material.currentText(),
+        }
+
+    def session_restore(self, draft: dict) -> None:
+        if not isinstance(draft, dict) or set(draft) != {"line", "fields", "material"}:
+            raise ValueError("The material line draft has invalid fields.")
+        fields = draft["fields"]
+        if (not isinstance(fields, dict) or set(fields) != set(self.DRAFT_FIELDS)
+                or not all(isinstance(value, str) for value in fields.values())
+                or not isinstance(draft["material"], str)):
+            raise ValueError("The material line draft has invalid fields.")
+        line = PlanLine(**draft["line"])
+        if not isinstance(line.entity_id, str) or not line.entity_id:
+            raise ValueError("The material line draft has an invalid identity.")
+        self.line = line
+        for name, value in fields.items():
+            getattr(self, name).setText(value)
+        self.material.setCurrentText(draft["material"])
+        self.show_stock()
+        self.message.setText(line.note)
 
     def show_stock(self) -> None:
         self.stock.setText(" | ".join(text for text in (self.line.stock_description, self.line.stock_note) if text))
@@ -152,11 +182,16 @@ class LineDialog(RequestOwner, ValidatedDialog):
 
 
 class MaterialPlannerPage(BuilderPage):
+    session_key = "material_planner.plan"
+
     def __init__(
         self, client: ApiClient | None = None, *, open_part: Callable[[str, str, str, str], None] | None = None,
     ) -> None:
         super().__init__(client)
         self.open_part = open_part
+        self._active_line_editor = None
+        self._pending_line_editor = None
+        self._refreshing_plans = False
         if client:
             self.store = RemoteMaterialPlannerStore(client)
             self.orders = RemotePurchaseOrderStore(client)
@@ -194,6 +229,11 @@ class MaterialPlannerPage(BuilderPage):
         layout.addLayout(form)
         self.notice = hint()
         layout.addWidget(self.notice)
+        self.resume_line = button("Resume Line Draft...", self.resume_line_editor)
+        self.discard_line = button("Discard Line Draft...", self.discard_line_editor)
+        self.resume_line.hide()
+        self.discard_line.hide()
+        layout.addWidget(flow_row(self.resume_line, self.discard_line))
         self.lines = tree(LINE_COLUMNS)
         self.totals = tree(TOTAL_COLUMNS)
         self.line_actions = {
@@ -264,11 +304,85 @@ class MaterialPlannerPage(BuilderPage):
         self.plan.notes = self.notes.text().strip()
         self.update_status()
 
+    def has_unsaved_changes(self) -> bool:
+        return self.dirty or self._active_line_editor is not None or self._pending_line_editor is not None
+
+    def confirm_close(self) -> bool:
+        return not self.busy and (
+            not self.has_unsaved_changes() or confirm_discard(self, "Unsaved Changes")
+        )
+
+    def _set_pending_line(self, pending: dict | None) -> None:
+        self._pending_line_editor = pending
+        self.resume_line.setVisible(pending is not None)
+        self.discard_line.setVisible(pending is not None)
+
+    def session_title(self) -> str:
+        return f"Material plan - {self.name.text().strip() or 'new plan'}"
+
+    def session_draft(self) -> dict:
+        if self.busy or any(dialog.isVisible() and (
+            self._active_line_editor is None or dialog is not self._active_line_editor[0]
+        ) for dialog in self.findChildren(QDialog)):
+            raise RuntimeError("Close the current Material Planner dialog and wait for its work to finish first.")
+        line_editor = deepcopy(self._pending_line_editor)
+        if self._active_line_editor is not None:
+            dialog, original = self._active_line_editor
+            line_editor = {
+                "original": jsonable(original) if original is not None else None,
+                "editor": dialog.session_draft(),
+            }
+        return {
+            "plan": jsonable(self.plan), "persisted": not self.is_new,
+            "baseline": jsonable(self.baseline),
+            "fields": {"name": self.name.text(), "notes": self.notes.text()},
+            "certificate_numbers": dict(self.cert_numbers),
+            "line_editor": line_editor,
+        }
+
+    def session_restore(self, draft: dict) -> None:
+        if (self.busy and not self._refreshing_plans) or any(
+            dialog.isVisible() for dialog in self.findChildren(QDialog)
+        ):
+            raise RuntimeError("Close the current Material Planner dialog and wait for its work to finish first.")
+        if "baseline" not in draft:
+            raise ValueError("This draft does not contain the original plan needed for safe conflict checks.")
+        plan = plan_from_dict(draft["plan"])
+        baseline = plan_from_dict(draft["baseline"])
+        if draft["persisted"] and plan.entity_id != baseline.entity_id:
+            raise ValueError("The material plan draft has inconsistent record identifiers.")
+        line_editor = draft.get("line_editor")
+        if line_editor is not None:
+            if not isinstance(line_editor, dict) or set(line_editor) != {"original", "editor"}:
+                raise ValueError("The material plan draft has an invalid line editor.")
+            original = line_editor["original"]
+            if original is not None:
+                if (not isinstance(original, dict) or not isinstance(original.get("entity_id"), str)
+                        or not original["entity_id"]):
+                    raise ValueError("The material line draft has an invalid original identity.")
+                PlanLine(**original)
+            dialog = LineDialog(self, PlanLine(), [])
+            try:
+                dialog.session_restore(line_editor["editor"])
+            finally:
+                dialog.deleteLater()
+            if original is not None and line_editor["editor"]["line"]["entity_id"] != original["entity_id"]:
+                raise ValueError("The material line draft has inconsistent identities.")
+        self.cert_numbers = dict(draft["certificate_numbers"])
+        self.display(plan, new=not draft["persisted"])
+        self._set_pending_line(deepcopy(line_editor))
+        self.baseline = baseline
+        self.name.setText(draft["fields"]["name"])
+        self.notes.setText(draft["fields"]["notes"])
+        self.dirty = True
+        self.notice.setText("Recovered draft - check it, then Save.")
+
     def update_status(self, message: str = "") -> None:
         self.dirty = self.plan != self.baseline
         self.notice.setText(("Unsaved changes. " if self.dirty else "") + message)
 
     def display(self, plan: MaterialPlan, *, new: bool = False) -> None:
+        self._set_pending_line(None)
         self.plan = plan
         self.baseline = deepcopy(plan)
         self.is_new = new
@@ -281,7 +395,12 @@ class MaterialPlannerPage(BuilderPage):
         self.update_status("Add parts from a PO or enter a line." if new else f"Loaded {plan.name}.")
 
     def refresh_plans(self) -> None:
+        if self.client is None or self.busy:
+            return
+        self._refreshing_plans = True
+
         def loaded(rows):
+            self._refreshing_plans = False
             with QSignalBlocker(self.plans):
                 self.plans.clear()
                 for row in rows:
@@ -292,7 +411,11 @@ class MaterialPlannerPage(BuilderPage):
                     if row["id"] == self.plan.entity_id:
                         self.plans.setCurrentItem(item)
 
-        self.run(lambda: self.store.list_summaries(), loaded)
+        def failed(error):
+            self._refreshing_plans = False
+            self.failed(error)
+
+        self.launch(lambda: self.store.list_summaries(), loaded, failed, freeze=True)
 
     def open_selected(self) -> None:
         selected = self.plans.selectedItems()
@@ -344,6 +467,9 @@ class MaterialPlannerPage(BuilderPage):
             raise ValueError("The saved plan changed. Use Reload Plan before saving or deleting.")
 
     def save(self) -> None:
+        if self._pending_line_editor is not None:
+            QMessageBox.warning(self, "Save Material Plan", "Resume or discard the recovered line before saving.")
+            return
         if not self.plan.name:
             self.update_status("Enter a plan name before saving.")
             self.name.setFocus()
@@ -473,22 +599,72 @@ class MaterialPlannerPage(BuilderPage):
         return sorted({normalize_material(text): text for text in [*saved, *current]}.values(), key=str.casefold)
 
     def edit_line(self, *, new: bool = False) -> None:
+        if self._pending_line_editor is not None:
+            self.update_status("Resume or discard the recovered line before editing another.")
+            return
         lines = [] if new else self.selected_lines()
         if not new and len(lines) != 1:
             self.update_status("Select one part line to edit.")
             return
 
         def edit(suggestions):
-            dialog = LineDialog(self, PlanLine() if new else lines[0], suggestions)
-            if dialog.exec():
-                if new:
-                    self.plan.lines.append(dialog.result)
-                else:
-                    self.plan.lines[self.plan.lines.index(lines[0])] = dialog.result
-                self.render({dialog.result.entity_id})
-                self.lines.scrollToItem(self.lines.selectedItems()[0])
+            original = deepcopy(lines[0]) if lines else None
+            self._edit_line_dialog(LineDialog(self, deepcopy(original) if original else PlanLine(), suggestions),
+                                   original)
 
         self.run(self.suggestions, edit)
+
+    def _edit_line_dialog(self, dialog: LineDialog, original: PlanLine | None, *, resume: bool = False) -> None:
+        self._active_line_editor = (dialog, original)
+        try:
+            if not dialog.exec():
+                return
+            if original is not None:
+                matches = [(index, line) for index, line in enumerate(self.plan.lines)
+                           if line.entity_id == original.entity_id]
+                if len(matches) != 1 or matches[0][1] != original:
+                    self._set_pending_line({"original": jsonable(original), "editor": dialog.session_draft()})
+                    QMessageBox.warning(self, "Resume Material Line", "The original line changed; the draft was kept.")
+                    return
+                self.plan.lines[matches[0][0]] = dialog.result
+            else:
+                self.plan.lines.append(dialog.result)
+            if resume:
+                self._set_pending_line(None)
+            self.render({dialog.result.entity_id})
+            selected = self.lines.selectedItems()
+            if selected:
+                self.lines.scrollToItem(selected[0])
+        finally:
+            self._active_line_editor = None
+            dialog.deleteLater()
+
+    def resume_line_editor(self) -> None:
+        if self.client is None or self.busy or self._pending_line_editor is None:
+            return
+
+        def resume(suggestions):
+            pending = self._pending_line_editor
+            if pending is None:
+                return
+            original = PlanLine(**pending["original"]) if pending["original"] is not None else None
+            if original is not None:
+                matches = [line for line in self.plan.lines if line.entity_id == original.entity_id]
+                if len(matches) != 1 or matches[0] != original:
+                    QMessageBox.warning(self, "Resume Material Line", "The original line changed; the draft was kept.")
+                    return
+            dialog = LineDialog(self, deepcopy(original) if original else PlanLine(), suggestions)
+            dialog.session_restore(pending["editor"])
+            self._edit_line_dialog(dialog, original, resume=True)
+
+        self.run(self.suggestions, resume)
+
+    def discard_line_editor(self) -> None:
+        if self._pending_line_editor is not None and QMessageBox.question(
+            self, "Discard Material Line Draft", "Discard the recovered material line editor?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes:
+            self._set_pending_line(None)
 
     def remove_lines(self) -> None:
         ids = {line.entity_id for line in self.selected_lines()}

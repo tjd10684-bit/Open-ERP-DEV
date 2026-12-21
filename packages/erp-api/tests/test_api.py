@@ -2029,6 +2029,27 @@ def test_remote_time_sessions_round_trip_and_report_overlaps(server, sample_invo
         sessions.delete(first.entity_id)
 
 
+def test_remote_checked_time_save_refuses_stale_and_missing_baselines(server, sample_invoice):
+    from dataclasses import replace
+
+    sessions = RemoteSessionStore(ApiClient(server.base_url, server.token))
+    employee = Employee(name="Time Draft")
+    EmployeeStore.save(employee)
+    original = WorkSession(employee_id=employee.entity_id, start="2026-10-17T09:00", end="2026-10-17T10:00")
+    sessions.save_checked(original, None)
+    changed = replace(original, notes="Changed elsewhere")
+    sessions.save(changed)
+    with pytest.raises(ValueError, match="changed or was deleted"):
+        sessions.save_checked(replace(original, notes="Old draft"), original)
+    assert sessions.load(original.entity_id) == changed
+    with pytest.raises(ValueError, match="changed or was deleted"):
+        sessions.save_checked(original, None)
+    sessions.delete(original.entity_id)
+    with pytest.raises(ValueError, match="changed or was deleted"):
+        sessions.save_checked(original, changed)
+    assert sessions.load(original.entity_id) is None
+
+
 def test_remote_operation_rates_preserve_values_and_use_server_work_centers(server, sample_invoice):
     client = ApiClient(server.base_url, server.token)
     local = OperationRates()

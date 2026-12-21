@@ -1,3 +1,4 @@
+import json
 import os
 import time
 from copy import deepcopy
@@ -126,6 +127,67 @@ def drop(widget, files):
     for event in (QDragEnterEvent(center, copy, data, left, none), QDropEvent(center, copy, data, left, none)):
         QApplication.sendEvent(widget, event)
         assert event.isAccepted()
+
+
+def test_po_draft_keeps_unfinished_line_documents_and_original(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "draft-po.sqlite3"))
+    order = PurchaseOrder(po_number="PO-DRAFT", customer="Customer")
+    order.add_line_item("P1", "A", 2, "2027-02-01")
+    PurchaseOrderStore.save(order)
+    with LocalApiServer() as server:
+        page = PurchaseOrderBuilderPage(ApiClient(server.base_url, server.token))
+        try:
+            wait_for(app, lambda: not page.busy and not page.documents.busy)
+            page.show_purchase_order(deepcopy(order))
+            wait_for(app, lambda: not page.documents.busy)
+            page.part_number.setText("P2")
+            page.revision.setText("B")
+            page.quantity.setText("unfinished")
+            page.unit_price.setText("12.")
+            page.part_id = "build-id"
+            page.part_customer = "Customer"
+            source = tmp_path / "pending.pdf"
+            source.write_bytes(b"%PDF")
+            page.documents.pending = [source]
+            draft = json.loads(json.dumps(page.session_draft()))
+            page.session_restore(draft)
+            assert page.quantity.text() == "unfinished"
+            assert page.unit_price.text() == "12."
+            assert page.part_id == "build-id"
+            assert page.documents.pending == [source]
+            assert page.baseline == order
+            assert page.has_unsaved_changes()
+        finally:
+            wait_for(app, lambda: not page.busy and not page.documents.busy)
+            page.close()
+
+
+def test_recovered_po_draft_rejects_an_existing_concurrent_change(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "stale-draft-po.sqlite3"))
+    order = PurchaseOrder(po_number="PO-DRAFT", customer="Customer")
+    PurchaseOrderStore.save(order)
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        page = PurchaseOrderBuilderPage(client)
+        try:
+            wait_for(app, lambda: not page.busy and not page.documents.busy)
+            page.show_purchase_order(deepcopy(order))
+            wait_for(app, lambda: not page.documents.busy)
+            page.po_number.setText("Unfinished edit")
+            draft = json.loads(json.dumps(page.session_draft()))
+            changed = client.purchase_order(order.entity_id)
+            changed.po_number = "Changed elsewhere"
+            client.save_purchase_order(changed)
+            page.session_restore(draft)
+            wait_for(app, lambda: not page.documents.busy)
+            page.save()
+            wait_for(app, lambda: not page.busy)
+            assert "changed" in page.notice.text().lower()
+            assert client.purchase_order(order.entity_id).po_number == "Changed elsewhere"
+            assert page.po_number.text() == "Unfinished edit" and page.has_unsaved_changes()
+        finally:
+            wait_for(app, lambda: not page.busy and not page.documents.busy)
+            page.close()
 
 
 def test_po_builder_reads_latest_saved_order_through_api(app, tmp_path, monkeypatch):

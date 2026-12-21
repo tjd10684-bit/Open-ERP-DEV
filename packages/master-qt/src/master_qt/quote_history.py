@@ -149,7 +149,7 @@ class QuoteHistoryDialog(RequestOwner, QDialog):
         else:
             self.status.setText("Enter a part number to load its history.")
 
-    def load(self) -> None:
+    def load(self, *, queue: bool = False) -> None:
         number = self.number.text().strip()
         if not number:
             self.status.setText("Enter a part number to load its history.")
@@ -201,7 +201,7 @@ class QuoteHistoryDialog(RequestOwner, QDialog):
             previous = f" Still showing {self.loaded_number}." if self.loaded_number else ""
             self.status.setText(f"Could not load {number}: {error}{previous}")
 
-        if self.launch(read, loaded, failed, freeze=True):
+        if self.launch(read, loaded, failed, freeze=True, queue=queue):
             self.status.setText("Loading quote history...")
 
     def filter_rows(self) -> None:

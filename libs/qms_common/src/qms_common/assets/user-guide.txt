@@ -11,6 +11,13 @@ Right-click the Logo area in Company Profile for help on that topic.
 New to the program? In the suite, Help > Guided Tour opens a picture tour of the job pipeline in your web browser:
 hover a highlighted button to see what it does. It ends with a tester checklist.
 
+Qt evaluation: this guide and the picture tour describe the Tk client. Qt screens
+and commands can differ; some commands are not available yet. In a local Qt
+workspace, the idle-timeout warning appears two minutes before closing. Supported
+unfinished work is kept as drafts; Tooling Library work and unsupported dialogs
+may be lost. If a draft or automatic snapshot fails, Qt stays open and reports it.
+Automatic snapshots are skipped when disabled in Backup Settings.
+
 CONTENTS
   Getting Started and Shared Settings
     Keyboard Shortcuts and Foot Pedals

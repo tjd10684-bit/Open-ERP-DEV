@@ -26,7 +26,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Qt migration branch (`feature/qt-client-rework`):** Tk remains the production client.
+- **Qt migration:** Tk remains the production client.
   The PySide6 shell now has a folding QtAwesome sidebar, a temporary Tk-style ribbon and
   View > Dark Mode. The builders, schedule, inspection, planning, finance and registry screens
   use the existing workspace services. Test writes and document generation on a disposable
@@ -45,6 +45,14 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   To Do and the folder cleanup reminder. Commands whose API routes a private server lacks stay
   greyed out there. Users & Permissions uses new local-only `/v1/access` routes; server accounts
   keep getting their business role on the trusted host.
+  Local Qt timeout now warns and keeps supported drafts before taking the configured automatic
+  snapshot; unsupported dialogs and Tooling Library work may be discarded. Draft or snapshot
+  failure keeps the window open. Tooling draft stale checks and atomic PO/Invoice save checks
+  remain incomplete. The Qt agent screen hooks and PostgreSQL chooser remain open.
+- **Latest validation:** Full suite: **3,953 passed, 2 failed**. The Qt timeout report
+  test had a deadline spanning its modal report and deferred close; after separating the
+  waits, the complete Qt package passed **360 tests**. The Tk Quote Builder layout test
+  passed on isolated rerun; its full-suite failure remains unexplained. Guide tests passed.
 - **Test follow-up (Qt branch):** Full suite on 2026-12-21: **3,845 passed**, none failed or
   skipped. The self-test now clears its API routing and restores Metrology's database
   selection. The root `conftest.py` restores Metrology's selection after every test.

@@ -10,12 +10,15 @@ from PySide6.QtWidgets import (
 )
 
 from erp_api.client import ApiClient
-from invoicing.invoice_model import Invoice
+from customer_registry.customer_model import Contact, Customer
+from invoicing.invoice_model import CloseoutRow, Invoice, InvoiceLineItem
 from invoicing.payment_gui import file_payment_document
 from invoicing.persistence import PAYMENT_METHODS, PaidInvoiceError
 from invoicing.pricing import PricingBasis
+from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.document_store import current_document_root, resolve_link
 from qms_common.documents import open_file
+from qms_common.session import jsonable
 
 from .editing import add_buttons, button, confirm_discard
 from .date_field import DateField, ISO_DATE_FORMAT
@@ -106,6 +109,7 @@ def fill(view: QTableWidget, rows: list[tuple]) -> None:
 
 class InvoiceBuilderPage(RequestOwner, QScrollArea):
     changed = Signal()
+    session_key = "invoicing.invoice"
 
     def __init__(self, client: ApiClient | None = None) -> None:
         super().__init__()
@@ -191,6 +195,92 @@ class InvoiceBuilderPage(RequestOwner, QScrollArea):
 
     def confirm_close(self) -> bool:
         return not self.busy and (self.invoice == self.baseline or confirm_discard(self, "Invoice Builder"))
+
+    def has_unsaved_changes(self) -> bool:
+        return (
+            self.invoice != self.baseline or bool(self.scan.text().strip())
+            or (not self.data.saved and self.data.order is not None)
+            or self.quantity.value() != self.quantity.maximum()
+        )
+
+    def session_title(self) -> str:
+        return f"Invoice - {self.invoice.invoice_number or 'new invoice'}"
+
+    def session_draft(self) -> dict:
+        row = self.po_lines.currentRow()
+        line_id = ""
+        if self.data.order and 0 <= row < len(self.data.order.line_items):
+            line_id = self.data.order.line_items[row].entity_id
+        return {
+            "data": jsonable(self.data),
+            "baseline": jsonable(self.baseline),
+            "date_text": self.date.text(),
+            "terms_text": self.terms.text(),
+            "attn_text": self.attn.text(),
+            "scan": self.scan.text(),
+            "selected_line_id": line_id,
+            "quantity": self.quantity.value(),
+        }
+
+    def session_restore(self, draft: dict) -> None:
+        if self.busy:
+            raise RuntimeError("Wait for Invoice Builder to finish before restoring the draft.")
+
+        def invoice_from_dict(payload: dict) -> Invoice:
+            values = dict(payload)
+            lines = [InvoiceLineItem(**line) for line in values.pop("line_items")]
+            return Invoice(**values, line_items=lines)
+
+        values = dict(draft["data"])
+        invoice = invoice_from_dict(values["invoice"])
+        baseline = invoice_from_dict(draft["baseline"])
+        order_values = values["order"]
+        order = None
+        if order_values is not None:
+            order_values = dict(order_values)
+            lines = [PurchaseOrderLineItem(**line) for line in order_values.pop("line_items")]
+            order = PurchaseOrder(**order_values, line_items=lines)
+        customer_values = values["customer"]
+        customer = None
+        if customer_values is not None:
+            customer_values = dict(customer_values)
+            contacts = [Contact(**contact) for contact in customer_values.pop("contacts")]
+            customer = Customer(**customer_values, contacts=contacts)
+        data = InvoiceData(
+            invoice, order, customer, dict(values["billed"]), set(values["closed"]),
+            [CloseoutRow(**row) for row in values["closeout"]], values["saved"],
+        )
+        if invoice.entity_id != baseline.entity_id:
+            raise ValueError("The invoice draft has inconsistent record identifiers.")
+        if order and (invoice.purchase_order_id != order.entity_id or any(
+            line.entity_id not in data.billed for line in order.line_items
+        )):
+            raise ValueError("The invoice draft has inconsistent purchase order information.")
+        date_text, terms_text, attn_text = draft["date_text"], draft["terms_text"], draft["attn_text"]
+        scan, line_id, quantity = draft["scan"], draft["selected_line_id"], draft["quantity"]
+        if not all(isinstance(value, str) for value in (date_text, terms_text, attn_text, scan, line_id)):
+            raise ValueError("The invoice draft has invalid field values.")
+        if not isinstance(quantity, int) or quantity < 0:
+            raise ValueError("The invoice draft has an invalid quantity.")
+        selected = next((line for line in order.line_items if line.entity_id == line_id), None) if order else None
+        if line_id and selected is None:
+            raise ValueError("The invoice draft's selected purchase order line is missing.")
+        remaining = (
+            max(0, data.remaining(selected))
+            if selected and selected.entity_id not in data.closed and not data.closeout else 0
+        )
+        if not (int(remaining > 0) <= quantity <= remaining):
+            raise ValueError("The invoice draft's unadded quantity is inconsistent with its order.")
+
+        self.show_data(data, line_id)
+        self.baseline = baseline
+        self.date.setText(date_text)
+        self.terms.setText(terms_text)
+        self.attn.setText(attn_text)
+        self.scan.setText(scan)
+        self.quantity.setValue(quantity)
+        self.update_actions()
+        self.notice.setText("Recovered draft - order information may have changed; check it before saving.")
 
     def run(self, action, finished, message: str) -> None:
         if self.busy or not self.client:

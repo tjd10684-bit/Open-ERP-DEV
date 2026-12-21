@@ -1,13 +1,15 @@
+import json
 import os
 import time
+import tkinter as tk
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QGroupBox, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QGroupBox, QInputDialog, QMessageBox
 
 from master_qt import part_dialogs
 from master_qt.part_builder import DUPLICATE_MESSAGE, PartBuilderPage, calculate_part
@@ -98,6 +100,317 @@ def test_part_builder_layout_is_embedded_and_retained(app, tmp_path):
         assert page.widget().width() <= page.viewport().width()
     finally:
         window.close()
+
+
+def test_part_draft_restores_build_and_keeps_stale_write_protection(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "draft.sqlite3"))
+    OperationRates().save(60, [OperationRate("Mill", 1)])
+    build = PartBuild(
+        part_number="QT-DRAFT", revision="B", description="Original",
+        operation_lines=[OperationLine("Mill", "Profile", 10)],
+        expense_lines=[ExpenseLine(name="Stock", cost=2)],
+    )
+    PartBuildStore.save(build)
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        page = PartBuilderPage(client)
+        try:
+            page.load_part(build.entity_id)
+            wait_for(app, lambda: not page.busy)
+            page.description.setText("Local unfinished edit")
+            draft = json.loads(json.dumps(page.session_draft()))
+            changed = client.part_build(build.entity_id)
+            changed.description = "Changed elsewhere"
+            client.save_part_build(changed)
+            page.session_restore(draft)
+            wait_for(app, lambda: not page.busy)
+            assert page.description.text() == "Local unfinished edit"
+            assert page.operations.item(0, 2).text() == "Profile"
+            assert page.expenses.item(0, 0).text() == "Stock"
+            assert page.has_unsaved_changes()
+            page.save()
+            wait_for(app, lambda: not page.busy)
+            assert "changed" in page.notice.text().lower()
+            assert client.part_build(build.entity_id).description == "Changed elsewhere"
+        finally:
+            page.close()
+
+
+def test_tk_part_draft_restores_in_qt_without_overwriting_newer_record(app, tmp_path, monkeypatch):
+    from part_builder.gui import PartBuilderFrame
+
+    monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "tk-part-draft.sqlite3"))
+    build = PartBuild(part_number="TK-DRAFT", description="Original")
+    PartBuildStore.save(build)
+    root = tk.Tk()
+    root.withdraw()
+    monkeypatch.setattr(tk, "_default_root", root)
+    frame = PartBuilderFrame(root)
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        page = PartBuilderPage(client)
+        try:
+            assert frame._load_part_build(build.entity_id)
+            frame.description_var.set("Unfinished Tk edit")
+            draft = json.loads(json.dumps(frame.session_draft()))
+            changed = client.part_build(build.entity_id)
+            changed.description = "Changed elsewhere"
+            client.save_part_build(changed)
+            page.session_restore(draft)
+            wait_for(app, lambda: not page.busy)
+            assert page.description.text() == "Unfinished Tk edit"
+            page.save()
+            wait_for(app, lambda: not page.busy)
+            assert "changed" in page.notice.text().lower()
+            assert client.part_build(build.entity_id).description == "Changed elsewhere"
+        finally:
+            frame.destroy()
+            root.destroy()
+            page.close()
+
+
+def test_part_draft_retains_changes_when_recalculation_fails(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "draft-failed.sqlite3"))
+    with LocalApiServer() as server:
+        page = PartBuilderPage(ApiClient(server.base_url, server.token))
+        try:
+            page.part_number.setText("QT-RECOVER")
+            page.description.setText("Still here")
+            draft = page.session_draft()
+
+            def unavailable(*_args):
+                raise ValueError("Rates are unavailable")
+
+            monkeypatch.setattr("master_qt.part_builder.calculate_part", unavailable)
+            page.session_restore(draft)
+            wait_for(app, lambda: not page.busy)
+            assert page.part_number.text() == "QT-RECOVER"
+            assert page.description.text() == "Still here"
+            assert page.has_unsaved_changes()
+            assert "Rates are unavailable" in page.notice.text()
+        finally:
+            page.close()
+
+
+@pytest.mark.parametrize("kind", ["step", "expense"])
+@pytest.mark.parametrize("editing", [False, True])
+def test_part_draft_recovers_open_line_dialog(app, tmp_path, monkeypatch, kind, editing):
+    monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "line-draft.sqlite3"))
+    OperationRates().save(60, [OperationRate("Mill", 1)])
+    build = PartBuild(
+        part_number="QT-LINE", operation_lines=[OperationLine("Mill", "Original step", 10)],
+        expense_lines=[ExpenseLine(name="Original expense", cost=2)],
+    )
+    PartBuildStore.save(build)
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        page, restored = PartBuilderPage(client), PartBuilderPage(client)
+        try:
+            page.load_part(build.entity_id)
+            wait_for(app, lambda: not page.busy)
+            book = RateBook(step_names=["Mill"], work_centers=["Mill"])
+            monkeypatch.setattr(page, "with_rates", lambda callback: callback(book))
+            monkeypatch.setattr(restored, "with_rates", lambda callback: callback(book))
+            if editing:
+                (page.operations if kind == "step" else page.expenses).selectRow(0)
+            captured, seen = [], []
+
+            def capture():
+                dialog = page._active_line_editor[0]
+                if kind == "step":
+                    dialog.op_type.setCurrentText("Mill")
+                    dialog.description.setText("  recovered step  ")
+                    dialog.minutes.setText("unfinished")
+                else:
+                    dialog.mode_buttons["bar"].click()
+                    dialog.name.setText("  recovered expense  ")
+                    dialog.cut_in.setText("unfinished")
+                    dialog.parts_per_bar.setText("3")
+                    dialog.cost_per_bar.setText("12")
+                    dialog.part_x.setText("hidden value")
+                captured.append(json.loads(json.dumps(page.session_draft())))
+                dialog.reject()
+
+            QTimer.singleShot(0, capture)
+            page.edit_step(editing) if kind == "step" else page.edit_expense(editing)
+            restored.session_restore(captured[0])
+            wait_for(app, lambda: not restored.busy)
+            assert restored.has_unsaved_changes()
+            assert restored.session_draft()["line_editor"] == captured[0]["line_editor"]
+
+            def resume():
+                dialog = restored._active_line_editor[0]
+                if kind == "step":
+                    seen.append((dialog.minutes.text(), dialog.description.text()))
+                    dialog.minutes.setText("12")
+                else:
+                    seen.append((dialog.cut_in.text(), dialog.part_x.text(), dialog.mode))
+                    dialog.cut_in.setText("2")
+                dialog.accept()
+
+            QTimer.singleShot(0, resume)
+            restored.resume_line_editor()
+            wait_for(app, lambda: not restored.busy)
+            assert restored._pending_line_editor is None
+            if kind == "step":
+                assert seen == [("unfinished", "  recovered step  ")]
+                assert len(restored.build.operation_lines) == (1 if editing else 2)
+                assert any(line.description == "recovered step" and line.total_minutes == 12
+                           for line in restored.build.operation_lines)
+            else:
+                assert seen == [("unfinished", "hidden value", "bar")]
+                assert len(restored.build.expense_lines) == (1 if editing else 2)
+                assert any(line.name == "recovered expense" and line.cut_length_in == 2
+                           for line in restored.build.expense_lines)
+        finally:
+            page.close()
+            restored.close()
+
+
+def test_recovered_part_line_kept_when_recalculation_fails(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "line-failed.sqlite3"))
+    with LocalApiServer() as server:
+        page, restored = PartBuilderPage(ApiClient(server.base_url, server.token)), PartBuilderPage(
+            ApiClient(server.base_url, server.token),
+        )
+        try:
+            page.part_number.setText("QT-LINE")
+            monkeypatch.setattr(page, "with_rates", lambda callback: callback(RateBook()))
+            monkeypatch.setattr(restored, "with_rates", lambda callback: callback(RateBook()))
+            captured = []
+
+            def capture():
+                dialog = page._active_line_editor[0]
+                dialog.description.setText("unfinished note")
+                captured.append(page.session_draft())
+                dialog.reject()
+
+            QTimer.singleShot(0, capture)
+            page.edit_step()
+            restored.session_restore(captured[0])
+            wait_for(app, lambda: not restored.busy)
+
+            def unavailable(*_args):
+                raise ValueError("Rates are unavailable")
+
+            monkeypatch.setattr("master_qt.part_builder.calculate_part", unavailable)
+            QTimer.singleShot(0, lambda: restored._active_line_editor[0].accept())
+            restored.resume_line_editor()
+            wait_for(app, lambda: not restored.busy)
+            assert "Rates are unavailable" in restored.notice.text()
+            assert restored._pending_line_editor["fields"]["description"] == "unfinished note"
+            assert restored.session_draft()["line_editor"]["fields"]["description"] == "unfinished note"
+        finally:
+            page.close()
+            restored.close()
+
+
+def test_part_line_draft_is_kept_when_target_changes(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "line-changed.sqlite3"))
+    build = PartBuild(part_number="QT-LINE", operation_lines=[OperationLine("Mill", "Original", 10)])
+    PartBuildStore.save(build)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, title, text, *_args: warnings.append((title, text)))
+    with LocalApiServer() as server:
+        page, restored = PartBuilderPage(ApiClient(server.base_url, server.token)), PartBuilderPage(
+            ApiClient(server.base_url, server.token),
+        )
+        try:
+            page.load_part(build.entity_id)
+            wait_for(app, lambda: not page.busy)
+            page.operations.selectRow(0)
+            monkeypatch.setattr(page, "with_rates", lambda callback: callback(RateBook(step_names=["Mill"])))
+            monkeypatch.setattr(restored, "with_rates", lambda callback: callback(RateBook(step_names=["Mill"])))
+            captured = []
+
+            def capture():
+                dialog = page._active_line_editor[0]
+                dialog.minutes.setText("unfinished")
+                captured.append(page.session_draft())
+                dialog.reject()
+
+            QTimer.singleShot(0, capture)
+            page.edit_step(True)
+            invalid = json.loads(json.dumps(captured[0]))
+            invalid["line_editor"]["original"]["entity_id"] = ""
+            with pytest.raises(ValueError, match="invalid original identity"):
+                restored.session_restore(invalid)
+            assert not restored.part_number.text()
+            restored.session_restore(captured[0])
+            wait_for(app, lambda: not restored.busy)
+            restored.save()
+            assert warnings[-1][0] == "Save Part Build"
+            QTimer.singleShot(0, lambda: restored._active_line_editor[0].reject())
+            restored.resume_line_editor()
+            assert restored._pending_line_editor["fields"]["minutes"] == "unfinished"
+            restored.build.operation_lines[0].description = "Changed locally"
+            restored.resume_line_editor()
+            assert warnings[-1][0] == "Resume Part Line"
+            assert restored._pending_line_editor["fields"]["minutes"] == "unfinished"
+            assert restored.session_draft()["line_editor"]["fields"]["minutes"] == "unfinished"
+        finally:
+            page.close()
+            restored.close()
+
+
+def test_unsupported_part_dialog_is_not_silently_omitted_from_draft(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "unsupported-dialog.sqlite3"))
+    with LocalApiServer() as server:
+        page = PartBuilderPage(ApiClient(server.base_url, server.token))
+        dialog = QDialog(page)
+        try:
+            dialog.show()
+            app.processEvents()
+            assert page.has_unsaved_changes()
+            with pytest.raises(RuntimeError, match="Close the current Part Builder dialog"):
+                page.session_draft()
+        finally:
+            dialog.close()
+            page.close()
+
+
+def test_part_line_draft_opens_from_workspace_drafts(app, tmp_path, monkeypatch):
+    from master_front_end.access import FULL_ACCESS
+    from master_qt.connection import WorkspaceSession
+    from master_qt.drafts import DraftsDialog
+    from qms_common.session import DraftStore, SessionSaveResult
+
+    monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "line-store.sqlite3"))
+    monkeypatch.setattr(
+        QMessageBox, "warning",
+        lambda *_args, **_kwargs: QMessageBox.StandardButton.Discard,
+    )
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        source = PartBuilderPage(client)
+        window = MasterQtShell(
+            session=WorkspaceSession(client, FULL_ACCESS, "Shop", local_server=server),
+            settings=QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat),
+        )
+        try:
+            source.part_number.setText("QT-DRAFT")
+            monkeypatch.setattr(source, "with_rates", lambda callback: callback(RateBook()))
+            store = DraftStore()
+
+            def capture():
+                editor = source._active_line_editor[0]
+                editor.description.setText("draft note")
+                store.save("part_builder", SessionSaveResult(
+                    source.session_key, "Part", "draft", "Timed out", source.session_draft(),
+                ))
+                editor.reject()
+
+            QTimer.singleShot(0, capture)
+            source.edit_step()
+            dialog = DraftsDialog(window, window.restore_draft, window._module_label, store)
+            dialog.open_selected()
+            restored = window.pages["part_builder"]
+            wait_for(app, lambda: not restored.busy)
+            assert restored._pending_line_editor["fields"]["description"] == "draft note"
+            assert not store.list()
+        finally:
+            source.close()
+            window.close()
 
 
 def test_part_builder_reads_real_api_and_preserves_data_on_failure(app, tmp_path, monkeypatch):

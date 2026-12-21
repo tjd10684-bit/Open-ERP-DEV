@@ -1,5 +1,6 @@
 import os
 import time
+from dataclasses import replace
 from datetime import date, datetime
 from types import SimpleNamespace
 
@@ -148,6 +149,40 @@ def test_restored_draft_round_trips_picker_values(app, workspace):
         assert page.start_picker.snapshot() == {"hour": "07", "minute": "05", "period": "PM"}
         assert page.end_picker.snapshot() == {"hour": "01", "minute": "30", "period": "AM"}
         assert page.start_date.text() == "2026-12-10"
+    finally:
+        page.close()
+
+
+def test_recovered_time_draft_rejects_later_edits_and_keeps_work(app, workspace, dialogs):
+    client, own, _other = workspace
+    original = seed(client, own, "2026-12-10T09:00", "2026-12-10T10:00", "Original")
+    page = open_page(app, client, day=DEC)
+    try:
+        page.sessions_view.setCurrentItem(page.sessions_view.topLevelItem(0))
+        page.open_session()
+        wait_for(app, page)
+        page.notes.setPlainText("Unfinished edit")
+        draft = page.session_draft()
+        client.save_time_session(replace(original, notes="Changed elsewhere"))
+        page.session_restore(draft)
+        wait_for(app, page)
+        page.save_session()
+        wait_for(app, page)
+        assert "changed or was deleted" in dialogs.warnings[-1][1]
+        assert client.time_session(original.entity_id).notes == "Changed elsewhere"
+        assert page.notes.toPlainText() == "Unfinished edit" and page.has_unsaved_changes()
+    finally:
+        page.close()
+
+
+def test_time_draft_without_baseline_is_not_restored(app, workspace):
+    client, own, _other = workspace
+    page = open_page(app, client, Access("Jordan Own", frozenset({"time_tracker"}), own.entity_id))
+    try:
+        draft = page.session_draft()
+        del draft["baseline"]
+        with pytest.raises(ValueError, match="lacks the original"):
+            page.session_restore(draft)
     finally:
         page.close()
 

@@ -2,12 +2,14 @@ import os
 import time
 from datetime import date, timedelta
 from decimal import Decimal
+from threading import Event
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QEvent, QSettings, QTimer, Qt
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 
 from erp_api.client import ApiClient
@@ -85,6 +87,7 @@ def test_session_timeout_changes_the_shared_idle_limit(app, workspace, tmp_path,
     try:
         action(window, "Session Timeout...").trigger()
         wait_for(app, lambda: shown)
+        assert window.local_timeout.minutes == 15
     finally:
         window.close()
     assert asked == [("Session Timeout", 60, 5, 480)]
@@ -92,10 +95,244 @@ def test_session_timeout_changes_the_shared_idle_limit(app, workspace, tmp_path,
     assert shown == ["The idle timeout is now 15 minutes for every computer using this workspace."]
 
 
+def test_local_idle_warning_resets_on_activity(app, workspace, tmp_path, monkeypatch):
+    server, client = workspace
+    clock = [1000.0]
+    monkeypatch.setattr("master_qt.local_timeout.monotonic", lambda: clock[0])
+    window = shell(tmp_path, client, server)
+    window.show()
+    try:
+        timeout = window.local_timeout
+        wait_for(app, lambda: timeout.minutes is not None and not window.pages["part_builder"].busy)
+        timeout.set_minutes(5)
+        clock[0] += 180
+        timeout.timer.setInterval(10)
+        wait_for(app, lambda: timeout.warning is not None)
+        assert timeout.warning is not None and timeout.warning.isVisible()
+        assert "may be lost" in timeout.countdown.text()
+        QApplication.sendEvent(window, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_A, Qt.KeyboardModifier.NoModifier))
+        assert timeout.warning is None
+        assert timeout.last_activity == clock[0]
+        clock[0] += 179
+        timeout.check()
+        assert timeout.warning is None
+    finally:
+        window.close()
+
+
+def test_local_timeout_keeps_supported_draft_and_discards_unsupported_dialog(app, workspace, tmp_path, monkeypatch):
+    server, client = workspace
+    shown = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _parent, _title, text: shown.append(text))
+    window = shell(tmp_path, client, server)
+    window.show()
+    try:
+        timeout = window.local_timeout
+        page = window.pages["part_builder"]
+        wait_for(app, lambda: timeout.minutes is not None and not page.busy)
+        page.part_number.setText("unfinished part")
+        unsupported = QDialog(page)
+        unsupported.show()
+        timeout.last_activity -= timeout.minutes * 60
+        timeout.check()
+        wait_for(app, lambda: not window.isVisible())
+        records = DraftStore().list()
+        assert len(records) == 1
+        assert records[0].session_key == page.session_key
+        assert records[0].draft["fields"]["part_number"] == "unfinished part"
+        assert not unsupported.isVisible()
+        snapshots = RemoteBackups(client).snapshots()
+        assert len(snapshots) == 1
+        assert shown and snapshots[0] in shown[0] and "may have been discarded" in shown[0]
+        reopened = shell(tmp_path, client, server)
+        try:
+            wait_for(app, lambda: not reopened.pages["part_builder"].busy)
+            assert reopened.restore_draft(records[0])
+            wait_for(app, lambda: not reopened.pages["part_builder"].busy)
+            assert reopened.pages["part_builder"].part_number.text() == "unfinished part"
+        finally:
+            reopened.pages["part_builder"].dirty = False
+            reopened.close()
+    finally:
+        window.close()
+
+
+def test_local_timeout_draft_failure_keeps_window_open(app, workspace, tmp_path, monkeypatch):
+    server, client = workspace
+    warnings = []
+    monkeypatch.setattr(DraftStore, "save", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("disk full")))
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, text: warnings.append(text))
+    window = shell(tmp_path, client, server)
+    window.show()
+    try:
+        timeout = window.local_timeout
+        page = window.pages["part_builder"]
+        wait_for(app, lambda: timeout.minutes is not None and not page.busy)
+        page.part_number.setText("unfinished part")
+        timeout.last_activity -= timeout.minutes * 60
+        timeout.check()
+        assert window.isVisible() and window.isEnabled()
+        assert page.part_number.text() == "unfinished part"
+        assert warnings and "disk full" in warnings[0]
+    finally:
+        page.dirty = False
+        window.close()
+
+
+def test_unexpected_timeout_error_does_not_leave_window_disabled(app, workspace, tmp_path, monkeypatch):
+    server, client = workspace
+
+    def fail(_store, *_args, **_kwargs):
+        raise ArithmeticError("unexpected failure")
+
+    monkeypatch.setattr(DraftStore, "save", fail)
+    window = shell(tmp_path, client, server)
+    window.show()
+    try:
+        timeout = window.local_timeout
+        page = window.pages["part_builder"]
+        wait_for(app, lambda: timeout.minutes is not None and not page.busy)
+        page.part_number.setText("unfinished part")
+        timeout.last_activity -= timeout.minutes * 60
+        with pytest.raises(ArithmeticError, match="unexpected failure"):
+            timeout.check()
+        assert window.isVisible() and window.isEnabled() and not timeout.finishing
+        assert page.part_number.text() == "unfinished part"
+    finally:
+        page.dirty = False
+        window.close()
+
+
+def test_local_timeout_preserves_open_part_line_editor(app, workspace, tmp_path, monkeypatch):
+    from master_qt.part_dialogs import RateBook
+
+    server, client = workspace
+    shown = []
+    monkeypatch.setattr(RemoteBackups, "snapshot", lambda _self, *, automatic: "test-snapshot")
+    monkeypatch.setattr(QMessageBox, "information", lambda _parent, _title, text: shown.append(text))
+    window = shell(tmp_path, client, server)
+    window.show()
+    try:
+        timeout = window.local_timeout
+        page = window.pages["part_builder"]
+        wait_for(app, lambda: timeout.minutes is not None and not page.busy)
+        monkeypatch.setattr(page, "with_rates", lambda callback: callback(RateBook()))
+        page.part_number.setText("unfinished part")
+
+        def expire():
+            dialog = page._active_line_editor[0]
+            dialog.description.setText("unfinished operation")
+            dialog.minutes.setText("unfinished")
+            timeout.last_activity -= timeout.minutes * 60
+            timeout.check()
+
+        QTimer.singleShot(0, expire)
+        QTimer.singleShot(5000, lambda: page._active_line_editor and
+                          QDialog.done(page._active_line_editor[0], QDialog.DialogCode.Rejected))
+        page.edit_step()
+        wait_for(app, lambda: not window.isVisible())
+        record = DraftStore().list()[0]
+        assert record.draft["line_editor"]["fields"]["description"] == "unfinished operation"
+        assert record.draft["line_editor"]["fields"]["minutes"] == "unfinished"
+        assert shown
+    finally:
+        window.close()
+
+
+def test_local_timeout_snapshot_failure_keeps_window_and_draft(app, workspace, tmp_path, monkeypatch):
+    server, client = workspace
+    warnings = []
+
+    def fail_snapshot(_self, *, automatic):
+        raise OSError("snapshot unavailable")
+
+    monkeypatch.setattr(RemoteBackups, "snapshot", fail_snapshot)
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, text: warnings.append(text))
+    window = shell(tmp_path, client, server)
+    window.show()
+    try:
+        timeout = window.local_timeout
+        page = window.pages["part_builder"]
+        wait_for(app, lambda: timeout.minutes is not None and not page.busy)
+        page.part_number.setText("unfinished part")
+        timeout.last_activity -= timeout.minutes * 60
+        timeout.check()
+        wait_for(app, lambda: bool(warnings))
+        assert window.isVisible() and window.isEnabled()
+        assert "snapshot unavailable" in warnings[0]
+        assert page.part_number.text() == "unfinished part"
+        assert DraftStore().list()[0].draft["fields"]["part_number"] == "unfinished part"
+    finally:
+        page.dirty = False
+        window.close()
+
+
+def test_local_timeout_waits_for_running_request(app, workspace, tmp_path, monkeypatch):
+    server, client = workspace
+    gate = Event()
+    shown = []
+    monkeypatch.setattr(RemoteBackups, "snapshot", lambda _self, *, automatic: "test-snapshot")
+    monkeypatch.setattr(QMessageBox, "information", lambda _parent, _title, text: shown.append(text))
+    window = shell(tmp_path, client, server)
+    window.show()
+    try:
+        timeout = window.local_timeout
+        page = window.pages["part_builder"]
+        wait_for(app, lambda: timeout.minutes is not None and not page.busy)
+        assert window.launch(lambda: gate.wait(10), lambda _result: None, lambda error: pytest.fail(str(error)))
+        timeout.last_activity -= timeout.minutes * 60
+        timeout.check()
+        assert window.isVisible() and not timeout.finishing and not shown
+        gate.set()
+        wait_for(app, lambda: not window.busy)
+        timeout.check()
+        wait_for(app, lambda: not window.isVisible())
+        assert shown
+    finally:
+        gate.set()
+        window.close()
+
+
+def test_local_timeout_report_is_visible_and_respects_disabled_backups(app, workspace, tmp_path):
+    server, client = workspace
+    backups = RemoteBackups(client)
+    policy = backups.policy()
+    policy.enabled = False
+    backups.save(policy)
+    seen = []
+    timer = QTimer()
+
+    def acknowledge():
+        for widget in QApplication.topLevelWidgets():
+            if isinstance(widget, QMessageBox) and widget.isVisible():
+                seen.append(widget.text())
+                widget.button(QMessageBox.StandardButton.Ok).click()
+                timer.stop()
+                return
+
+    timer.timeout.connect(acknowledge)
+    window = shell(tmp_path, client, server)
+    window.show()
+    try:
+        timeout = window.local_timeout
+        wait_for(app, lambda: timeout.minutes is not None and not window.pages["part_builder"].busy)
+        timer.start(10)
+        timeout.last_activity -= timeout.minutes * 60
+        timeout.check()
+        wait_for(app, lambda: bool(seen))
+        wait_for(app, lambda: not window.isVisible())
+        assert seen and "snapshots are disabled" in seen[0]
+        assert backups.snapshots() == []
+    finally:
+        timer.stop()
+        window.close()
+
+
 def test_private_server_disables_local_only_commands(app, workspace, tmp_path):
     _server, client = workspace
     window = shell(tmp_path, client)
     try:
+        assert window.local_timeout is None
         for text in ("Session Timeout...", "Unsaved Drafts...", "To Do Settings..."):
             assert not action(window, text).isEnabled() and action(window, text).toolTip() == LOCAL_ONLY
         assert not window.todo_action.isEnabled() and window.todo_action.toolTip() == LOCAL_ONLY

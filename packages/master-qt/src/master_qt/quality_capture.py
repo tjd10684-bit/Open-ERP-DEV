@@ -99,6 +99,7 @@ class CaptureControls(QWidget):
         panel = self.owner
         return bool(
             self.using_capture and panel.active and panel.isVisible()
+            and not panel._recovery_pending
             and not panel.modal_open() and panel.state in ("In Progress", "Paused")
             and not panel.advance_pending and not panel.decision_open
             and self._context()

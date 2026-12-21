@@ -29,6 +29,8 @@ _METADATA_FIELDS = (
 class MaterialCertificatesPage(RequestOwner, QWidget):
     """Register, inspect, and edit material certificates without local database access."""
 
+    session_key = "material_certificates.certificate"
+
     def __init__(self, client: ApiClient | None = None) -> None:
         super().__init__()
         self.client = client
@@ -117,6 +119,45 @@ class MaterialCertificatesPage(RequestOwner, QWidget):
             field.text() != getattr(self.current, key)
             for key, field in self.fields.items()
         ) or self.notes.toPlainText() != self.current.notes or self.finished.isChecked() != self.current.is_finished
+
+    def has_unsaved_changes(self) -> bool:
+        return self.dirty
+
+    def session_title(self) -> str:
+        number = self.fields["cert_number"].text().strip() or "new certificate"
+        return f"Material certificate - {number}"
+
+    def session_draft(self) -> dict:
+        return {
+            "entity_id": self.current.entity_id if self.current else None,
+            "original_certificate": asdict(self.current) if self.current else None,
+            "separate_material": self.separate_material,
+            "fields": {
+                **{key: field.text() for key, field in self.fields.items()},
+                "notes": self.notes.toPlainText(), "path": self.source,
+                "is_finished": self.finished.isChecked(),
+            },
+        }
+
+    def session_restore(self, draft: dict) -> None:
+        if self.busy:
+            raise RuntimeError("Wait for Material Certificates to finish before restoring the draft.")
+        if "original_certificate" not in draft:
+            raise ValueError("This draft does not contain the original certificate needed for safe conflict checks.")
+        original = Certificate(**draft["original_certificate"]) if draft["original_certificate"] is not None else None
+        if draft["entity_id"] != (original.entity_id if original else None):
+            raise ValueError("The certificate draft has inconsistent record identifiers.")
+        fields = draft["fields"]
+        self.display(original)
+        for key, field in self.fields.items():
+            field.setText(fields[key])
+        self.notes.setPlainText(fields["notes"])
+        self.finished.setChecked(fields["is_finished"])
+        self.source = fields["path"]
+        if self.source and original is None:
+            self.pdf_label.setText(Path(self.source).name)
+        self.separate.setChecked(bool(draft["separate_material"]) and original is None)
+        self.status.setText("Recovered draft - check it, then Save.")
 
     def _set_connected(self, connected: bool) -> None:
         self.connected = connected

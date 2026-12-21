@@ -6,8 +6,8 @@ import pytest
 from inspection_front_end.gui import inspection
 from inspection_front_end.modules import excel_storage
 from inspection_front_end.modules.excel_storage import (
-    Batch, Characteristic, InspectionPlan, InspectionWorkbook, create_workbook, file_signature,
-    load_workbook_data, save_workbook_in_background, wait_for_background_save,
+    Batch, Characteristic, ExcelStorageError, InspectionPlan, InspectionWorkbook, create_workbook, file_signature,
+    load_workbook_data, save_workbook_data, save_workbook_in_background, wait_for_background_save,
 )
 
 
@@ -22,6 +22,19 @@ def test_background_writes_run_in_order_and_reads_wait_for_them(tmp_path):
 
     assert load_workbook_data(job).batch.notes == "v2"
     assert futures[-1].result() == file_signature(job)
+
+
+def test_background_recovery_write_rejects_changed_workbook(tmp_path):
+    job = create_workbook(tmp_path / "job.xlsx", InspectionWorkbook(InspectionPlan("P"), Batch("B")))
+    original = load_workbook_data(job)
+    signature = file_signature(job)
+    newer = copy.deepcopy(original)
+    newer.batch.notes = "Changed elsewhere"
+    save_workbook_data(job, newer)
+    write = save_workbook_in_background(job, original, expected_signature=signature)
+    with pytest.raises(ExcelStorageError, match="changed"):
+        write.result(timeout=10)
+    assert load_workbook_data(job).batch.notes == "Changed elsewhere"
 
 
 @pytest.fixture

@@ -3,12 +3,11 @@
 from collections.abc import Callable, Iterable
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date
 from decimal import Decimal
-from http.client import HTTPException
 from math import isfinite
 
-from PySide6.QtCore import QDate, QEvent, QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QDate, QEvent, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QContextMenuEvent, QFocusEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox, QCompleter, QDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
@@ -22,7 +21,6 @@ from customer_registry.folders import ensure_quotes_folder
 from erp_api.client import ApiClient, RemoteOperationRates
 from master_front_end.access import ADMIN_PERMISSION, FULL_ACCESS, Access
 from part_builder.part_model import ASSEMBLY_PRICING_POLICIES, PartBuild
-from qms_common import inflation
 from qms_common.cpi_updates import UPDATE_LABEL
 from qms_common.database import DatabaseError
 from qms_common.number_input import positive_whole_number
@@ -32,6 +30,7 @@ from quote_builder.quote_model import QUANTITY_PRESETS, QuantityTier, Quote
 from quote_builder.report_generator import default_report_filename, generate_report
 
 from .editing import BuilderPage, RefreshCombo, add_buttons, edit_fields
+from .cpi import update_cpi
 from .date_field import DateField, ISO_DATE_FORMAT
 from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
 from .quote_dialogs import QuoteSettingsDialog, choose_markup, rounding_increment, show_assembly
@@ -99,12 +98,16 @@ def set_choices(combo: QComboBox, choices: Iterable[tuple[str, str]]) -> None:
 
 
 class QuoteBuilderPage(BuilderPage):
+    session_key = "quote_builder.quote"
+    cpi_updated = Signal()
+
     def __init__(
         self, client: ApiClient | None = None, *, access: Access = FULL_ACCESS,
-        open_employees: Callable[[], bool] | None = None,
+        open_employees: Callable[[], bool] | None = None, cpi_available: bool = True,
     ) -> None:
         super().__init__(client)
         self.access = access
+        self.cpi_available = cpi_available
         self.open_employees = open_employees
         self.quote: Quote | None = None
         self.pending_open: tuple[str, bool] | None = None
@@ -349,6 +352,57 @@ class QuoteBuilderPage(BuilderPage):
             raise ValueError("Date requested must use YYYY-MM-DD format.")
         draft.date_requested = requested_date.toString(ISO_DATE_FORMAT) if requested else ""
         return draft
+
+    def has_unsaved_changes(self) -> bool:
+        return self.dirty
+
+    def session_title(self) -> str:
+        return f"Quote - {self.fields['quote_number'].text().strip() or 'new quote'}"
+
+    def session_draft(self) -> dict:
+        if self.quote is None:
+            raise ValueError("There is no quote to recover.")
+        return {
+            "entity_id": None if self.is_new else self.quote.entity_id,
+            "quote": self.quote.to_dict(),
+            "fields": {
+                **{key: self.fields[key].text() for key in ("customer", "customer_code", "quote_number",
+                                                              "requested_by")},
+                "date_requested": self.requested_date.text(),
+                "salesperson_id": self.quote.salesperson_id,
+                "lead_time_weeks": self.fields["lead_time"].text(),
+                "quantity_preset": self.preset.currentText(),
+                "line_item_quantity": self.quantity.value(),
+            },
+            "saved_customer": self.saved_customer,
+            "salesperson_label": self.fields["salesperson"].text(),
+            "pending_sent_date": self.pending_sent_date.isoformat() if self.pending_sent_date else None,
+        }
+
+    def session_restore(self, draft: dict) -> None:
+        if self.client is None or self.quote is None:
+            raise ValueError("Connect to a workspace and wait for Quote Builder to load before restoring a draft.")
+        if self.busy:
+            raise RuntimeError("Wait for Quote Builder to finish before restoring the draft.")
+        if "saved_customer" not in draft:
+            raise ValueError("This draft does not contain the original customer needed for safe recovery.")
+        quote = Quote.from_dict(draft["quote"])
+        fields = draft["fields"]
+        if draft["entity_id"] and draft["entity_id"] != quote.entity_id:
+            raise ValueError("The quote draft has inconsistent record identifiers.")
+        pending = date.fromisoformat(draft["pending_sent_date"]) if draft["pending_sent_date"] else None
+        self._display(quote, new=not draft["entity_id"])
+        for key in ("customer", "customer_code", "quote_number", "requested_by"):
+            self.fields[key].setText(fields[key])
+        self.fields["lead_time"].setText(fields["lead_time_weeks"])
+        self.fields["salesperson"].setText(draft["salesperson_label"])
+        self.requested_date.setText(fields["date_requested"])
+        self.preset.setCurrentText(fields["quantity_preset"])
+        self.quantity.setValue(fields["line_item_quantity"])
+        self.saved_customer = draft["saved_customer"]
+        self.pending_sent_date = pending
+        self.mark_dirty()
+        self.notice.setText("Recovered draft - check it, then Save.")
 
     def save(self) -> None:
         try:
@@ -734,28 +788,28 @@ class QuoteBuilderPage(BuilderPage):
         if self.open_employees:
             employees.triggered.connect(self.open_employees)
         cpi = menu.addAction(UPDATE_LABEL)
-        cpi.setEnabled(self.client is not None and self.access.allows(ADMIN_PERMISSION))
+        cpi.setEnabled(self.client is not None and self.cpi_available and self.access.allows(ADMIN_PERMISSION))
+        if not self.cpi_available:
+            cpi.setToolTip("Not available on a private server workspace yet.")
         cpi.triggered.connect(self.update_cpi)
         return menu
 
     def update_cpi(self) -> None:
-        if not self.client or not self.access.allows(ADMIN_PERMISSION) or self.busy:
+        if not self.client or not self.cpi_available or not self.access.allows(ADMIN_PERMISSION) or self.busy:
             return
-        actor = self.access.employee_name
 
-        def update():
-            with api_context(self.client):
-                if not inflation.claim_cpi_check(datetime.now(timezone.utc), manual=True, updated_by=actor):
-                    raise RuntimeError("Could not start the CPI data update.")
-                try:
-                    annual = inflation.fetch_annual_cpi()
-                except HTTPException as error:
-                    raise RuntimeError(f"Could not download CPI data: {error}") from error
-                inflation.save_cpi_update(annual, updated_by=actor)
-                return max(annual)
+        def finished(year: int) -> None:
+            self.notice.setText(f"Workspace CPI data updated through {year}.")
+            self.refresh_cpi_views()
+            self.cpi_updated.emit()
 
         self.notice.setText("Checking published annual CPI data...")
-        self.run(update, lambda year: self.notice.setText(f"Workspace CPI data updated through {year}."))
+        self.run(lambda: update_cpi(self.client, self.access.employee_name, manual=True), finished)
+
+    def refresh_cpi_views(self) -> None:
+        for dialog in self.findChildren(QuoteHistoryDialog):
+            if dialog.isVisible() and dialog.adjusted.isChecked():
+                dialog.load(queue=True)
 
     def open_quotes(self) -> None:
         if self.client is None or self.busy:

@@ -1,3 +1,4 @@
+import json
 import os
 import time
 from copy import deepcopy
@@ -54,6 +55,52 @@ def add_page_line(page):
     page.quantity.setText("2")
     page.price.setText("12.50")
     page.add_line()
+
+
+def test_expense_draft_preserves_unfinished_item_and_receipt(app, workspace):
+    prepare_references(workspace)
+    page = ExpenseTrackerPage(workspace)
+    try:
+        wait_for(app, page)
+        page.supplier.setCurrentText("Qt Test Supplier")
+        page.reference.setText("DRAFT-1")
+        add_page_line(page)
+        page.lines.selectRow(0)
+        page.edit_line()
+        page.price.setText("not a number")
+        page.tax.setText("unfinished")
+        page.receipt_path.setText("C:\\receipts\\pending.pdf")
+        page._receipt_source = "C:\\receipts\\pending.pdf"
+        draft = json.loads(json.dumps(page.session_draft()))
+
+        page.reference.clear()
+        page.price.clear()
+        page.session_restore(draft)
+
+        assert page.reference.text() == "DRAFT-1"
+        assert page.price.text() == "not a number"
+        assert page.tax.text() == "unfinished"
+        assert page.lines.currentRow() == 0
+        assert page._receipt_source == "C:\\receipts\\pending.pdf"
+        assert page.has_unsaved_changes()
+    finally:
+        page.close()
+
+
+def test_expense_draft_detects_an_unfinished_line_on_a_clean_purchase(app, workspace):
+    prepare_references(workspace)
+    page = ExpenseTrackerPage(workspace)
+    try:
+        wait_for(app, page)
+        assert not page.has_unsaved_changes()
+        page.description.setPlainText("unfinished line")
+        assert page.has_unsaved_changes()
+        draft = page.session_draft()
+        page.description.clear()
+        page.session_restore(draft)
+        assert page.description.toPlainText() == "unfinished line"
+    finally:
+        page.close()
 
 
 def test_entry_groups_fit_shell_and_preview_line_total(app, workspace, tmp_path):
@@ -240,5 +287,33 @@ def test_expense_stale_edit_guard_keeps_concurrent_api_update(app, workspace):
         wait_for(app, page)
         assert "changed on another computer" in page.status.text()
         assert store.load(purchase.entity_id).notes == "Saved by another client"
+    finally:
+        page.close()
+
+
+def test_recovered_expense_draft_keeps_original_for_stale_edit_guard(app, workspace):
+    store, supplier_id, category_id = prepare_references(workspace)
+    purchase = Purchase(
+        supplier_id=supplier_id, reference="DRAFT-STALE",
+        lines=[ExpenseLine(category_id=category_id, description="Earlier", price=Decimal("3.00"))],
+    )
+    store.save(purchase)
+    page = ExpenseTrackerPage(workspace)
+    try:
+        wait_for(app, page)
+        page.register.selectRow(0)
+        page.open_selected()
+        wait_for(app, page)
+        page.notes.setText("My local edit")
+        draft = json.loads(json.dumps(page.session_draft()))
+        external = deepcopy(store.load(purchase.entity_id))
+        external.notes = "Saved by another client"
+        store.save(external)
+        page.session_restore(draft)
+        page.save()
+        wait_for(app, page)
+        assert "changed on another computer" in page.status.text()
+        assert store.load(purchase.entity_id).notes == "Saved by another client"
+        assert page.notes.text() == "My local edit"
     finally:
         page.close()

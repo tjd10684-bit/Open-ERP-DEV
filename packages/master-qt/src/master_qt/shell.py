@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import QEvent, QSettings, QTimer
+from PySide6.QtCore import QEvent, QSettings, QThread, QTimer
 from PySide6.QtGui import QAction, QColor, QKeySequence, QPalette
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton,
@@ -30,11 +30,13 @@ from qms_common.session import MAX_TIMEOUT_MINUTES, MIN_TIMEOUT_MINUTES, DraftRe
 from .company_profile import CompanyProfileDialog
 from .backups import BackupSettingsDialog, HostSnapshotsDialog, restored_message
 from .connection import WorkspaceSession
+from .cpi import CPIStartup
 from . import folder_cleanup
 from .document_folder import DocumentFolderDialog
 from .document_inbox import DocumentInboxDialog
-from .drafts import DraftsDialog
+from .drafts import DraftsDialog, RestoreResult
 from .folder_cleanup import FolderCleanupDialog
+from .local_timeout import LocalTimeout
 from .margin_colors import MarginColorsDialog
 from .opening import open_local_or_alert
 from .requests import Request, RequestOwner, api_context
@@ -170,6 +172,9 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.session = session
         self.last_activity = monotonic()
         self.locked = False
+        self._timeout_closing = False
+        self.local_timeout: LocalTimeout | None = None
+        self._agent_hooks_closed = False
         self.modules = {}
         for entry in MODULES:
             if access.module_allowed(entry.module_id):
@@ -194,6 +199,11 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.setMinimumSize(1000, 600)
         self.settings = settings if settings is not None else QSettings("OpenERP", "QtClient")
         self.update_checker = UpdateChecker(self, self.confirm_close, self.close, QtModuleUpdates())
+        self.cpi_startup = CPIStartup(
+            self, session.client if session else None, access.employee_name,
+            allowed=bool(session and session.local_server is not None and access.allows(ADMIN_PERMISSION)),
+        )
+        self.cpi_startup.updated.connect(self._cpi_updated)
         saved_mode = self.settings.value("appearance/theme", DARK)
         self.theme_mode = saved_mode if saved_mode in PALETTES else DARK
         root = QWidget()
@@ -263,6 +273,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
             app.installEventFilter(self)
             self.session_timer.timeout.connect(self.check_session)
             self.session_timer.start(15_000)
+        elif session is not None and session.local_server is not None:
+            self.local_timeout = LocalTimeout(self)
 
     def eventFilter(self, watched, event) -> bool:
         if watched is self.content_root and event.type() == QEvent.Type.Resize:
@@ -297,6 +309,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
 
     def lock_session(self, error: Exception) -> None:
         self.session_timer.stop()
+        self._agent_hooks_closed = True
         failures = []
         for module_id, page in self.pages.items():
             save_draft = getattr(page, "save_session_draft", None)
@@ -329,20 +342,27 @@ class MasterQtShell(RequestOwner, QMainWindow):
         return all(getattr(page, "confirm_close", lambda: True)() for page in self.pages.values())
 
     def closeEvent(self, event) -> None:
-        if not self.confirm_close():
+        if self.local_timeout is not None and self.local_timeout.finishing and not self._timeout_closing:
+            event.ignore()
+            return
+        if not self._timeout_closing and not self.confirm_close():
             event.ignore()
             if self.locked and any(request.running for request in self.findChildren(Request)):
                 QTimer.singleShot(50, self.close)
             return
+        self._agent_hooks_closed = True
         self.session_timer.stop()
+        if self.local_timeout is not None:
+            self.local_timeout.stop()
         self.update_checker.stop()
+        self.cpi_startup.stop()
         self.cleanup_timer.stop()
         if self.todo_window is not None:
             self.todo_window.close()
         app = QApplication.instance()
         app.removeEventFilter(self)
         stop_measurement_modules()
-        if self.session and ("job_traveler" in self.pages or "inspection_front_end" in self.pages):
+        if self.session and any(name in self.pages for name in ("job_traveler", "inspection_front_end", "master_schedule")):
             set_api_client(None)
         super().closeEvent(event)
 
@@ -503,14 +523,15 @@ class MasterQtShell(RequestOwner, QMainWindow):
             )
             if not accepted:
                 return
-            self.launch(
-                lambda: client.save_timeout_minutes(minutes),
-                lambda _result: QMessageBox.information(
+            def saved(_result) -> None:
+                if self.local_timeout is not None:
+                    self.local_timeout.set_minutes(minutes)
+                QMessageBox.information(
                     self, "Session Timeout",
                     f"The idle timeout is now {minutes} minutes for every computer using this workspace.",
-                ),
-                self._report("Session Timeout"), queue=True,
-            )
+                )
+
+            self.launch(lambda: client.save_timeout_minutes(minutes), saved, self._report("Session Timeout"), queue=True)
 
         self.launch(client.timeout_minutes, loaded, self._report("Session Timeout"), queue=True)
 
@@ -704,7 +725,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.launch(dismiss, lambda _result: self.hide_cleanup_notice(),
                     self._report("Folder Cleanup Reminder"), queue=True)
 
-    def restore_draft(self, record: DraftRecord) -> bool:
+    def restore_draft(self, record: DraftRecord) -> bool | RestoreResult:
         if record.module_id not in self.modules:
             QMessageBox.critical(self, "Unsaved Drafts", f"You cannot open {self._module_label(record.module_id)}.")
             return False
@@ -729,6 +750,9 @@ class MasterQtShell(RequestOwner, QMainWindow):
                 ) != QMessageBox.StandardButton.Yes):
             return False
         try:
+            restore_record = getattr(screen, "restore_draft_record", None)
+            if callable(restore_record):
+                return RestoreResult.DEFERRED if restore_record(record) else False
             screen.session_restore(record.draft)
         except Exception as error:  # noqa: BLE001 - a stale draft must not crash the window.
             logger.exception("Could not reopen draft %s", record.path)
@@ -783,6 +807,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
             page = self._build_page(module_id)
             if module_id in ("part_builder", "quote_builder", "po_builder", "job_traveler", "invoicing", "crystal_ball"):
                 page.changed.connect(self._refresh_schedule)
+            if module_id in ("quote_builder", "crystal_ball"):
+                page.cpi_updated.connect(self._cpi_updated)
             self.pages[module_id] = page
             ribbon_menu = getattr(page, "ribbon_menu", None)
             self.module_menus[module_id] = ribbon_menu() if ribbon_menu is not None else None
@@ -808,6 +834,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
                 self.session.client if self.session is not None else None, access=self.access,
                 open_employees=(lambda: self.open_module("employee_registry"))
                 if self.session and "employee_registry" in self.modules else None,
+                cpi_available=bool(self.session and self.session.local_server is not None),
             )
         elif module_id == "po_builder":
             from .po_builder import PurchaseOrderBuilderPage
@@ -849,13 +876,22 @@ class MasterQtShell(RequestOwner, QMainWindow):
                 open_invoice=self._open_invoice if session and "invoicing" in self.modules else None,
                 open_job=self._open_job if session and "job_traveler" in self.modules else None,
                 open_quote=self._open_quote if session and "quote_builder" in self.modules else None,
+                inspection_open=lambda: (
+                    "inspection_front_end" in self.pages and
+                    (self.pages["inspection_front_end"].job_info.current_job_path is not None or
+                     any(request.running for request in self.pages["inspection_front_end"].findChildren(Request)))
+                ),
+                open_board_tool=self._open_schedule_board_tool,
             )
             self.schedule_workspace = page.workspace
             return page
         elif module_id == "crystal_ball":
             from .crystal_ball import CrystalBallPage
 
-            return CrystalBallPage(self.session.client if self.session is not None else None)
+            return CrystalBallPage(
+                self.session.client if self.session is not None else None, access=self.access,
+                cpi_available=bool(self.session and self.session.local_server is not None),
+            )
         elif module_id == "inspection_front_end":
             from .quality_builder import QualityBuilderPage
 
@@ -984,6 +1020,20 @@ class MasterQtShell(RequestOwner, QMainWindow):
         if self.schedule_workspace is not None:
             self.schedule_workspace.refresh()
 
+    def _cpi_updated(self) -> None:
+        for module_id in ("crystal_ball", "quote_builder"):
+            page = self.pages.get(module_id)
+            if page is not None and page is not self.sender():
+                page.refresh_cpi_views()
+
+    def _open_schedule_board_tool(self, tool: str) -> None:
+        if self.open_module("shop_board"):
+            board = self.pages["shop_board"].board
+            if tool == "capacity":
+                board.open_capacity()
+            else:
+                board.open_display()
+
     def open_module(self, module_id: str) -> bool:
         if module_id not in self.modules:
             self.statusBar().showMessage(f"Module unavailable or not permitted: {module_id}")
@@ -995,6 +1045,31 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.forward_history.clear()
         self._show_module(module_id)
         return True
+
+    def agent_api_modules(self) -> dict[str, str]:
+        """Modules offered to the v1 Agent API; call on the Qt GUI thread."""
+        self._check_agent_hook()
+        return {
+            entry.module_id: entry.label for entry in MODULES
+            if entry.module_id != "employee_registry" and self.access.module_allowed(entry.module_id)
+        }
+
+    def agent_open_module(self, module_id: str) -> bool:
+        """v1 open_module callback; the integration must dispatch it to the GUI thread."""
+        self._check_agent_hook()
+        if module_id not in self.agent_api_modules():
+            raise PermissionError(f"Module unavailable or not permitted for the Agent API: {module_id}")
+        return self.open_module(module_id)
+
+    def _check_agent_hook(self) -> None:
+        if QThread.currentThread() != self.thread():
+            raise RuntimeError("Agent API screen requests must run on the Qt GUI thread.")
+        if self.session is None or self.locked or self._agent_hooks_closed:
+            raise RuntimeError("Open ERP is not accepting Agent API screen requests.")
+        if not self.access.module_allowed("master_schedule"):
+            raise PermissionError("Your Open ERP permissions do not allow Agent API access.")
+        if QApplication.activeModalWidget() is not None:
+            raise RuntimeError("Finish the open Open ERP dialog before requesting a screen change.")
 
     def go_back(self) -> None:
         if self.back_history and self.active_module_id is not None:

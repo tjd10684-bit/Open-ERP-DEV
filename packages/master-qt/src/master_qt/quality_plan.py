@@ -54,12 +54,13 @@ from inspection_front_end.modules.excel_storage import (
     VALID_MEASUREMENT_TYPES,
     Characteristic,
     InspectionPlan,
+    file_signature,
     load_plan_workbook,
     save_plan_workbook,
 )
 from inspection_front_end.modules.general_inspection import get_inspection_filename
 from inspection_front_end.modules.lookup_lists import UNIT_OPTIONS
-from inspection_front_end.modules.pdf_scanner import PdfScanError, scan_pdf
+from inspection_front_end.modules.pdf_scanner import PdfScanError, ProposedDimension, scan_pdf
 from inspection_front_end.stores import active
 from part_builder.folders import ensure_part_build_folder
 from qms_common.document_store import (
@@ -70,6 +71,7 @@ from qms_common.document_store import (
     ensure_folder,
     list_documents,
 )
+from qms_common.session import jsonable
 
 from .quality_drawing import (
     DrawingCanvas,
@@ -157,6 +159,31 @@ class CharacteristicDialog(ValidatedDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def session_draft(self) -> dict:
+        return {
+            "characteristic": jsonable(self.characteristic),
+            "fields": {key: field.text() for key, field in self.fields.items()},
+            "measurement_type": self.measurement_type.currentText(),
+            "units": self.units.currentText(),
+            "indicator_reversed": self.indicator_reversed.isChecked(),
+        }
+
+    def session_restore(self, draft: dict) -> None:
+        fields = draft["fields"]
+        if (not isinstance(fields, dict) or set(fields) != set(self.fields)
+                or not all(isinstance(value, str) for value in fields.values())
+                or draft["measurement_type"] not in VALID_MEASUREMENT_TYPES
+                or not isinstance(draft["units"], str)
+                or not isinstance(draft["indicator_reversed"], bool)):
+            raise ValueError("The recovered balloon editor has invalid fields.")
+        characteristic = Characteristic(**draft["characteristic"])
+        self.characteristic = characteristic
+        for key, value in fields.items():
+            self.fields[key].setText(value)
+        self.measurement_type.setCurrentText(draft["measurement_type"])
+        self.units.setCurrentText(draft["units"])
+        self.indicator_reversed.setChecked(draft["indicator_reversed"])
 
     def value(self) -> Characteristic:
         kind = self.measurement_type.currentText()
@@ -361,6 +388,8 @@ class PlanPanel(RequestOwner, QWidget):
     late result can never overwrite edits made while it was running.
     """
 
+    session_key = "inspection_front_end.plan"
+
     def __init__(self, client=None) -> None:
         super().__init__()
         self.client = client
@@ -368,7 +397,12 @@ class PlanPanel(RequestOwner, QWidget):
         self.job_path: Path | None = None
         self.current_folder: Path | None = None
         self.current_plan_file: Path | None = None
+        self._plan_signature: tuple[Path, tuple[int, int] | None] | None = None
+        self._recovered_target: tuple[Path | None, tuple[int, int] | None] | None = None
+        self._recovered_source_job: Path | None = None
         self.pending_dimensions = []
+        self._balloon_editor = None
+        self._pending_balloon = None
         self.drawing_window: DrawingWindow | None = None
         self.confirm_replace = None
         self.plan_replaced = None
@@ -398,6 +432,7 @@ class PlanPanel(RequestOwner, QWidget):
         plan_menu.addAction("New Plan", self.new_plan)
         plan_menu.addAction("Load Plan", self.load_plan)
         plan_menu.addAction("Save Plan", self.save_plan)
+        plan_menu.addAction("Save Plan As...", self.save_plan_as)
         balloon_menu = QMenu("Balloons", self)
         balloon_menu.addAction("Add Balloon", self.add_characteristic)
         balloon_menu.addAction("Remove Balloon", self.remove_characteristic)
@@ -414,6 +449,13 @@ class PlanPanel(RequestOwner, QWidget):
         pdf_menu.addAction("Scan PDF", self.scan_pdf_dimensions)
         pdf_menu.addAction("Review Extracted", self.review_extracted_balloons)
         layout.addWidget(flow_row(*(menu_button(menu) for menu in (plan_menu, balloon_menu, pdf_menu))))
+        self.resume_balloon = QPushButton("Resume Balloon Draft...")
+        self.resume_balloon.clicked.connect(self.resume_characteristic)
+        self.resume_balloon.hide()
+        self.discard_balloon = QPushButton("Discard Balloon Draft...")
+        self.discard_balloon.clicked.connect(self.discard_characteristic_draft)
+        self.discard_balloon.hide()
+        layout.addWidget(flow_row(self.resume_balloon, self.discard_balloon))
 
         self.view = tree(PLAN_COLUMNS)
         self.view.setAccessibleName("Characteristics")
@@ -440,15 +482,134 @@ class PlanPanel(RequestOwner, QWidget):
         return self._field_values(), rows
 
     def has_unsaved_changes(self) -> bool:
-        return self._snapshot() != self._saved_snapshot
+        return (self._snapshot() != self._saved_snapshot or bool(self.pending_dimensions)
+                or self._balloon_editor is not None or self._pending_balloon is not None)
 
-    def _confirm_change(self, title: str) -> bool:
-        """Ask before this plan is replaced; nothing is cleared until `_commit_change`."""
-        if self.has_unsaved_changes() and QMessageBox.question(
+    def session_title(self) -> str:
+        part = self.fields["part_number"].text().strip() or "new plan"
+        revision = self.fields["revision"].text().strip()
+        return f"Inspection plan - {part}" + (f" rev {revision}" if revision else "")
+
+    def session_draft(self) -> dict:
+        if self.busy or any(dialog.isVisible() and (
+            self._balloon_editor is None or dialog is not self._balloon_editor[0]
+        ) for dialog in self.findChildren(QDialog)):
+            raise RuntimeError("Close the inspection plan dialog and wait for its work to finish first.")
+        target = self.current_plan_file
+        if target is not None:
+            if self._plan_signature is None or self._plan_signature[0] != target:
+                raise ValueError("Reopen the inspection plan before creating a recovery draft.")
+            signature = self._plan_signature[1]
+        else:
+            signature = None
+        plan = self.get_current_plan()
+        if self.job_path is not None:
+            folder = self.job_path.parent
+            if plan.inspection_pdf and not Path(plan.inspection_pdf).is_absolute():
+                plan.inspection_pdf = str(folder / plan.inspection_pdf)
+            for characteristic in plan.characteristics:
+                if characteristic.image and not Path(characteristic.image).is_absolute():
+                    characteristic.image = str(folder / characteristic.image)
+        else:
+            folder = self.current_folder
+        balloon = copy.deepcopy(self._pending_balloon)
+        if self._balloon_editor is not None:
+            dialog, selected = self._balloon_editor
+            matches = [item for item in plan.characteristics if selected is not None and item.balloon == selected.balloon]
+            if selected is not None and len(matches) != 1:
+                raise ValueError("The balloon being edited is not unique; close the editor before keeping a draft.")
+            balloon = {
+                "target": selected.balloon if selected is not None else None,
+                "original": jsonable(matches[0]) if matches else None,
+                "editor": dialog.session_draft(),
+            }
+            image = balloon["editor"]["characteristic"]["image"]
+            if self.job_path is not None and image and not Path(image).is_absolute():
+                balloon["editor"]["characteristic"]["image"] = str(self.job_path.parent / image)
+        return {
+            "plan": jsonable(plan),
+            "fields": {key: field.text() for key, field in self.fields.items()},
+            "current_folder": str(folder) if folder is not None else None,
+            "current_plan_file": str(target) if target is not None else None,
+            "source_job_path": str(self.job_path or self._recovered_source_job)
+            if self.job_path is not None or self._recovered_source_job is not None else None,
+            "original_signature": list(signature) if signature is not None else None,
+            "pending_dimensions": jsonable(self.pending_dimensions),
+            "balloon_editor": balloon,
+        }
+
+    def session_restore(self, draft: dict) -> None:
+        if self.busy or any(dialog.isVisible() for dialog in self.findChildren(QDialog)):
+            raise RuntimeError("Close the inspection plan dialog and wait for its work to finish first.")
+        if self.job_path is not None:
+            raise ValueError("Close the current inspection job before opening this plan draft.")
+        values = dict(draft["plan"])
+        characteristics = [Characteristic(**item) for item in values.pop("characteristics")]
+        plan = InspectionPlan(**values, characteristics=characteristics)
+        fields = draft["fields"]
+        if set(fields) != set(self.fields) or not all(isinstance(value, str) for value in fields.values()):
+            raise ValueError("The inspection plan draft has invalid fields.")
+        dimensions = [ProposedDimension(**item) for item in draft["pending_dimensions"]]
+        folder = Path(draft["current_folder"]) if draft["current_folder"] is not None else None
+        target = Path(draft["current_plan_file"]) if draft["current_plan_file"] is not None else None
+        source_job = Path(draft["source_job_path"]) if draft["source_job_path"] is not None else None
+        signature = draft["original_signature"]
+        if signature is not None:
+            if not isinstance(signature, list) or len(signature) != 2 or not all(
+                isinstance(value, int) for value in signature
+            ):
+                raise ValueError("The inspection plan draft has an invalid original file signature.")
+            signature = tuple(signature)
+        if target is None and signature is not None:
+            raise ValueError("The inspection plan draft has inconsistent original file information.")
+        balloon = draft.get("balloon_editor")
+        if balloon is not None:
+            if not isinstance(balloon, dict) or set(balloon) != {"target", "original", "editor"}:
+                raise ValueError("The inspection plan draft has an invalid balloon editor.")
+            number = balloon["target"]
+            if number is not None and (
+                not isinstance(number, int) or isinstance(number, bool)
+            ):
+                raise ValueError("The recovered balloon has an invalid target.")
+            if number is not None:
+                original = Characteristic(**balloon["original"])
+                if original.balloon != number:
+                    raise ValueError("The recovered balloon has inconsistent target information.")
+            elif balloon["original"] is not None:
+                raise ValueError("The recovered balloon has inconsistent target information.")
+            editor = CharacteristicDialog(self)
+            try:
+                editor.session_restore(balloon["editor"])
+            finally:
+                editor.deleteLater()
+
+        self.current_folder, self.current_plan_file = folder, target
+        self.display_plan(plan, None)
+        self._plan_signature = (target, signature) if target is not None else None
+        self._recovered_target = (target, signature)
+        self._recovered_source_job = source_job
+        self.pending_dimensions = dimensions
+        self._pending_balloon = copy.deepcopy(balloon)
+        self.resume_balloon.setVisible(balloon is not None)
+        self.discard_balloon.setVisible(balloon is not None)
+        for key, value in fields.items():
+            self.fields[key].setText(value)
+        self._saved_snapshot = None
+        self.status.setText(
+            f"Recovered plan draft from {source_job} - open the job separately and check the plan before saving."
+            if source_job is not None else "Recovered plan draft - check it before saving."
+        )
+
+    def _confirm_discard_plan(self, title: str) -> bool:
+        return not self.has_unsaved_changes() or QMessageBox.question(
             self, title, "Discard the unsaved inspection plan changes?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
-        ) != QMessageBox.StandardButton.Yes:
+        ) == QMessageBox.StandardButton.Yes
+
+    def _confirm_change(self, title: str) -> bool:
+        """Ask before this plan is replaced; nothing is cleared until `_commit_change`."""
+        if not self._confirm_discard_plan(title):
             return False
         return self.confirm_replace is None or self.confirm_replace()
 
@@ -480,11 +641,20 @@ class PlanPanel(RequestOwner, QWidget):
         return path
 
     def display_plan(self, plan: InspectionPlan | None, job_path: Path | None) -> None:
+        self._pending_balloon = None
+        self.resume_balloon.hide()
+        self.discard_balloon.hide()
         self.plan = copy.deepcopy(plan) if plan is not None else None
         self.job_path = Path(job_path) if job_path is not None else None
         if self.job_path is not None:
             self.current_folder = None
             self.current_plan_file = None
+        self._plan_signature = (
+            (self.current_plan_file, file_signature(self.current_plan_file))
+            if self.current_plan_file is not None else None
+        )
+        self._recovered_target = None
+        self._recovered_source_job = None
         if self.plan and self.job_path and self.plan.inspection_pdf:
             pdf = Path(self.plan.inspection_pdf)
             if not pdf.is_absolute():
@@ -650,19 +820,61 @@ class PlanPanel(RequestOwner, QWidget):
         self._sync_drawing()
 
     def add_characteristic(self) -> None:
+        if self._pending_balloon is not None:
+            self.status.setText("Resume the recovered balloon draft before editing balloons.")
+            return
         plan = self.get_current_plan()
         number = max((item.balloon for item in plan.characteristics), default=0) + 1
-        dialog = CharacteristicDialog(self, Characteristic(number))
-        if dialog.exec():
-            self._add_characteristics([dialog.result])
+        self._edit_characteristic(CharacteristicDialog(self, Characteristic(number)), None)
 
     def edit_characteristic(self) -> None:
+        if self._pending_balloon is not None:
+            self.status.setText("Resume the recovered balloon draft before editing balloons.")
+            return
         selected = self.selected_characteristic()
         if selected is None:
             return
+        self._edit_characteristic(CharacteristicDialog(self, selected), selected)
+
+    def _edit_characteristic(self, dialog: CharacteristicDialog, selected: Characteristic | None) -> None:
+        self._balloon_editor = (dialog, selected)
+        try:
+            if dialog.exec():
+                if selected is None:
+                    self._add_characteristics([dialog.result])
+                else:
+                    self._replace_characteristic(selected, dialog.result)
+        finally:
+            self._balloon_editor = None
+            dialog.deleteLater()
+
+    def resume_characteristic(self) -> None:
+        pending = self._pending_balloon
+        if pending is None:
+            return
+        selected = None
+        if pending["target"] is not None:
+            matches = [item for item in (self.plan.characteristics if self.plan else [])
+                       if item.balloon == pending["target"]]
+            if len(matches) != 1 or jsonable(matches[0]) != pending["original"]:
+                QMessageBox.warning(self, "Resume Balloon Draft", "The original balloon changed; the draft was kept.")
+                return
+            selected = matches[0]
         dialog = CharacteristicDialog(self, selected)
-        if dialog.exec():
-            self._replace_characteristic(selected, dialog.result)
+        dialog.session_restore(pending["editor"])
+        self._pending_balloon = None
+        self.resume_balloon.hide()
+        self.discard_balloon.hide()
+        self._edit_characteristic(dialog, selected)
+
+    def discard_characteristic_draft(self) -> None:
+        if self._pending_balloon is not None and QMessageBox.question(
+            self, "Discard Balloon Draft", "Discard the recovered balloon editor?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes:
+            self._pending_balloon = None
+            self.resume_balloon.hide()
+            self.discard_balloon.hide()
 
     def _replace_characteristic(self, old: Characteristic, new: Characteristic) -> None:
         if self.plan is None:
@@ -881,6 +1093,9 @@ class PlanPanel(RequestOwner, QWidget):
         return Path(selected) if selected else None
 
     def save_plan(self) -> None:
+        if self._pending_balloon is not None:
+            QMessageBox.warning(self, "Save Plan", "Resume or discard the recovered balloon draft before saving.")
+            return
         plan = self.get_current_plan()
         if not plan.part_number:
             self._failed("Save Plan Error", ValueError("Enter a part number before saving the inspection plan."))
@@ -889,6 +1104,35 @@ class PlanPanel(RequestOwner, QWidget):
         self.launch(
             lambda: known or self._lookup_folder(plan.customer, plan.part_number, plan.revision),
             lambda folder: self._write_plan(plan, folder),
+            lambda error: self._failed("Save Plan Error", error), freeze=True,
+        )
+
+    def save_plan_as(self) -> None:
+        if self._pending_balloon is not None:
+            QMessageBox.warning(self, "Save Plan", "Resume or discard the recovered balloon draft before saving.")
+            return
+        plan = self.get_current_plan()
+        if not plan.part_number:
+            self._failed("Save Plan Error", ValueError("Enter a part number before saving the inspection plan."))
+            return
+        folder = self._known_folder() or (self.job_path.parent if self.job_path is not None else None)
+        selected, _filter = QFileDialog.getSaveFileName(
+            self, "Save Inspection Plan As", str(folder or ""), "Excel Inspection Plans (*.xlsx)",
+        )
+        if not selected:
+            return
+        path = Path(selected)
+        if not path.suffix:
+            path = path.with_suffix(".xlsx")
+        if path.suffix.casefold() != ".xlsx":
+            self._failed("Save Plan Error", ValueError("Choose an .xlsx file for the inspection plan."))
+            return
+        if folder is not None:
+            for characteristic in plan.characteristics:
+                if characteristic.image and not Path(characteristic.image).is_absolute():
+                    characteristic.image = str(folder / characteristic.image)
+        self.launch(
+            lambda: self._save_to(plan, path.parent, path, folder, save_as=True), self._plan_saved,
             lambda error: self._failed("Save Plan Error", error), freeze=True,
         )
 
@@ -907,8 +1151,10 @@ class PlanPanel(RequestOwner, QWidget):
 
     def _save_to(
         self, plan: InspectionPlan, folder: Path, current_file: Path | None, current_folder: Path | None,
+        *, save_as: bool = False,
     ) -> tuple[Path, Path, InspectionPlan]:
         path = current_file or folder / get_inspection_filename(plan.revision)
+        self._check_recovered_target(path, save_as=save_as)
         if path.is_file():
             previous = load_plan_workbook(path)
             plan.plan_created = previous.plan_created
@@ -924,8 +1170,20 @@ class PlanPanel(RequestOwner, QWidget):
                 plan.inspection_pdf = str(file_inspection_pdf(source, folder, plan.part_number, plan.revision))
         with api_context(self.client):
             prepared = prepare_plan_images(plan, folder)
+        self._check_recovered_target(path, save_as=save_as)
         save_plan_workbook(path, prepared)
         return folder, path, prepared
+
+    def _check_recovered_target(self, path: Path, *, save_as: bool) -> None:
+        if save_as:
+            if path.exists():
+                raise ValueError("Choose a new file; Save Plan As cannot overwrite an existing plan.")
+            return
+        if self._recovered_target is not None:
+            target, signature = self._recovered_target
+            changed = file_signature(path) != signature if signature is not None else path.exists()
+            if (target is not None and path != target) or changed:
+                raise ValueError("The inspection plan changed or already exists. Use Save Plan As to keep the draft.")
 
     def _plan_saved(self, result: tuple[Path, Path, InspectionPlan]) -> None:
         folder, path, prepared = result
@@ -933,6 +1191,9 @@ class PlanPanel(RequestOwner, QWidget):
         self.display_plan(prepared, self.job_path)
         self.current_folder = folder
         self.current_plan_file = path
+        signature = file_signature(path)
+        self._plan_signature = (path, signature) if signature is not None else None
+        self._recovered_target = None
         QMessageBox.information(self, "Saved", f"Inspection Plan Saved\n\n{path}")
 
     def load_plan(self) -> None:
@@ -944,7 +1205,7 @@ class PlanPanel(RequestOwner, QWidget):
             return
         selected = Path(path)
         replacing = self.current_plan_file is None or selected.resolve() != self.current_plan_file.resolve()
-        if replacing and not self._confirm_change("Load Plan"):
+        if not (self._confirm_change("Load Plan") if replacing else self._confirm_discard_plan("Load Plan")):
             return
         self.launch(
             lambda: load_plan_workbook(selected), lambda plan: self._plan_loaded(selected, plan, replacing),
@@ -957,6 +1218,8 @@ class PlanPanel(RequestOwner, QWidget):
         self.current_plan_file = selected
         self.current_folder = selected.parent
         self.display_plan(plan, None)
+        if self._plan_signature is not None and self._plan_signature[1] is None:
+            self._plan_signature = None
 
     def new_plan(self) -> None:
         if not self._confirm_change("New Plan"):
@@ -969,10 +1232,10 @@ class PlanPanel(RequestOwner, QWidget):
 
     def refresh_balloon_table(self) -> None:
         selected = self.current_plan_file
-        if selected is None:
+        if selected is None or not self._confirm_discard_plan("Refresh Balloons"):
             return
         self.launch(
-            lambda: load_plan_workbook(selected), lambda plan: self.display_plan(plan, None),
+            lambda: load_plan_workbook(selected), lambda plan: self._plan_loaded(selected, plan, False),
             lambda error: self._failed("Refresh Balloons", error), freeze=True,
         )
 
@@ -1028,6 +1291,8 @@ class PlanPanel(RequestOwner, QWidget):
         self.current_plan_file = path or folder / filename
         self.pending_dimensions = []
         self.display_plan(plan, None)
+        if path is not None and self._plan_signature is not None and self._plan_signature[1] is None:
+            self._plan_signature = None
         if path is None and drawings and QMessageBox.question(
             self, "Use Attached Drawing",
             "No saved inspection plan was found. Use an attached customer drawing to create this plan?",

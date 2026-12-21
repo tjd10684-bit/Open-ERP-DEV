@@ -26,21 +26,21 @@ from PySide6.QtWidgets import (
 from inspection_front_end.modules.asset_traceability import asset_evidence, same_asset
 from inspection_front_end.modules.chimes import play_inspection_chime
 from inspection_front_end.modules.excel_storage import (
-    TWO_GAUGE_MEASUREMENT_TYPE, VISUAL_MEASUREMENT_TYPE, Batch, Characteristic, ExcelStorageError,
-    InspectionPlan, Measurement, Part, file_signature, load_workbook_data, save_workbook_data,
+    TWO_GAUGE_MEASUREMENT_TYPE, VISUAL_MEASUREMENT_TYPE, Batch, Characteristic, Document, ExcelStorageError,
+    InspectionPlan, InspectionWorkbook, Measurement, Part, file_signature, load_workbook_data, save_workbook_data,
     save_workbook_in_background, two_gauge_result,
 )
 from inspection_front_end.modules.tool_lookup import (
     asset_option_matches, asset_options_for_method, load_asset_tag_options,
 )
 from master_front_end import __version__
+from qms_common.session import DraftStore, SessionSaveResult, jsonable
 
 from . import result_colors as colors
 from .flow_layout import flow_row
 from .measurement_devices import show_measurement_devices
 from .opening import open_document
 from .quality_capture import CaptureControls
-from .opening import open_document
 from .quality_drawing import DrawingError, DrawingWindow, plan_pdf_path
 from .quality_equipment import EquipmentSetupDialog
 from .quality_image import ImagePanel
@@ -62,6 +62,22 @@ CHIME_POLL_MS = 50
 SAVE_POLL_MS = 100
 WORKBOOK_ERRORS = (ExcelStorageError, OSError, RuntimeError, ValueError)
 YES, NO = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+
+
+def _plan_from_draft(data: dict) -> InspectionPlan:
+    values = dict(data)
+    characteristics = [Characteristic(**item) for item in values.pop("characteristics")]
+    return InspectionPlan(**values, characteristics=characteristics)
+
+
+def _workbook_from_draft(data: dict) -> InspectionWorkbook:
+    return InspectionWorkbook(
+        plan=_plan_from_draft(data["plan"]),
+        batch=Batch(**data["batch"]),
+        parts=[Part(**item) for item in data["parts"]],
+        measurements=[Measurement(**item) for item in data["measurements"]],
+        documents=[Document(**item) for item in data["documents"]],
+    )
 
 
 def is_value_within_tolerance(characteristic: Characteristic, value: float, decimal_places: int = 6) -> bool:
@@ -190,6 +206,7 @@ class DecisionDialog(QDialog):
 class InspectionPanel(QWidget):
     """Display one characteristic at a time and evaluate its measurement."""
 
+    session_key = "inspection_front_end.inspection"
     requires_asset_category = True
 
     def __init__(self) -> None:
@@ -220,6 +237,14 @@ class InspectionPanel(QWidget):
         self._workbook_signature = None
         self._save_future: Future | None = None
         self._save_error: Exception | None = None
+        self._loaded_signature: tuple[int, int] | None = None
+        self._recovery_pending = False
+        self._restored_unsaved = False
+        self._recovered_completion_pending = False
+        self._hold_recovered_timer = False
+        self._pending_decision: dict | None = None
+        self.restore_context: Callable[[InspectionPanel, Path | None, InspectionWorkbook | None], None] | None = None
+        self.restore_finished: Callable[[InspectionPanel], None] | None = None
         self.drawing_window: DrawingWindow | None = None
         self.plan_changed: Callable[[], None] | None = None
         self.advance_timer = self._timer(self._run_scheduled_characteristic_refresh)
@@ -349,9 +374,16 @@ class InspectionPanel(QWidget):
         self.equipment_button = QPushButton("Assign Equipment...")
         self.equipment_button.setEnabled(False)
         self.equipment_button.clicked.connect(self.assign_equipment)
+        self.recover_button = QPushButton("Save Recovered Results")
+        self.recover_button.clicked.connect(self.save_recovered_results)
+        self.recover_button.hide()
+        self.keep_draft_button = QPushButton("Keep Recovery Draft")
+        self.keep_draft_button.clicked.connect(self.keep_recovered_draft)
+        self.keep_draft_button.hide()
         layout.addWidget(flow_row(
             QLabel("Next part:"), continue_switch,
-            QLabel("Button: Space / Enter    Timer: 2 seconds"), self.equipment_button,
+            QLabel("Button: Space / Enter    Timer: 2 seconds"), self.equipment_button, self.recover_button,
+            self.keep_draft_button,
         ))
         layout.addWidget(QLabel("Retry current measurement: Ctrl+R    Next completed part: Ctrl+N"))
         self.capture = CaptureControls(self)
@@ -410,6 +442,211 @@ class InspectionPanel(QWidget):
 
     def set_result(self, text: str, background: str, foreground: str) -> None:
         self.result_label.show_result(text, background, foreground)
+
+    def has_unsaved_changes(self) -> bool:
+        return bool(
+            self.active or self.decision_open or self._save_future is not None or self._save_error is not None
+            or any(entry.text() for entry in (self.measurement_entry, self.input_a_entry, self.input_b_entry))
+            or (self.batch is not None and self.part_id.text() != f"{self.batch.batch_id}-001")
+            or (self.job_path is None and self.measurement_records)
+        )
+
+    def session_title(self) -> str:
+        batch = self.batch.batch_id if self.batch else "no job"
+        return f"Inspection - {batch} / {self.part_id.text().strip() or 'next part'}"
+
+    def session_draft(self) -> dict:
+        if self.equipment_setup_open:
+            raise RuntimeError("Close equipment setup before keeping the inspection as a draft.")
+        if self.plan is None or self.batch is None:
+            raise ValueError("There is no inspection to recover.")
+        if self.decision_open and self._pending_decision is None:
+            raise RuntimeError("The current inspection decision cannot be recovered safely.")
+        signature = self._workbook_signature if self._workbook_path == self.job_path else self._loaded_signature
+        if self._save_future is not None and self._save_future.done() and not self._save_future.cancelled():
+            if self._save_future.exception() is None:
+                signature = self._save_future.result() or signature
+        if self.job_path is not None and signature is None:
+            raise RuntimeError("The original inspection workbook version is unavailable.")
+        pending = self._save_future is not None or self._save_error is not None
+        if pending and (self._workbook is None or self._workbook_path != self.job_path):
+            raise RuntimeError("The pending inspection workbook could not be captured.")
+        inputs = {
+            "measurement": self.measurement_entry.text(),
+            "input_a": self.input_a_entry.text(),
+            "input_b": self.input_b_entry.text(),
+        }
+        capture_cancelled = self.capture.using_capture and bool(
+            self.capture.pending or self.capture.first or (
+                any(inputs.values()) and not self.advance_pending and not self.decision_open
+            )
+        )
+        if self.capture.using_capture or self.advance_pending:
+            inputs = {key: "" for key in inputs}
+        if capture_cancelled:
+            self.capture.invalidate("Recovery draft kept; capture a new reading.")
+        return {
+            "plan": jsonable(self.plan),
+            "batch": jsonable(self.batch),
+            "job_path": str(self.job_path) if self.job_path is not None else None,
+            "source_signature": list(signature) if signature is not None else None,
+            "pending_workbook": jsonable(self._workbook) if pending else None,
+            "current_index": self.current_index,
+            "active": self.active,
+            "state": self.state,
+            "equipment_reviewed": self.equipment_reviewed,
+            "part_has_failed_result": self.part_has_failed_result,
+            "part_has_skipped_result": self.part_has_skipped_result,
+            "measurement_records": jsonable(self.measurement_records),
+            "part_id": self.part_id.text(),
+            "inputs": inputs,
+            "chime": self.chime.isChecked(),
+            "continue_mode": self.continue_mode,
+            "capture_mode": self.capture.mode,
+            "capture_cancelled": capture_cancelled,
+            "decision": jsonable(self._pending_decision) if self.decision_open else None,
+            "completion_pending": self._recovered_completion_pending or (
+                self.advance_pending and self.current_index >= len(self.characteristics)
+            ),
+        }
+
+    def session_restore(self, draft: dict) -> None:
+        if self.equipment_setup_open or self._save_future is not None or self._save_error is not None:
+            raise RuntimeError("Finish the current inspection workbook save before opening a draft.")
+        plan = _plan_from_draft(draft["plan"])
+        batch = Batch(**draft["batch"])
+        path = Path(draft["job_path"]) if draft["job_path"] is not None else None
+        signature = draft["source_signature"]
+        if signature is not None:
+            if not isinstance(signature, list) or len(signature) != 2 or not all(
+                isinstance(value, int) for value in signature
+            ):
+                raise ValueError("The inspection draft has an invalid workbook version.")
+            signature = tuple(signature)
+        pending = _workbook_from_draft(draft["pending_workbook"]) if draft["pending_workbook"] is not None else None
+        if pending is not None and not self.requires_asset_category:
+            raise ValueError("A temporary in-process check cannot recover a job workbook write.")
+        index, state, active = draft["current_index"], draft["state"], draft["active"]
+        flags = (
+            active, draft["equipment_reviewed"], draft["part_has_failed_result"],
+            draft["part_has_skipped_result"], draft["chime"], draft["completion_pending"],
+            draft["capture_cancelled"],
+        )
+        if not all(isinstance(value, bool) for value in flags):
+            raise ValueError("The inspection draft has invalid state flags.")
+        if not isinstance(index, int) or not 0 <= index <= len(plan.characteristics):
+            raise ValueError("The inspection draft has an invalid characteristic.")
+        if state not in {"Not Loaded", "Ready", "In Progress", "Paused", "Complete", "Decision"}:
+            raise ValueError("The inspection draft has an invalid state.")
+        inputs, records, decision = draft["inputs"], draft["measurement_records"], draft["decision"]
+        if not isinstance(inputs, dict) or set(inputs) != {"measurement", "input_a", "input_b"} or not all(
+            isinstance(value, str) for value in inputs.values()
+        ) or not isinstance(draft["part_id"], str):
+            raise ValueError("The inspection draft has invalid input fields.")
+        if not isinstance(records, list) or not all(
+            isinstance(item, dict) and {"balloon", "result", "value"} <= set(item) for item in records
+        ):
+            raise ValueError("The inspection draft has invalid measurement records.")
+        if draft["continue_mode"] not in self.continue_modes or draft["capture_mode"] not in self.capture.mode_buttons:
+            raise ValueError("The inspection draft has an invalid input mode.")
+        if decision is not None and (
+            not isinstance(decision, dict) or set(decision) != {"value", "input_a", "input_b", "calculation"}
+            or not active or index >= len(plan.characteristics)
+        ):
+            raise ValueError("The inspection draft has an invalid pending decision.")
+        if decision is not None and (
+            not isinstance(decision["value"], (int, float))
+            or not isinstance(decision["calculation"], str)
+            or any(value is not None and not isinstance(value, (int, float))
+                   for value in (decision["input_a"], decision["input_b"]))
+            or ((decision["input_a"] is None) != (decision["input_b"] is None))
+        ):
+            raise ValueError("The inspection draft has an invalid pending measurement.")
+        if (state == "Decision") != (decision is not None):
+            raise ValueError("The inspection draft has inconsistent decision information.")
+        if (active and state == "Not Loaded") or (
+            not active and state not in {"Not Loaded", "Ready"}
+        ):
+            raise ValueError("The inspection draft has inconsistent activation information.")
+        if draft["completion_pending"] and (not active or index != len(plan.characteristics)):
+            raise ValueError("The inspection draft has inconsistent completion information.")
+        if pending is not None and (path is None or pending.batch.batch_id != batch.batch_id):
+            raise ValueError("The pending workbook does not match the inspection draft.")
+
+        workbook = None
+        actual_signature = None
+        if path is not None:
+            if signature is None:
+                raise ValueError("The inspection draft has no original workbook version.")
+            actual_signature = file_signature(path)
+            if actual_signature is None:
+                raise ValueError("The inspection workbook is missing or unavailable; the draft was kept.")
+            workbook = load_workbook_data(path)
+            if file_signature(path) != actual_signature:
+                raise ValueError("The inspection workbook changed while opening the draft.")
+            if workbook.batch.batch_id != batch.batch_id:
+                raise ValueError("The inspection workbook belongs to a different job.")
+            if pending is not None and pending == workbook:
+                pending = None
+            elif actual_signature != signature:
+                raise ValueError("The inspection workbook changed; the draft was kept to avoid overwriting it.")
+        elif signature is not None:
+            raise ValueError("The inspection draft has inconsistent workbook information.")
+
+        if self.restore_context is not None:
+            self.restore_context(self, path, workbook)
+        self.set_job(plan, batch, path)
+        self.active = active
+        self.state = state
+        self.equipment_reviewed = draft["equipment_reviewed"]
+        self.characteristics = sorted(plan.characteristics, key=lambda item: item.balloon)
+        self.current_index = index
+        self.part_has_failed_result = draft["part_has_failed_result"]
+        self.part_has_skipped_result = draft["part_has_skipped_result"]
+        self.measurement_records = list(records)
+        self.part_id.setText(draft["part_id"])
+        self.chime.setChecked(draft["chime"])
+        self.continue_modes[draft["continue_mode"]].setChecked(True)
+        self.capture.set_mode(draft["capture_mode"])
+        self._hold_recovered_timer = True
+        self._recovered_completion_pending = draft["completion_pending"]
+        if pending is not None:
+            self._workbook, self._workbook_path = pending, path
+            self._workbook_signature = actual_signature
+            self._save_error = RuntimeError("Recovered inspection results have not been saved.")
+            self._recovery_pending = True
+            self.recover_button.show()
+            self.keep_draft_button.show()
+        if active and not self._recovered_completion_pending:
+            self.show_current_characteristic()
+            if self.state in {"Ready", "Paused"}:
+                self.next_part_button.setEnabled(True)
+                self._update_last_part_button()
+        elif self._recovered_completion_pending:
+            self.state = "Paused"
+            self.next_part_button.setEnabled(True)
+            self.set_progress("Recovered result: use Next Part to finish the current part.")
+        self.measurement_entry.setText(inputs["measurement"])
+        self.input_a_entry.setText(inputs["input_a"])
+        self.input_b_entry.setText(inputs["input_b"])
+        if decision is not None and pending is not None:
+            self.decision_open = True
+            self._pending_decision = decision
+        elif decision is not None:
+            self._fail_current_part(self.characteristics[index], **decision)
+        self._restored_unsaved = True
+        if pending is not None:
+            self.equipment_button.setEnabled(False)
+            self.asset_combo.setEnabled(False)
+            self.indicator_combo.setEnabled(False)
+            self.set_progress("Save recovered results before recording more measurements.")
+        elif draft["capture_cancelled"]:
+            self.set_progress("Recovered inspection - capture a new reading before continuing.")
+        elif not self._recovered_completion_pending:
+            self.set_progress("Recovered inspection - check it before continuing.")
+        self.capture.refresh()
+        if self.restore_finished is not None:
+            self.restore_finished(self)
 
     def clear_inputs(self) -> None:
         for entry in (self.measurement_entry, self.input_a_entry, self.input_b_entry):
@@ -531,7 +768,7 @@ class InspectionPanel(QWidget):
     def request_remeasure(self) -> bool:
         """Retry the current unsaved measurement without advancing or recording a result."""
         if (
-            not self.active or self.equipment_setup_open
+            not self.active or self.equipment_setup_open or self._recovery_pending
             or self.state not in ("In Progress", "Paused", "Decision")
             or self.advance_pending
             or not 0 <= self.current_index < len(self.characteristics)
@@ -581,6 +818,8 @@ class InspectionPanel(QWidget):
 
     def set_job(self, plan: InspectionPlan, batch: Batch, job_path: Path | None = None) -> None:
         """Load a job without starting inspection until the tab is selected."""
+        if self._recovery_pending:
+            raise RuntimeError("Save the recovered inspection results before changing jobs.")
         self.capture.invalidate("Job changed; capture cancelled.")
         self.finish_workbook_saves()
         self.advance_timer.stop()
@@ -591,6 +830,11 @@ class InspectionPanel(QWidget):
         self.plan = plan
         self.batch = batch
         self.job_path = job_path
+        self.setEnabled(True)
+        self._loaded_signature = file_signature(job_path) if job_path is not None else None
+        self._restored_unsaved = False
+        self._recovered_completion_pending = False
+        self._hold_recovered_timer = False
         self.source.setText(str(job_path) if job_path else "Not specified")
         self.active = False
         self.state = "Ready"
@@ -606,6 +850,8 @@ class InspectionPanel(QWidget):
 
     def clear_job(self) -> None:
         """Clear active job state without changing the inspection plan."""
+        if self._recovery_pending:
+            raise RuntimeError("Save the recovered inspection results before changing jobs.")
         self.capture.invalidate("Job cleared; capture cancelled.")
         self.finish_workbook_saves()
         self.advance_timer.stop()
@@ -622,6 +868,11 @@ class InspectionPanel(QWidget):
         self.part_has_skipped_result = False
         self.active = False
         self.job_path = None
+        self.setEnabled(True)
+        self._loaded_signature = None
+        self._restored_unsaved = False
+        self._recovered_completion_pending = False
+        self._hold_recovered_timer = False
         self.state = "Not Loaded"
         self.equipment_button.setEnabled(False)
         self.part_id.setText("")
@@ -644,7 +895,9 @@ class InspectionPanel(QWidget):
             self._update_completion_controls()
 
     def _update_completion_controls(self) -> None:
-        if self.continue_mode == "Timer":
+        if self._hold_recovered_timer:
+            self.set_progress("Recovered inspection complete. Use Next Part when ready.")
+        elif self.continue_mode == "Timer":
             self.set_progress(
                 "Inspection characteristics complete. Next part starts in 2 seconds "
                 "(press Ctrl+N, Space or Enter to start it now)."
@@ -718,6 +971,8 @@ class InspectionPanel(QWidget):
     # failed write is caught up by the next one.
 
     def _job_workbook(self):
+        if self._recovery_pending:
+            raise RuntimeError("Save the recovered inspection results before recording more measurements.")
         path = self.job_path
         if self._workbook is not None and self._workbook_path == path:
             if self._save_future is not None and not self._save_future.done():
@@ -750,11 +1005,89 @@ class InspectionPanel(QWidget):
         try:
             signature = future.result()
         except Exception as error:  # anything from the writer thread must reach the inspector
+            if self._recovery_pending:
+                self._save_error = error
+                self.recover_button.setEnabled(True)
+                self.keep_draft_button.setEnabled(True)
+                self.set_progress("Recovered results are still unsaved.")
+                QMessageBox.critical(self, "Recover Inspection Results", str(error))
+                return
             self._retry_workbook_save(error, closing=closing)
+            return
+        if self._recovery_pending and signature is None:
+            self._save_error = RuntimeError("Another workbook save replaced the recovery request.")
+            self.recover_button.setEnabled(True)
+            self.keep_draft_button.setEnabled(True)
+            self.set_progress("Recovered results are still unsaved.")
+            QMessageBox.critical(self, "Recover Inspection Results", str(self._save_error))
             return
         self._save_error = None
         if signature is not None:
             self._workbook_signature = signature
+            self._loaded_signature = signature
+        if self._recovery_pending:
+            self._recovery_pending = False
+            self.recover_button.hide()
+            self.keep_draft_button.hide()
+            self.equipment_button.setEnabled(bool(self.plan and self.plan.characteristics))
+            current = self._current()
+            self.asset_combo.setEnabled(current is not None and measurement_kind(current) != VISUAL_MEASUREMENT_TYPE)
+            self.indicator_combo.setEnabled(True)
+            self.set_progress("Recovered results saved. Check the inspection before continuing.")
+            self.capture.refresh()
+            if self.decision_open and self.decision_dialog is None and self._pending_decision is not None:
+                decision, self._pending_decision = self._pending_decision, None
+                self.decision_open = False
+                self._fail_current_part(self.characteristics[self.current_index], **decision)
+
+    def save_recovered_results(self) -> None:
+        if not self._recovery_pending or self._save_future is not None:
+            return
+        if self._workbook_path is None or self._workbook is None or self._workbook_signature is None:
+            QMessageBox.critical(self, "Recover Inspection Results", "The recovered workbook is unavailable.")
+            return
+        if file_signature(self._workbook_path) != self._workbook_signature:
+            QMessageBox.critical(
+                self, "Recover Inspection Results",
+                "The inspection workbook changed. The recovered results remain in this window; do not close it.",
+            )
+            return
+        self._save_future = save_workbook_in_background(
+            self._workbook_path, self._workbook, expected_signature=self._workbook_signature,
+        )
+        self.recover_button.setEnabled(False)
+        self.keep_draft_button.setEnabled(False)
+        self.set_progress("Saving recovered inspection results...")
+        self.save_timer.start(SAVE_POLL_MS)
+
+    def keep_recovered_draft(self) -> None:
+        if not self._recovery_pending or self._save_future is not None:
+            return
+        try:
+            path = DraftStore().save("inspection_front_end", SessionSaveResult(
+                self.session_key, self.session_title(), "draft",
+                "The recovered inspection workbook has not been saved.", self.session_draft(),
+            ))
+        except (OSError, RuntimeError, TypeError, ValueError) as error:
+            QMessageBox.critical(self, "Keep Recovery Draft", str(error))
+            return
+        self._recovery_pending = False
+        self._save_error = None
+        self._workbook = self._workbook_path = self._workbook_signature = None
+        self._restored_unsaved = False
+        self.active = False
+        self.state = "Ready"
+        self.measurement_records = []
+        self.advance_timer.stop()
+        self.next_part_timer.stop()
+        self.capture.invalidate("Recovery draft kept; capture cancelled.")
+        self._close_decision_dialog()
+        self.clear_inputs()
+        self.recover_button.hide()
+        self.keep_draft_button.hide()
+        self.setEnabled(False)
+        self.set_progress("Recovery draft kept. Use New Job before continuing.")
+        QMessageBox.information(self, "Keep Recovery Draft", f"Saved recovery draft:\n{path}")
 
     def _retry_workbook_save(self, error: Exception, leaving: bool = False, *, closing: bool = False) -> None:
         while True:
@@ -783,12 +1116,34 @@ class InspectionPanel(QWidget):
 
     def confirm_close(self) -> bool:
         """Do not close the inspection until recorded results are safely written."""
+        if self._recovery_pending:
+            if self._save_future is not None:
+                wait([self._save_future])
+                self._settle_workbook_save(closing=True)
+            if self._recovery_pending:
+                QMessageBox.warning(
+                    self, "Recover Inspection Results",
+                    "Save the recovered inspection results before closing or changing jobs.",
+                )
+                return False
         if self._save_future is not None:
             wait([self._save_future])
             self._settle_workbook_save(closing=True)
         elif self._save_error is not None:
             self._retry_workbook_save(self._save_error, closing=True)
-        return self._save_error is None
+        if self._save_error is not None:
+            return False
+        raw_input = self.state in {"In Progress", "Paused", "Decision"} and not self.advance_pending and any(
+            entry.text() for entry in (self.measurement_entry, self.input_a_entry, self.input_b_entry)
+        )
+        unsaved = (
+            (self._restored_unsaved and self.has_unsaved_changes()) or raw_input or self.decision_open
+            or self._recovered_completion_pending or (not self.requires_asset_category and bool(self.measurement_records))
+        )
+        return not unsaved or QMessageBox.question(
+            self, "Inspection", "Discard the unsaved inspection work?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes
 
     def wait_for_saves(self) -> None:
         """Let a queued background write land so another reader sees the latest results."""
@@ -933,13 +1288,19 @@ class InspectionPanel(QWidget):
         """Review equipment once for each loaded job before activation."""
         if self.pending_job is None or self.equipment_setup_open:
             return
+        if self.active and (self.equipment_reviewed or self._restored_unsaved):
+            self.capture.refresh()
+            return
+        if self._restored_unsaved and not self.active:
+            self.set_progress("Recovered inspection - use Assign Equipment to begin.")
+            return
         if self.plan.characteristics and not self.equipment_reviewed:
             self.assign_equipment()
         else:
             self.activate_job()
 
     def assign_equipment(self) -> None:
-        if self.plan is None or not self.plan.characteristics or self.equipment_setup_open:
+        if self._recovery_pending or self.plan is None or not self.plan.characteristics or self.equipment_setup_open:
             return
         if self.decision_open:
             QMessageBox.information(self, "Assign Equipment", "Finish the measurement decision first.")
@@ -1255,6 +1616,7 @@ class InspectionPanel(QWidget):
         current = self._current()
         return bool(
             self.active and self.state == "In Progress" and not self.advance_pending
+            and not self._recovery_pending
             and current is not None and measurement_kind(current) in measurement_types
         )
 
@@ -1291,6 +1653,7 @@ class InspectionPanel(QWidget):
     def _can_evaluate(self) -> bool:
         return bool(
             self.active and self.state == "In Progress" and not self.advance_pending
+            and not self._recovery_pending
             and self.characteristics and self.current_index < len(self.characteristics)
         )
 
@@ -1348,6 +1711,9 @@ class InspectionPanel(QWidget):
                            input_b: float | None = None, calculation: str = "") -> None:
         if self.decision_open:
             return
+        self._pending_decision = {
+            "value": value, "input_a": input_a, "input_b": input_b, "calculation": calculation,
+        }
         self.decision_open = True
         self.state = "Decision"
 
@@ -1364,6 +1730,9 @@ class InspectionPanel(QWidget):
             self._schedule_characteristic_refresh()
 
         def fail() -> None:
+            if self._recovery_pending:
+                self.set_progress("Save recovered results before deciding this measurement.")
+                return
             self._close_decision_dialog()
             self.state = "In Progress"
             self._record_failed_part(characteristic, value, input_a, input_b, calculation)
@@ -1375,6 +1744,7 @@ class InspectionPanel(QWidget):
 
     def _close_decision_dialog(self) -> None:
         self.decision_open = False
+        self._pending_decision = None
         if self.decision_dialog is not None:
             dialog, self.decision_dialog = self.decision_dialog, None
             dialog.dismiss()
@@ -1406,8 +1776,17 @@ class InspectionPanel(QWidget):
 
     def start_next_part(self) -> None:
         """Begin the same inspection sequence for the next part."""
+        if self._recovery_pending:
+            self.set_progress("Save recovered results before continuing.")
+            return
         if self.state not in ("Ready", "Paused", "Complete"):
             return
+        if self._recovered_completion_pending:
+            status = "INCOMPLETE" if self.part_has_skipped_result else "PASS"
+            if not self._complete_current_part(status):
+                return
+            self._recovered_completion_pending = False
+        self._hold_recovered_timer = False
         self.next_part_timer.stop()
         self.advance_timer.stop()
         self.part_id.setText(next_part_id(self.part_id.text().strip(), self.batch.batch_id if self.batch else ""))
@@ -1422,6 +1801,9 @@ class InspectionPanel(QWidget):
 
     def start_previous_part(self) -> None:
         """Move to the previous part before inspection begins or after completion."""
+        if self._recovery_pending or self._recovered_completion_pending:
+            self.set_progress("Finish the recovered current part before changing parts.")
+            return
         if self.state not in ("Ready", "Paused", "Complete"):
             return
         self.next_part_timer.stop()
@@ -1457,6 +1839,9 @@ class InspectionPanel(QWidget):
 
     def _record_measurements(self, records: list[dict], part_status: str | None = None) -> bool:
         """Persist a set of measurements together to keep part outcomes consistent."""
+        if self._recovery_pending:
+            self.set_progress("Save recovered results before recording more measurements.")
+            return False
         part_id = self.part_id.text().strip()
         if not part_id and self.batch:
             part_id = f"{self.batch.batch_id}-001"

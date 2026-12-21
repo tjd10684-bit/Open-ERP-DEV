@@ -41,6 +41,7 @@ class TemporaryInspectionPanel(InspectionPanel):
     """Keep inspection mechanics while suppressing all workbook writes."""
 
     requires_asset_category = False
+    session_key = "inspection_front_end.in_process"
 
     def __init__(self, results_changed) -> None:
         self.results_changed = results_changed
@@ -48,6 +49,10 @@ class TemporaryInspectionPanel(InspectionPanel):
 
     def _resume_saved_progress(self) -> None:
         return
+
+    def session_title(self) -> str:
+        batch = self.batch.batch_id if self.batch else "no job"
+        return f"In-process check - {batch} / {self.part_id.text().strip() or 'next part'}"
 
     def _persist_asset_tags(self, characteristics, *, wait_for_save: bool = False) -> bool:
         del characteristics, wait_for_save
@@ -88,6 +93,8 @@ class InProcessPanel(QWidget):
         self.plan_provider = plan_provider
         self._job_loaded = False
         self._stock_plan: InspectionPlan | None = None
+        self._restored_provider: InspectionPlan | None = None
+        self._restored_stock = False
         self.current_part_results: dict[int, dict] = {}
 
         layout = QVBoxLayout(self)
@@ -114,6 +121,7 @@ class InProcessPanel(QWidget):
     def set_job(self, plan: InspectionPlan, batch: Batch, job_path=None) -> None:
         self._job_loaded = True
         self._stock_plan = None
+        self._restored_stock = False
         self.current_part_results.clear()
         self.mode.setText("Job check - results are temporary and are not saved.")
         self.inspection.set_job(copy.deepcopy(plan), copy.deepcopy(batch), job_path)
@@ -122,6 +130,7 @@ class InProcessPanel(QWidget):
     def clear_job(self) -> None:
         self._job_loaded = False
         self._stock_plan = None
+        self._restored_stock = False
         self.current_part_results.clear()
         self.mode.setText(IDLE_MESSAGE)
         self.inspection.clear_job()
@@ -129,9 +138,23 @@ class InProcessPanel(QWidget):
 
     def start_inspection(self) -> None:
         if not self._job_loaded:
-            self._sync_stock_check()
+            plan = self.plan_provider()
+            changed = plan != (self._restored_provider if self._restored_stock else self._stock_plan)
+            if changed:
+                if (self._restored_stock or self._stock_plan is not None) and not self.inspection.confirm_close():
+                    return
+                self._restored_stock = False
+                self._sync_stock_check()
         self.inspection.start_inspection()
         self._render_results()
+
+    def restored(self) -> None:
+        if not self._job_loaded:
+            self._restored_stock = True
+            self._restored_provider = copy.deepcopy(self.plan_provider())
+            self._stock_plan = copy.deepcopy(self.inspection.plan)
+            self.mode.setText("Recovered stock check - results are temporary and are not saved to a job.")
+        self._update_part_results(self.inspection.measurement_records)
 
     def _sync_stock_check(self) -> None:
         plan = self.plan_provider()

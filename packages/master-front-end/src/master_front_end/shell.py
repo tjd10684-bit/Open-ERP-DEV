@@ -67,6 +67,20 @@ EASTER_EGG_URL = (
 # Modules a paired assistant may never switch the window to, even when the employee can open them.
 AGENT_API_HIDDEN_MODULES = frozenset({"employee_registry"})
 
+QT_DRAFT_MARKERS = {
+    "part_builder.part": "line_editor",
+    "quote_builder.quote": "saved_customer",
+    "po_builder.purchase_order": "baseline",
+    "invoicing.invoice": "data",
+    "expense_tracker.purchase": "snapshot",
+    "finance.scenario": "original_scenario",
+    "material_planner.plan": "baseline",
+    "material_certificates.certificate": "original_certificate",
+    "inspection_front_end.plan": "original_signature",
+    "inspection_front_end.inspection": "source_signature",
+    "inspection_front_end.in_process": "source_signature",
+}
+
 
 class MasterShell:
     def __init__(
@@ -998,6 +1012,15 @@ class MasterShell:
         return next((entry.label for entry in MODULES if entry.module_id == module_id), module_id)
 
     def restore_draft(self, record: DraftRecord) -> bool:
+        marker = QT_DRAFT_MARKERS.get(record.session_key)
+        if marker is not None and marker in record.draft:
+            messagebox.showerror(
+                "Unsaved Drafts",
+                "This Qt draft cannot be safely restored in the Tk client. "
+                "The draft was kept; reopen it in the Qt client.",
+                parent=self.root,
+            )
+            return False
         if record.module_id not in self._containers:
             messagebox.showerror("Unsaved Drafts", f"Unknown module: {record.module_id}", parent=self.root)
             return False

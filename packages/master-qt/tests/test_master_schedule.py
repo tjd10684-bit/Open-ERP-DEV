@@ -1,7 +1,11 @@
+import json
 import os
+import threading
 import time
 from datetime import date
+from pathlib import Path
 
+import fitz
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -18,13 +22,18 @@ from erp_api.client import ApiClient, RemoteBoardStore
 from erp_api.local import LocalApiServer
 from invoicing.invoice_model import Invoice
 from invoicing.persistence import InvoiceStore
+from job_traveler.persistence import JobStore
+from master_front_end import module_registry
 from master_front_end.access import FULL_ACCESS
 from master_qt import kanban_board
+from master_qt.blanket_dialogs import BlanketCloseoutDialog, BlanketTravelerDialog
 from master_qt.connection import WorkspaceSession
+from master_qt.generated_files import GeneratedFilesDialog
 from master_qt.kanban_board import DRAWINGS, NO_TRAVELER, REVIEW_ROUTE
 from master_qt.master_schedule import SCHEDULE_IDS, MasterSchedulePage, ShopBoardPage, colors_for, tree_items
 from master_qt.shell import MasterQtShell
 from master_schedule.board_model import BoardCard, STAGES
+from master_schedule import blanket_traveler
 from master_schedule.calendar_view import INVOICE_DUE, PO_DUE, QUOTES
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 from part_builder.folders import ensure_part_build_folder_by_id
@@ -76,7 +85,7 @@ def wait_for(app, condition):
     deadline = time.monotonic() + 10
     while not condition():
         app.processEvents()
-        if time.monotonic() > deadline:
+        if time.monotonic() > deadline and not condition():
             pytest.fail("Master Schedule request did not finish")
         time.sleep(0.01)
     app.processEvents()
@@ -84,6 +93,286 @@ def wait_for(app, condition):
 
 def cells(item, columns=SCHEDULE_IDS):
     return {column: item.text(index) for index, column in enumerate(columns)}
+
+
+def add_blanket_build():
+    build = PartBuild(customer="Acme", part_number="BRKT", revision="B", operation_lines=[
+        OperationLine(op_type="Mill", description="Mill blanket parts", total_minutes=3),
+    ])
+    PartBuildStore.save(build)
+    summary = next(item for item in PurchaseOrderStore.list_summaries() if item["po_number"] == "BL-9")
+    blanket = PurchaseOrderStore.load(summary["id"])
+    blanket.line_items[0].part_build_id = build.entity_id
+    PurchaseOrderStore.save(blanket)
+    return blanket
+
+
+def test_machine_capacity_editor_saves_validates_and_removes(app, shop, monkeypatch):
+    with LocalApiServer() as server:
+        page = ShopBoardPage(ApiClient(server.base_url, server.token))
+        try:
+            wait_for(app, lambda: not page.busy and page.snapshot is not None)
+            board = page.board
+            board.read_only.setChecked(True)
+            assert not board.capacity_button.isEnabled()
+            board.read_only.setChecked(False)
+            board.open_capacity()
+            dialog = board.capacity_dialog
+            wait_for(app, lambda: not dialog.busy)
+            dialog.name.setText("Mill One")
+            dialog.station.setCurrentText(next(stage for stage in board.stages if stage not in kanban_board.FIXED_STAGES))
+            dialog.hours.setText("25")
+            dialog.save()
+            assert "between 0 and 24" in dialog.error.text()
+            dialog.hours.setText("7.5")
+            dialog.save()
+            wait_for(app, lambda: not dialog.busy and not board.busy)
+            assert len(dialog.machines) == 1
+            assert dialog.machines[0].hours_per_day == 7.5
+            assert board.machines[0].name == "Mill One"
+            dialog.hours.setText("6")
+            dialog.save()
+            wait_for(app, lambda: not dialog.busy and not board.busy)
+            assert dialog.machines[0].hours_per_day == 6
+            prompts = []
+            monkeypatch.setattr(dialog.store, "assigned_operations", lambda _identity: 3)
+            monkeypatch.setattr(QMessageBox, "question", lambda *args: prompts.append(args[2]) or QMessageBox.StandardButton.No)
+            dialog.remove()
+            wait_for(app, lambda: not dialog.busy)
+            assert "3 unfinished operation(s)" in prompts[0] and len(dialog.machines) == 1
+            monkeypatch.setattr(QMessageBox, "question", lambda *args: prompts.append(args[2]) or QMessageBox.StandardButton.Yes)
+            dialog.remove()
+            wait_for(app, lambda: not dialog.busy and not board.busy)
+            assert prompts and not dialog.machines and not board.machines
+            dialog.close()
+        finally:
+            page.close()
+
+
+def test_shop_floor_display_is_read_only_filtered_and_refreshable(app, shop):
+    with LocalApiServer() as server:
+        page = ShopBoardPage(ApiClient(server.base_url, server.token))
+        try:
+            wait_for(app, lambda: not page.busy and page.snapshot is not None)
+            board = page.board
+            board.set_filter(kanban_board.LATE)
+            board.open_display()
+            display = board.display
+            assert display.isVisible()
+            labels = [label.text() for label in display.findChildren(QLabel)]
+            assert any("PO PO-1" in label for label in labels)
+            assert all("$" not in label for label in labels)
+            assert not display.findChildren(QLineEdit)
+            display.station.setCurrentText("New")
+            assert "New" in display.station.currentText()
+            board.set_filter(kanban_board.NEEDS_REVIEW)
+            assert display.station.currentText() == "New"
+            calls = []
+            board.reloadRequested.connect(lambda: calls.append(True))
+            next(button for button in display.findChildren(kanban_board.QPushButton) if button.text() == "Refresh").click()
+            wait_for(app, lambda: not board.busy)
+            assert calls
+            board.notify("The board could not be reloaded: connection lost", error=True)
+            assert "connection lost" in display.notice.text()
+            display.toggle_fullscreen()
+            assert display.isFullScreen()
+            display.escape_fullscreen()
+            assert not display.isFullScreen()
+            display.close()
+        finally:
+            page.close()
+
+
+def test_blanket_show_on_schedule_clears_filters_and_expands_order(app, shop):
+    with LocalApiServer() as server:
+        page = MasterSchedulePage(ApiClient(server.base_url, server.token))
+        try:
+            wait_for(app, lambda: not page.busy and page.snapshot is not None)
+            page.tabs.setCurrentIndex(1)
+            assert not page.actions["Show on Schedule"].isEnabled()
+            page.blanket_tree.setCurrentItem(page.blanket_tree.topLevelItem(0))
+            line_id = page.selected_blanket().balance_lines[0].line_id
+            page.search.setText("BRKT")
+            page.production.setCurrentText("COMPLETE")
+            page.switch_schedule_view("By PO")
+            page.actions["Show on Schedule"].click()
+            assert page.tabs.currentIndex() == 0
+            assert page.search.text() == "" and page.production.currentText() == "(All)"
+            assert page.selected_schedule_row().line_id == line_id
+            assert page.schedule_tree.currentItem().parent().isExpanded()
+        finally:
+            page.close()
+
+
+def test_blanket_temporary_traveler_uses_fresh_data_without_creating_jobs(app, shop, tmp_path, monkeypatch):
+    blanket = add_blanket_build()
+    monkeypatch.setattr(blanket_traveler, "downloads_folder", lambda: tmp_path / "Downloads")
+    dialogs, errors = [], []
+    monkeypatch.setattr(GeneratedFilesDialog, "show", lambda dialog: dialogs.append(dialog))
+    monkeypatch.setattr(QMessageBox, "critical", lambda _parent, title, text: errors.append((title, text)))
+    seen = []
+
+    def accept(dialog):
+        seen.append(dialog.snapshot)
+        dialog.entry.setText("120")
+        dialog.accept()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(BlanketTravelerDialog, "exec", accept)
+    with LocalApiServer() as server:
+        page = MasterSchedulePage(ApiClient(server.base_url, server.token))
+        try:
+            wait_for(app, lambda: not page.busy and page.snapshot is not None)
+            page.tabs.setCurrentIndex(1)
+            page.blanket_tree.setCurrentItem(page.blanket_tree.topLevelItem(0))
+            CrystalBallStore.set_stock("Acme", "BRKT", "B", 40, date(2026, 10, 1))
+            page.actions["Temporary Traveler..."].click()
+            wait_for(app, lambda: bool(dialogs) or bool(errors))
+            assert not errors and seen[0].stock == 40 and seen[0].to_make == 60
+            pdf, = (tmp_path / "Downloads").rglob("*.pdf")
+            with fitz.open(pdf) as document:
+                text = " ".join(sheet.get_text() for sheet in document).replace("\n", " ")
+            assert "TEMPORARY BLANKET TRAVELER" in text and "120" in text and "Mill blanket parts" in text
+            assert "NOT AN APPROVED JOB" in text
+            assert not JobStore.list_for_purchase_order(blanket.entity_id)
+        finally:
+            page.close()
+
+
+def test_blanket_closeout_revalidates_preview_and_opens_committed_invoice(app, shop, monkeypatch):
+    blanket = add_blanket_build()
+    opened, errors, inspections = [], [], []
+    monkeypatch.setattr(QMessageBox, "critical", lambda _parent, title, text: errors.append((title, text)))
+    monkeypatch.setattr(module_registry, "set_api_client", lambda _client: None)
+    monkeypatch.setattr(module_registry, "_sync_traveler_inspection",
+                        lambda job, traveler: (inspections.append((job, traveler)) or Path("inspection.xlsx"), ""))
+    with LocalApiServer() as server:
+        page = MasterSchedulePage(ApiClient(server.base_url, server.token),
+                                  open_invoice=lambda *args: opened.append(args))
+        try:
+            wait_for(app, lambda: not page.busy and page.snapshot is not None)
+            page.tabs.setCurrentIndex(1)
+            page.blanket_tree.setCurrentItem(page.blanket_tree.topLevelItem(0))
+            release_id = page.selected_blanket().release_lines[0].purchase_order_id
+
+            def change_after_preview(_dialog):
+                release = PurchaseOrderStore.load(release_id)
+                release.line_items[0].quantity = 31
+                PurchaseOrderStore.save(release)
+                return QDialog.DialogCode.Accepted
+
+            monkeypatch.setattr(BlanketCloseoutDialog, "exec", change_after_preview)
+            page.actions["Close Blanket..."].click()
+            wait_for(app, lambda: bool(errors))
+            assert "Could not confirm the closeout was saved" in errors[-1][1]
+            assert not InvoiceStore.closeout_invoices() and not opened
+
+            monkeypatch.setattr(BlanketCloseoutDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
+            page.actions["Close Blanket..."].click()
+            wait_for(app, lambda: bool(opened))
+            wait_for(app, lambda: not page.busy)
+            invoice_id, _number = InvoiceStore.closeout_invoices()[blanket.entity_id]
+            assert opened == [(blanket.entity_id, "", invoice_id)]
+            assert InvoiceStore.load(invoice_id).total == 172.5
+            assert len(inspections) == 1 and JobStore.load(inspections[0][0].entity_id) == inspections[0][0]
+        finally:
+            page.close()
+
+
+def test_blanket_closeout_cancel_existing_and_inspection_warning(app, shop, monkeypatch):
+    blanket = add_blanket_build()
+    opened, warnings, prompts = [], [], []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, title, text: warnings.append((title, text)))
+    with LocalApiServer() as server:
+        page = MasterSchedulePage(ApiClient(server.base_url, server.token), inspection_open=lambda: True,
+                                  open_invoice=lambda *args: opened.append(args))
+        try:
+            wait_for(app, lambda: not page.busy and page.snapshot is not None)
+            page.tabs.setCurrentIndex(1)
+            page.blanket_tree.setCurrentItem(page.blanket_tree.topLevelItem(0))
+            monkeypatch.setattr(BlanketCloseoutDialog, "exec", lambda _dialog: QDialog.DialogCode.Rejected)
+            page.close_blanket()
+            wait_for(app, lambda: not page.busy)
+            assert not InvoiceStore.closeout_invoices()
+            monkeypatch.setattr(BlanketCloseoutDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
+            page.close_blanket()
+            wait_for(app, lambda: bool(opened) and not page.busy)
+            assert warnings and "Closeout invoice" in warnings[0][1] and "Close Quality Builder" in warnings[0][1]
+            invoice_id, _ = InvoiceStore.closeout_invoices()[blanket.entity_id]
+            assert opened == [(blanket.entity_id, "", invoice_id)]
+            page.show_used_blankets.setChecked(True)
+            page.blanket_tree.setCurrentItem(page.blanket_tree.topLevelItem(0))
+            monkeypatch.setattr(QMessageBox, "question", lambda *args: prompts.append(args[2]) or QMessageBox.StandardButton.No)
+            page.close_blanket()
+            wait_for(app, lambda: not page.busy)
+            assert prompts and len(opened) == 1
+            monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+            page.close_blanket()
+            wait_for(app, lambda: len(opened) == 2 and not page.busy)
+            assert opened[-1] == (blanket.entity_id, "", invoice_id)
+        finally:
+            page.close()
+
+
+def test_blanket_closeout_sync_failure_reports_saved_invoice(app, shop, monkeypatch):
+    blanket = add_blanket_build()
+    started, release = threading.Event(), threading.Event()
+    opened, warnings = [], []
+    monkeypatch.setattr(BlanketCloseoutDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, title, text: warnings.append((title, text)))
+    monkeypatch.setattr(module_registry, "set_api_client", lambda _client: None)
+
+    def fail_sync(_job, _traveler):
+        started.set()
+        if not release.wait(5):
+            raise RuntimeError("Inspection test timed out")
+        raise RuntimeError("Inspection setup failed")
+
+    monkeypatch.setattr(module_registry, "_sync_traveler_inspection", fail_sync)
+    with LocalApiServer() as server:
+        page = MasterSchedulePage(ApiClient(server.base_url, server.token),
+                                  open_invoice=lambda *args: opened.append(args))
+        try:
+            wait_for(app, lambda: not page.busy and page.snapshot is not None)
+            page.tabs.setCurrentIndex(1)
+            page.blanket_tree.setCurrentItem(page.blanket_tree.topLevelItem(0))
+            page.close_blanket()
+            wait_for(app, started.is_set)
+            assert not page.window().isEnabled()
+            release.set()
+            wait_for(app, lambda: bool(opened) and not page.busy)
+            invoice_id, _ = InvoiceStore.closeout_invoices()[blanket.entity_id]
+            assert page.window().isEnabled()
+            assert opened == [(blanket.entity_id, "", invoice_id)]
+            assert "were saved" in warnings[0][1] and "Inspection setup failed" in warnings[0][1]
+        finally:
+            release.set()
+            page.close()
+
+
+def test_master_schedule_menu_opens_board_tools(app, shop):
+    with LocalApiServer() as server:
+        window = MasterQtShell(session=WorkspaceSession(ApiClient(server.base_url, server.token), FULL_ACCESS, "Test API"))
+        window.show()
+        try:
+            window.open_module("master_schedule")
+            page = window.pages["master_schedule"]
+            wait_for(app, lambda: not page.busy and page.snapshot is not None)
+            menu = page.ribbon_menu()
+            actions = {action.text(): action for action in menu.actions()}
+            actions["Shop-floor Display..."].trigger()
+            assert window.active_module_id == "shop_board"
+            board = window.pages["shop_board"].board
+            assert board.display.isVisible()
+            board.display.close()
+            window.open_module("master_schedule")
+            actions["Machine Capacity..."].trigger()
+            assert window.active_module_id == "shop_board"
+            wait_for(app, lambda: not board.capacity_dialog.busy)
+            assert board.capacity_dialog.isVisible()
+            board.capacity_dialog.close()
+        finally:
+            window.close()
 
 
 def test_server_workspace_hides_blankets_and_quotes(app, shop):
@@ -206,7 +495,9 @@ def test_master_schedule_shows_every_tab_through_api(app, shop):
             page.calendar_group.button(1).click()
             assert page.calendar_mode == INVOICE_DUE
 
-            assert [action.text() for action in page.ribbon_menu().actions()] == ["(No additional settings yet)"]
+            assert [action.text() for action in page.ribbon_menu().actions()] == [
+                "Machine Capacity...", "Shop-floor Display...",
+            ]
         finally:
             page.close()
 
@@ -744,6 +1035,72 @@ def test_unquoted_invoice_uses_build_and_refuses_stale_edits(app, shop, monkeypa
             assert len(errors) == 1 and "Reopen" in errors[0]
             assert page.attn.text() == "Accounts"
             assert client.invoice(other.entity_id).attn == "Receiving"
+        finally:
+            page.close()
+
+
+def test_invoice_draft_restores_incomplete_fields_and_preserves_original_baseline(app, shop, monkeypatch):
+    from master_qt.invoice_builder import InvoiceBuilderPage
+
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda _, title, message: errors.append(message))
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        page = InvoiceBuilderPage(client)
+        try:
+            page.start_invoice(shop.entity_id, shop.line_items[0].entity_id)
+            wait_for(app, lambda: not page.busy)
+            page.quantity.setValue(2)
+            page.add.click()
+            wait_for(app, lambda: not page.busy)
+            page.save()
+            wait_for(app, lambda: not page.busy)
+            other = client.invoice(page.invoice.entity_id)
+            other.attn = "Changed elsewhere"
+            client.save_invoice(other)
+
+            page.attn.setText("Recovered attention")
+            page.date.setText("2027-")
+            page.scan.setText("partial scan")
+            draft = json.loads(json.dumps(page.session_draft()))
+            page.session_restore(draft)
+            assert page.date.text() == "2027-"
+            assert page.attn.text() == "Recovered attention"
+            assert page.scan.text() == "partial scan"
+            assert page.has_unsaved_changes()
+
+            page.date.setText("2027-01-01")
+            page.save()
+            wait_for(app, lambda: not page.busy)
+            assert len(errors) == 1 and "Reopen" in errors[0]
+            assert client.invoice(other.entity_id).attn == "Changed elsewhere"
+        finally:
+            page.close()
+
+
+def test_new_invoice_draft_keeps_selected_line_and_unadded_quantity(app, shop):
+    from master_qt.invoice_builder import InvoiceBuilderPage
+
+    with LocalApiServer() as server:
+        page = InvoiceBuilderPage(ApiClient(server.base_url, server.token))
+        try:
+            page.start_invoice(shop.entity_id, shop.line_items[0].entity_id)
+            wait_for(app, lambda: not page.busy)
+            page.quantity.setValue(2)
+            assert page.has_unsaved_changes()
+            page.scan.setText("unfinished scan")
+            draft = json.loads(json.dumps(page.session_draft()))
+            page.session_restore(draft)
+            assert page.data.order.entity_id == shop.entity_id
+            assert page.po_lines.currentRow() == 0
+            assert page.quantity.value() == 2
+            assert page.scan.text() == "unfinished scan"
+            assert not page.data.saved
+            assert page.has_unsaved_changes()
+            del draft["baseline"]
+            with pytest.raises(KeyError):
+                page.session_restore(draft)
+            assert page.scan.text() == "unfinished scan"
         finally:
             page.close()
 

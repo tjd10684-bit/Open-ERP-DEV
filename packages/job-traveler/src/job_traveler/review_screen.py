@@ -1021,10 +1021,12 @@ class POReviewFrame(ttk.Frame):
 
     def session_restore(self, draft: dict) -> None:
         job = draft.get("job", {})
-        po_id = job.get("purchase_order_id") or draft.get("active_purchase_order_id")
+        po_id = draft.get("po_id") or job.get("purchase_order_id") or draft.get("active_purchase_order_id")
         if not po_id:
             raise ValueError("This legacy draft has no saved PO. Recreate the order in PO Builder first; the draft is retained.")
-        if not self._load_purchase_order_for_review(po_id, job.get("purchase_order_line_item_id", "")):
+        line_id = draft.get("line_id") or job.get("purchase_order_line_item_id", "")
+        traveler_id = draft.get("traveler_id") or draft.get("current_traveler_id") or None
+        if not self._load_purchase_order_for_review(po_id, line_id, traveler_id):
             raise ValueError("Could not restore the PO review. The legacy draft is retained.")
         edits = draft.get("component_edits")
         if edits:

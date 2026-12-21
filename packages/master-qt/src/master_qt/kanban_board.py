@@ -41,7 +41,6 @@ from qms_common.documents import open_file
 from .editing import add_buttons
 from .flow_layout import flow_row
 from .requests import RequestOwner
-from .ribbon import NOT_MIGRATED
 from .toggle_switch import ToggleSwitch
 from .widgets import colors_for, hint, segmented, set_style_property, table
 
@@ -1116,12 +1115,15 @@ class KanbanBoard(RequestOwner, QWidget):
     open_invoice = None
     open_job = None
     reloadRequested = Signal()
+    displayChanged = Signal()
     # (text, error, timeout ms, Undo offered): also report Set Status moves in Master Schedule.
     messageShown = Signal(str, bool, int, bool)
 
     def __init__(self, client: ApiClient | None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.client = client
+        self.display = None
+        self.capacity_dialog = None
         self.stages: tuple[str, ...] = ()
         self.cards: list[BoardCard] = []
         self.machines: list = []
@@ -1155,13 +1157,11 @@ class KanbanBoard(RequestOwner, QWidget):
         self.read_only.toggled.connect(self._update_actions)
         self.add_button = QPushButton("Add Work Center...")
         self.add_button.clicked.connect(self.add_work_center)
-        unavailable = []
-        for name in ("Shop-floor Display...", "Machine Capacity..."):
-            button = QPushButton(name)
-            button.setEnabled(False)
-            button.setToolTip(NOT_MIGRATED)
-            unavailable.append(button)
-        layout.addWidget(flow_row(filters, self.read_only, self.add_button, *unavailable))
+        self.display_button = QPushButton("Shop-floor Display...")
+        self.display_button.clicked.connect(self.open_display)
+        self.capacity_button = QPushButton("Machine Capacity...")
+        self.capacity_button.clicked.connect(self.open_capacity)
+        layout.addWidget(flow_row(filters, self.read_only, self.add_button, self.display_button, self.capacity_button))
         self.notice = hint("")
         layout.addWidget(self.notice)
         body = QHBoxLayout()
@@ -1261,6 +1261,7 @@ class KanbanBoard(RequestOwner, QWidget):
             self.panel.show_card(selected, reload_history=self.selected_id in self.history_stale)
         self.history_stale.clear()
         self._update_actions()
+        self.displayChanged.emit()
 
     def show_unavailable(self, text: str) -> None:
         self.set_data((), [], [])
@@ -1349,7 +1350,35 @@ class KanbanBoard(RequestOwner, QWidget):
 
     def _update_actions(self) -> None:
         self.add_button.setEnabled(self.client is not None and not self.read_only.isChecked() and not self.busy)
+        self.display_button.setEnabled(self.client is not None and bool(self.stages))
+        self.capacity_button.setEnabled(
+            self.client is not None and bool(self.stages) and not self.read_only.isChecked() and not self.busy
+        )
+        self.capacity_button.setToolTip(
+            "Turn off Read-only to edit capacity." if self.read_only.isChecked() else ""
+        )
         self.panel.update_actions()
+
+    def open_display(self) -> None:
+        if not self.display_button.isEnabled():
+            return
+        if self.display is None or not isValid(self.display):
+            from .shop_floor_display import ShopFloorDisplay
+
+            self.display = ShopFloorDisplay(self)
+        self.display.show()
+        self.display.raise_()
+        self.display.activateWindow()
+
+    def open_capacity(self) -> None:
+        if not self.capacity_button.isEnabled():
+            return
+        if self.capacity_dialog is None or not isValid(self.capacity_dialog):
+            from .machine_capacity import MachineCapacityDialog
+
+            self.capacity_dialog = MachineCapacityDialog(self, self.client, self.stages, self.reloadRequested.emit)
+            self.capacity_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.capacity_dialog.open()
 
     def notify(self, text: str, *, error: bool = False) -> None:
         self._message(text, error=error, timeout=0 if error else MESSAGE_MS)

@@ -1,7 +1,4 @@
-"""Crystal Ball > Pricing: the read-only pricing analysis with a local what-if price (port of pricing_gui).
-
-Saving the dated PDF + JSON stays in the Tk client for now.
-"""
+"""Crystal Ball > Pricing: saved-build analysis with a local what-if price."""
 
 from dataclasses import replace
 from datetime import date
@@ -10,23 +7,24 @@ from decimal import Decimal
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter
 from PySide6.QtWidgets import (
-    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSplitter, QTreeWidgetItem,
+    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSplitter, QTreeWidgetItem,
     QVBoxLayout, QWidget,
 )
 
 from crystal_ball.pricing import (
     CHART_TITLE, MARGIN_FILLS, NO_CHART_DATA, SCOPE_NOTES, STEP_COLUMNS, PricingAnalysis, adjust_for_inflation,
     chart_layout, chart_note, cpi_note, current_heading, dollar_basis, margin, margin_band, margin_text, money,
-    price_text, profit_per_part, proposed_heading, proposed_price, step_table,
+    price_text, profit_per_part, proposed_heading, proposed_price, save_analysis, step_table,
 )
 from crystal_ball.projection_model import PartRecord
 from erp_api.client import ApiClient, RemoteCrystalBallStore
+from qms_common.document_store import current_document_root
 from quote_builder.margin import DEFAULT_LIMITS, MarginLimits
 
 from .charts import ChartView, pen, text
 from .crystal_ball_trend import CPI_ADJUSTED, DOLLAR_OPTIONS
+from .generated_files import GeneratedFilesDialog
 from .requests import Request, api_context
-from .ribbon import NOT_MIGRATED
 from .widgets import colors_for, hint, segmented, tree
 
 EMPTY_TITLE = "Select a part on Projections, then open Pricing."
@@ -140,6 +138,7 @@ class PricingPanel(QScrollArea):
         self.scope: tuple[tuple[str, ...], int] | None = None
         self.margin_limits = DEFAULT_LIMITS
         self.request: Request | None = None
+        self.save_request: Request | None = None
         self._request_id = 0
         self.setWidgetResizable(True)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -240,7 +239,7 @@ class PricingPanel(QScrollArea):
         actions.addStretch(1)
         self.save_button = QPushButton("Save PDF + JSON")
         self.save_button.setEnabled(False)
-        self.save_button.setToolTip(NOT_MIGRATED)
+        self.save_button.clicked.connect(self.save)
         actions.addWidget(self.save_button)
         layout.addLayout(actions)
         self.setWidget(body)
@@ -274,6 +273,7 @@ class PricingPanel(QScrollArea):
             self.proposed.clear()
         self.scope = scope
         self.proposed.setEnabled(False)
+        self.save_button.setEnabled(False)
         self.cost_tree.clear()
         self.order_tree.clear()
         self.quantity_label.setText("Total: -\nPOs: -\nAverage order: -")
@@ -380,6 +380,7 @@ class PricingPanel(QScrollArea):
 
     def update_proposed(self) -> None:
         self.proposed_profit.setText("Profit per part: Unavailable")
+        self.save_button.setEnabled(False)
         if self.analysis is None:
             return
         warnings = "\n".join(self.analysis.warnings)
@@ -397,6 +398,47 @@ class PricingPanel(QScrollArea):
             f"Profit per part: {money(profit_per_part(price, self.analysis.proposed_build_cost))}")
         self.color(self.proposed_margin, margin(price, self.analysis.proposed_build_cost))
         self.notice.setText(warnings)
+        self.save_button.setEnabled(
+            self.store is not None and self.analysis.build_id is not None
+            and (self.save_request is None or not self.save_request.running)
+        )
+
+    def save(self) -> None:
+        analysis, store, client = self.analysis, self.store, self.client
+        if analysis is None or store is None or client is None or analysis.build_id is None:
+            return
+        if self.save_request is not None and self.save_request.running:
+            return
+        try:
+            snapshot = replace(analysis, proposed=proposed_price(self.proposed.text()))
+        except ValueError as error:
+            self.notice.setText(str(error))
+            return
+        if snapshot.build_cost is None:
+            return
+        build_id = snapshot.build_id
+
+        def generate():
+            with api_context(client):
+                current_document_root()
+                folder = store.prepare_pricing_folder(build_id)
+                return save_analysis(snapshot, part_folder=folder)
+
+        def saved(paths):
+            self.update_proposed()
+            pdf, sidecar = paths
+            GeneratedFilesDialog(
+                self, "Pricing Analysis Saved", pdf, folder=pdf.parent,
+                erp_message="Dated PDF and JSON saved in this part revision's PRICING ANALYSIS folder.",
+                details=f"{pdf.name}\n{sidecar.name}\nNo prices or build processes were changed.",
+            ).show()
+
+        def failed(error: Exception) -> None:
+            self.update_proposed()
+            QMessageBox.critical(self, "Save Pricing Analysis", str(error))
+
+        self.save_button.setEnabled(False)
+        self.save_request = Request(self, generate, saved, failed)
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)

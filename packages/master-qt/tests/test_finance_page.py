@@ -1,5 +1,6 @@
 import calendar
 import csv
+import json
 import os
 import time
 from copy import deepcopy
@@ -424,6 +425,31 @@ def test_finance_scenario_stale_edit_guard_keeps_concurrent_api_update(app, work
         external.monthly_revenue = Decimal("77.00")
         store.save_scenario(external)
         page.monthly_revenue.setText("88.00")
+        page.save_scenario()
+        wait_for(app, page)
+        assert "changed on another computer" in page.status.text()
+        assert store.load_scenario(identity).monthly_revenue == Decimal("77.00")
+    finally:
+        page.close()
+
+
+def test_finance_draft_preserves_invalid_fields_and_stale_write_protection(app, workspace):
+    page = FinancePage(workspace)
+    try:
+        wait_for(app, page)
+        store = RemoteFinanceStore(workspace)
+        identity = page.scenario.entity_id
+        page.tax_percent.setText("unfinished")
+        page.monthly_revenue.setText("88.00")
+        draft = json.loads(json.dumps(page.session_draft()))
+        external = deepcopy(store.load_scenario(identity))
+        external.monthly_revenue = Decimal("77.00")
+        store.save_scenario(external)
+        page.session_restore(draft)
+        assert page.tax_percent.text() == "unfinished"
+        assert page.monthly_revenue.text() == "88.00"
+        assert page.has_unsaved_changes()
+        page.tax_percent.setText("40")
         page.save_scenario()
         wait_for(app, page)
         assert "changed on another computer" in page.status.text()
