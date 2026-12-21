@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -194,6 +195,22 @@ def planned_move(
     return current, destination
 
 
+RENAME_ATTEMPTS = 5
+RENAME_RETRY_SECONDS = 0.2
+
+
+def _rename(current: Path, destination: Path) -> None:
+    """Rename, retrying briefly: antivirus, indexing or a sync client can hold a file open for a moment."""
+    for attempt in range(1, RENAME_ATTEMPTS + 1):
+        try:
+            current.rename(destination)
+            return
+        except PermissionError:
+            if attempt == RENAME_ATTEMPTS:
+                raise
+            time.sleep(RENAME_RETRY_SECONDS)
+
+
 def move_record_folder(
     root: str | Path, record_type: str, record_id: str, target: str | PurePosixPath
 ) -> Path:
@@ -210,7 +227,7 @@ def move_record_folder(
         raise DocumentStoreError(f"A folder already exists at {destination}; nothing was moved.")
     old_link = _link_for(base, current)
     try:
-        current.rename(destination)
+        _rename(current, destination)
     except OSError as error:
         raise DocumentStoreError(f"Could not move {current} to {destination}: {error}") from error
     new_link = _link_for(base, destination)

@@ -165,6 +165,13 @@ class DocumentPanel(RequestOwner, QWidget):
         # Queue behind a running request so a second click is never silently lost.
         self.launch(action, finished, self.failed, queue=True)
 
+    def queue_folder_move(self, action, moved, failed) -> None:
+        """Move the record's folder once this panel's queued listing and filing are done.
+
+        Windows refuses to rename a folder while another thread is reading it.
+        """
+        self.launch(action, moved, failed, queue=True)
+
     def say(self, text: str, warn: bool) -> None:
         set_notice(self.status, text, warning=warn)
 

@@ -1,4 +1,4 @@
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -83,6 +83,31 @@ def test_move_never_overwrites(root):
     with pytest.raises(ds.DocumentStoreError):
         rf.move_record_folder(root, rf.CUSTOMER, "c1", "100 CUSTOMERS/B")
     assert (root / "100 CUSTOMERS" / "A").is_dir()
+
+
+def test_move_waits_out_a_brief_lock_but_reports_a_lasting_one(root, monkeypatch):
+    rf.ensure_record_folder(root, rf.CUSTOMER, "c1", "100 CUSTOMERS/A")
+    real_rename = Path.rename
+    refusals = []
+
+    def locked(self, target):
+        # Windows refuses to rename a folder while a program (antivirus, a sync client) reads a file in it.
+        if len(refusals) < locks:
+            refusals.append(self)
+            raise PermissionError(5, "Access is denied")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(rf, "RENAME_RETRY_SECONDS", 0)
+    monkeypatch.setattr(Path, "rename", locked)
+
+    locks = rf.RENAME_ATTEMPTS - 1
+    assert rf.move_record_folder(root, rf.CUSTOMER, "c1", "100 CUSTOMERS/B") == root / "100 CUSTOMERS" / "B"
+
+    refusals.clear()
+    locks = rf.RENAME_ATTEMPTS
+    with pytest.raises(ds.DocumentStoreError, match="Access is denied"):
+        rf.move_record_folder(root, rf.CUSTOMER, "c1", "100 CUSTOMERS/C")
+    assert len(refusals) == rf.RENAME_ATTEMPTS and (root / "100 CUSTOMERS" / "B").is_dir()
 
 
 def test_no_move_is_offered_onto_a_name_another_records_folder_holds(root):

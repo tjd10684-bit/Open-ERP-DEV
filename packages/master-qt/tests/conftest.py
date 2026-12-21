@@ -1,0 +1,62 @@
+"""Safety net shared by the Qt client tests."""
+
+import os
+from copy import deepcopy
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox  # noqa: E402
+
+# The cautious answer for each pop-up, as if the user pressed Escape.
+UNANSWERED = {
+    (QMessageBox, "information"): QMessageBox.StandardButton.Ok,
+    (QMessageBox, "warning"): QMessageBox.StandardButton.Ok,
+    (QMessageBox, "critical"): QMessageBox.StandardButton.Ok,
+    (QMessageBox, "question"): QMessageBox.StandardButton.No,
+    (QMessageBox, "about"): None,
+    (QInputDialog, "getText"): ("", False),
+    (QInputDialog, "getMultiLineText"): ("", False),
+    (QInputDialog, "getItem"): ("", False),
+    (QInputDialog, "getInt"): (0, False),
+    (QInputDialog, "getDouble"): (0.0, False),
+    (QFileDialog, "getOpenFileName"): ("", ""),
+    (QFileDialog, "getOpenFileNames"): ([], ""),
+    (QFileDialog, "getSaveFileName"): ("", ""),
+    (QFileDialog, "getExistingDirectory"): "",
+}
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "real_dialogs: let real Qt pop-ups appear; the test must close them itself",
+    )
+
+
+@pytest.fixture(autouse=True)
+def unanswered_dialogs(request, monkeypatch):
+    """Fail, instead of hanging, when a test meets a pop-up it did not answer.
+
+    Tests run offscreen where nobody can click, so a real pop-up would wait forever. Each one is
+    recorded with its title and text and given the cautious answer. Tests that expect a pop-up
+    patch it with their own answer, which replaces this one, or use the ``real_dialogs`` marker.
+    """
+    seen = []
+    if request.node.get_closest_marker("real_dialogs"):
+        yield seen
+        return
+
+    def stand_in(dialog, name, answer):
+        def respond(*args, **kwargs):
+            words = [*args[1:3], kwargs.get("title"), kwargs.get("text"), kwargs.get("caption"), kwargs.get("label")]
+            seen.append(f"{dialog.__name__}.{name}: " + " - ".join(word for word in words if isinstance(word, str)))
+            return deepcopy(answer)
+
+        return staticmethod(respond)
+
+    for (dialog, name), answer in UNANSWERED.items():
+        monkeypatch.setattr(dialog, name, stand_in(dialog, name, answer))
+    yield seen
+    if seen:
+        pytest.fail("The test met pop-ups it did not answer:\n" + "\n".join(seen), pytrace=False)

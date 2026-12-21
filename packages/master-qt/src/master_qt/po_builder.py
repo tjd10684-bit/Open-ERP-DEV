@@ -1182,7 +1182,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
             with api_context(client):
                 return move_record_folder(root, PURCHASE_ORDER, order.entity_id, target)
 
-        self.run(move_folder, moved, move_failed)
+        self.documents.queue_folder_move(move_folder, moved, move_failed)
 
     def unlink_part(self, *_args) -> None:
         self.part_id = ""

@@ -6,7 +6,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPlainTextEdit, QTextEdit, QToolButton
+from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox, QPlainTextEdit, QTextEdit, QToolButton
 from PySide6.QtCore import QAbstractAnimation, QSettings, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QSignalSpy, QTest
@@ -565,3 +565,13 @@ def test_invalid_saved_theme_uses_dark(app, tmp_path):
         assert window.dark_mode_action.isChecked()
     finally:
         window.close()
+
+
+def test_unanswered_pop_up_is_recorded_instead_of_waiting_forever(unanswered_dialogs):
+    assert QMessageBox.warning(None, "Save PO", "Folder not moved") == QMessageBox.StandardButton.Ok
+    assert QInputDialog.getText(None, "Delete PO", "Reason") == ("", False)
+
+    assert unanswered_dialogs == [
+        "QMessageBox.warning: Save PO - Folder not moved", "QInputDialog.getText: Delete PO - Reason",
+    ]
+    unanswered_dialogs.clear()

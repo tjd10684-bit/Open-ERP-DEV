@@ -580,11 +580,13 @@ class PartBuilderPage(BuilderPage):
         ):
             return
         client = self.client
+        if client is None:
+            return
 
         def moved(_folder: Path) -> None:
             self.drawing_panel.refresh()
 
-        self.run(lambda: move_part_folder(client, build), moved)
+        self.drawing_panel.queue_folder_move(lambda: move_part_folder(client, build), moved, self.failed)
 
     def change_status(self) -> None:
         if not self.lifecycle_ready():

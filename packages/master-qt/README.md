@@ -382,6 +382,11 @@ permissions), and narrow
 layouts. Sales
 customer-folder and DOCX actions remain disabled pending a safe workspace-aware API contract.
 
+`tests/conftest.py` answers any message box, input or file dialog a test didn't patch with the
+cautious choice (Escape) and fails the test with its title and text. Offscreen, nobody can click
+it, so a real one would hang the run. A test that must see the real pop-up uses
+`@pytest.mark.real_dialogs` and closes it itself.
+
 ## Cutover checklist
 
 Every command still greyed out in a connected local workspace with full access, plus workspace

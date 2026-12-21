@@ -1,7 +1,9 @@
 import json
 import os
+import threading
 import time
 from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 
@@ -399,17 +401,32 @@ def test_save_offers_to_move_existing_po_folder_after_rename(app, tmp_path, monk
         old_folder = purchase_order_folder(client, order.entity_id)
         page = PurchaseOrderBuilderPage(client)
         page.show()
+        reading, release = threading.Event(), threading.Event()
         try:
-            wait_for(app, lambda: not page.busy and page.baseline is not None)
+            wait_for(app, lambda: not page.busy and page.baseline is not None and not page.documents.busy)
+            source = page.documents.source
+
+            def slow_listing(listing_client, key):
+                # Saving refreshes the file list; hold that read open, as a slow drive would.
+                reading.set()
+                release.wait(10)
+                return source.listing(listing_client, key)
+
+            page.documents.source = replace(source, listing=slow_listing)
             page.po_number.setText("PO-914-renamed")
             page.actions["Save"].click()
+            wait_for(app, lambda: not page.busy and reading.is_set())
+            # Windows refuses to rename a folder that is being read, so the move waits its turn.
+            assert page.documents.busy and old_folder.exists()
+            release.set()
             wait_for(
                 app,
-                lambda: not page.busy and not old_folder.exists()
+                lambda: not page.documents.busy and not old_folder.exists()
                 and purchase_order_folder(client, order.entity_id) != old_folder,
             )
             assert "moved its document folder" in page.notice.text()
         finally:
+            release.set()
             page.close()
 
 

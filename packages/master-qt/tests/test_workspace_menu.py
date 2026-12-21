@@ -293,6 +293,7 @@ def test_local_timeout_waits_for_running_request(app, workspace, tmp_path, monke
         window.close()
 
 
+@pytest.mark.real_dialogs
 def test_local_timeout_report_is_visible_and_respects_disabled_backups(app, workspace, tmp_path):
     server, client = workspace
     backups = RemoteBackups(client)
