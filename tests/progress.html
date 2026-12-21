@@ -45,6 +45,13 @@
   code { font: .9rem/1.6 Consolas, monospace; overflow-wrap: anywhere }
   #current { display: block; margin-top: 4px }
   #updated { text-align: right; margin-top: 12px; font-size: .85rem }
+  .area { border-top: 1px solid var(--rule); padding: 12px 0 }
+  .area:first-of-type { margin-top: 12px }
+  .area code { display: block }
+  .area .line { gap: 6px }
+  .timing { display: grid; grid-template-columns: 90px 1fr; gap: 6px; border-top: 1px solid var(--rule);
+            margin-top: 10px; padding-top: 10px }
+  .timing span { white-space: nowrap }
   ol { padding: 0; list-style: none }
   li { display: grid; grid-template-columns: 110px 1fr; gap: 6px; margin-top: 12px; padding-top: 12px }
   @media (max-width: 550px) {
@@ -84,6 +91,18 @@
     <h2>Failures by test position</h2>
     <ol id="failures"></ol>
   </section>
+  <section id="area-section" hidden>
+    <h2>Test areas</h2>
+    <p class="muted">Each area runs sequentially in its own process. Failed areas keep their logs.</p>
+    <div id="areas"></div>
+  </section>
+  <section id="timing-section" hidden>
+    <h2>Recent test timings</h2>
+    <div id="recent"></div>
+    <h2 style="margin-top: 22px">Slowest tests</h2>
+    <div id="slowest"></div>
+    <p class="muted">Times include test setup, execution and teardown; the lists keep up to ten entries.</p>
+  </section>
   <p class="muted" id="updated">This page follows the latest local run with --dashboard.</p>
 </main>
 <script>
@@ -122,23 +141,23 @@
     const percent = run.total ? 100 * done / run.total : 0;
     const complete = run.total > 0 && done === run.total;
     const running = run.exitCode === null;
-    el("percent").textContent = `${Math.floor(percent)}%`;
-    if (running) setStatus(run.current ? "Running" : "Collecting", "running");
+    el("percent").textContent = run.total === null ? "–" : `${Math.floor(percent)}%`;
+    if (running) setStatus(run.current || run.areas ? "Running" : "Collecting", "running");
     else if (run.failures.some(issue => issue.phase === "collection")) setStatus("Collection failed", "failed");
     else if (run.exitCode === 2) setStatus("Interrupted", "skipped");
     else if (run.exitCode === 5) setStatus("No tests selected", "skipped");
     else if (run.exitCode !== 0) setStatus(complete ? "Finished with failures" : "Stopped early", "failed");
-    else if (complete) setStatus("Passed", "passed");
+    else if (complete || run.areas) setStatus("Passed", "passed");
     else setStatus("Collected", "muted");
     el("count").textContent = run.total === null
-      ? (running ? "Counting tests" : "Test count unavailable")
+      ? (running ? `${number(done)} completed · counting areas` : `${number(done)} completed · test count unavailable`)
       : `${number(done)} of ${number(run.total)} tests`;
     el("fill").style.width = `${percent}%`;
     el("track").setAttribute("aria-valuenow", percent);
     el("track").setAttribute("aria-valuetext", el("count").textContent);
     for (const key of ["passed", "failed", "skipped"]) el(key).textContent = number(run[key]);
     el("remaining").textContent = run.total === null ? "-" : number(run.total - done);
-    el("activity").hidden = !running;
+    el("activity").hidden = !running || !!run.areas;
     el("label").textContent = "Current test";
     el("current").textContent = run.current || "Collecting tests...";
     el("issues").hidden = !run.failures.length;
@@ -148,7 +167,8 @@
       const row = document.createElement("li");
       const label = document.createElement("span");
       label.className = "failed";
-      label.textContent = issue.number ? `#${number(issue.number)} · ${issue.phase}` : "Collection";
+      label.textContent = issue.area ? `${issue.area} · ${issue.phase}` :
+        (issue.number ? `#${number(issue.number)} · ${issue.phase}` : "Collection");
       const name = document.createElement("code");
       name.textContent = issue.test;
       row.append(label, name);
@@ -158,6 +178,52 @@
         mark.style.left = `${100 * (issue.number - .5) / run.total}%`;
         mark.title = issue.test;
         el("marks").append(mark);
+      }
+    }
+    el("area-section").hidden = !run.areas;
+    el("areas").replaceChildren();
+    for (const area of run.areas || []) {
+      const box = document.createElement("div");
+      box.className = "area";
+      const heading = document.createElement("div");
+      heading.className = "line";
+      const name = document.createElement("strong");
+      name.textContent = area.name;
+      const status = document.createElement("span");
+      status.className = area.status === "passed" ? "passed" :
+        (area.status === "failed" ? "failed" : "muted");
+      const count = area.passed + area.failed + area.skipped;
+      const duration = area.currentStarted ? ` · ${Math.floor(Math.max(0, Date.now() / 1000 - area.currentStarted))}s` : "";
+      const stale = area.status === "running" && area.updated && Date.now() / 1000 - area.updated > 60
+        ? " · no recent test event" : "";
+      status.textContent = `${area.status} · ${number(count)}${area.total === null ? "" : ` / ${number(area.total)}`}${duration}${stale}`;
+      heading.append(name, status);
+      box.append(heading);
+      const detail = document.createElement("code");
+      detail.textContent = area.error || area.current ||
+        (area.status === "failed" ? `Log: ${area.log}` : area.path);
+      box.append(detail);
+      if (area.status === "failed" && area.error) {
+        const log = document.createElement("code");
+        log.textContent = `Log: ${area.log}`;
+        box.append(log);
+      }
+      el("areas").append(box);
+    }
+    const recent = [...(run.recent || [])].sort((a, b) => b.finished - a.finished);
+    const slowest = run.slowest || [];
+    el("timing-section").hidden = !recent.length && !slowest.length;
+    for (const [id, entries] of [["recent", recent], ["slowest", slowest]]) {
+      el(id).replaceChildren();
+      for (const item of entries) {
+        const row = document.createElement("div");
+        row.className = "timing";
+        const duration = document.createElement("span");
+        duration.textContent = `${item.seconds.toFixed(2)} s`;
+        const name = document.createElement("code");
+        name.textContent = `${item.area ? `${item.area} · ` : ""}${item.test}`;
+        row.append(duration, name);
+        el(id).append(row);
       }
     }
     tick();

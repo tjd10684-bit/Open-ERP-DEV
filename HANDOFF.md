@@ -26,7 +26,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Qt migration:** Tk remains the production client.
+- **Qt migration:** Tk remains the production client; 0.4.0 is a Qt early-access pilot.
+  The installer entry point and bundle recipe launch Qt. Validate every packaged build before
+  publishing. The workspace chooser remains available, so select a training
+  workspace and document copy manually. The packaged `--self-test` still checks Tk, not Qt.
   The PySide6 shell now has a folding QtAwesome sidebar, a temporary Tk-style ribbon and
   View > Dark Mode. The builders, schedule, inspection, planning, finance and registry screens
   use the existing workspace services. Test writes and document generation on a disposable
@@ -49,7 +52,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   snapshot; unsupported dialogs and Tooling Library work may be discarded. Draft or snapshot
   failure keeps the window open. Tooling draft stale checks and atomic PO/Invoice save checks
   remain incomplete. The Qt agent screen hooks and PostgreSQL chooser remain open.
-- **Latest validation:** Full suite: **3,953 passed, 2 failed**. The Qt timeout report
+- **Latest validation:** The 2026-12-21 parallel suite completed with **3,972 passed, 3 failed**:
+  a Tk inspection-image layout check (passed alone), a package-count assumption affected by
+  the local untracked prototype, and a Qt Quality Builder test with an outdated version literal.
+  Targeted fixes are being validated; the original failures are not erased by isolated reruns.
+  An earlier full suite had **3,953 passed, 2 failed**. The Qt timeout report
   test had a deadline spanning its modal report and deferred close; after separating the
   waits, the complete Qt package passed **360 tests**. The Tk Quote Builder layout test
   passed on isolated rerun; its full-suite failure remains unexplained. Guide tests passed.

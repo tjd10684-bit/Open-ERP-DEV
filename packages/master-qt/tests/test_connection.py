@@ -1,6 +1,7 @@
 import gc
 import os
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -58,6 +59,23 @@ def wait_for_request(app, dialog):
     app.processEvents()
 
 
+def test_shared_helpers_and_qt_screens_do_not_import_extracted_tk_views():
+    script = """
+import sys
+import master_front_end.workspace_startup
+import invoicing.payment_documents
+import master_schedule.calendar_model, master_schedule.quote_helpers, master_schedule.board_model
+assert "tkinter" not in sys.modules
+import master_qt.connection, master_qt.invoice_builder, master_qt.master_schedule, master_qt.kanban_board
+for module in (
+    "master_front_end.__main__", "invoicing.payment_gui",
+    "master_schedule.calendar_view", "master_schedule.quotes_view", "master_schedule.board_view",
+):
+    assert module not in sys.modules, module
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=30)
+
+
 def test_private_connection_reuses_verified_profiles_and_business_access(tmp_path, monkeypatch):
     client = Mock(base_url="https://shop.example")
     client.health.return_value = {"status": "ok", "api_version": "1"}
@@ -94,7 +112,7 @@ def test_local_connection_checks_access_and_uses_existing_startup(tmp_path, monk
     client.workspace.return_value = {"workspace_id": "c5525fbf-6977-43a8-8465-22dba79477da"}
     server = Mock()
     startup = Mock(return_value=(server, client))
-    monkeypatch.setattr("master_front_end.__main__._start_local_api", startup)
+    monkeypatch.setattr("master_qt.connection.start_local_api", startup)
     session = connect_local(path, "42", DatabaseRegistry(tmp_path / "databases.json"))
     startup.assert_called_once_with(path)
     begin.assert_called_once_with(path)
@@ -122,7 +140,7 @@ def test_stale_copy_requires_confirmation_and_rechecks_changing_warnings(app, mo
     monkeypatch.setattr(sync_guard, "end_session", Mock())
     server, client = Mock(), Mock()
     client.workspace.return_value = {"workspace_id": "c5525fbf-6977-43a8-8465-22dba79477da"}
-    monkeypatch.setattr("master_front_end.__main__._start_local_api", lambda _path: (server, client))
+    monkeypatch.setattr("master_qt.connection.start_local_api", lambda _path: (server, client))
     stale_prompts, marker_prompts = [], []
 
     def approve_stale(dialog):
@@ -164,7 +182,7 @@ def test_stale_retry_and_in_use_rejection_do_not_open(app, monkeypatch, chooser_
     monkeypatch.setattr(sync_guard, "check_stale", check)
     monkeypatch.setattr(sync_guard, "open_elsewhere", lambda _path: marker)
     start = Mock()
-    monkeypatch.setattr("master_front_end.__main__._start_local_api", start)
+    monkeypatch.setattr("master_qt.connection.start_local_api", start)
     monkeypatch.setattr(StaleCopyDialog, "exec", lambda dialog: dialog._finish("retry"))
     monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
     parent = QWidget()
@@ -236,8 +254,8 @@ def test_chooser_creates_and_opens_local_workspace_through_api(app, monkeypatch,
     registry.remember(tmp_path / "existing.sqlite3")
     path = tmp_path / "new.sqlite3"
     monkeypatch.setattr(database, "_database_path", None)
-    monkeypatch.setattr("master_front_end.__main__.refresh_cpi", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("master_front_end.__main__.refresh_example_dates", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("master_front_end.workspace_startup.refresh_cpi", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("master_front_end.workspace_startup.refresh_example_dates", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(path), ""))
     parent = QWidget()
     dialog = WorkspaceDialog(parent)
@@ -259,7 +277,7 @@ def test_workspace_preparation_failure_returns_to_chooser(app, monkeypatch, choo
     path = create_database_file(tmp_path / "broken-preparation.sqlite3")
     registry.remember(path)
     monkeypatch.setattr(database, "_database_path", None)
-    monkeypatch.setattr("master_front_end.__main__._start_local_api", Mock(side_effect=RuntimeError("schema failure")))
+    monkeypatch.setattr("master_qt.connection.start_local_api", Mock(side_effect=RuntimeError("schema failure")))
     parent = QWidget()
     dialog = WorkspaceDialog(parent)
     try:

@@ -2,13 +2,16 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Run: Master Front End (whole suite)",
+            "name": "Run: Open ERP (Qt)",
             "type": "debugpy",
             "request": "launch",
-            "module": "master_front_end.__main__",
-            "python": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+            "module": "master_qt",
+            "python": "${workspaceFolder:Open_ERP_v001}\\.venv\\Scripts\\python.exe",
+            "env": {
+                "PYTHONPATH": "${workspaceFolder:Open_ERP_v001}\\packages\\master-qt\\src"
+            },
             "console": "integratedTerminal",
-            "cwd": "${workspaceFolder}/packages/master-front-end",
+            "cwd": "${workspaceFolder:Open_ERP_v001}",
             "justMyCode": true
         },
         {

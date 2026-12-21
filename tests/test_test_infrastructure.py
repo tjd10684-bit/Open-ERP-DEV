@@ -168,6 +168,7 @@ def _run_probe(tmp_path, source, *options):
     probe = tmp_path / "test_probe.py"
     probe.write_text(source, encoding="utf-8")
     shutil.copy(REPO_ROOT / "conftest.py", tmp_path / "conftest.py")
+    shutil.copy(REPO_ROOT / "dashboard_helper.py", tmp_path / "dashboard_helper.py")
     return subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--basetemp={tmp_path / 'child'}",
          "--rootdir", str(tmp_path), *options, str(probe)],
@@ -210,6 +211,126 @@ def test_last(broken):
     assert final["exitCode"] == 1 and final["current"] is None
     assert (final["passed"], final["skipped"], final["failed"]) == (1, 1, 2)
     assert [(f["number"], f["phase"]) for f in final["failures"]] == [(3, "call"), (4, "teardown")]
+    assert len(final["recent"]) == 4 and len(final["slowest"]) == 4
+    assert final["recent"][-1]["outcome"] == "failed"
+    assert all(item["seconds"] >= 0 for item in final["recent"])
+
+
+def test_dashboard_timing_history_is_bounded():
+    from dashboard_helper import record_timing
+
+    recent, slowest = [], []
+    for number in range(15):
+        record_timing(recent, slowest, str(number), float(number), "passed")
+    assert [entry["test"] for entry in recent] == [str(number) for number in range(5, 15)]
+    assert [entry["seconds"] for entry in slowest] == list(map(float, range(14, 4, -1)))
+
+
+def test_dashboard_snapshot_read_retries_transient_sharing_errors(tmp_path, monkeypatch):
+    import dashboard_helper
+
+    snapshot = tmp_path / "progress.js"
+    dashboard_helper.write_snapshot(snapshot, {"passed": 1})
+    read_text = Path.read_text
+    attempts = []
+
+    def blocked_read(path, *args, **kwargs):
+        attempts.append(path)
+        if len(attempts) < 3:
+            raise PermissionError("file is being replaced")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", blocked_read)
+    monkeypatch.setattr(dashboard_helper.time, "sleep", lambda _seconds: None)
+    assert dashboard_helper.read_snapshot(snapshot) == {"passed": 1}
+    assert len(attempts) == 3
+
+    def locked_read(*_args, **_kwargs):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "read_text", locked_read)
+    with pytest.raises(PermissionError, match="locked"):
+        dashboard_helper.read_snapshot(snapshot)
+
+
+def test_parallel_runner_keeps_area_results_and_temporary_paths_separate(tmp_path, monkeypatch):
+    import importlib.util
+    from dashboard_helper import read_snapshot, write_snapshot
+
+    spec = importlib.util.spec_from_file_location("parallel_runner", REPO_ROOT / "tests" / "run_parallel.py")
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    for folder in ("packages", "libs"):
+        (tmp_path / folder).mkdir()
+    paths = {}
+    for name in ("alpha", "beta", "gamma"):
+        paths[name] = tmp_path / "packages" / name
+        paths[name].mkdir()
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "CACHE", tmp_path / ".pytest_cache")
+    monkeypatch.setattr(runner, "DASHBOARD", tmp_path / ".pytest_cache" / "test-progress.js")
+    monkeypatch.setattr(runner.time, "sleep", lambda _seconds: None)
+    started, active, peak = [], [], []
+
+    class Process:
+        def __init__(self, command, **_kwargs):
+            self.command = command
+            self.finished = False
+            started.append(command)
+            active.append(self)
+            peak.append(len(active))
+            output = next(arg.split("=", 1)[1] for arg in command if arg.startswith("--dashboard-output="))
+            name = Path(command[-1]).name
+            write_snapshot(Path(output), {
+                "total": 1, "passed": 1, "failed": 0, "skipped": 0, "current": None,
+                "exitCode": 0, "elapsed": 1, "updated": 1, "failures": [],
+                "recent": [{"test": name, "seconds": 1, "finished": 1, "outcome": "passed"}],
+                "slowest": [{"test": name, "seconds": 1, "finished": 1, "outcome": "passed"}],
+            })
+
+        def poll(self):
+            if not self.finished:
+                active.remove(self)
+                self.finished = True
+            return 0
+
+    monkeypatch.setattr(runner.subprocess, "Popen", Process)
+    assert runner.run(paths, 2) == 0
+    assert max(peak) == 2 and len(started) == 3
+    temp_paths = [next(arg for arg in command if arg.startswith("--basetemp=")) for command in started]
+    assert len(set(temp_paths)) == 3
+    temp_dirs = [Path(arg.split("=", 1)[1]) for arg in temp_paths]
+    assert all(path.name.isdecimal() and len(path.parent.name) <= 10 for path in temp_dirs)
+    final = read_snapshot(runner.DASHBOARD)
+    assert (final["total"], final["passed"], final["exitCode"]) == (3, 3, 0)
+    assert {area["name"] for area in final["areas"]} == set(paths)
+    assert len(final["recent"]) == len(final["slowest"]) == 3
+
+    class MissingSnapshot:
+        def __init__(self, _command, **_kwargs):
+            pass
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(runner.subprocess, "Popen", MissingSnapshot)
+    assert runner.run({"alpha": paths["alpha"]}, 1) == 1
+    final = read_snapshot(runner.DASHBOARD)
+    assert final["exitCode"] == 1
+    assert "did not publish" in final["areas"][0]["error"]
+
+
+def test_parallel_runner_ignores_module_template(tmp_path, monkeypatch):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("parallel_runner", REPO_ROOT / "tests" / "run_parallel.py")
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    (tmp_path / "packages" / "_module_template" / "tests").mkdir(parents=True)
+    (tmp_path / "packages" / "real-module" / "tests").mkdir(parents=True)
+    (tmp_path / "libs").mkdir()
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    assert set(runner.areas()) == {"real-module", "test-infrastructure"}
 
 
 def test_dashboard_keeps_unrun_tests_after_early_stop(tmp_path):

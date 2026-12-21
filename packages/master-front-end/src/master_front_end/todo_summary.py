@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from master_schedule.persistence import ScheduleStore
-from master_schedule.quotes_view import visible_to
+from master_schedule.quote_helpers import visible_to
 from master_schedule.schedule_model import ScheduleRow
 from qms_common.administrator import restricted_to_self, signed_in_employee
 from qms_common.company_profile import markup

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import tkinter as tk
-import hashlib
 from dataclasses import replace
 from datetime import date
 from tkinter import messagebox, simpledialog, ttk
@@ -15,7 +14,7 @@ from qms_common.gui_helpers import center_window
 from qms_common.save_shortcut import SaveButton
 from qms_common.theme import add_theme_listener, palette
 
-from .board_model import FINISHED_STAGES, FIXED_STAGES, BoardCard, estimated_minutes, station_loads
+from .board_model import FINISHED_STAGES, FIXED_STAGES, BoardCard, estimated_minutes, station_loads, work_center_color
 from .board_store import BoardStore, BoardStoreActions
 from .schedule_model import ScheduleRow
 from .capacity import (
@@ -23,19 +22,6 @@ from .capacity import (
     has_machine_choice, machine_indicator, machine_loads, station_machines,
 )
 from .capacity_view import MachineCapacityDialog
-
-
-def work_center_color(station: str) -> str:
-    colors = {
-        "New": "#526170", "Material": "#76551b", "Saw": "#246b45",
-        "Lathe": "#235fa0", "Mill": "#7546a0", "Outsource": "#9a451c",
-        "Inspection": "#126b75", "Complete": "#356331", "Invoiced": "#2c4f86", "Delivered": "#575757",
-    }
-    if station in colors:
-        return colors[station]
-    custom = ("#8a365b", "#435b94", "#626821", "#7d4a36", "#376d61", "#64508c")
-    index = int.from_bytes(hashlib.sha256(station.casefold().encode("utf-8")).digest()[:2], "big")
-    return custom[index % len(custom)]
 
 
 def _operation_label(step) -> str:

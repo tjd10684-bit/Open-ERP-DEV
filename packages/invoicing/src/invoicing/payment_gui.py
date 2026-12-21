@@ -10,38 +10,20 @@ from tkinter import messagebox, ttk
 from qms_common.database import DatabaseError
 from qms_common.date_picker import DatePicker
 from qms_common.document_store import (
-    DocumentRootUnavailable, DocumentStoreError, copy_into_folder, current_document_root,
-    ensure_folder, make_link, payments_folder, resolve_link, to_relative,
+    DocumentRootUnavailable, DocumentStoreError, current_document_root, resolve_link,
 )
 from qms_common.documents import open_file
 from qms_common.file_field import FileField, register_file_drop
 from qms_common.gui_helpers import center_window
 
 from .invoice_model import Invoice
+from .payment_documents import file_payment_document
 from .persistence import InvoiceStore, PAYMENT_METHODS
 
 
 PAYMENT_FILETYPES = (
     ("Payment documents", "*.pdf *.png *.jpg *.jpeg *.tif *.tiff *.bmp"),
 )
-
-
-def file_payment_document(link: str, paid_date: str, invoice_number: str) -> str:
-    """Copy outside documents without moving or overwriting the user's original."""
-    link = link.strip()
-    if not link:
-        return ""
-    root = current_document_root()
-    source = resolve_link(link, root)
-    if not source.is_file():
-        raise ValueError(f"The payment document cannot be found:\n{source}")
-    if source.suffix.lower() not in {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}:
-        raise ValueError("Select a PDF or image for the payment document.")
-    if to_relative(root, source) is not None:
-        return make_link(source, root)
-    folder = ensure_folder(root, payments_folder(paid_date))
-    name = f"{paid_date} - {invoice_number} - {source.name}"
-    return make_link(copy_into_folder(source, folder, name).path, root)
 
 
 def open_payment_document(parent: tk.Misc, link: str) -> None:

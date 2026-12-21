@@ -34,7 +34,7 @@ from master_qt.master_schedule import SCHEDULE_IDS, MasterSchedulePage, ShopBoar
 from master_qt.shell import MasterQtShell
 from master_schedule.board_model import BoardCard, STAGES
 from master_schedule import blanket_traveler
-from master_schedule.calendar_view import INVOICE_DUE, PO_DUE, QUOTES
+from master_schedule.calendar_model import INVOICE_DUE, PO_DUE, QUOTES
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 from part_builder.folders import ensure_part_build_folder_by_id
 from part_builder.part_model import OperationLine, PartBuild

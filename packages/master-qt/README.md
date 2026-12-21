@@ -1,8 +1,8 @@
 # Open ERP Qt client migration
 
 Incremental PySide6/Qt Widgets replacement for the desktop client.
-The existing Tk application remains the production client.
-This is not a release-ready replacement.
+The 0.4.0 installer launches Qt for an early-access pilot. Use a training workspace and document
+copy; this is not a release-ready replacement.
 
 ## Run from source
 

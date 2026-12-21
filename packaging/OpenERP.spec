@@ -15,7 +15,7 @@ SOURCE_DIRS = sorted(
 # instead of trusting import analysis to find every screen.
 SUITE_PACKAGES = [
     "crystal_ball", "customer_registry", "erp_api", "employee_registry", "expense_tracker", "finance", "inspection_front_end",
-    "inspection_tools", "invoicing", "job_traveler", "ledger", "master_front_end", "master_schedule",
+    "inspection_tools", "invoicing", "job_traveler", "ledger", "master_front_end", "master_qt", "master_schedule",
     "material_certificates", "material_planner", "part_builder", "po_builder", "qms_common",
     "quote_builder", "tooling_library", "time_tracker",
 ]
@@ -35,6 +35,8 @@ for package in SUITE_PACKAGES:
 # tkdnd's Tcl scripts and DLLs; without them drag and drop falls back to Browse only.
 datas += collect_data_files("tkinterdnd2")
 datas += collect_data_files("docx")
+# QtAwesome loads its icon fonts and their character maps at runtime.
+datas += collect_data_files("qtawesome")
 
 ICON = str(REPO / "packages/master-front-end/src/master_front_end/assets/open_erp.ico")
 

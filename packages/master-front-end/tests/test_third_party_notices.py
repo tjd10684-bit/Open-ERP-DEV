@@ -41,8 +41,7 @@ def test_a_component_with_only_a_one_line_licence_statement_is_rejected(generato
 
 def test_only_third_party_software_is_listed_not_the_suites_own_packages(generator):
     suite = generator.suite_projects()
-    assert len(suite) == 23 and "qms-common" in suite and "master-front-end" in suite
-    assert "open-erp-api" in suite
+    assert {"qms-common", "master-front-end", "open-erp-api", "open-erp-qt"} <= set(suite)
     bundled = generator.bundled_distributions()
     assert not set(bundled) & set(suite)
     assert not {"pytest", "pyinstaller", "zxing-cpp"} & set(bundled)  # test and build tools are not shipped
@@ -56,17 +55,27 @@ def test_transitive_extras_are_included_even_after_a_plain_dependency_was_visite
     from types import SimpleNamespace
 
     manifest = tmp_path / "pyproject.toml"
-    manifest.write_text('[project]\nname="suite"\ndependencies=["app", "driver"]\n', encoding="utf-8")
+    manifest.write_text('[project]\nname="suite"\ndependencies=["app", "driver", "internal[feature]"]\n',
+                        encoding="utf-8")
+    internal = tmp_path / "internal.toml"
+    internal.write_text('[project]\nname="internal"\ndependencies=["core"]\n'
+                        '[project.optional-dependencies]\nfeature=["addon"]\n', encoding="utf-8")
     dependencies = {
         "app": ["driver[binary]"],
         "driver": ["core", 'driver-binary; extra == "binary"', 'docs-only; extra == "docs"'],
         "core": [],
         "driver-binary": ["core", 'unsupported; python_version < "3"'],
+        "addon": [],
     }
-    monkeypatch.setattr(generator, "suite_projects", lambda repo: {"suite": manifest})
+    unused = tmp_path / "unused.toml"
+    unused.write_text('[project]\nname="unused"\ndependencies=["not-bundled"]\n', encoding="utf-8")
+    monkeypatch.setattr(generator, "suite_projects",
+                        lambda repo: {"suite": manifest, "internal": internal, "unused": unused})
     monkeypatch.setattr(generator.metadata, "distribution",
                         lambda name: SimpleNamespace(requires=dependencies[name]))
-    assert set(generator.bundled_distributions(tmp_path)) == {"app", "driver", "core", "driver-binary"}
+    assert set(generator.bundled_distributions(tmp_path, root_projects=("suite",))) == {
+        "app", "driver", "core", "driver-binary", "addon",
+    }
 
 
 def test_a_component_without_licence_text_is_reported_so_the_build_fails(generator, monkeypatch, tmp_path):

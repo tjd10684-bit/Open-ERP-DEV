@@ -20,10 +20,10 @@ from erp_api.blankets import RemoteBlanketActions
 from master_front_end import module_registry
 from master_schedule.blanket_traveler import save_to_downloads
 from master_schedule.board_model import STAGES, BoardCard
-from master_schedule.calendar_view import (
+from master_schedule.calendar_model import (
     _QUOTES_HINT, _SCHEDULE_HINT, INVOICE_DUE, PO_DUE, QUOTES, group_due_rows, quote_reminders,
 )
-from master_schedule.quotes_view import (
+from master_schedule.quote_helpers import (
     ALL_OPEN, ANY_CUSTOMER, ANY_SALESPERSON, NEEDS_FOLLOW_UP, NO_SALESPERSON, QUOTE_COLOR_ROLES,
     STATUS_FILTERS, filter_quotes, needs_follow_up, quote_tag, visible_to, when_text,
 )

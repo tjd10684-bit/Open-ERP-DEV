@@ -34,7 +34,8 @@ particular purpose. See [LICENSE](./LICENSE) for the full text.
 The incremental [Qt desktop client](./packages/master-qt/README.md) is under development.
 Its folding sidebar opens API-backed editors, the shop board,
 inspection, planning, finance and registry screens. **Saves change the connected workspace.**
-Use a training copy for evaluation and keep using the Tk client for production.
+Use a training copy for evaluation. The 0.4.0 installer is intended to launch Qt for an
+early-access pilot; the existing Tk release remains the production client.
 
 ```
 Open_ERP/
@@ -334,12 +335,28 @@ for how to plug them into the shell.
 ## Running the whole test suite
 
 Every package has its own `tests/`, runnable independently (`pytest` from inside that package's
-folder). To run every package's tests in one go from this folder instead:
+folder). For package-based parallel runs, first open [tests/progress.html](./tests/progress.html)
+in a browser, then run:
 
 ```powershell
-.\.venv\Scripts\pytest
+.\.venv\Scripts\python.exe .\tests\run_parallel.py
 ```
 
+The runner starts up to four package areas at once; each runs its own tests sequentially in a
+separate process and temporary directory. The dashboard shows each area's current test and
+results, plus the ten most recent and slowest test timings. Logs are retained under
+`.pytest_cache\parallel-runs`. A failed area remains failed even if a later rerun passes.
+GUI tests can interfere across processes, so investigate parallel-only failures rather than
+assuming they are harmless. Tests sharing process-wide state across different packages are
+not exercised together by this runner.
+
+Use `--workers 2` to reduce concurrency, or select specific areas:
+
+```powershell
+.\.venv\Scripts\python.exe .\tests\run_parallel.py --area master-qt --area erp-api
+```
+
+To run every package in the original single process, use `.\.venv\Scripts\pytest`.
 [pytest.ini](./pytest.ini) includes `packages/`, `libs/` and the test-infrastructure checks
 in `tests/`. `--import-mode=importlib` allows modules to share test filenames without collisions.
 
@@ -351,7 +368,8 @@ add `--dashboard` to a full or targeted run:
 ```
 
 Leave the page open between runs. It shows the current test, elapsed time, counts and failure
-positions. The percentage measures tests completed, not tests passed. If there is no new test
+positions, along with recent and slowest test timings. The percentage measures tests completed,
+not tests passed. If there is no new test
 event for a minute, check the terminal: the current test may still be running. No web server is
 needed. Run one dashboard per checkout at a time; it publishes to `.pytest_cache/test-progress.js`.
 Runs without `--dashboard` leave the display unchanged.

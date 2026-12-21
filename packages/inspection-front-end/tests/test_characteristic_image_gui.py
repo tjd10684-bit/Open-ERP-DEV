@@ -1,4 +1,5 @@
 from pathlib import Path
+import time
 import tkinter as tk
 
 import fitz
@@ -419,6 +420,11 @@ def test_inspection_image_layout_and_lifecycle(root, source, width, tmp_path):
     frame.activate_job()
     root.update()
     panel = frame.image_panel
+    deadline = time.monotonic() + 3
+    while panel._redraw_id is not None and time.monotonic() < deadline:
+        root.update()
+        time.sleep(0.01)
+    assert panel._redraw_id is None
     assert panel.path == str(source) and panel._photo is not None
     assert panel.master == frame.asset_tag_combo.master
     assert frame.asset_tag_combo.winfo_rootx() + frame.asset_tag_combo.winfo_width() <= panel.winfo_rootx()

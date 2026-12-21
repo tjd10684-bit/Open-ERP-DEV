@@ -39,7 +39,6 @@ starts) falls back to its own selected database instead of an earlier test's del
 
 import gc
 import importlib
-import json
 import os
 import sqlite3
 import time
@@ -47,6 +46,8 @@ import warnings
 from pathlib import Path
 from urllib.parse import parse_qs, unquote
 import pytest
+
+from dashboard_helper import record_timing, write_snapshot
 
 DURABLE_SQLITE_ENV = "OPEN_ERP_TEST_DURABLE_SQLITE"
 FAST_SQLITE_PRAGMAS = ("PRAGMA synchronous = OFF", "PRAGMA journal_mode = MEMORY")
@@ -57,27 +58,34 @@ _URI_ARG_POSITION = 7  # sqlite3.connect(database, timeout, detect_types, isolat
 
 def pytest_addoption(parser):
     parser.addoption("--dashboard", action="store_true", help="Publish live progress to tests/progress.html")
+    parser.addoption("--dashboard-output", help="Write a dashboard snapshot to this path")
 
 
 def pytest_configure(config):
-    if config.getoption("dashboard"):
-        config.pluginmanager.register(_TestDashboard())
+    output = config.getoption("dashboard_output")
+    if config.getoption("dashboard") or output:
+        config.pluginmanager.register(_TestDashboard(Path(output) if output else None))
 
 
 class _TestDashboard:
     """Publish one local snapshot per test, without a server or an extra worker thread."""
 
-    def __init__(self):
-        self.path = Path(__file__).with_name(".pytest_cache") / "test-progress.js"
+    def __init__(self, path=None):
+        self.path = path or Path(__file__).with_name(".pytest_cache") / "test-progress.js"
         self.started = time.monotonic()
         self.total = None
         self.counts = {"passed": 0, "failed": 0, "skipped": 0}
         self.failures = []
         self.outcome = None
+        self.current = None
+        self.current_started = None
+        self.duration = 0.0
+        self.recent = []
+        self.slowest = []
 
     def pytest_sessionstart(self, session):
         try:
-            self.path.parent.mkdir(exist_ok=True)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as error:
             self._disable(error)
             return
@@ -96,9 +104,13 @@ class _TestDashboard:
 
     def pytest_runtest_logstart(self, nodeid):
         self.outcome = None
+        self.current = nodeid
+        self.current_started = time.time()
+        self.duration = 0.0
         self._publish(current=nodeid)
 
     def pytest_runtest_logreport(self, report):
+        self.duration += report.duration
         if report.failed:
             self.outcome = "failed"
             self.failures.append({
@@ -113,6 +125,9 @@ class _TestDashboard:
         # A passing call can still fail in teardown. Count the test only once.
         if self.outcome is not None:
             self.counts[self.outcome] += 1
+            record_timing(self.recent, self.slowest, self.current, self.duration, self.outcome)
+        self.current = None
+        self.current_started = None
 
     def pytest_sessionfinish(self, exitstatus):
         self._publish(exit_code=int(exitstatus))
@@ -127,29 +142,13 @@ class _TestDashboard:
         snapshot = {
             "total": self.total, **self.counts, "current": current, "exitCode": exit_code,
             "elapsed": time.monotonic() - self.started, "updated": time.time(), "failures": self.failures,
+            "currentStarted": self.current_started, "recent": self.recent, "slowest": self.slowest,
         }
         # A local page can load a sibling script without a file:// fetch or an HTTP server.
-        pending = self.path.with_suffix(f".{os.getpid()}.tmp")
         try:
-            pending.write_text(f"showProgress({json.dumps(snapshot)});", encoding="utf-8")
-            self._replace(pending)
+            write_snapshot(self.path, snapshot)
         except OSError as error:
             self._disable(error)
-            try:
-                pending.unlink(missing_ok=True)
-            except OSError as cleanup_error:
-                warnings.warn(pytest.PytestWarning(f"Could not remove dashboard temporary file: {cleanup_error}"))
-
-    def _replace(self, pending, attempts=20):
-        # Windows refuses the replace while the page is reading the last snapshot; that takes moments.
-        for attempt in range(attempts):
-            try:
-                pending.replace(self.path)
-                return
-            except PermissionError:
-                if attempt == attempts - 1:
-                    raise
-                time.sleep(0.025)
 
 
 def _uri_file_path(database):

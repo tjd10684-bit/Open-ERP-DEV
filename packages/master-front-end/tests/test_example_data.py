@@ -543,7 +543,7 @@ def test_startup_refreshes_marked_example_but_never_an_unmarked_database(example
         def today(cls):
             return TODAY + timedelta(days=120)
     monkeypatch.setattr(example_dates, "date", LaterDate)
-    monkeypatch.setattr(startup, "refresh_cpi", lambda *a, **k: None)
+    monkeypatch.setattr("master_front_end.workspace_startup.refresh_cpi", lambda *a, **k: None)
     startup._prepare_database(example)
     assert not any(r.is_late(LaterDate.today()) for r in ScheduleStore.load_rows(include_components=True))
     with database.open_connection(example) as connection:

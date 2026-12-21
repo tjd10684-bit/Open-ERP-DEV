@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 from erp_api.client import ApiClient
 from customer_registry.customer_model import Contact, Customer
 from invoicing.invoice_model import CloseoutRow, Invoice, InvoiceLineItem
-from invoicing.payment_gui import file_payment_document
+from invoicing.payment_documents import file_payment_document
 from invoicing.persistence import PAYMENT_METHODS, PaidInvoiceError
 from invoicing.pricing import PricingBasis
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem

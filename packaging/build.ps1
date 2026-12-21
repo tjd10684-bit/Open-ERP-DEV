@@ -19,6 +19,12 @@ $packaging = $PSScriptRoot
 $repo = Split-Path $packaging -Parent
 $python = Join-Path $repo ".venv\Scripts\python.exe"
 if (-not (Test-Path $python)) { throw "Python environment not found: $python" }
+$sources = @(
+    Get-ChildItem (Join-Path $repo "packages"), (Join-Path $repo "libs") -Directory |
+        ForEach-Object { Join-Path $_.FullName "src" } |
+        Where-Object { Test-Path $_ -PathType Container }
+)
+$env:PYTHONPATH = (@($sources) + @($env:PYTHONPATH | Where-Object { $_ })) -join [IO.Path]::PathSeparator
 
 function Invoke-Native {
     # PyInstaller logs progress on stderr; Windows PowerShell would treat that as a failure.

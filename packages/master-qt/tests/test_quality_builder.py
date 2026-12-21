@@ -27,7 +27,7 @@ from inspection_front_end.modules.general_inspection import get_inspection_filen
 from inspection_front_end.traveler_jobs import sync_traveler_inspection
 from job_traveler import po_review
 from job_traveler.scanning import scan_payload
-from master_front_end import module_registry
+from master_front_end import __version__, module_registry
 from master_front_end.access import FULL_ACCESS
 from master_qt import quality_builder, quality_inspection, quality_plan, shell
 from master_qt.connection import WorkspaceSession
@@ -679,7 +679,7 @@ def test_load_job_fills_job_info_plan_inspection_and_results(app, shop, messages
     )
     page = QualityBuilderPage(None, "Pat Inspector")
     try:
-        assert shop.started == ["0.3.0"]
+        assert shop.started == [__version__]
         assert page.notice.text() == NO_WORKSPACE
         assert not page.job_info.choose_po.isEnabled() and not page.job_info.use_traveler.isEnabled()
         load(page, path, monkeypatch)

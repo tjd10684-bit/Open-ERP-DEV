@@ -26,8 +26,8 @@ from erp_api.client import ApiClient, RemoteBoardStore
 from job_traveler.document_gathering import collect_documents
 from master_schedule.board_model import (
     FINISHED_STAGES, FIXED_STAGES, INVOICE_STAGES, BoardCard, BoardStep, StationLoad, estimated_minutes, station_loads,
+    work_center_color,
 )
-from master_schedule.board_view import work_center_color
 from master_schedule.capacity import (
     assigned_machine, capacity_indicator, capacity_text, has_machine_choice, station_machines,
 )

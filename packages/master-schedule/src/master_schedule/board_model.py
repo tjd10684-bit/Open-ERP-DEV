@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from dataclasses import dataclass, field
 
@@ -17,6 +18,19 @@ FIXED_STAGES = ("New", "Complete", "Invoiced", "Delivered")
 FINISHED_STAGES = ("Complete", "Invoiced", "Delivered")
 # Columns that need saved invoices covering the full ordered quantity (never component jobs).
 INVOICE_STAGES = ("Invoiced", "Delivered")
+
+
+def work_center_color(station: str) -> str:
+    colors = {
+        "New": "#526170", "Material": "#76551b", "Saw": "#246b45",
+        "Lathe": "#235fa0", "Mill": "#7546a0", "Outsource": "#9a451c",
+        "Inspection": "#126b75", "Complete": "#356331", "Invoiced": "#2c4f86", "Delivered": "#575757",
+    }
+    if station in colors:
+        return colors[station]
+    custom = ("#8a365b", "#435b94", "#626821", "#7d4a36", "#376d61", "#64508c")
+    index = int.from_bytes(hashlib.sha256(station.casefold().encode("utf-8")).digest()[:2], "big")
+    return custom[index % len(custom)]
 
 
 def suggested_station(op_type: str) -> str:

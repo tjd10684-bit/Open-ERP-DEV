@@ -8,7 +8,7 @@ Python or VS Code. The result is a per-user install (no administrator rights nee
 |---|---|
 | `build.ps1` | One command that builds everything |
 | `OpenERP.spec` | PyInstaller recipe: which packages, data files and icon to bundle |
-| `launch_open_erp.py` | The exe's entry point (calls `master_front_end.__main__.main`) |
+| `launch_open_erp.py` | The exe's entry point (launches the Qt workspace chooser) |
 | `OpenERP.iss` | Inno Setup script that wraps the build into `OpenERP-Setup-<version>.exe` |
 
 ## One-time setup on the build PC
@@ -18,7 +18,11 @@ Python or VS Code. The result is a per-user install (no administrator rights nee
 winget install --id JRSoftware.InnoSetup -e
 ```
 
-All the suite packages must already be installed in `.venv` (see the root README).
+Install the suite's runtime dependencies in `.venv` (see the root README), including PySide6
+and QtAwesome. The build adds this checkout's package and library sources to `PYTHONPATH`.
+
+For the Qt pilot, use a training workspace and document copy; the chooser does not enforce that
+selection. Validate each packaged build separately.
 
 ## Building a release
 
@@ -54,7 +58,8 @@ All the suite packages must already be installed in `.venv` (see the root README
    self-test opens every module and makes a PDF with barcodes, reads it back, writes an Excel
    file and loads drag and drop, all against a temporary database that is deleted afterwards.
    Your real data is never opened. The exe's exit code is 0 for pass and 1 for fail.
-   This check does not start measurement helpers. Separately test adding a trusted
+   This is the legacy Tk self-test; it does not validate the Qt client or start measurement
+   helpers. Separately verify Qt startup and workflows on a training workspace, and test adding a trusted
    module zip, opening its setup and capturing a simulator reading in the packaged
    app, using isolated module settings rather than real instrument links.
 
@@ -63,6 +68,19 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 `collect_submodules("reportlab.graphics.barcode")`) and rebuild.
 
 ## Giving it to a coworker
+
+### Version 0.4.0 - early-access pilot
+
+- **Qt desktop.** The workspace chooser opens the Qt interface for the builders, schedule,
+  shop board, inspection, planning, finance and registry workflows.
+- **Training data only.** Select a training workspace and a copy of its document folder; the
+  chooser does not enforce this. Back up the database and documents before testing.
+- **Known limits.** Unsupported screens or dialogs and Tooling Library work may be lost at
+  idle timeout. Some recovered Tooling drafts can overwrite later edits; PO and Invoice
+  stale checks are not atomic. The Agent API commands and some other actions remain disabled.
+  Private-server workflows are limited, and the guided tour still shows Tk screenshots.
+- **Measurement modules.** Verify setup and a simulator reading with isolated module settings
+  before using any real instrument.
 
 ### Version 0.3.1
 

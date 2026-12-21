@@ -19,6 +19,7 @@ from master_front_end.recovery import (
 )
 from master_front_end.sync_guard_dialog import in_use_message, stale_message
 from master_front_end.workspace_connection import ServerProfiles, ServerSession, connect_server
+from master_front_end.workspace_startup import start_local_api
 from qms_common import sync_guard
 from qms_common.database import DatabaseRegistry, configure_database, create_database_file
 from qms_common.database_picker import check_database
@@ -113,11 +114,8 @@ def connect_local(
     configure_database(path)
     server = None
     try:
-        # Use the existing workspace preparation path, not a second schema implementation.
-        from master_front_end.__main__ import _start_local_api
-
         try:
-            server, client = _start_local_api(path)
+            server, client = start_local_api(path)
         except (ImportError, OSError, RuntimeError, sqlite3.Error) as error:
             raise WorkspacePreparationError(
                 f"Unable to prepare workspace: {error}\n\n"

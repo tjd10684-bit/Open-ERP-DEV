@@ -3,8 +3,8 @@
 Open ERP's installer bundles other people's software (Python, Tcl/Tk, PyMuPDF, ReportLab, Pillow and
 more). Their licences ask that the notices travel with the program, so the build writes them into the
 install folder next to LICENSE. The list is not typed by hand: it is every third-party distribution
-that the suite's ``pyproject.toml`` files require at run time, plus those distributions' own
-dependencies, with the licence text each one ships in its metadata. A component with no licence text
+in the Qt client's runtime dependency graph, with the licence text each one ships in its metadata.
+A component with no licence text
 is reported and the build fails, so a new dependency cannot be shipped without its notice.
 
 Usage:  python packaging/generate_notices.py <output file>
@@ -56,21 +56,18 @@ def suite_projects(repo: Path = REPO) -> dict[str, Path]:
     return projects
 
 
-def bundled_distributions(repo: Path = REPO) -> dict[str, metadata.Distribution]:
+def bundled_distributions(
+    repo: Path = REPO, *, root_projects: tuple[str, ...] = ("open-erp-qt",),
+) -> dict[str, metadata.Distribution]:
     """Every runtime distribution, including dependencies of explicitly requested extras."""
     suite = suite_projects(repo)
-    queue = []
-    for path in suite.values():
-        queue += [(dependency, {""}) for dependency in
-                  tomllib.loads(path.read_text(encoding="utf-8"))["project"].get("dependencies", [])]
+    queue = [(project, {""}) for project in root_projects]
     found: dict[str, metadata.Distribution] = {}
     expanded: dict[str, set[str]] = {}
     while queue:
         dependency, contexts = queue.pop()
         requirement = Requirement(dependency)
         name = canonicalize_name(requirement.name)
-        if name in suite:
-            continue
         if requirement.marker is not None and not any(
             requirement.marker.evaluate({"extra": extra}) for extra in contexts
         ):
@@ -79,6 +76,13 @@ def bundled_distributions(repo: Path = REPO) -> dict[str, metadata.Distribution]
         if not new_contexts:
             continue
         expanded.setdefault(name, set()).update(new_contexts)
+        if name in suite:
+            project = tomllib.loads(suite[name].read_text(encoding="utf-8"))["project"]
+            if "" in new_contexts:
+                queue += [(child, {""}) for child in project.get("dependencies", [])]
+            for extra in new_contexts - {""}:
+                queue += [(child, {""}) for child in project.get("optional-dependencies", {}).get(extra, [])]
+            continue
         if name not in found:
             found[name] = metadata.distribution(name)
         queue += [(child, new_contexts) for child in found[name].requires or []]
@@ -141,7 +145,7 @@ def python_sections(problems: list[str]) -> list[str]:
     tk_license = next(iter(sorted(base.rglob("license.terms"))), None)
     if tk_license is not None:
         text = tk_license.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip("\n")
-        sections.append(section("Tcl/Tk (the toolkit behind every Open ERP window)",
+        sections.append(section("Tcl/Tk (used by legacy Open ERP components)",
                                 "Tcl/Tk License (BSD-style)", "https://www.tcl-lang.org/", "",
                                 [("license.terms", text)]))
     else:
