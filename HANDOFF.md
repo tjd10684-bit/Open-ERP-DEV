@@ -31,7 +31,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   without Tk by splitting mixed logic/Tk modules. The API already loads without Tk;
   `tests/test_toolkit_boundaries.py` lists Qt's remaining Tk importers. Then close the
   remaining gaps, run a one-week Qt shop trial and remove Tk.
-- **Qt migration:** Tk remains the production client until then; 0.4.0 is a Qt early-access pilot.
+- **Qt migration:** Tk remains the production client until then; 0.4.x is a Qt early-access pilot.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
   publishing. The workspace chooser remains available, so select a training
   workspace and document copy manually. The packaged `--self-test` still checks Tk, not Qt.
@@ -70,7 +70,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Certificate saves and new POs now get strictly increasing timestamps
   (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
   sorting correct. The live dashboard retries while the open page is reading its snapshot.
-- Latest tester release: **0.3.0** (2026-12-16). The version lives in `packages/master-front-end/src/master_front_end/__init__.py`.
+- Latest tester release: **0.3.0** (2026-12-16), the release the update check offers. Qt pilot
+  pre-releases: **0.4.0** and **0.4.1** (2026-12-21), downloaded manually. The version lives in `packages/master-front-end/src/master_front_end/__init__.py`.
   This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.

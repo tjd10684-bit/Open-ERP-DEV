@@ -1,7 +1,7 @@
 # Open ERP Qt client migration
 
 Incremental PySide6/Qt Widgets replacement for the desktop client.
-The 0.4.0 installer launches Qt for an early-access pilot. Use a training workspace and document
+The 0.4.x installers launch Qt for an early-access pilot. Use a training workspace and document
 copy; this is not a release-ready replacement yet. Qt will replace the Tk client
 ([ADR 0027](../../docs/adr/0027-qt-only-desktop-client.md)); Tk is frozen.
 

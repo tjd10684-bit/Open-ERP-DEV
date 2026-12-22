@@ -69,6 +69,23 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.4.1 - early-access pilot update
+
+- **Fixes from owner testing.** Invoice Builder's **Mark Paid...** opens again (it crashed in
+  0.4.0). Part Builder's Customer list shows the active Contact Registry customers. Renaming a
+  saved PO or part no longer fails to move its document folder while the file list loads.
+- **Scrolling is safe.** Drop-downs and number boxes ignore the mouse wheel until you click
+  into them, so scrolling a page no longer changes their values.
+- **Quality Builder Job Info.** Job and Material sit side by side, and Inspection Date is a
+  date picker that saves to the loaded job.
+- **Shop Board job tags.** Right-click a card in Complete, Invoiced, Delivered or Paid and choose
+  **Print Job Tag...** for the line's packing label, with an editable quantity. The PNG and PDF
+  are saved in **Downloads / Open ERP - Job Tags** and the folder opens.
+- **Rolling back.** Installing 0.3.0 again works with the same workspace. 0.4.x adds an
+  **Invoiced** Shop Board column that 0.3.0 treats as an ordinary column, so don't share one
+  workspace between 0.3.0 and 0.4.x PCs.
+- The 0.4.0 notes below still apply: training data only, and the same known limits.
+
 ### Version 0.4.0 - early-access pilot
 
 - **Qt desktop.** The workspace chooser opens the Qt interface for the builders, schedule,
