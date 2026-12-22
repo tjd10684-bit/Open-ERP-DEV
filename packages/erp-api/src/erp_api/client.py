@@ -48,6 +48,7 @@ from master_schedule.board_model import BoardCard, BoardStep
 from master_schedule.capacity import Machine
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 from material_planner.model import MaterialPlan, PlanLine, plan_from_dict, plan_to_dict
+from material_certificates.job_links import JobCertificateLink
 from material_certificates.persistence import (
     CERTS_FOLDER, MAX_UPLOAD_BYTES, Certificate, CertificateStore, ClassAction, StaleCertificateError,
 )
@@ -1316,6 +1317,33 @@ class ApiClient:
         except ApiError as error:
             raise _certificate_error(error) from error
 
+    def job_certificate_for_record(self, record_id: str) -> JobCertificateLink | None:
+        """The material tag a phone scanned at the saw for the job behind an inspection record, if any."""
+        data = self._get(f"/v1/job-certificates/by-record/{quote(record_id, safe='')}")
+        try:
+            return _job_certificate_link(data["certificate_link"])
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid job certificate.") from error
+
+    def lookup_job_certificate_traveler(self, scan: str) -> dict[str, Any]:
+        return self._request("POST", "/v1/job-certificates/lookup-traveler", payload={"scan": scan})
+
+    def lookup_job_certificate(self, scan: str) -> dict[str, Any]:
+        return self._request("POST", "/v1/job-certificates/lookup-certificate", payload={"scan": scan})
+
+    def attach_job_certificate(
+        self, traveler_scan: str, certificate_scan: str, certificate_version: str,
+    ) -> tuple[JobCertificateLink, bool]:
+        """Attach the scanned certificate to the scanned traveler's job; returns (link, created)."""
+        data = self._request("POST", "/v1/job-certificates", payload={
+            "traveler_scan": traveler_scan, "certificate_scan": certificate_scan,
+            "certificate_version": certificate_version,
+        })
+        try:
+            return _job_certificate_link(data["certificate_link"]), bool(data["created"])
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid job certificate.") from error
+
     def register_material_certificate(
         self, record: Certificate, source: Path, *, separate_material: bool = False,
     ) -> tuple[Certificate, bool]:
@@ -1967,6 +1995,16 @@ class RemoteCertificateStore:
 
     require_available = staticmethod(CertificateStore.require_available)
     pdf = staticmethod(CertificateStore.pdf)
+
+
+class RemoteJobCertificates:
+    """Quality Builder's read of the material tag a phone scanned for a job, through the API."""
+
+    def __init__(self, client: ApiClient) -> None:
+        self._client = client
+
+    def for_inspection_record(self, record_id: str) -> JobCertificateLink | None:
+        return self._client.job_certificate_for_record(record_id)
 
 
 class RemoteMaterialPlannerStore:
@@ -3230,6 +3268,15 @@ def _pricing_analysis_from_dict(payload: Mapping[str, Any]) -> PricingAnalysis:
         green_above=Decimal(str(limits["green_above"])),
     )
     return PricingAnalysis(**values)
+
+
+def _job_certificate_link(data: object) -> JobCertificateLink | None:
+    if data is None:
+        return None
+    try:
+        return JobCertificateLink(**{**data, "checks_passed": tuple(data["checks_passed"])})
+    except (KeyError, TypeError) as error:
+        raise ApiError("The Open ERP API returned an invalid job certificate.") from error
 
 
 def _error_kind(error: ApiError) -> str:

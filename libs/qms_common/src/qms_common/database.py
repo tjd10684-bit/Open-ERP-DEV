@@ -823,7 +823,7 @@ def _export_module_tables(connection: sqlite3.Connection, destination: Path) -> 
         "customer_registry": ("customers", "customer_contacts"),
         "employee_registry": ("employees",),
         "time_tracker": ("work_sessions",),
-        "material_certificates": ("material_classes", "material_certificates"),
+        "material_certificates": ("material_classes", "material_certificates", "job_material_certificates"),
         "material_planner": ("material_plans", "material_plan_lines", "material_plan_bar_overrides",
                              "material_planner_part_materials"),
         "tooling_library": ("tooling_items", "tooling_item_suppliers", "tooling_assemblies",

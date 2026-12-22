@@ -15,6 +15,7 @@ from employee_registry.persistence import EmployeeStore
 from job_traveler import po_review
 from job_traveler.job_model import Job, JobTraveler
 from job_traveler.persistence import JobStore, JobTravelerStore
+from material_certificates.job_links import JobCertificateStore
 from material_certificates.persistence import CertificateStore
 from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderLineSummary, PurchaseOrderStore
@@ -106,6 +107,7 @@ class QualityStores:
     part_builds: Any = PartBuildStore
     purchase_orders: Any = PurchaseOrderStore
     certificates: Any = CertificateStore
+    job_certificates: Any = JobCertificateStore
     customers: Any = CustomerStore
     employees: Any = EmployeeStore
     production: ProductionLookups = field(default_factory=LocalProductionLookups)

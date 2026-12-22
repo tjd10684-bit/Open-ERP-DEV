@@ -44,6 +44,7 @@ from master_qt.quality_results import NO_JOB
 from master_qt.shell import MasterQtShell
 from master_qt.widgets import RecordPicker
 from material_certificates import labels
+from material_certificates.job_links import JobCertificateStore
 from material_certificates.persistence import Certificate, CertificateStore
 from part_builder.folders import ensure_part_build_folder
 from part_builder.part_model import OperationLine, PartBuild
@@ -1497,6 +1498,89 @@ def test_material_library_picker_and_rescan_only_replace_confirmed_snapshot(app,
             load(page, job_workbook(shop.tmp), monkeypatch)
             assert info.cert_number.text() == "MC-7" and not info.material_snapshot.isHidden()
             assert not info.material_spec.toPlainText() and not any(v.text() for v in info.material_values.values())
+        finally:
+            page.close()
+
+
+def test_job_info_fills_the_material_tag_from_a_phone_scan_and_saves_it_like_a_desktop_scan(
+    app, shop, messages, monkeypatch,
+):
+    order, traveler, path = linked_inspection(shop.build)
+    pdf = shop.tmp / "saw.pdf"
+    pdf.write_bytes(b"%PDF saw")
+    sawed, _ = CertificateStore.register(
+        Certificate(cert_number="S-1", supplier="Mill", heat_number="H5", material="304 bar"), pdf,
+    )
+    other, _ = CertificateStore.register(
+        Certificate(cert_number="S-2", heat_number="H6", material="316 bar"), pdf, separate_material=True,
+    )
+    with LocalApiServer() as server:
+        page = QualityBuilderPage(ApiClient(server.base_url, server.token))
+        try:
+            info = page.job_info
+            phone = info.phone_tag
+            assert phone.isHidden() and not info.tag.text()
+            load(page, path, monkeypatch)
+            wait_for(app, lambda: phone.path is not None and not phone.busy)
+            assert phone.isHidden() and not info.tag.text() and not info.cert_number.text()
+            narrow = info.minimumSizeHint().width()
+
+            link, _created = JobCertificateStore.attach(
+                job_id=traveler.job_id, record_id=order.line_items[0].entity_id, traveler_id=traveler.entity_id,
+                certificate_id=sawed.entity_id, expected_version=sawed.updated_at, actor_id="a-1",
+                actor_name="Pat Sawyer", actor_role="shop_floor", checks_passed=("traveler_current", "pdf_verified"),
+            )
+            phone.refresh()
+            wait_for(app, lambda: info.tag.text() == labels.scan_payload(sawed))
+            assert not phone.isHidden() and info.minimumSizeHint().width() == narrow
+            assert "Phone scan S-1: press Use Tag to save it (Pat Sawyer, " in phone.summary.text()
+            assert not info.cert_number.text()
+            details = phone.summary.toolTip()
+            assert "Heat / Lot: H5" in details and "Scanned by: Pat Sawyer (shop floor)" in details
+            assert "Checked: Traveler up to date, Certificate PDF verified" in details
+
+            info.use_tag()
+            wait_for(app, lambda: not info.busy and phone.summary.text().startswith("Phone scan S-1: on this job"))
+            assert load_workbook_data(path).documents[0].document_id == sawed.entity_id
+            assert info.cert_number.text() == "S-1" and not info.tag.text()
+
+            info.attach_certificate(other.entity_id)
+            wait_for(app, lambda: not info.busy and info.tag.text() == labels.scan_payload(sawed))
+            assert phone.summary.text().startswith("Phone scan S-1: press Use Tag to replace this job's")
+            assert info.cert_number.text() == "S-2"
+            messages.answers.append(QMessageBox.StandardButton.No)
+            info.use_tag()
+            wait_for(app, lambda: not info.busy)
+            assert "Replace the saved material" in messages.shown[-1][2]
+            assert load_workbook_data(path).documents[0].document_id == other.entity_id
+            assert JobCertificateStore.for_job(traveler.job_id) == link
+
+            # A tag the operator is typing is never replaced by a phone scan.
+            info.tag.setText("typing")
+            info.offer_phone_tag(labels.scan_payload(sawed))
+            assert info.tag.text() == "typing"
+
+            info.new_job()
+            assert phone.isHidden() and not info.tag.text()
+        finally:
+            page.close()
+
+
+def test_phone_scan_is_unavailable_not_an_error_when_the_server_cannot_answer(app, shop, messages, monkeypatch):
+    _, _, path = linked_inspection(shop.build)
+
+    def refuse(self, record_id):
+        raise RuntimeError("The server has no phone scan service.")
+
+    monkeypatch.setattr(ApiClient, "job_certificate_for_record", refuse)
+    with LocalApiServer() as server:
+        page = QualityBuilderPage(ApiClient(server.base_url, server.token))
+        try:
+            load(page, path, monkeypatch)
+            phone = page.job_info.phone_tag
+            wait_for(app, lambda: phone.summary.text() == "Phone scan unavailable")
+            assert "no phone scan service" in phone.summary.toolTip() and not page.job_info.tag.text()
+            assert not [shown for shown in messages.shown if shown[0] in ("warning", "critical")]
         finally:
             page.close()
 

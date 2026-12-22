@@ -137,6 +137,15 @@ and tag line from that exact material record. Changing the library record later 
 rewrite a job. Confirming a new attachment replaces the job's link and snapshot together.
 Older links remain readable without a snapshot.
 
+**Material tag scanned on a phone.** A signed-in phone can also scan a job's material tag at the
+saw (see "Phone certificate at the saw" in the API README). The server saves an audited link
+(who, when, the checks that passed, the PDF's sha256 and the certificate version) in
+`job_material_certificates`, one tag per job, and never edits the workbook. Job Info then fills
+**Scan Material Tag** with the same text a desktop scanner would type and notes who scanned it and
+when. Press Enter or **Use Tag** to save it to the workbook through the usual confirmation; the
+job's own certificate is never replaced until you confirm. A certificate that has a
+job link cannot be deleted from the library. Removing or correcting a link is not built yet.
+
 In the legacy editor, browsing/dropping a PDF registers it on Create/Save when a shared document
 root is available. A cert number is required for registration. Outside the configured root,
 the previous standalone copy-next-to-job workflow remains available.
@@ -147,6 +156,7 @@ metadata and IDs, not PDFs: back up the shared Document Folder separately.
 Schema v4 removes PDF uniqueness while retaining existing UUIDs, timestamps, metadata and
 planner links atomically. Shared-PDF lines are included in existing JSON/SQLite recovery.
 All PCs sharing the database should run the updated version before using multi-line packets.
+Schema v6 adds the job link table; it is included in the JSON/SQLite recovery export.
 
 Run from the master shell under **Quality & Tooling**, or use `material-certificates` from the
 shared virtual environment. Install this package before Quality Builder (after

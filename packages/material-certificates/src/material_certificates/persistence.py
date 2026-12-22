@@ -159,7 +159,43 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
     connection.execute("CREATE INDEX IF NOT EXISTS material_certificates_number_idx "
                        f"ON material_certificates({number_sort})")
     connection.execute("CREATE INDEX IF NOT EXISTS material_certificates_hash_idx ON material_certificates(sha256)")
-    record_schema_version(connection, "material_certificates", 5)
+    # v6: the audited job-to-certificate link made at the saw. No REFERENCES to jobs, so this
+    # module stays independent of the job module; a certificate with a link cannot be deleted.
+    run_script(
+        connection,
+        """
+        CREATE TABLE IF NOT EXISTS job_material_certificates (
+            id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL UNIQUE,
+            record_id TEXT NOT NULL,
+            traveler_id TEXT NOT NULL,
+            certificate_id TEXT NOT NULL REFERENCES material_certificates(id) ON DELETE RESTRICT,
+            attached_at TEXT NOT NULL,
+            attached_by_account_id TEXT NOT NULL,
+            attached_by_name TEXT NOT NULL,
+            attached_by_role TEXT NOT NULL,
+            checks_passed TEXT NOT NULL,
+            verified_pdf_sha256 TEXT NOT NULL,
+            certificate_version TEXT NOT NULL,
+            cert_number TEXT NOT NULL,
+            supplier TEXT NOT NULL DEFAULT '',
+            material TEXT NOT NULL DEFAULT '',
+            material_tag TEXT NOT NULL DEFAULT '',
+            heat_number TEXT NOT NULL DEFAULT '',
+            material_class TEXT NOT NULL DEFAULT '',
+            material_subclass TEXT NOT NULL DEFAULT '',
+            file_path TEXT NOT NULL
+        );
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS job_material_certificates_record_idx ON job_material_certificates(record_id)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS job_material_certificates_certificate_idx "
+        "ON job_material_certificates(certificate_id)"
+    )
+    record_schema_version(connection, "material_certificates", 6)
 
 
 def _drop_postgresql_pdf_uniqueness(connection: PostgreSQLConnection) -> None:

@@ -86,14 +86,15 @@ def set_api_client(client: "ApiClient | None") -> None:
         stores.configure(None)
         return
     from erp_api.client import (
-        RemoteCertificateStore, RemoteCustomerStore, RemoteEmployeeStore, RemoteMetrologyLookups,
-        RemotePartBuildStore, RemoteProductionLookups, RemotePurchaseOrderStore,
+        RemoteCertificateStore, RemoteCustomerStore, RemoteEmployeeStore, RemoteJobCertificates,
+        RemoteMetrologyLookups, RemotePartBuildStore, RemoteProductionLookups, RemotePurchaseOrderStore,
     )
 
     stores.configure(stores.QualityStores(
         part_builds=RemotePartBuildStore(client),
         purchase_orders=RemotePurchaseOrderStore(client),
         certificates=RemoteCertificateStore(client),
+        job_certificates=RemoteJobCertificates(client),
         customers=RemoteCustomerStore(client),
         employees=RemoteEmployeeStore(client),
         production=RemoteProductionLookups(client),

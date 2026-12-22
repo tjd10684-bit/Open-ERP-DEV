@@ -260,6 +260,12 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   when a date is picked or typed; Edit Job updates inspector, date and quantity. Scan a tag
   or **Choose from Library...** and confirm. The picker uses the Material Library's ranked search,
   spelling suggestions and Class / Subclass filters, but only lists available materials.
+  **Scan Material Tag** takes the same tag from a phone: when a phone has scanned this job's tag at
+  the saw and it is not yet saved on the job, the field is filled with the same text a desktop
+  scanner would type, and a line below it says who scanned it and when (hover for the supplier,
+  heat/lot and checks that passed). Press Enter or **Use Tag** and confirm exactly as for a desktop
+  scan; nothing is written until then. A tag you are typing is never replaced. The scan is read in
+  the background, and an older server without it shows "Phone scan unavailable" rather than an error.
   **Material Snapshot** stays visible below **Material**, blank until the job has a saved snapshot.
   It shows the supplier, class, subclass, heat/lot, tag line and full material/spec. **Open Cert PDF** beside
   the tag line opens the job's linked certificate. Later changes in

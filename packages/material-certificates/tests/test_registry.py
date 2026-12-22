@@ -178,7 +178,7 @@ def test_old_certificate_schema_upgrades_without_changing_records(store, tmp_pat
         ensure_schema(connection)
         assert connection.execute(
             "SELECT version FROM schema_migrations WHERE module='material_certificates'"
-        ).fetchone()["version"] == 5
+        ).fetchone()["version"] == 6
     assert CertificateStore.class_choices()["STAINLESS STEEL"] == ["316L"]
     assert CertificateStore.pdf(record).is_file()
 

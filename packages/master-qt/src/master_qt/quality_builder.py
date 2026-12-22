@@ -52,6 +52,7 @@ from .quality_inspection import InspectionPanel
 from .quality_plan import PlanPanel, show_stock_image_manager
 from .quality_results import ResultsPanel
 from .requests import RequestOwner, api_context
+from .phone_tag import PhoneTag
 from .widgets import ElidedLabel, PageLayout, RecordPicker, hint
 
 logger = logging.getLogger(__name__)
@@ -289,6 +290,11 @@ class JobInfoPanel(RequestOwner, QWidget):
         self.tag.returnPressed.connect(self.use_tag)
         self.use_tag_button = button("Use Tag", self.use_tag)
         material_fields.addRow("Scan Material Tag:", field_row(self.tag, self.use_tag_button))
+        self.phone_tag = PhoneTag(client)
+        self.phone_tag.scanned.connect(self.offer_phone_tag)
+        self.phone_tag.relevant.connect(lambda shown: material_fields.setRowVisible(self.phone_tag, shown))
+        material_fields.addRow("", self.phone_tag)
+        material_fields.setRowVisible(self.phone_tag, False)
         self.cert_number = short(read_only("Material Cert Number"), 18)
         material_fields.addRow("Cert Number:", self.cert_number)
         self.cert_path = read_only("Material Certificate")
@@ -391,6 +397,7 @@ class JobInfoPanel(RequestOwner, QWidget):
         self.scan.clear()
         self.tag.clear()
         self._show_material(None)
+        self.phone_tag.set_job(None, "")
         self.production.set_job(None, None)
         self._set_busy(False)
         self.scan_status.setText(SCAN_HINT)
@@ -423,8 +430,9 @@ class JobInfoPanel(RequestOwner, QWidget):
             os.path.normpath(path.parent / document.relative_path) if document and document.relative_path else ""
         )
         self._show_material(document)
-        self.production.set_job(path, inspection)
         self.tag.clear()
+        self.phone_tag.set_job(path, document.document_id if document else "")
+        self.production.set_job(path, inspection)
         self._set_busy(False)
 
     @staticmethod
@@ -509,6 +517,16 @@ class JobInfoPanel(RequestOwner, QWidget):
             picker.deleteLater()
 
         self._start("Material Library", "Loading certificates...", load, pick)
+
+    def offer_phone_tag(self, scan: str) -> None:
+        # Fill the field as a desktop scan would, unless the operator has already typed a tag.
+        if not self.tag.text().strip():
+            self.tag.setText(scan)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # A phone may have scanned the tag while another tab was open.
+        self.phone_tag.refresh()
 
     def use_tag(self) -> None:
         try:

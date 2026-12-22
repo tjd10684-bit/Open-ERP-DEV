@@ -160,7 +160,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   workspace IDs, a copy action, and a private HTTPS server setup pilot. The server pilot uses
   its own user accounts and revocable sessions. The first Phase 3 slice provides role-gated
   Schedule, Calendar, and Board views; server accounts get the built-in Shop Floor, Office,
-  or Admin role from the trusted host. Other business routes and modules remain closed. See the
+  or Admin role from the trusted host. Other business routes and modules remain closed, except the
+  phone certificate-at-saw routes (traveler lookup, certificate lookup, audited attach) that any
+  business role can use; Quality Builder reads that link and fills Scan Material Tag with it.
+  See the
   [workspace and access roadmap](./docs/workspace-and-access-roadmap.md) and
   [API pilot](./packages/erp-api/README.md#start-a-private-https-setup-pilot).
   Phase 4 has server-workspace idle/manual locking, user switching, and periodic session/role
@@ -269,11 +272,16 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   5. Redesign testing: a parallel test set with a log of run times and failures.
   The assistant hooks (item 15), PostgreSQL chooser and server administration don't block it.
 - [ ] **API / PostgreSQL:** verify API workflows and pre-delete snapshots on PostgreSQL, and
-  continue schema-migration and read/write parity work. Invoicing historical Quote/Part pricing
+  continue schema-migration and read/write parity work. The phone certificate-at-saw link
+  (`job_material_certificates`, schema v6) has only run on SQLite. Invoicing historical Quote/Part pricing
   and Part Builder deletion are now API-backed; employee profile editing and local PDF/document
   operations remain outside that boundary. Metrology has an isolated PostgreSQL API round-trip;
   broader workflow coverage and production deployment readiness remain open. Keep SQLite as the
   normal single-user path.
+- [ ] **Phone cert-at-saw follow-ups:** decide who may correct or remove a job's certificate
+  link and how that is audited; add a phone client (Android) on the three routes in the
+  [API README](./packages/erp-api/README.md#phone-certificate-at-the-saw); support more than one
+  certificate per job if the shop needs it.
 - [ ] **Owner acceptance testing of assemblies** (shipped in 0.2.16): Part Builder Sub Component
   BOM and pricing policies, Quote Builder assembly price boxes, component jobs, travelers and Shop
   Board cards, Master Schedule hierarchy. Every PC must run 0.2.16 or later before using

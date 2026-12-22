@@ -69,6 +69,9 @@ of shipped features. Mark items complete after their acceptance checks pass.
   board responses omit financial fields, comments, and invoice records.
 - [x] Test allowed and denied schedule and board operations through the desktop and direct API requests.
   Do not allow the pilot's shared application token to bypass employee permissions.
+- [x] Let a signed-in phone attach a material certificate to a job at the saw: traveler lookup,
+  certificate lookup and an audited attach, each open to any business role. One certificate per
+  job for now. Still to decide: who may correct or remove a link, and how that is audited.
 
 Master Schedule follows the local roles; refine it later if needed:
 

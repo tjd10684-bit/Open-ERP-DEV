@@ -104,7 +104,8 @@ the API checks the current role on each request. Reopen or sign back into the de
 refresh the link and preview.
 
 The client uses `erp_api.client.ApiClient`. In server mode, only the explicitly role-protected
-schedule and board routes below are available; other business routes remain unregistered.
+schedule, board and job-certificate routes below are available; other business routes remain
+unregistered.
 Server Schedule, Shop Board, company-profile, and SQLite backup-policy writes commit in the
 same transaction as their audit entries. The API rolls back the edit if the actor no longer
 has access or the audit write fails. Retention cleanup starts only after the policy commits.
@@ -114,6 +115,40 @@ fails, the entry is rolled back; if the audit commit fails, the server withdraws
 before any SQLite mirroring or pruning runs. This compensates for reported failures; it is
 not a crash-atomic transaction across the database and filesystem. Host-scheduled PostgreSQL
 backups remain outside the API audit history.
+
+### Phone certificate at the saw
+
+A Shop Floor, Office or Admin account on a phone can attach a material certificate to a job
+without touching the inspection workbook:
+
+1. Sign in, then scan the traveler (`lookup-traveler`) and the material tag
+   (`lookup-certificate`) and review what the server returns.
+2. Save (`POST /v1/job-certificates`). The server parses both scans again and repeats every
+   check inside the write: the traveler is current, the tag is registered, the material is not
+   finished, the PDF exists and its sha256 still matches, and the certificate has not changed since
+   the phone reviewed it (`certificate_version`). The link, the actor, the time and the checks that
+   passed are saved with the `job_certificate.attach` audit entry in one transaction; if the
+   audit write fails or the role was removed, nothing is saved.
+
+Attaching does not complete the saw operation, change the traveler or job, or change inventory.
+Each job holds one certificate for now: attaching the same certificate again is a harmless `200`,
+and a different one is refused. Quality Builder reads the link and puts the tag into **Scan Material
+Tag**, exactly as a desktop scan would; **Use Tag** then writes it into the workbook on the desktop.
+The phone and the desktop scanner differ only in where the scan happens. Correcting or removing a
+link is not built yet. A certificate with a link cannot be deleted.
+
+Failures return `{"error": <kind>, "message": ...}`:
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 400 | `invalid` | The scan is not a traveler or certificate QR code, or a field is missing. |
+| 404 | `not_found` | No such traveler, or the tag is not in the material library. |
+| 409 | `not_current` | The traveler, PO line or part build changed; review the job again. |
+| 409 | `unavailable` | The certificate is marked Used / Finished. |
+| 409 | `document` | The certificate PDF is missing, changed or outside the document folder. |
+| 409 | `stale` | The certificate was edited after the phone reviewed it; scan again. |
+| 409 | `already_attached` | The job already has a different certificate; the reply includes `certificate_link`. |
+| 503 | `unavailable` | The database or document folder could not be reached. |
 
 ## Endpoints (version 1, pilot)
 
@@ -128,6 +163,10 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/pilot/schedule` | Returns `show_prices` and `rows`; only registered in server mode. A host-granted role is required. Shop Floor responses omit `quoted_price` and `po_unit_price` entirely. |
 | GET | `/v1/master-schedule/rows` | Role-protected schedule data. Shop Floor receives no prices, invoice details, or comments. |
 | GET, POST, PUT, DELETE | `/v1/shop-board/*` | Role-protected Board reads, progress, routing, station, and machine operations. Shop Floor responses omit prices, invoice details, and comments. |
+| POST | `/v1/job-certificates/lookup-traveler` | Server mode, any business role. Body `{"scan": "OPEN-ERP:TRAVELER:<id>"}`. Checks the traveler is current and returns the job, part, quantity and any certificate already attached. |
+| POST | `/v1/job-certificates/lookup-certificate` | Server mode, any business role. Body `{"scan": "OPEN-ERP:CERT:<uuid>"}`. Runs the Quality Builder checks (registered, material available, PDF present and unchanged) and returns the certificate details plus its `certificate_version`. |
+| POST | `/v1/job-certificates` | Server mode, any business role. Body `traveler_scan`, `certificate_scan`, `certificate_version`. Repeats every check, then saves one audited link (`job_certificate.attach`). `201` when created, `200` when the same certificate was already attached. |
+| GET | `/v1/job-certificates/by-record/{record_id}` | Server and local mode. Returns `certificate_link` (or `null`) for an inspection record: the PO line id, or the job id for a component job. Quality Builder reads this. |
 | PUT | `/v1/master-schedule/rows/{line_id}/comment` | Office or Admin only. |
 | PUT | `/v1/master-schedule/rows/{line_id}/manual-status` | Office or Admin only. |
 | POST | `/v1/master-schedule/close` | Office or Admin only; closes confirmed eligible lines. |

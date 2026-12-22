@@ -43,7 +43,8 @@ from erp_api.client import (
     RemoteFinanceStore, RemoteReconciliationStore,
     RemoteEmployeeRegistryStore,
     RemoteEmployeeStore, RemoteExpenseStore, RemoteMetrologyStore,
-    RemoteInvoiceStore, RemoteJobReviewStore, RemotePurchaseOrderDeletion, RemoteOperationRates, RemotePartBuildDeletion,
+    RemoteInvoiceStore, RemoteJobCertificates, RemoteJobReviewStore, RemotePurchaseOrderDeletion, RemoteOperationRates,
+    RemotePartBuildDeletion,
     RemotePartBuildStore, RemotePurchaseOrderStore, RemoteQuoteFollowUpStore, RemoteQuoteSettingsStore,
     RemoteQuoteStore, RemoteScheduleStore, RemoteSessionStore, RemoteMachineCapacityStore,
 )
@@ -2064,6 +2065,30 @@ def test_remote_certificate_registers_shared_folder_pdf_in_place(server, sample_
             client._request("POST", "/v1/material-certificates/register", payload={**body, "existing_path": path})
         assert refused.value.status in (400, 409)
     assert [item.entity_id for item in CertificateStore.list_records()] == [record.entity_id]
+
+
+def test_local_api_only_reads_the_saw_certificate_link_for_quality_builder(server, sample_invoice, tmp_path):
+    from material_certificates.job_links import JobCertificateStore
+    from material_certificates.persistence import CertificateStore
+    from qms_common import document_store
+
+    document_store.setup_document_root(tmp_path / "Documents")
+    client = ApiClient(server.base_url, server.token)
+    jobs = RemoteJobCertificates(client)
+    record, _ = CertificateStore.register(Certificate(cert_number="SAW-1", heat_number="H9"), _certificate_pdf(tmp_path / "saw.pdf"))
+    assert jobs.for_inspection_record("line-1") is None
+    link, created = JobCertificateStore.attach(
+        job_id="job-1", record_id="line-1", traveler_id="traveler-1", certificate_id=record.entity_id,
+        expected_version=record.updated_at, actor_id="a-1", actor_name="Pat", actor_role="shop_floor",
+        checks_passed=("traveler_current",),
+    )
+    assert created and jobs.for_inspection_record("line-1") == link
+    assert (link.heat_number, link.attached_by_name) == ("H9", "Pat")
+    # Phone attach needs signed-in accounts, so the single-user local API never offers it.
+    for path in ("lookup-traveler", "lookup-certificate", ""):
+        with pytest.raises(ApiError) as error:
+            client._request("POST", f"/v1/job-certificates/{path}".rstrip("/"), payload={"scan": "x"})
+        assert error.value.status in (404, 405)
 
 
 def test_certificate_screen_registers_and_saves_through_the_api(server, sample_invoice, tmp_path, monkeypatch):

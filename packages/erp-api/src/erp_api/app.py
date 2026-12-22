@@ -1514,12 +1514,13 @@ def create_app(
             }
 
     if token is None:
-        from . import server_pilot, server_schedule
+        from . import job_certificates, server_pilot, server_schedule
         from .accounts import AccessRole
 
         auth.register(app)
         server_pilot.register_setup(app)
         server_schedule.register(app)
+        job_certificates.register_server(app)
 
         @app.get("/v1/pilot/schedule", response_model_exclude_unset=True)
         def pilot_schedule(
@@ -1542,12 +1543,13 @@ def create_app(
 
         return app
 
-    from . import agent_reads, blankets, desktop_access, documents, maintenance, settings
+    from . import agent_reads, blankets, desktop_access, documents, job_certificates, maintenance, settings
 
     agent_reads.register(app)
     blankets.register(app)
     desktop_access.register(app)
     documents.register(app)
+    job_certificates.register_local(app)
     maintenance.register(app)
     settings.register(app)
 
