@@ -44,7 +44,7 @@ CONTENTS
     Finance
   Quality & Tooling
     Metrology Library
-    Material Certificates
+    Material Library
     Tooling Library
 
 GETTING STARTED AND SHARED SETTINGS
@@ -202,7 +202,7 @@ when you confirm them; Ctrl+S does not capture or submit a measurement.
 
 Unsaved changes
 Part Builder, Quote Builder, PO Builder, Invoice Builder, Contact Registry,
-Expense Tracker, Material Certificates, Material Planner, Employee Registry,
+Expense Tracker, Material Library, Material Planner, Employee Registry,
 Tooling Library and Finance (its planning scenario) ask the same question
 before New, Open, another record or closing Open ERP replaces work you have
 not saved: "Save the changes to this ... first?" Yes saves, then continues (if
@@ -517,17 +517,25 @@ and extra costs. Quotes, POs, travelers, inspection plans and the Shop Board all
 start from a saved build. Quote Builder and PO Builder pick it with Load Part
 Build... or the Part # suggestions. Job Builder copies its steps and notes onto
 a new traveler; later build edits do not change saved travelers. Inspection
-Plan > Select Part... offers its drawings. Master Schedule and Material Planner
+Plan > Part Number offers its drawings. Master Schedule and Material Planner
 open it with Open in Part Builder..., which starts a new build if none exists.
 
 Opening and saving
 New Part Build asks about unsaved changes first (see Unsaved changes), then clears the form.
-Enter Part # (required), Revision, Customer (a Contact Registry list that also
-accepts typed names) and Description. Typing in Part # suggests saved builds;
-pick one to open it (asking first if there are unsaved changes). Open... lists
-saved builds: type in Search or click a heading to sort, then double-click or
-Open. Check Show obsolete to include retired builds. Opening another build also
-asks first if the build on screen has unsaved changes.
+Enter Part # (required), Revision, Customer and Description. Type in Customer
+to narrow the Contact Registry list or enter a one-off name. Type in Part #
+to see saved builds. Pick a suggestion to open that exact revision. Opening
+another build asks first about other unsaved changes. To enter a new part
+number, type it without selecting a suggestion.
+
+Open... lists saved builds. In Open Part Build, type in Search to match any
+combination of part number, revision, customer, description and status. Choose
+a Customer to narrow the results, or All customers to remove that filter.
+In Qt, saved-part searches start with the customer already on the form.
+For example, typing 1042 bracket can find BRK-1042 by number and description.
+Turn on Include obsolete to see retired builds too. If no text matches, Qt
+labels any close spelling suggestions. Click a heading to sort, then select
+a row and click Open or double-click it.
 Save refuses a second build with the same customer, part number and revision
 (ignoring capitals); open the existing build instead. Changing Part #, Revision
 or Customer and pressing Save changes the open build, and if its folder no
@@ -587,6 +595,8 @@ Assemblies (Sub Component)
 For a part made of other saved parts, add a Sub Component step, then edit its linked
 row in Additional Expenses. Select Part... opens the saved-part picker; choose the
 component's build and revision and enter its Quantity per assembly (a whole number).
+In Qt, the search starts with the assembly's customer. Choose All customers to
+find a shared component, or Include obsolete to see retired builds.
 The row previews that component's current build cost, not a selling price. Nested
 assemblies and reused components work. Incomplete rows, missing builds, circular links
 and a component that is still used by an assembly are refused. The links cost the
@@ -630,7 +640,7 @@ Obsolete, reactivate and delete
 Save or discard edits first. Mark Obsolete... retires the revision with an
 optional reason; the build then shows OBSOLETE, the reason, the UTC time and the
 Windows user. Reactivate... reverses it. Obsolete builds keep all history and
-documents and are hidden from part searches unless Show obsolete (or Part
+documents and are hidden from part searches unless Include obsolete (or Part
 Builder > Show obsolete in part search) is checked; using one for new work asks
 first.
 Part Builder > Delete Part Build... is only for unused or test builds. If
@@ -660,7 +670,10 @@ QUOTE BUILDER
 Prepare quotes from part builds and quantity-based pricing.
 
 Quantity, pricing and margin
-Load Part Build... to price a saved build. The Quantity & Pricing table shows
+Choose a Part # suggestion or use Load Part Build... to price a saved build.
+In Qt, only active builds are offered. Changing the part number clears the
+previous revision and cost preview until you select a build. It does not
+change the pricing tiers or lines already added. The Quantity & Pricing table shows
 Quantity, Markup %, Price Each and Margin. Margin is (Price Each - cost) / Price
 Each. Cost includes Total Build Cost plus each Service operation's cost at that
 tier's quantity before Service Markup; assemblies follow their saved pricing
@@ -736,9 +749,10 @@ costs on that line, so later build or rate changes do not alter a saved quote;
 Load Part Build... refreshes current costs for lines you add afterwards.
 
 Lines you will not quote
-Select the line in Quote Lines, click Override Price... and enter 0.00. You are
-asked for the reason; Cancel leaves the price alone. The line then shows No Quote
-in the Pricing column with its reason. On the PDF its price cell reads "No Quote -
+Select one line in Quote Lines and enter 0.00 in Override Price... to open
+No Quote Reason. In Qt, you can also click No Quote... directly. Cancel leaves
+the price and reason unchanged. After you confirm, the Pricing column shows
+No Quote and the reason appears next to it. On the PDF its price cell reads "No Quote -
 see reason (n)", where n is its row number in the quote table. The reasons are
 listed in a second table that always starts on its own page after the quote and
 its closing message (a quote that runs 1.5 pages puts them on page 3): the part
@@ -864,6 +878,11 @@ This does not change saved quotes, quantities, prices or existing PDF files.
 
 PO BUILDER
 Record incoming customer orders, line quantities and due dates.
+
+In Add PO Line, type in Part # and pick the right revision, or use Load Part
+Build... for the full list. In Qt, both searches start with the PO customer.
+All customers widens the list but does not let you link a different customer's
+build. Choose an active saved build before adding the line.
 
 Blanket orders and releases
 A Blanket is the customer's total commitment, for example 300 pieces over the
@@ -1033,8 +1052,9 @@ The original blanket commitment stays unchanged.
 Missing part build link
 Each line needs a linked part build with the same part and revision. If the
 link is missing or wrong, Job Builder looks for active builds with that exact
-part number and revision. Click the suggested part, or choose one from the list
-when there are several (customer and build ID tell them apart), and confirm.
+part number and revision. In Qt, choose Relink Part Build..., check the
+customer, select the matching build and click Save Link. In the older client,
+click the suggested part or choose one from the list and confirm.
 Only this PO line's link changes. With no match, link a saved build in PO
 Builder first. Billed closeout lines support the same link-only repair without
 changing the closeout invoice or its history.
@@ -1130,7 +1150,8 @@ checks or Inspection for recorded measurements, and Results for reports.
 
 Inspection Plan
 - Part Number, Revision and Customer identify the part and report recipient.
-  Select Part... loads the part's reusable inspection plan and drawing.
+  Use the Part Number button (Select Part... in the older client) to load the
+  reusable inspection plan and drawing. Include obsolete shows retired builds.
 - Inspection PDF / Browse chooses the drawing. You can also drop a PDF or a saved
   plan (.xlsx) from File Explorer onto the tab. "Not found" marks a missing PDF.
 - New Plan clears the editor; Load Plan opens a saved plan. Save Plan creates the
@@ -1212,11 +1233,28 @@ browse workbooks, starting at the ERP document folder.
 Ambiguous legacy workbooks and quantities below recorded part counts require
 review rather than overwriting inspection records.
 New Job clears the active job but leaves the selected inspection plan available.
-The Create Job / Save Job button changes with the active job: it creates a workbook
-or saves the current job's edited information and plan, preserving measurements.
-Both actions also save the reusable plan. Select the material certificate first
-if it should be copied into the job folder. Browse or drop a certificate onto the
-tab; dropping a job workbook (.xlsx) loads that job instead.
+Once a job is open, scan a material tag or use Choose from Library... to attach
+a certificate. The picker lists available materials only. Use the same search
+as Material Library, or choose a Class and then a Subclass to narrow the list.
+If there are no direct matches, close spellings are labelled as suggestions.
+Select a row and check the supplier, heat/lot and material before confirming.
+Material Snapshot, below Material, shows the details saved with the job, not
+later changes to the Material Library. Open Cert PDF beside Material Tag Line
+opens the linked certificate. Confirming another attachment replaces the snapshot.
+The panel stays blank without a snapshot. Older jobs keep their certificate links.
+
+Stock and Scrap
+In Qt, use Set Cut Count... below Job to record the number cut
+for this order. After inspection, use Finish Count... to enter all good pieces,
+not just the ones inspected. Use the same buttons to correct either hand count.
+Finished pieces cannot exceed parts cut. Blank means unknown; zero means none.
+Both counts are saved in the inspection workbook.
+Estimated scrap is parts cut minus finished pieces, with a percentage of the
+cut count. Expected stock change compares finished pieces with the linked PO
+line or component quantity, not the inspection sample. A surplus is green and
+a shortage is red. Neither estimate changes the Crystal Ball shelf count.
+For example, with 36 ordered, 40 cut and 38 finished, scrap is 2 pieces (5%)
+and expected stock change is +2. Return to Job Info to refresh the numbers.
 
 Inspection Date
 Type the date as YYYY-MM-DD or click Choose... next to it to pick it from a calendar.
@@ -1961,6 +1999,12 @@ operation): click the one the card goes to, or Complete, and confirm. Every
 operation before it is marked finished. Reopen Last
 Operation corrects an accidental check-off. No timers or employee sign-offs.
 
+In Qt, finishing Saw or the last Inspection offers to record missing counts
+if the job has a linked inspection workbook. Skip finishes the operation
+without entering counts. Cancel leaves the card in place. If a count cannot
+be saved, the move stops. Undo does not erase saved counts; correct them in
+Quality Builder > Job Info > Stock and Scrap.
+
 Move Only changes location without completing work. Drag to the next station:
 Yes finishes the operation, No only relocates, Cancel changes nothing. Unexpected
 drops only relocate. Finish the route before Complete, Invoiced or Delivered. These shop moves
@@ -2234,10 +2278,10 @@ typed by hand is kept until Part Builder has a value for it. A saved plan keeps
 its values until you open it and use Refresh from Part Builder.
 
 Material certificates
-Choose Cert... links the selected lines to a Material Certificates record. Only
+Choose Cert... links the selected lines to a Material Library record. Only
 certificates not marked Used / Finished, with their PDF present, can be chosen;
 Open PDF shows one and Use Selected links it. The Cert column shows the cert
-number; the PDF stays in Material Certificates. Clear Cert removes the link.
+number; the PDF stays in Material Library. Clear Cert removes the link.
 
 Cut sheet
 Cut Sheet PDF... saves the plan on screen (saved or not) as a landscape PDF and
@@ -2357,7 +2401,7 @@ that already use it keep their link.
 Inactive companies always sort to the bottom of the list, whichever column or
 direction you sort by, and appear in gray. They stay selectable and editable;
 reactivate one by clearing its Inactive flag.
-Supplier choices in Tooling Library and Material Certificates follow the same
+Supplier choices in Tooling Library and Material Library follow the same
 rule. Dropdowns and name/contact-code searches refresh without clearing saved
 or typed names. Quote's Requested By suggestions also hide people when the
 company is inactive. History views still resolve inactive records; Document
@@ -2881,10 +2925,10 @@ remain per computer; lookup_lists.json is now only a legacy migration source,
 not a way to edit the shared lists. The prefix that used to be kept in this
 computer's settings.json is no longer read; an administrator sets the shared one.
 
-MATERIAL CERTIFICATES
+MATERIAL LIBRARY
 Manage material certificates and their attachments.
-Material Certificates, under Quality & Tooling, is the library of mill and
-material certificates for the material you buy. Register each certificate PDF
+Material Library, under Quality & Tooling, holds mill and material
+certificates for the material you buy. Register each certificate PDF
 once; inspection jobs and Material Planner then link to the stored PDF instead
 of keeping their own copies, so one certificate can serve many jobs.
 
@@ -2961,12 +3005,12 @@ Actual Size / 100% (not Fit). Test one label and scan its QR code before printin
 Labels use saved metadata. Certificate PDFs and earlier label versions are never overwritten.
 
 Using certificates in other modules
-In Quality Builder > Job Info, Choose from Registry... picks an available
-certificate (Use Selected, or double-click), or scan a material label into
-Scan Material Tag and press Enter or Use Tag. Either fills the Material Cert
-Number and the stored PDF; Create Job or Save Job saves the link without
-copying the PDF. A PDF browsed or dropped on Job Info is registered here when
-the job is saved. In Material Planner, select plan lines and use Choose
+In Quality Builder > Job Info, open the job and use Choose from Library...
+or scan a material label into Scan Material Tag and press Enter or Use Tag.
+Confirm to save a link to the PDF and the exact material line. The workbook
+keeps a snapshot of the supplier, class, subclass, heat/lot, tag line and
+material/spec. You can read these details even without a workspace connection.
+In Material Planner, select plan lines and use Choose
 Cert... or Clear Cert; the Cert column and Cut Sheet PDF show the cert number.
 Gather Documents in Invoice Builder and Master Schedule offers linked PDFs
 under Material Certificates. Database recovery keeps certificate details and

@@ -14,7 +14,9 @@ from uuid import uuid4
 from part_builder.persistence import ensure_schema as ensure_part_schema
 from qms_common.customer_links import ensure_customer_link
 from qms_common.database import (
+    Connection,
     DatabaseError,
+    StaleRecordError,
     initialize_database,
     open_connection,
     record_schema_version,
@@ -26,6 +28,7 @@ from qms_common.database import (
     table_exists,
     table_names,
 )
+from qms_common.database_adapter import HybridRow
 
 from .po_model import PurchaseOrder, PurchaseOrderLineItem, optional_unit_price, order_display_number
 
@@ -450,17 +453,19 @@ class PurchaseOrderStore:
             record = connection.execute(
                 "SELECT * FROM purchase_orders WHERE id = ?", (entity_id,)
             ).fetchone()
-            if record is None:
-                return None
-            line_item_rows = connection.execute(
-                """
-                SELECT id, part_number, revision, quantity, due_date, part_build_id, unit_price
-                FROM purchase_order_line_items WHERE purchase_order_id = ? ORDER BY position
-                """,
-                (entity_id,),
-            ).fetchall()
-            parent = connection.execute("SELECT po_number FROM purchase_orders WHERE id=?",
-                                        (record["blanket_order_id"],)).fetchone()
+            return PurchaseOrderStore._from_row(connection, record) if record is not None else None
+
+    @staticmethod
+    def _from_row(connection: Connection, record: sqlite3.Row | HybridRow) -> PurchaseOrder:
+        line_item_rows = connection.execute(
+            """
+            SELECT id, part_number, revision, quantity, due_date, part_build_id, unit_price
+            FROM purchase_order_line_items WHERE purchase_order_id = ? ORDER BY position
+            """,
+            (record["id"],),
+        ).fetchall()
+        parent = connection.execute("SELECT po_number FROM purchase_orders WHERE id=?",
+                                    (record["blanket_order_id"],)).fetchone()
         return PurchaseOrder(
             entity_id=record["id"],
             po_number=record["po_number"],
@@ -552,7 +557,11 @@ class PurchaseOrderStore:
         return skipped
 
     @staticmethod
-    def save(purchase_order: PurchaseOrder, as_new: bool = False) -> str:
+    def save(
+        purchase_order: PurchaseOrder, as_new: bool = False, *, baseline: PurchaseOrder | None = None,
+    ) -> str:
+        if baseline is not None and (as_new or baseline.entity_id != purchase_order.entity_id):
+            raise ValueError("The original purchase order ID does not match.")
         prices = [optional_unit_price(line.unit_price) for line in purchase_order.line_items]
         entity_id = str(uuid4()) if as_new else purchase_order.entity_id
         line_item_ids = [
@@ -566,10 +575,14 @@ class PurchaseOrderStore:
                 ensure_schema(connection)
                 connection.commit()
                 begin_write(connection)
-                _validate_blanket_relationship(connection, purchase_order, entity_id)
                 previous = connection.execute(
                     "SELECT * FROM purchase_orders WHERE id = ?", (entity_id,)
                 ).fetchone()
+                if baseline is not None and (
+                    previous is None or PurchaseOrderStore._from_row(connection, previous) != baseline
+                ):
+                    raise StaleRecordError("This PO has changed or was deleted. Reopen it before saving.")
+                _validate_blanket_relationship(connection, purchase_order, entity_id)
                 if previous:
                     protected = connection.execute(
                         """SELECT l.* FROM purchase_order_line_items l WHERE l.purchase_order_id=?

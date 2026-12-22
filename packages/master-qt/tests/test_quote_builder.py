@@ -12,7 +12,7 @@ from PySide6.QtCore import QDate, QSettings, Qt
 from PySide6.QtGui import QContextMenuEvent, QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFileDialog, QGroupBox, QLineEdit, QMenu, QMessageBox, QTreeWidget,
+    QApplication, QComboBox, QDialog, QFileDialog, QGroupBox, QInputDialog, QLineEdit, QMenu, QMessageBox, QTreeWidget,
 )
 
 from customer_registry.customer_model import Contact, Customer
@@ -166,6 +166,53 @@ def test_quote_preserves_saved_prices_until_explicit_save(app, tmp_path, monkeyp
             window.close()
 
 
+def test_zero_override_and_no_quote_prompt_before_changing_the_selected_line(app, workspace, monkeypatch):
+    client, _ = workspace
+    quote = Quote(quote_number="Decline", part_number="P-1", value_add_cost_snapshot=10)
+    quote.add_line_item(5)
+    quote.add_line_item(10)
+    saved = client.save_quote(quote, as_new=True)
+    page = QuoteBuilderPage(client)
+    prices = iter(["0.00", "0", "12.50"])
+    monkeypatch.setattr("master_qt.quote_builder.edit_fields", lambda *args: [next(prices)])
+    prompts = []
+    answers = iter([("", False), ("Cannot hold tolerance", True), ("Out of scope", True)])
+
+    def reason(parent, title, prompt, *, text):
+        prompts.append((title, prompt, text))
+        return next(answers)
+
+    monkeypatch.setattr(QInputDialog, "getText", reason)
+    try:
+        page.load_quote(saved.entity_id)
+        wait_for(app, lambda: not page.busy)
+        page.lines.selectRow(1)
+        before = page.quote.to_dict()
+        page.actions["Override Price..."].click()
+        assert len(prompts) == 1 and prompts[0][0] == "No Quote Reason"
+        assert "P-1" in prompts[0][1] and "line 2" in prompts[0][1]
+        assert not page.dirty and page.quote.to_dict() == before
+
+        page.actions["Override Price..."].click()
+        assert page.lines.item(1, 5).text() == "No Quote"
+        assert page.lines.item(1, 6).text() == "Cannot hold tolerance"
+        page.actions["No Quote..."].click()
+        assert prompts[-1][2] == "Cannot hold tolerance"
+        page.actions["Save"].click()
+        wait_for(app, lambda: not page.busy)
+        first, second = client.quote(saved.entity_id).line_items
+        assert not first.is_no_quote and second.is_no_quote and second.no_quote_reason == "Out of scope"
+
+        page.lines.selectRow(1)
+        page.actions["Override Price..."].click()
+        assert len(prompts) == 3
+        assert page.lines.item(1, 3).text() == "12.50" and not page.lines.item(1, 6).text()
+        page.lines.selectAll()
+        assert not page.actions["No Quote..."].isEnabled()
+    finally:
+        page.close()
+
+
 def test_quantity_crossing_four_digit_total_keeps_pricing_and_lines_in_place(app, workspace, tmp_path):
     client, _ = workspace
     quote = client.save_quote(Quote(
@@ -183,7 +230,8 @@ def test_quantity_crossing_four_digit_total_keeps_pricing_and_lines_in_place(app
         page = window.stack.currentWidget()
         page.load_quote(quote.entity_id)
         wait_for(app, lambda: not page.busy)
-        page.splitter.setSizes([650, 650])
+        part_width, pricing_width = page.splitter.sizes()
+        assert abs(part_width - pricing_width) <= 1
 
         def layout_at(quantity, total):
             page.quantity.setValue(quantity)
@@ -388,6 +436,81 @@ def test_historical_salesperson_and_stale_quote_keep_the_draft(app, workspace, m
         page.close()
 
 
+def test_part_autocomplete_stages_revision_and_edit_clears_only_the_preview(app, workspace):
+    client, _ = workspace
+    part = client.save_part_build(PartBuild(
+        part_number="BRK-1042", customer="Example", revision="B", description="Bracket",
+        expense_lines=[ExpenseLine(name="Stock", cost=10)],
+    ), as_new=True)
+    client.save_part_build(PartBuild(part_number="BRK-1042", customer="Other", revision="B"), as_new=True)
+    page = QuoteBuilderPage(client)
+    page.show()
+    try:
+        wait_for(app, lambda: not page.busy)
+        page.fields["customer"].setText("Example")
+        field = page.fields["part_number"]
+        assert not field.isReadOnly()
+        field.setFocus()
+        QTest.keyClicks(field, "1042")
+        popup = page.part_completer.popup()
+        wait_for(app, popup.isVisible)
+        assert popup.model().rowCount() == 1
+        assert not page.actions["Add to Quote"].isEnabled()
+        QTest.keyClick(popup, Qt.Key.Key_Down)
+        QTest.keyClick(popup, Qt.Key.Key_Return)
+        wait_for(app, lambda: not page.busy)
+        assert page.quote.part_build_id == part.entity_id and page.fields["revision"].text() == "B"
+        assert page.quote.part_cost_snapshot == 10
+        page.actions["Add to Quote"].click()
+        page.fields["quote_number"].setText("SEARCH-1")
+        page.actions["Save"].click()
+        wait_for(app, lambda: not page.busy)
+        frozen = page.quote.to_dict()["line_items"]
+        field.setFocus()
+        field.selectAll()
+        QTest.keyClicks(field, "different")
+        wait_for(app, lambda: not page.part_completer.busy)
+        assert not page.quote.part_build_id and not page.fields["revision"].text()
+        assert not page.quote.part_cost_snapshot and not page.actions["Add to Quote"].isEnabled()
+        assert page.quote.to_dict()["line_items"] == frozen
+        page.session_restore(page.session_draft())
+        assert field.text() == "different" and not page.actions["Add to Quote"].isEnabled()
+        page.actions["Save"].click()
+        wait_for(app, lambda: not page.busy)
+        saved = client.quote(page.quote.entity_id)
+        assert not saved.part_number and not saved.part_build_id
+        assert saved.to_dict()["line_items"] == frozen
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("change", ["obsolete", "missing"])
+def test_part_suggestion_rechecks_the_build_while_the_popup_is_open(app, workspace, monkeypatch, change):
+    client, _ = workspace
+    part = client.save_part_build(PartBuild(part_number="CAP-918", revision="A"), as_new=True)
+    page = QuoteBuilderPage(client)
+    page.show()
+    try:
+        wait_for(app, lambda: not page.busy)
+        field = page.fields["part_number"]
+        field.setFocus()
+        QTest.keyClicks(field, "918")
+        popup = page.part_completer.popup()
+        wait_for(app, popup.isVisible)
+        if change == "obsolete":
+            client.set_part_build_status(part.entity_id, "Obsolete", "Superseded", part.loaded_version)
+        else:
+            monkeypatch.setattr(client, "part_build", lambda _key: None)
+        QTest.keyClick(popup, Qt.Key.Key_Down)
+        QTest.keyClick(popup, Qt.Key.Key_Return)
+        wait_for(app, lambda: not page.busy)
+        message = "obsolete" if change == "obsolete" else "no longer exists"
+        assert message in page.notice.text() and not page.quote.part_build_id
+        assert field.text() == "918" and not page.actions["Add to Quote"].isEnabled()
+    finally:
+        page.close()
+
+
 def test_assembly_reference_and_workspace_settings_only_reprice_future_lines(app, workspace, monkeypatch):
     client, _ = workspace
     client.save_margin_limits(MarginLimits(Decimal(".4"), Decimal(".6")))
@@ -408,6 +531,7 @@ def test_assembly_reference_and_workspace_settings_only_reprice_future_lines(app
 
     def pick(dialog):
         if dialog.windowTitle() == "Load Part Build":
+            assert dialog.customer_filter.currentText() == "All customers"
             dialog.search.setText("UNIT")
         else:
             previews.append((dialog.proxy.index(0, 0).data(), dialog.proxy.index(0, 1).data()))

@@ -983,6 +983,51 @@ def test_job_review_relinks_and_persists_component_edits_through_api(server, sam
     assert (selection.selected_line_id, selection.component_job_id) == (line.entity_id, component.entity_id)
 
 
+@pytest.mark.parametrize("kind", ["po", "invoice"])
+def test_checked_saves_accept_only_one_concurrent_editor(server, sample_invoice, kind):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from threading import Barrier
+
+    client = ApiClient(server.base_url, server.token)
+    invoice = client.invoice(sample_invoice)
+    baseline = client.purchase_order(invoice.purchase_order_id) if kind == "po" else invoice
+    start = Barrier(2, timeout=10)
+
+    def save(value):
+        editor = ApiClient(server.base_url, server.token)
+        start.wait()
+        try:
+            if kind == "po":
+                return editor.save_purchase_order(replace(baseline, po_number=value), baseline=baseline)
+            return editor.save_invoice(replace(baseline, attn=value), baseline=baseline)
+        except StaleRecordError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(save, ("First", "Second")))
+    assert results.count(None) == 1
+    stored = client.purchase_order(baseline.entity_id) if kind == "po" else client.invoice(baseline.entity_id)
+    assert stored is not None and stored in results
+
+
+def test_checked_invoice_correction_cannot_bypass_payment_conflict(server, sample_invoice):
+    from dataclasses import replace
+
+    client = ApiClient(server.base_url, server.token)
+    original = client.invoice(sample_invoice)
+    client.record_invoice_payment([sample_invoice], "2026-10-01", "Check")
+    with pytest.raises(StaleRecordError):
+        client.save_invoice(replace(original, attn="Correction"), baseline=original, allow_paid=True)
+    paid = client.invoice(sample_invoice)
+    assert paid.attn == original.attn and paid.payment_method == "Check"
+    correction = replace(paid, attn="Correction")
+    with pytest.raises(PaidInvoiceError):
+        client.save_invoice(correction, baseline=paid)
+    client.save_invoice(correction, baseline=paid, allow_paid=True)
+    assert client.invoice(sample_invoice) == correction
+
+
 def test_remote_purchase_order_store_matches_the_local_store(server, sample_invoice):
     client = ApiClient(server.base_url, server.token)
     store = RemotePurchaseOrderStore(client)
@@ -1040,6 +1085,9 @@ def test_remote_purchase_order_store_matches_the_local_store(server, sample_invo
         unused_id, version, OrderAction("E1", "Employee One", "Duplicate", "DELETE"),
     )
     assert snapshot and folder is None
+    assert store.load(unused_id) is None
+    with pytest.raises(StaleRecordError, match="deleted"):
+        client.save_purchase_order(unused, baseline=unused)
     assert store.load(unused_id) is None
     (event,) = store.action_history(unused_id)
     assert (event.action, event.po_number, event.employee_id, event.reason) == (
@@ -1256,7 +1304,9 @@ def test_remote_invoice_store_matches_the_local_store(server, sample_invoice):
 def test_remote_invoice_deletion_matches_local_safeguards(server, sample_invoice, monkeypatch):
     from invoicing import deletion
 
-    store = RemoteInvoiceStore(ApiClient(server.base_url, server.token))
+    client = ApiClient(server.base_url, server.token)
+    store = RemoteInvoiceStore(client)
+    original = client.invoice(sample_invoice)
 
     blockers, version, closeout = store.deletion_references(sample_invoice)
     assert blockers == []
@@ -1281,6 +1331,8 @@ def test_remote_invoice_deletion_matches_local_safeguards(server, sample_invoice
     )
 
     assert snapshot
+    with pytest.raises(StaleRecordError, match="deleted"):
+        client.save_invoice(original, baseline=original)
     assert InvoiceStore.load(sample_invoice) is None
 
 
@@ -1908,6 +1960,49 @@ def _certificate_pdf(path, contents=b"%PDF certificate"):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(contents)
     return path
+
+
+def test_remote_certificate_classes_validate_links_protect_edits_and_handle_older_clients(server, sample_invoice, tmp_path):
+    from dataclasses import asdict
+    from qms_common import document_store
+
+    document_store.setup_document_root(tmp_path / "Documents")
+    client = ApiClient(server.base_url, server.token)
+    store = RemoteCertificateStore(client)
+    source = _certificate_pdf(tmp_path / "mill.pdf")
+    store.change_class("add", "TITANIUM")
+    store.change_class("add", "Grade 2", parent="TITANIUM")
+    with pytest.raises(ValueError, match="already exists"):
+        store.change_class("add", "grade 2", parent="TITANIUM")
+    original = Certificate(cert_number="M-1", material_class="STEEL", material_subclass="Grade 2")
+    with pytest.raises(ValueError, match="combination"):
+        store.register(original, source)
+    original.material_class = "TITANIUM"
+    saved, _ = store.register(original, source)
+    with pytest.raises(ValueError, match="in use"):
+        store.change_class("remove", "Grade 2", parent="TITANIUM")
+    with pytest.raises(ValueError, match="subclasses"):
+        store.change_class("remove", "TITANIUM")
+    store.change_class("rename", "TITANIUM", new_name="Ti")
+    store.change_class("rename", "Grade 2", parent="Ti", new_name="GR2")
+    assert store.class_choices()["Ti"] == ["GR2"]
+    with pytest.raises(StaleCertificateError):
+        store.save_metadata(saved)
+    current = store.load(saved.entity_id)
+    assert (current.material_class, current.material_subclass) == ("Ti", "GR2")
+    legacy = asdict(current)
+    del legacy["material_class"], legacy["material_subclass"]
+    client._request("PUT", f"/v1/material-certificates/{saved.entity_id}", payload={**legacy, "notes": "Kept"})
+    updated = store.load(saved.entity_id)
+    assert (updated.material_class, updated.material_subclass, updated.notes) == ("Ti", "GR2", "Kept")
+    updated.material_class = ""
+    with pytest.raises(ValueError, match="combination"):
+        store.save_metadata(updated)
+    updated.material_subclass = ""
+    store.save_metadata(updated)
+    store.change_class("remove", "GR2", parent="Ti")
+    store.change_class("remove", "Ti")
+    assert "Ti" not in store.class_choices()
 
 
 def test_remote_certificate_store_uploads_deduplicates_and_rejects_stale_saves(server, sample_invoice, tmp_path):

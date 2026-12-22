@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Iterable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from math import isfinite
@@ -11,7 +11,7 @@ from PySide6.QtCore import QDate, QEvent, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QContextMenuEvent, QFocusEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox, QCompleter, QDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
-    QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSpinBox,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSpinBox,
     QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 import qtawesome
@@ -33,6 +33,7 @@ from .editing import BuilderPage, RefreshCombo, add_buttons, edit_fields
 from .cpi import update_cpi
 from .date_field import DateField, ISO_DATE_FORMAT
 from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
+from .part_search import PartCompleter, load_active_part, pick_active_part
 from .quote_dialogs import QuoteSettingsDialog, choose_markup, rounding_increment, show_assembly
 from .quote_history import QuoteHistoryDialog
 from .requests import api_context
@@ -177,6 +178,10 @@ class QuoteBuilderPage(BuilderPage):
         part_fields = QFormLayout()
         part_fields.addRow("Part #", self.field("part_number", "Part number"))
         part_fields.addRow("Revision", self.field("revision", "Revision"))
+        self.part_completer = PartCompleter(
+            self, self.fields["part_number"], self.customer_combo.currentText,
+            lambda key: load_active_part(self, key, self.stage),
+        )
         part_layout.addLayout(part_fields)
         self.value_add = QLabel("Value Add Cost: --")
         self.other_cost = hint("Other Charges: --")
@@ -238,8 +243,8 @@ class QuoteBuilderPage(BuilderPage):
         controls.addWidget(self.preset, 1, 4)
         pricing_layout.addLayout(controls)
         self.splitter.addWidget(pricing)
-        self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 2)
+        # Qt clamps each starting size to the pane's minimum before scaling the pair.
+        self.splitter.setSizes([self.splitter.minimumSizeHint().width()] * 2)
         layout.addWidget(self.splitter)
 
         lines = QGroupBox("Quote Lines")
@@ -249,7 +254,7 @@ class QuoteBuilderPage(BuilderPage):
                            multiple=True)
         lines_layout.addWidget(self.lines)
         lines_layout.addLayout(self.button_grid((
-            "Remove Line", "Override Price...", "Restore Calculated", "Sort Lines", "Generate Quote",
+            "Remove Line", "Override Price...", "Restore Calculated", "Sort Lines", "Generate Quote", "No Quote...",
         )))
         layout.addWidget(lines)
         self.setWidget(body)
@@ -266,6 +271,7 @@ class QuoteBuilderPage(BuilderPage):
                       context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
             self.customer_combo.activated.connect(self._choose_customer)
             self.fields["customer"].textChanged.connect(self._customer_changed)
+            self.fields["part_number"].textEdited.connect(self._part_search_edited)
             self.quantity.valueChanged.connect(self.update_preview)
             self.pricing.itemSelectionChanged.connect(self.select_tier)
             self.lines.itemSelectionChanged.connect(self.line_actions)
@@ -274,11 +280,12 @@ class QuoteBuilderPage(BuilderPage):
                 self.fields[key].textChanged.connect(self.mark_dirty)
             self.editor_actions = {
                 "Save": self.save, "Choose Salesperson...": self.salesperson,
-                "Load Part Build...": lambda: self.pick_part(self.stage),
+                "Load Part Build...": lambda: pick_active_part(self, self.customer_combo.currentText(), self.stage),
                 "Quote History...": self.history, "Assembly Breakdown...": self.assembly_breakdown,
                 "Markup Reference...": self.markup_reference,
                 "Apply Preset": self.apply_preset, "Add to Quote": self.add_line,
                 "Remove Line": self.remove_lines, "Override Price...": self.override,
+                "No Quote...": lambda: self.override(no_quote=True),
                 "Restore Calculated": self.restore, "Sort Lines": self.sort_lines, "Follow-up...": self.follow_up,
                 "Generate Quote": self.generate,
             }
@@ -373,6 +380,7 @@ class QuoteBuilderPage(BuilderPage):
                 "lead_time_weeks": self.fields["lead_time"].text(),
                 "quantity_preset": self.preset.currentText(),
                 "line_item_quantity": self.quantity.value(),
+                "part_number_search": self.fields["part_number"].text(),
             },
             "saved_customer": self.saved_customer,
             "salesperson_label": self.fields["salesperson"].text(),
@@ -399,6 +407,8 @@ class QuoteBuilderPage(BuilderPage):
         self.requested_date.setText(fields["date_requested"])
         self.preset.setCurrentText(fields["quantity_preset"])
         self.quantity.setValue(fields["line_item_quantity"])
+        if not quote.part_number:
+            self.fields["part_number"].setText(fields.get("part_number_search", ""))
         self.saved_customer = draft["saved_customer"]
         self.pending_sent_date = pending
         self.mark_dirty()
@@ -450,6 +460,18 @@ class QuoteBuilderPage(BuilderPage):
             picker.deleteLater()
 
         self.run(lambda: self.client.employee_choices(include_inactive=False), select)
+
+    def _part_search_edited(self) -> None:
+        self.mark_dirty()
+        if not self.quote.part_number:
+            return
+        self.quote.clear_staged_part()
+        self.fields["revision"].clear()
+        self.part_source.setText("Choose a saved part from the suggestions or Load Part Build.")
+        self.value_add.setText("Value Add Cost: --")
+        self.other_cost.setText("Other Charges: --")
+        self.build_cost.setText("Total Build Cost: --")
+        self.render_prices()
 
     def stage(self, part: PartBuild) -> None:
         try:
@@ -538,12 +560,13 @@ class QuoteBuilderPage(BuilderPage):
         overridden = any(self.quote.line_items[i.row()].price_overridden for i in rows)
         self.actions["Restore Calculated"].setEnabled(overridden)
         self.actions["Override Price..."].setEnabled(len(rows) == 1)
+        self.actions["No Quote..."].setEnabled(len(rows) == 1)
         self.actions["Sort Lines"].setEnabled(self.lines.rowCount() > 1)
         self.actions["Generate Quote"].setEnabled(self.lines.rowCount() > 0)
 
     def history(self) -> None:
         rows = self.lines.selectionModel().selectedRows()
-        number = self.quote.line_items[rows[0].row()].part_number if rows else self.quote.part_number
+        number = self.quote.line_items[rows[0].row()].part_number if rows else self.fields["part_number"].text().strip()
         QuoteHistoryDialog(self, self.client, number).open()
 
     def markup_reference(self) -> None:
@@ -617,21 +640,36 @@ class QuoteBuilderPage(BuilderPage):
                 self.quote.line_items.pop(row)
             self.reprice()
 
-    def override(self) -> None:
+    def override(self, *, no_quote: bool = False) -> None:
         index = selected_row(self.lines)
         if index is None:
             self.notice.setText("Select a line to override.")
             return
         item = self.quote.line_items[index]
-        values = edit_fields(self, "Override Price", {"Price each": str(item.price_each),
-                                                     "Reason if No Quote ($0)": item.no_quote_reason})
-        if values:
-            try:
-                item.override_price(*values)
-            except ValueError as error:
-                self.failed(error)
+        price = "0"
+        if not no_quote:
+            values = edit_fields(self, "Override Price", {"Price each (0 = No Quote)": str(item.price_each)})
+            if not values:
                 return
-            self.reprice()
+            price = values[0]
+        updated = replace(item)
+        try:
+            updated.override_price(price)
+        except ValueError as error:
+            self.failed(error)
+            return
+        if updated.is_no_quote:
+            reason, accepted = QInputDialog.getText(
+                self, "No Quote Reason",
+                f"Why is {item.part_number or 'this part'} (line {index + 1}) not being quoted?\n"
+                "The customer will see this reason on the quote PDF.",
+                text=item.no_quote_reason,
+            )
+            if not accepted:
+                return
+            updated.no_quote_reason = reason.strip()
+        self.quote.line_items[index] = updated
+        self.reprice()
 
     def restore(self) -> None:
         for index in self.lines.selectionModel().selectedRows():
@@ -859,7 +897,7 @@ class QuoteBuilderPage(BuilderPage):
 
     def _display(self, quote: Quote, *, new: bool) -> None:
         self.quote = quote
-        for key in ("customer", "customer_code", "quote_number", "requested_by", "lead_time"):
+        for key in ("customer", "customer_code", "quote_number", "requested_by", "lead_time", "part_number"):
             self.fields[key].setReadOnly(False)
         for name in self.editor_actions:
             self.actions[name].setEnabled(name != "Follow-up..." or not new)

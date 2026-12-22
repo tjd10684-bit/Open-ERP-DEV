@@ -40,7 +40,7 @@ class ErrorReporter(QObject):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Open ERP Qt client migration")
+    parser = argparse.ArgumentParser(description="Open ERP Qt desktop client")
     parser.add_argument("--layout", action="store_true", help="preview the shell without connecting a workspace")
     args = parser.parse_args()
     setup_logging()

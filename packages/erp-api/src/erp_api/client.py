@@ -49,7 +49,7 @@ from master_schedule.capacity import Machine
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 from material_planner.model import MaterialPlan, PlanLine, plan_from_dict, plan_to_dict
 from material_certificates.persistence import (
-    CERTS_FOLDER, MAX_UPLOAD_BYTES, Certificate, CertificateStore, StaleCertificateError,
+    CERTS_FOLDER, MAX_UPLOAD_BYTES, Certificate, CertificateStore, ClassAction, StaleCertificateError,
 )
 from part_builder.operation_rates import OperationRate, OperationRates
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
@@ -1297,6 +1297,19 @@ class ApiClient:
     def delete_tooling_churn_profile(self, entity_id: str) -> None:
         self._tooling_write("DELETE", f"/v1/tooling/churn-profiles/{quote(entity_id, safe='')}")
 
+    def material_classes(self) -> dict[str, list[str]]:
+        return self._get("/v1/material-classes")
+
+    def change_material_class(
+        self, action: ClassAction, name: str, *, parent: str = "", new_name: str = "",
+    ) -> dict[str, list[str]]:
+        try:
+            return self._request("POST", "/v1/material-classes", payload={
+                "action": action, "name": name, "parent": parent, "new_name": new_name,
+            })
+        except ApiError as error:
+            raise _certificate_error(error) from error
+
     def material_certificate(self, entity_id: str) -> Certificate:
         try:
             return Certificate(**self._get(f"/v1/material-certificates/{quote(entity_id, safe='')}"))
@@ -1384,19 +1397,25 @@ class ApiClient:
         except (KeyError, TypeError, ValueError) as error:
             raise ApiError("The Open ERP API returned invalid purchase order line usage.") from error
 
-    def save_purchase_order(self, order: PurchaseOrder, *, as_new: bool = False) -> PurchaseOrder:
-        body = asdict(order)
-        for line in body["line_items"]:
-            if line["unit_price"] is not None:
-                line["unit_price"] = str(line["unit_price"])
+    def save_purchase_order(
+        self, order: PurchaseOrder, *, as_new: bool = False, baseline: PurchaseOrder | None = None,
+    ) -> PurchaseOrder:
+        if as_new and baseline is not None:
+            raise ValueError("A new purchase order cannot have an original record.")
+        body = _purchase_order_to_json(order)
+        path = f"/v1/purchase-orders/{quote(order.entity_id, safe='')}"
         try:
-            payload = self._request(
-                "POST" if as_new else "PUT",
-                "/v1/purchase-orders" if as_new
-                else f"/v1/purchase-orders/{quote(order.entity_id, safe='')}",
-                payload=body,
-            )
+            if as_new:
+                payload = self._request("POST", "/v1/purchase-orders", payload=body)
+            elif baseline is not None:
+                payload = self._request("POST", f"{path}/checked", payload={
+                    "order": body, "baseline": _purchase_order_to_json(baseline),
+                })
+            else:
+                payload = self._request("PUT", path, payload=body)
         except ApiError as error:
+            if error.status == 409 and _error_kind(error) == "stale":
+                raise StaleRecordError(_error_message(error)) from error
             if error.status == 400 and _error_kind(error) == "invalid":
                 raise ValueError(error.detail["message"]) from error
             raise
@@ -1491,22 +1510,28 @@ class ApiClient:
             raise
         return _invoice_from_json(payload)
 
-    def save_invoice(self, invoice: Invoice, *, as_new: bool = False, allow_paid: bool = False) -> Invoice:
+    def save_invoice(
+        self, invoice: Invoice, *, as_new: bool = False, allow_paid: bool = False, baseline: Invoice | None = None,
+    ) -> Invoice:
         """Save through the API; raises the same errors as ``InvoiceStore.save``."""
-        body = asdict(invoice)
-        for line in body["line_items"]:
-            line["price_each"] = str(line["price_each"])
-            line["extended_price"] = str(line["extended_price"])
+        if as_new and baseline is not None:
+            raise ValueError("A new invoice cannot have an original record.")
+        body = _invoice_to_json(invoice)
+        path = f"/v1/invoices/{quote(invoice.entity_id, safe='')}"
+        params = {"allow_paid": _flag(allow_paid)}
         try:
             if as_new:
                 payload = self._request("POST", "/v1/invoices", payload=body)
+            elif baseline is not None:
+                payload = self._request("POST", f"{path}/checked", params=params, payload={
+                    "invoice": body, "baseline": _invoice_to_json(baseline),
+                })
             else:
-                payload = self._request(
-                    "PUT", f"/v1/invoices/{quote(invoice.entity_id, safe='')}",
-                    params={"allow_paid": _flag(allow_paid)}, payload=body,
-                )
+                payload = self._request("PUT", path, params=params, payload=body)
         except ApiError as error:
             kind = _error_kind(error)
+            if error.status == 409 and kind == "stale":
+                raise StaleRecordError(_error_message(error)) from error
             if error.status == 409 and kind == "paid":
                 raise PaidInvoiceError(error.detail["invoice_number"], error.detail["paid_date"]) from error
             if error.status == 400 and kind == "invalid":
@@ -1917,6 +1942,14 @@ class RemoteCertificateStore:
 
     def __init__(self, client: ApiClient) -> None:
         self._client = client
+
+    def class_choices(self) -> dict[str, list[str]]:
+        return self._client.material_classes()
+
+    def change_class(
+        self, action: ClassAction, name: str, *, parent: str = "", new_name: str = "",
+    ) -> dict[str, list[str]]:
+        return self._client.change_material_class(action, name, parent=parent, new_name=new_name)
 
     def list_records(self, *, available_only: bool = False) -> list[Certificate]:
         return self._client.material_certificates(available_only=available_only)
@@ -3301,6 +3334,14 @@ def _customer_from_json(payload: Any) -> Customer:
         raise ApiError("The Open ERP API returned an invalid contact.") from error
 
 
+def _invoice_to_json(invoice: Invoice) -> dict[str, Any]:
+    body = asdict(invoice)
+    for line in body["line_items"]:
+        line["price_each"] = str(line["price_each"])
+        line["extended_price"] = str(line["extended_price"])
+    return body
+
+
 def _invoice_from_json(payload: Any) -> Invoice:
     try:
         values = dict(payload)
@@ -3313,6 +3354,14 @@ def _invoice_from_json(payload: Any) -> Invoice:
         return Invoice(**values, line_items=lines)
     except (KeyError, TypeError, ValueError) as error:
         raise ApiError("The Open ERP API returned an invalid invoice.") from error
+
+
+def _purchase_order_to_json(order: PurchaseOrder) -> dict[str, Any]:
+    body = asdict(order)
+    for line in body["line_items"]:
+        if line["unit_price"] is not None:
+            line["unit_price"] = str(line["unit_price"])
+    return body
 
 
 def _purchase_order_from_json(payload: Any) -> PurchaseOrder:

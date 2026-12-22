@@ -32,7 +32,8 @@ def workbook(tmp_path):
             part_number="PART", revision="A", customer="Customer", inspection_pdf="drawing.pdf",
             characteristics=[Characteristic(1, description="Width", nominal=1, asset_tag="GAUGE")],
         ),
-        batch=Batch("batch", part_number="PART", revision="A", po_number="RELEASE-R01", expected_quantity=2),
+        batch=Batch("batch", part_number="PART", revision="A", po_number="RELEASE-R01", expected_quantity=2,
+                    parts_cut=40, finished_pieces=0),
         parts=[Part("P1", "batch", part_sequence=1)],
         measurements=[
             Measurement(
@@ -43,7 +44,11 @@ def workbook(tmp_path):
             Measurement("M2", "other-batch", "P1", 1, result="FAIL"),
             Measurement("M3", "batch", "P1", 1, result="SKIP"),
         ],
-        documents=[Document("D1", "batch", "material_cert", "material.pdf", "../material.pdf")],
+        documents=[Document(
+            "D1", "batch", "material_cert", "material.pdf", "../material.pdf",
+            supplier="Mill", material_class="STEEL", material_subclass="A36", material="=2 inch plate",
+            heat_number="00123", material_tag="A36 PLATE",
+        )],
     ))
     return path
 
@@ -54,6 +59,8 @@ def test_inspection_and_packet_share_complete_projection_and_model_types(workboo
         saved = load_workbook(workbook)
         measurements = saved["Measurements"]
         measurements.delete_cols(6, 3)
+        saved["Documents"].delete_cols(7, 6)
+        saved["Batch"].delete_cols(11, 2)
         characteristics = saved["Characteristics"]
         plan = saved["Inspection Plan"]
         for row in range(2, characteristics.max_row + 1):
@@ -68,9 +75,18 @@ def test_inspection_and_packet_share_complete_projection_and_model_types(workboo
     assert isinstance(inspection.plan, InspectionPlan)
     assert isinstance(inspection.plan.characteristics[0], Characteristic)
     assert isinstance(inspection.batch, Batch)
+    assert (inspection.batch.parts_cut, inspection.batch.finished_pieces) == ((None, None) if legacy else (40, 0))
     assert isinstance(inspection.parts[0], Part)
     assert isinstance(inspection.measurements[0], Measurement)
     assert isinstance(inspection.documents[0], Document)
+    doc = inspection.documents[0]
+    assert (doc.supplier, doc.material_class, doc.material_subclass, doc.material, doc.heat_number, doc.material_tag) == (
+        ("", "", "", "", "", "") if legacy else ("Mill", "STEEL", "A36", "=2 inch plate", "00123", "A36 PLATE")
+    )
+    if not legacy:
+        saved = load_workbook(workbook, data_only=True)
+        assert saved["Documents"]["J2"].value == doc.material
+        saved.close()
     assert normalized(inspection) == normalized(projection)
     assert excel_storage.linked_pdf_paths(workbook) == packet.linked_pdf_paths(workbook) == [
         workbook.parent / "drawing.pdf", (workbook.parent / ".." / "material.pdf").resolve(),
@@ -83,6 +99,25 @@ def test_inspection_and_packet_share_complete_projection_and_model_types(workboo
         assert asset_report.default_asset_report_path(source, inspection) == packet.default_asset_report_path(
             source, projection,
         )
+
+
+@pytest.mark.parametrize("cut,finished,reason", [
+    (2.5, 1, "whole number"), (2, -1, "negative"), (2, 3, "cannot exceed"),
+])
+def test_invalid_production_counts_do_not_replace_the_workbook(workbook, cut, finished, reason):
+    original = workbook.read_bytes()
+    inspection = excel_storage.load_workbook_data(workbook)
+    inspection.batch.parts_cut, inspection.batch.finished_pieces = cut, finished
+    with pytest.raises(excel_storage.ExcelStorageError, match=reason):
+        excel_storage.save_workbook_data(workbook, inspection)
+    assert workbook.read_bytes() == original
+
+    saved = load_workbook(workbook)
+    saved["Batch"]["K2"], saved["Batch"]["L2"] = cut, finished
+    saved.save(workbook)
+    saved.close()
+    with pytest.raises(excel_storage.ExcelStorageError, match=reason):
+        excel_storage.load_workbook_data(workbook)
 
 
 @pytest.mark.parametrize("damage,expected", [

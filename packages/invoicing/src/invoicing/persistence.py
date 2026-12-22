@@ -17,6 +17,7 @@ from qms_common.customer_links import current_customer_names, ensure_customer_li
 from qms_common.database import (
     Connection,
     DatabaseError,
+    StaleRecordError,
     initialize_database,
     open_connection,
     record_schema_version,
@@ -25,7 +26,7 @@ from qms_common.database import (
     begin_write,
     table_columns,
 )
-from qms_common.database_adapter import PostgreSQLConnection
+from qms_common.database_adapter import HybridRow, PostgreSQLConnection
 
 from .invoice_model import CLOSEOUT_PART, CloseoutRow, Invoice, InvoiceLineItem
 
@@ -408,16 +409,18 @@ class InvoiceStore:
             record = connection.execute(
                 "SELECT * FROM invoices WHERE id = ?", (entity_id,)
             ).fetchone()
-            if record is None:
-                return None
-            line_item_rows = connection.execute(
-                """
-                SELECT id, purchase_order_line_item_id, part_number, revision,
-                       quantity_invoiced, quantity_shipped, price_each, extended_price
-                FROM invoice_line_items WHERE invoice_id = ? ORDER BY position
-                """,
-                (entity_id,),
-            ).fetchall()
+            return InvoiceStore._from_row(connection, record) if record is not None else None
+
+    @staticmethod
+    def _from_row(connection: Connection, record: sqlite3.Row | HybridRow) -> Invoice:
+        line_item_rows = connection.execute(
+            """
+            SELECT id, purchase_order_line_item_id, part_number, revision,
+                   quantity_invoiced, quantity_shipped, price_each, extended_price
+            FROM invoice_line_items WHERE invoice_id = ? ORDER BY position
+            """,
+            (record["id"],),
+        ).fetchall()
         return Invoice(
             entity_id=record["id"],
             invoice_number=record["invoice_number"],
@@ -446,12 +449,16 @@ class InvoiceStore:
         )
 
     @staticmethod
-    def save(invoice: Invoice, as_new: bool = False, *, allow_paid: bool = False) -> str:
+    def save(
+        invoice: Invoice, as_new: bool = False, *, allow_paid: bool = False, baseline: Invoice | None = None,
+    ) -> str:
         """Insert or update ``invoice``. A paid invoice is only changed with ``allow_paid=True``
         (an explicit, confirmed correction); its paid date and payment record are kept.
 
         A saved blanket closeout (see :meth:`save_blanket_closeout`) can be saved again with new
         header details, but its lines and PO are fixed."""
+        if baseline is not None and (as_new or baseline.entity_id != invoice.entity_id):
+            raise ValueError("The original invoice ID does not match.")
         entity_id = str(uuid4()) if as_new else invoice.entity_id
         line_item_ids = [
             str(uuid4()) if as_new else line_item.entity_id for line_item in invoice.line_items
@@ -465,6 +472,9 @@ class InvoiceStore:
             # Hold the write lock from the quantity check to the write, so two PCs can't both
             # pass the check and over-invoice a line between them.
             begin_write(connection)
+            previous = connection.execute("SELECT * FROM invoices WHERE id = ?", (entity_id,)).fetchone()
+            if baseline is not None and (previous is None or InvoiceStore._from_row(connection, previous) != baseline):
+                raise StaleRecordError("This invoice changed or was deleted. Reopen it before saving.")
             closeout = _is_closeout(connection, entity_id)
             parent = connection.execute(
                 "SELECT order_type FROM purchase_orders WHERE id=?", (invoice.purchase_order_id,)
@@ -475,9 +485,6 @@ class InvoiceStore:
                 raise ValueError("Invoice a linked Release, not the Blanket commitment.")
             _check_po_line_quantities(connection, invoice, entity_id)
             _check_unique_number(connection, invoice_number, entity_id)
-            previous = connection.execute(
-                "SELECT created_at, paid_date, invoice_number FROM invoices WHERE id = ?", (entity_id,)
-            ).fetchone()
             if previous is not None and (previous["paid_date"] or "").strip() and not allow_paid:
                 raise PaidInvoiceError(previous["invoice_number"], previous["paid_date"].strip())
             created_at = previous["created_at"] if previous else now
@@ -682,6 +689,8 @@ class InvoiceStore:
         try:
             with open_connection() as connection:
                 ensure_schema(connection)
+                connection.commit()
+                begin_write(connection)
                 for invoice_id in dict.fromkeys(invoice_ids):
                     query = """UPDATE invoices SET paid_date = ?, payment_method = ?,
                                payment_document = ?, updated_at = ? WHERE id = ?"""

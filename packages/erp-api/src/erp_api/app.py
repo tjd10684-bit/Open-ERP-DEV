@@ -45,7 +45,7 @@ from inspection_tools.reference_data import ReferenceData
 from job_traveler import po_review
 from job_traveler.job_model import Job, JobTraveler, JobTree
 from material_certificates.persistence import (
-    MAX_UPLOAD_BYTES, Certificate, CertificateStore, StaleCertificateError,
+    MAX_UPLOAD_BYTES, Certificate, CertificateStore, ClassAction, StaleCertificateError,
 )
 from master_schedule.board_model import BoardCard, BoardStep
 from master_schedule.board_store import BoardStore
@@ -554,6 +554,8 @@ class CertificateModel(BaseModel):
     entity_id: str = Field(min_length=1, max_length=128)
     cert_number: str = Field(max_length=200)
     supplier: str = Field(default="", max_length=200)
+    material_class: str = Field(default="", max_length=100)
+    material_subclass: str = Field(default="", max_length=100)
     material: str = Field(default="", max_length=2000)
     material_tag: str = Field(default="", max_length=200)
     heat_number: str = Field(default="", max_length=200)
@@ -573,6 +575,13 @@ class CertificateModel(BaseModel):
 
 class CertificateList(BaseModel):
     certificates: list[CertificateModel]
+
+
+class MaterialClassChange(BaseModel):
+    action: ClassAction
+    name: str = Field(min_length=1, max_length=100)
+    parent: str = Field(default="", max_length=100)
+    new_name: str = Field(default="", max_length=100)
 
 
 class CertificateRegisterIn(BaseModel):
@@ -1225,17 +1234,25 @@ def _save_customer(customer: Customer, *, as_new: bool, overwrite: bool) -> Cust
     return CustomerModel.from_customer(customer)
 
 
-def _save_purchase_order(order: PurchaseOrder, *, as_new: bool) -> PurchaseOrderModel:
+def _save_purchase_order(
+    order: PurchaseOrder, *, as_new: bool, baseline: PurchaseOrder | None = None,
+) -> PurchaseOrderModel:
     try:
-        PurchaseOrderStore.save(order, as_new=as_new)
+        PurchaseOrderStore.save(order, as_new=as_new, baseline=baseline)
+    except StaleRecordError as error:
+        raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
     except ValueError as error:
         raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
     return PurchaseOrderModel.from_purchase_order(order)
 
 
-def _save_invoice(invoice: Invoice, *, as_new: bool, allow_paid: bool) -> InvoiceModel:
+def _save_invoice(
+    invoice: Invoice, *, as_new: bool, allow_paid: bool, baseline: Invoice | None = None,
+) -> InvoiceModel:
     try:
-        InvoiceStore.save(invoice, as_new=as_new, allow_paid=allow_paid)
+        InvoiceStore.save(invoice, as_new=as_new, allow_paid=allow_paid, baseline=baseline)
+    except StaleRecordError as error:
+        raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
     except PaidInvoiceError as error:
         raise HTTPException(409, {
             "error": "paid", "invoice_number": error.invoice_number, "paid_date": error.paid_date,
@@ -1649,6 +1666,14 @@ def create_app(
         invoice = payload.to_invoice()
         invoice.entity_id = entity_id
         return _save_invoice(invoice, as_new=False, allow_paid=allow_paid)
+
+    @app.post("/v1/invoices/{entity_id}/checked")
+    def save_checked_invoice(
+        invoice: InvoiceModel, baseline: InvoiceModel, entity_id: invoice_id, allow_paid: bool = False,
+    ) -> InvoiceModel:
+        if invoice.entity_id != entity_id:
+            raise HTTPException(400, {"error": "invalid", "message": "Invoice ID does not match the URL."})
+        return _save_invoice(invoice.to_invoice(), as_new=False, allow_paid=allow_paid, baseline=baseline.to_invoice())
 
     @app.put("/v1/invoices/{entity_id}/paid-date", status_code=204)
     def set_invoice_paid_date(payload: PaidDateIn, entity_id: invoice_id) -> None:
@@ -2239,6 +2264,14 @@ def create_app(
         order = payload.to_purchase_order()
         order.entity_id = entity_id
         return _save_purchase_order(order, as_new=False)
+
+    @app.post("/v1/purchase-orders/{entity_id}/checked")
+    def save_checked_purchase_order(
+        order: PurchaseOrderModel, baseline: PurchaseOrderModel, entity_id: customer_id,
+    ) -> PurchaseOrderModel:
+        if order.entity_id != entity_id:
+            raise HTTPException(400, {"error": "invalid", "message": "PO ID does not match the URL."})
+        return _save_purchase_order(order.to_purchase_order(), as_new=False, baseline=baseline.to_purchase_order())
 
     @app.delete("/v1/purchase-orders/{entity_id}")
     def delete_purchase_order(
@@ -3064,6 +3097,19 @@ def create_app(
                 "message": "The pricing report folder could not be prepared on the API host.",
             }) from error
 
+    @app.get("/v1/material-classes")
+    def material_classes() -> dict[str, list[str]]:
+        return CertificateStore.class_choices()
+
+    @app.post("/v1/material-classes")
+    def change_material_class(payload: MaterialClassChange) -> dict[str, list[str]]:
+        try:
+            return CertificateStore.change_class(
+                payload.action, payload.name, parent=payload.parent, new_name=payload.new_name,
+            )
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+
     @app.get("/v1/material-certificates")
     def material_certificates(available_only: bool = False) -> CertificateList:
         return CertificateList(certificates=[
@@ -3103,7 +3149,12 @@ def create_app(
             raise HTTPException(400, {"error": "invalid", "message": "Certificate ID does not match the URL."})
         record = payload.to_certificate()
         try:
-            CertificateStore.save_metadata(record)
+            # Older clients omit both fields. An explicit pair of empty strings clears them.
+            CertificateStore.save_metadata(
+                record, preserve_classification=payload.model_fields_set.isdisjoint(
+                    {"material_class", "material_subclass"}
+                ),
+            )
         except StaleCertificateError as error:
             raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
         except ValueError as error:

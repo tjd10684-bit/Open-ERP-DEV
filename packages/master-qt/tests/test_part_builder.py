@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 import time
 import tkinter as tk
 
@@ -7,8 +8,9 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QPalette
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QGroupBox, QInputDialog, QMessageBox
 
 from master_qt import part_dialogs
@@ -18,7 +20,9 @@ from master_qt.part_dialogs import ExpenseDialog, RateBook, SaveAsDialog, StepDi
 from master_qt.document_panel import DocumentPanel
 from master_qt.part_files import DRAWINGS, add_drawings
 from master_qt.part_rates import OperationRateDialog, RatesDialog, load_rates
+from master_qt.part_search import PartPicker
 from master_qt.shell import MasterQtShell
+from master_qt.toggle_switch import ToggleSwitch
 from qms_common.theme import LIGHT
 from erp_api.client import ApiClient
 from customer_registry.customer_model import Customer
@@ -29,7 +33,6 @@ from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
 from qms_common import database, document_store
 from qms_common.database import create_database_file
-from master_qt.part_builder import PartPicker
 
 
 def wait_for(app, condition):
@@ -60,7 +63,7 @@ def test_part_builder_layout_is_embedded_and_retained(app, tmp_path):
         info = next(group for group in page.findChildren(QGroupBox) if group.title() == "Part Info")
         drawings = page.drawing_panel.parentWidget()
         assert info.geometry().bottom() < drawings.y() < page.splitter.y() and not page.drawing_panel.expanded
-        assert page.part_number.completer() is not None
+        assert page.part_completer.widget() is page.part_number
         assert page.save_button.menu().actions()[0].text() == "Save As..."
         assert all(not button.isEnabled() for button in page.actions.values())
         assert not page.part_number.isEnabled()
@@ -68,10 +71,7 @@ def test_part_builder_layout_is_embedded_and_retained(app, tmp_path):
         assert page.operations.horizontalHeaderItem(6).text() == "Op Total"
         assert "--" in page.build_summary.text()
         assert page.splitter.count() == 2
-        toolbar_row = page.actions["New Part Build"].geometry()
-        toggle = page.include_obsolete.geometry()
-        assert abs(toggle.center().y() - toolbar_row.center().y()) < toolbar_row.height()
-        assert toggle.left() > page.actions["Documents..."].geometry().right()
+        assert not any(switch.text() == "Include obsolete" for switch in page.findChildren(ToggleSwitch))
         up, down = page.actions["Move Up"], page.actions["Move Down"]
         assert up.text() == down.text() == "" and not up.icon().isNull() and not down.icon().isNull()
         assert up.toolTip().startswith("Move Up:") and "later" in down.toolTip()
@@ -87,10 +87,6 @@ def test_part_builder_layout_is_embedded_and_retained(app, tmp_path):
         window.open_module("master_schedule")
         window.go_back()
         assert window.stack.currentWidget() is page
-        page.include_obsolete.setChecked(True)
-        assert page.show_obsolete_action.isChecked()
-        page.show_obsolete_action.setChecked(False)
-        assert not page.include_obsolete.isChecked()
         window.dark_mode_action.trigger()
         app.processEvents()
         assert window.theme_mode == LIGHT
@@ -467,6 +463,46 @@ def test_part_builder_reads_real_api_and_preserves_data_on_failure(app, tmp_path
             page.close()
 
 
+def test_part_picker_combines_ranked_search_customer_and_obsolete_filters(app):
+    picker = PartPicker(None, [
+        dict(id="1", part_number="A1", customer="Acme", revision="B", description="Large spindle", status="Active"),
+        dict(id="2", part_number="A2", customer="ACME", revision="C", description="Spindle", status="Active"),
+        dict(id="3", part_number="A3", customer="Acme West", revision="C", description="Spindle", status="Active"),
+        dict(id="4", part_number="A4", customer="Acme", revision="C", description="Spindle", status="Obsolete"),
+    ])
+    picker.show()
+
+    def parts():
+        return [picker.proxy.index(row, 0).data() for row in range(picker.proxy.rowCount())]
+
+    try:
+        picker.search.setText("spindle")
+        assert set(parts()) == {"A1", "A2", "A3"}
+        assert picker.customer_filter.count() == 3
+        picker.customer_filter.setCurrentIndex(picker.customer_filter.findData("acme"))
+        assert parts() == ["A2", "A1"]
+        picker.table.selectRow(0)
+        picker.search.setText("a1 spindel")
+        assert parts() == ["A1"] and "suggestions" in picker.match_hint.text()
+        assert not picker.open_button.isEnabled()
+        picker.search.setText("a4 spindle")
+        assert not parts() and picker.match_hint.text()
+        picker.include_obsolete.click()
+        assert parts() == ["A4"] and not picker.match_hint.text()
+        picker.table.selectRow(0)
+        picker.include_obsolete.click()
+        assert not parts() and not picker.open_button.isEnabled()
+        picker.search.clear()
+        picker.customer_filter.setCurrentIndex(0)
+        picker.table.sortByColumn(0, Qt.SortOrder.DescendingOrder)
+        assert parts() == ["A3", "A2", "A1"]
+        picker.table.selectRow(0)
+        picker.open_button.click()
+        assert picker.selected_id == "3"
+    finally:
+        picker.close()
+
+
 def book():
     return RateBook(60, [
         OperationRate("Mill", 1, standard_minutes=5, standard_line_charge=2),
@@ -538,6 +574,149 @@ def saved_part(number="QT-200", revision="A", **extra):
     return build
 
 
+def test_part_suggestion_opens_exact_revision_and_protects_other_edits(app, shop):
+    saved_part("BRK-1042", "A", description="Spindle")
+    target = saved_part("BRK-1042", "B", description="Spindle")
+    saved_part("BRK-1042", "C", status="Obsolete", description="Spindle")
+    with LocalApiServer() as server:
+        page = PartBuilderPage(ApiClient(server.base_url, server.token))
+        page.show()
+        try:
+            field = page.part_number
+            field.setFocus()
+            app.processEvents()
+            QTest.keyClicks(field, "1042")
+            popup = page.part_completer.popup()
+            wait_for(app, popup.isVisible)
+            QTest.keyClicks(popup, " spindel")
+            assert field.text() == "1042 spindel"
+            assert popup.model().rowCount() == 2
+            assert "suggestion" in popup.model().index(0, 0).data().lower()
+            QTest.keyClick(popup, Qt.Key.Key_Down)
+            assert field.text() == "1042 spindel" and page.is_new
+            QTest.keyClick(popup, Qt.Key.Key_Down)
+            QTest.keyClick(popup, Qt.Key.Key_Return)
+            wait_for(app, lambda: not page.busy)
+            assert not shop and page.build.entity_id == target.entity_id
+            assert field.text() == "BRK-1042" and page.revision.text() == "B" and not page.dirty
+
+            page.description.setFocus()
+            page.description.setText("Not saved")
+            field.setFocus()
+            field.selectAll()
+            QTest.keyClicks(field, "1042")
+            wait_for(app, popup.isVisible)
+            QTest.keyClick(popup, Qt.Key.Key_Down)
+            QTest.keyClick(popup, Qt.Key.Key_Return)
+            assert shop[-1][0] == "Unsaved Changes"
+            assert page.build.entity_id == target.entity_id and field.text() == "BRK-1042"
+            assert page.description.text() == "Not saved" and page.dirty
+        finally:
+            page.close()
+
+
+def test_escape_dismisses_pending_part_suggestions_until_the_next_edit(app, shop, monkeypatch):
+    saved_part("QT-220")
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        summaries = client.part_build_summaries
+        release = threading.Event()
+
+        def delayed(**options):
+            assert release.wait(10)
+            return summaries(**options)
+
+        monkeypatch.setattr(client, "part_build_summaries", delayed)
+        page = PartBuilderPage(client)
+        page.show()
+        try:
+            field = page.part_number
+            field.setFocus()
+            app.processEvents()
+            QTest.keyClicks(field, "qt-2")
+            assert page.part_completer.busy
+            QTest.keyClick(field, Qt.Key.Key_Escape)
+            release.set()
+            wait_for(app, lambda: not page.part_completer.busy)
+            popup = page.part_completer.popup()
+            assert not popup.isVisible() and field.text() == "qt-2" and page.dirty
+            QTest.keyClicks(field, "2")
+            wait_for(app, popup.isVisible)
+            QTest.keyClick(popup, Qt.Key.Key_Escape)
+            assert not popup.isVisible() and field.text() == "qt-22"
+        finally:
+            release.set()
+            page.close()
+
+
+def test_part_search_cannot_discard_recovered_edits_while_number_has_focus(app, shop):
+    saved_part("QT-220")
+    with LocalApiServer() as server:
+        page = PartBuilderPage(ApiClient(server.base_url, server.token))
+        page.show()
+        try:
+            page.part_number.setFocus()
+            app.processEvents()
+            draft = page.session_draft()
+            draft["fields"].update(part_number="DRAFT", description="Not saved")
+            page.session_restore(draft)
+            wait_for(app, lambda: not page.busy)
+            page.part_number.setFocus()
+            page.part_number.selectAll()
+            QTest.keyClicks(page.part_number, "220")
+            popup = page.part_completer.popup()
+            wait_for(app, popup.isVisible)
+            QTest.mouseClick(popup.viewport(), Qt.MouseButton.LeftButton,
+                             pos=popup.visualRect(popup.model().index(0, 0)).center())
+            wait_for(app, lambda: not page.busy)
+            assert shop and shop[-1][0] == "Unsaved Changes"
+            assert page.part_number.text() == "DRAFT" and page.description.text() == "Not saved" and page.dirty
+        finally:
+            page.close()
+
+
+def test_open_parts_includes_obsolete_on_demand_and_remembers_ribbon_setting(app, shop, monkeypatch):
+    saved_part("Current")
+    retired = saved_part("Retired", status="Obsolete", status_reason="Replaced")
+    with LocalApiServer() as server:
+        page = PartBuilderPage(ApiClient(server.base_url, server.token))
+        seen = []
+
+        def choose(picker):
+            seen.append((picker.include_obsolete.isChecked(), picker.proxy.rowCount()))
+            if len(seen) == 1:
+                picker.include_obsolete.click()
+                picker.search.setText("Retired")
+                picker.table.selectRow(0)
+                picker.open_selected()
+            return picker.result()
+
+        monkeypatch.setattr(PartPicker, "exec", choose)
+        try:
+            page.actions["Open..."].click()
+            wait_for(app, lambda: not page.busy)
+            assert page.build.entity_id == retired.entity_id and page.show_obsolete_action.isChecked()
+            page.open_parts()
+            wait_for(app, lambda: not page.busy)
+            page.show_obsolete_action.setChecked(False)
+            page.open_parts()
+            wait_for(app, lambda: not page.busy)
+            assert seen == [(False, 1), (True, 2), (False, 1)]
+            page.show()
+            page.part_number.setFocus()
+            app.processEvents()
+            page.part_number.selectAll()
+            QTest.keyClicks(page.part_number, "retired")
+            wait_for(app, lambda: not page.part_completer.busy)
+            assert not page.part_completer.popup().isVisible()
+            page.show_obsolete_action.setChecked(True)
+            QTest.keyClick(page.part_number, Qt.Key.Key_Backspace)
+            wait_for(app, page.part_completer.popup().isVisible)
+            assert "Obsolete" in page.part_completer.completionModel().index(0, 0).data()
+        finally:
+            page.close()
+
+
 def test_customer_list_offers_active_registry_customers(app, shop):
     CustomerStore.save(Customer(name="Acme Tooling", customer_code="AT"))
     CustomerStore.save(Customer(name="Zeta Fabrication", customer_code="ZF"))
@@ -553,11 +732,52 @@ def test_customer_list_offers_active_registry_customers(app, shop):
             names = sorted(page.customer.itemText(index) for index in range(page.customer.count()))
             assert names == ["Acme Tooling", "Zeta Fabrication"]
             assert not page.dirty
-            # Browsing saved parts offers their part numbers but keeps the registry's customers.
-            page.remember([{"part_number": "QT-9", "customer": "Not in the registry"}])
-            assert page.customer.count() == 2
         finally:
             page.customer.hidePopup()
+            page.close()
+
+
+def test_customer_filters_from_first_keystroke_and_while_list_is_open(app, shop):
+    CustomerStore.save(Customer(name="Acme Tooling", customer_code="AT"))
+    CustomerStore.save(Customer(name="Ace Works", customer_code="AW"))
+    CustomerStore.save(Customer(name="West Mill", customer_code="WM"))
+    with LocalApiServer() as server:
+        page = PartBuilderPage(ApiClient(server.base_url, server.token))
+        page.show()
+        customer = page.customer
+        editor = customer.lineEdit()
+        popup = customer.completer().popup()
+
+        def suggestions():
+            wait_for(app, lambda: not customer.busy)
+            model = popup.model()
+            return [model.index(i, 0).data() for i in range(model.rowCount())] if popup.isVisible() else []
+
+        try:
+            editor.setFocus()
+            app.processEvents()
+            QTest.keyClicks(editor, "a")
+            assert suggestions() == ["Ace Works", "Acme Tooling"]
+            customer.hidePopup()
+            assert not popup.isVisible()
+            customer.showPopup()
+            assert suggestions() == ["Ace Works", "Acme Tooling"]
+            QTest.keyClicks(popup, "cM")
+            assert suggestions() == ["Acme Tooling"]
+            QTest.keyClick(popup, Qt.Key.Key_Down)
+            QTest.keyClick(popup, Qt.Key.Key_Return)
+            assert page.draft().customer == "Acme Tooling"
+
+            editor.selectAll()
+            QTest.keyClick(editor, Qt.Key.Key_Backspace)
+            customer.showPopup()
+            assert suggestions() == ["Ace Works", "Acme Tooling", "West Mill"]
+            QTest.keyClicks(popup, "mill")
+            assert suggestions() == ["West Mill"]
+            QTest.keyClicks(popup, "side")
+            assert not suggestions() and page.draft().customer == "millside"
+        finally:
+            customer.hidePopup()
             page.close()
 
 
@@ -731,7 +951,7 @@ def test_rates_dialog_saves_each_change_to_the_workspace(app, shop, monkeypatch)
         dialog.deleteLater()
 
 
-def test_sub_component_dialog_links_a_saved_part_and_refuses_a_circular_link(app, shop):
+def test_sub_component_dialog_links_a_saved_part_and_refuses_a_circular_link(app, shop, monkeypatch):
     child = saved_part("QT-600", expense_lines=[ExpenseLine(name="Stock", cost=2)])
     assembly = saved_part("QT-601")
     with LocalApiServer() as server:
@@ -740,7 +960,18 @@ def test_sub_component_dialog_links_a_saved_part_and_refuses_a_circular_link(app
         dialog = SubComponentDialog(None, client, link, assembly, set())
         with pytest.raises(ValueError, match="Select a saved"):
             dialog.value()
-        dialog.component_id = child.entity_id
+        def choose(picker):
+            assert picker.customer_filter.currentData() == "test customer"
+            picker.search.setText("600 test")
+            assert picker.proxy.rowCount() == 1
+            picker.table.selectRow(0)
+            picker.open_selected()
+            return picker.result()
+
+        monkeypatch.setattr(PartPicker, "exec", choose)
+        dialog.choose.click()
+        wait_for(app, lambda: not dialog.busy)
+        assert dialog.component_id == child.entity_id
         dialog.quantity.setText("3")
         dialog.accept()
         wait_for(app, lambda: not dialog.busy)

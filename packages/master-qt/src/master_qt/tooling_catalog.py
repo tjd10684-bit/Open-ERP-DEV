@@ -7,9 +7,9 @@ from dataclasses import asdict, replace
 from datetime import date
 
 from PySide6.QtCore import QSignalBlocker, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QComboBox, QCompleter, QFormLayout, QGridLayout, QLabel,
+    QComboBox, QFormLayout, QGridLayout, QLabel,
     QLineEdit, QPlainTextEdit, QTabWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -21,7 +21,7 @@ from tooling_library.catalog import (
 from tooling_library.model import SupplierPrice, ToolItem, format_inches, format_money, item_types
 
 from .date_field import DateField
-from .editing import RefreshCombo, button
+from .editing import SupplierCombo, button
 from .flow_layout import flow_row
 from .toggle_switch import ToggleSwitch
 from .tooling_widgets import (
@@ -238,29 +238,14 @@ class CatalogBrowser(QWidget):
         self.view.scrollToItem(row)
 
 
-class SupplierCompleter(QCompleter):
-    def pathFromIndex(self, index) -> str:
-        return index.data(ID)
-
-
 class SupplierDialog(ToolForm):
     def __init__(self, parent: QWidget, store: RemoteCustomerStore | None, supplier: SupplierPrice | None = None) -> None:
         super().__init__(parent, "Supplier Price", 530, 390)
         self.original = supplier or SupplierPrice(price_date=date.today().isoformat())
         form = QFormLayout()
         self.body.addLayout(form)
-        self.supplier = RefreshCombo(
-            (lambda: store.list_summaries(suppliers_only=True, active_only=True)) if store else None,
-            self._choices, self.error.setText, editable=True,
-        )
-        self.supplier.setCompleter(None)
+        self.supplier = SupplierCombo(store, self.error.setText)
         self.supplier.setEditText(self.original.supplier)
-        self.supplier.lineEdit().setPlaceholderText("Supplier name or contact code")
-        self.names = QStandardItemModel(self)
-        completer = SupplierCompleter(self.names, self)
-        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        completer.setFilterMode(Qt.MatchFlag.MatchContains)
-        self.supplier.lineEdit().setCompleter(completer)
         self.part = QLineEdit(self.original.supplier_part)
         self.price = QLineEdit(text(self.original.price))
         self.pack_qty = QLineEdit(text(self.original.pack_qty))
@@ -277,19 +262,6 @@ class SupplierDialog(ToolForm):
         self.body.addWidget(hint("Suggestions are active suppliers from Contact Registry. Typed names are kept."))
         self.add_buttons("OK")
         self.supplier.refresh()
-
-    def _choices(self, rows: list[dict[str, str]]) -> None:
-        current = self.supplier.currentText()
-        with QSignalBlocker(self.supplier):
-            self.supplier.clear()
-            self.names.clear()
-            for row in rows:
-                name, code = row["name"], row["customer_code"]
-                self.supplier.addItem(name)
-                label = QStandardItem(f"{name}  |  {code}" if code else name)
-                label.setData(name, ID)
-                self.names.appendRow(label)
-            self.supplier.setEditText(current)
 
     def value(self) -> SupplierPrice:
         if not self.supplier.currentText().strip():

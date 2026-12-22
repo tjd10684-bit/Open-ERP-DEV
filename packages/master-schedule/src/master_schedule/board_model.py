@@ -115,6 +115,23 @@ class BoardCard:
             return self.current.station
         return self.steps[index + 1].station if index + 1 < len(self.steps) else "Complete"
 
+    def production_count_steps(self, finished: int) -> tuple[bool, bool]:
+        """Does finishing this many operations include Saw or the last Inspection?"""
+        index = self.current_index
+        if not finished or index is None:
+            return False, False
+
+        def stage(step: BoardStep) -> str:
+            if step.station in ("Saw", "Inspection"):
+                return step.station
+            if step.op_type.strip().casefold() == "final inspection":
+                return "Inspection"
+            return suggested_station(step.op_type)
+
+        stages = [stage(step) for step in self.steps[index:]]
+        done = stages[:finished]
+        return "Saw" in done, "Inspection" in done and "Inspection" not in stages[finished:]
+
 
 @dataclass
 class StationLoad:

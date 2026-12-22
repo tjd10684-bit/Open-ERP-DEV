@@ -17,10 +17,11 @@ from part_builder.part_model import ExpenseLine, OperationLine, PartBuild, compo
 
 from .editing import ValidatedDialog, add_buttons
 from .formatting import parse_number as number, plain
+from .part_search import PartPicker
 from .requests import Request
 from .toggle_switch import ToggleSwitch
 from .tooling_widgets import ToolForm, confirm
-from .widgets import RecordPicker, bold, hint, segmented
+from .widgets import bold, hint, segmented
 
 
 @dataclass
@@ -504,14 +505,12 @@ class SubComponentDialog(ToolForm):
         self.run(lambda: client.part_build_summaries(include_obsolete=True), self._show_picker)
 
     def _show_picker(self, summaries: list[dict[str, str]]) -> None:
-        picker = RecordPicker(
-            self, summaries, title="Select Sub Component", action="Select",
-            filter_toggle=("Hide obsolete", lambda row: row.get("status") != "Obsolete"),
-        )
-        if picker.exec() and picker.selected_id:
-            self.revert_to, self.component_id = self.component_id, picker.selected_id
+        key = PartPicker(
+            self, summaries, title="Select Sub Component", action="Select", customer=self.assembly.customer,
+        ).choose()
+        if key:
+            self.revert_to, self.component_id = self.component_id, key
             self.refresh_preview()
-        picker.deleteLater()
 
     def refresh_preview(self) -> None:
         self.token += 1

@@ -34,6 +34,7 @@ from inspection_front_end.modules.tool_lookup import (
     asset_option_matches, asset_options_for_method, load_asset_tag_options,
 )
 from master_front_end import __version__
+from qms_common.inspection_documents import ProductionCounts
 from qms_common.session_core import DraftStore, SessionSaveResult, jsonable
 
 from . import result_colors as colors
@@ -848,6 +849,19 @@ class InspectionPanel(QWidget):
         self.set_result(*READY)
         self.capture.refresh()
 
+    def production_counts_saved(
+        self, path: Path, counts: ProductionCounts, previous: tuple[int, int], saved: tuple[int, int] | None,
+    ) -> None:
+        """Advance only our own matching draft/cache version, without restarting inspection."""
+        if self.job_path != path or self.batch is None:
+            return
+        self.batch.parts_cut, self.batch.finished_pieces = counts
+        if self._loaded_signature == previous:
+            self._loaded_signature = saved
+        if self._workbook_path == path and self._workbook is not None and self._workbook_signature == previous:
+            self._workbook.batch.parts_cut, self._workbook.batch.finished_pieces = counts
+            self._workbook_signature = saved
+
     def clear_job(self) -> None:
         """Clear active job state without changing the inspection plan."""
         if self._recovery_pending:
@@ -1114,8 +1128,8 @@ class InspectionPanel(QWidget):
             self._save_error = None
             return
 
-    def confirm_close(self) -> bool:
-        """Do not close the inspection until recorded results are safely written."""
+    def confirm_workbook_saved(self) -> bool:
+        """Settle recorded results before another edit without discarding work in progress."""
         if self._recovery_pending:
             if self._save_future is not None:
                 wait([self._save_future])
@@ -1131,7 +1145,11 @@ class InspectionPanel(QWidget):
             self._settle_workbook_save(closing=True)
         elif self._save_error is not None:
             self._retry_workbook_save(self._save_error, closing=True)
-        if self._save_error is not None:
+        return self._save_error is None
+
+    def confirm_close(self) -> bool:
+        """Do not close the inspection until recorded results are safely written."""
+        if not self.confirm_workbook_saved():
             return False
         raw_input = self.state in {"In Progress", "Paused", "Decision"} and not self.advance_pending and any(
             entry.text() for entry in (self.measurement_entry, self.input_a_entry, self.input_b_entry)

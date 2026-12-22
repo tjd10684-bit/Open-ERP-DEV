@@ -3,17 +3,17 @@
 from collections.abc import Callable
 from typing import TypeVar
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QMessageBox,
+    QComboBox, QCompleter, QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QMessageBox,
     QPushButton, QScrollArea, QWidget,
 )
 
-from erp_api.client import ApiClient
-from part_builder.part_model import PartBuild
+from erp_api.client import ApiClient, RemoteCustomerStore
 from .date_field import DateField
 from .requests import RequestOwner
-from .widgets import RecordPicker, warning_label
+from .widgets import warning_label
 
 T = TypeVar("T")
 
@@ -22,6 +22,23 @@ def button(text: str, action: Callable[[], None]) -> QPushButton:
     control = QPushButton(text)
     control.clicked.connect(lambda: action())
     return control
+
+
+def registry_search(placeholder: str) -> QLineEdit:
+    search = QLineEdit()
+    search.setAccessibleName("Search")
+    search.setPlaceholderText(placeholder)
+    search.setMinimumWidth(210)
+    search.setClearButtonEnabled(True)
+    return search
+
+
+def registry_combo(name: str, width: int = 12) -> QComboBox:
+    combo = QComboBox()
+    combo.setAccessibleName(name)
+    combo.setMinimumContentsLength(width)
+    combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    return combo
 
 
 def confirm_discard(parent: QWidget, title: str) -> bool:
@@ -120,8 +137,44 @@ class RefreshCombo(RequestOwner, QComboBox):
         self.failed(str(error))
 
 
+class SupplierCompleter(QCompleter):
+    def pathFromIndex(self, index) -> str:
+        return index.data(Qt.ItemDataRole.UserRole)
+
+
+class SupplierCombo(RefreshCombo):
+    """Suggest active suppliers by name or code without replacing typed or historical names."""
+
+    def __init__(self, store: RemoteCustomerStore | None, failed: Callable[[str], None]) -> None:
+        super().__init__(
+            (lambda: store.list_summaries(suppliers_only=True, active_only=True)) if store else None,
+            self._choices, failed, editable=True,
+        )
+        self.setCompleter(None)
+        self.lineEdit().setPlaceholderText("Supplier name or contact code")
+        self.names = QStandardItemModel(self)
+        completer = SupplierCompleter(self.names, self)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self.lineEdit().setCompleter(completer)
+
+    def _choices(self, rows: list[dict[str, str]]) -> None:
+        current = self.currentText()
+        with QSignalBlocker(self):
+            self.clear()
+            self.names.clear()
+            for row in rows:
+                name, code = row["name"], row["customer_code"]
+                self.addItem(name)
+                label = QStandardItem(f"{name}  |  {code}" if code else name)
+                label.setData(name, Qt.ItemDataRole.UserRole)
+                self.names.appendRow(label)
+            self.setCurrentIndex(self.findText(current))
+            self.setEditText(current)
+
+
 class BuilderPage(RequestOwner, QScrollArea):
-    """Common draft lifetime and API-backed part selection for workspace editors."""
+    """Common draft lifetime and API requests for workspace editors."""
 
     changed = Signal()
 
@@ -144,23 +197,3 @@ class BuilderPage(RequestOwner, QScrollArea):
 
     def failed(self, error: Exception) -> None:
         self.notice.setText(str(error))
-
-    def pick_part(self, selected: Callable[[PartBuild], None]) -> None:
-        client = self.client
-        if not client:
-            return
-
-        def load(key: str) -> PartBuild:
-            part = client.part_build(key)
-            if part is None or part.is_obsolete:
-                raise ValueError("This part is missing or obsolete. Choose another part.")
-            return part
-
-        def choose(rows):
-            picker = RecordPicker(self, rows, title="Load Part Build")
-            if picker.exec() and picker.selected_id:
-                key = picker.selected_id
-                self.run(lambda: load(key), selected)
-            picker.deleteLater()
-
-        self.run(lambda: client.part_build_summaries(include_obsolete=False), choose)

@@ -288,6 +288,18 @@ class Quote:
             return 0.0
         return self.non_value_add_cost_snapshot
 
+    def clear_staged_part(self) -> None:
+        """Remove the current pricing inputs without changing tiers or frozen quote lines."""
+        self.part_number = ""
+        self.revision = ""
+        self.part_build_id = ""
+        self.part_build_path = ""
+        self.part_cost_snapshot = 0
+        self.value_add_cost_snapshot = None
+        self.non_value_add_cost_snapshot = 0
+        self.service_operations = []
+        self.assembly_costs = []
+
     def stage_part_build(self, part_build, rates, load=None) -> None:
         """Snapshot ``part_build``'s current costs (priced with ``rates``) as this quote's
         staged part, including its Service ops' pricing inputs.

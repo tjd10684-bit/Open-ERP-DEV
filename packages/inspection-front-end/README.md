@@ -462,9 +462,32 @@ python -m inspection_front_end
     the change. Balloons without a location show a note in
     the drawing window instead of a box.
 
+## Production counts in Qt
+
+The **Batch** table appends two optional whole numbers, **Parts Cut** and **Finished Pieces**.
+Blank means unknown; zero is a recorded count. **Job Info > Stock and Scrap** edits these
+counts without replacing measurements, attachments or the inspection sample quantity.
+The Shop Board can also enter missing counts when finishing Saw or the last Inspection.
+It requires the exact **ERP Link**: the PO line ID for an order, or the job ID for a component.
+It never creates a workbook from a board move. Upgrade all editing PCs together; older
+workbook writers can drop the extra columns.
+
+The finished hand count covers all good pieces, not only inspected pieces. The live scrap
+estimate uses `(cut - finished) / cut` when cut is positive. The older **Summary** sheet's
+Scrap Rate still describes failed inspections, not this production estimate. Expected stock
+change uses the actual order or component quantity and never updates Crystal Ball.
+
 ## Material certificates
 
-Job Info's **Choose from Registry...** searches the shared Material Certificates registry by
+In Qt, **Job Info > Choose from Library...** and **Scan Material Tag** both ask for
+confirmation before saving an attachment to the open job. The workbook's **Documents**
+sheet keeps the six original link columns and adds Supplier, Material Class, Material
+Subclass, Material / Spec, Heat / Lot and Material Tag Line. Job Info shows these as a
+read-only **Material Snapshot**, also available offline. Older links have no snapshot;
+the reader does not fill them from today's library. Use the updated client on all PCs
+editing these workbooks: earlier versions can drop the new columns when saving.
+
+The legacy editor's **Choose from Registry...** searches the shared Material Library by
 cert number, supplier, material, heat/lot or internal ID. Selecting a record fills the number
 and retrieves its stored PDF; Create Job and Save Job link it without copying. A cert number
 can repeat across suppliers, so use the supplier/heat/ID to choose the correct batch.
@@ -488,7 +511,7 @@ partial batches, and manual PO entry is still available. Creating a job for a se
 records its PO-line identity in the workbook, including after a partial-quantity edit or draft
 recovery. The selected line is checked again before saving.
 
-Records marked **Used / Finished** in Material Certificates are excluded from this picker.
+Records marked **Used / Finished** in Material Library are excluded from this picker.
 Their QR tags and browsed duplicate PDFs are rejected for new attachments. Create/Save checks
 availability again in case the material was finished after selection. Existing jobs keep
 their historical certificate links and remain editable even after the material is finished.
@@ -501,7 +524,7 @@ without relocating them. Loaded jobs support selecting a different registry atta
 old unregistered job links remain usable. Standalone jobs outside the Document Folder keep
 the earlier copy-next-to-job behavior.
 
-Material Certificates' **Material Label...** generates a QR material tag for the Brother
+Material Library's **Material Label...** generates a QR material tag for the Brother
 QL-800's DK-2251 roll. In Job Info, focus **Scan Material Tag** and scan using a QR-enabled
 keyboard/HID scanner. Enter submits the scan, or click **Use Tag**. Most scanners send Enter
 automatically, so an accepted scan clears the field and shows **Tag accepted:** with the cert

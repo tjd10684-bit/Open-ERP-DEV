@@ -1,6 +1,6 @@
 """Shared read-only tables, saved-record selection and small page helpers."""
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import TypeVar
 
 from PySide6.QtCore import (
@@ -162,14 +162,17 @@ def tree_items(view: QTreeWidget) -> Iterator[QTreeWidgetItem]:
         pending.extend(item.child(index) for index in range(item.childCount()))
 
 
+PART_COLUMNS = (
+    ("Part #", "part_number"), ("Revision", "revision"), ("Customer", "customer"),
+    ("Description", "description"), ("Status", "status"),
+)
+
+
 class RecordPicker(QDialog):
     def __init__(
-        self, parent: QWidget, summaries: list[dict[str, str]], *,
+        self, parent: QWidget | None, summaries: list[dict[str, str]], *,
         title: str = "Open Part Build",
-        columns: tuple[tuple[str, str], ...] = (
-            ("Part #", "part_number"), ("Revision", "revision"), ("Customer", "customer"),
-            ("Description", "description"), ("Status", "status"),
-        ),
+        columns: tuple[tuple[str, str], ...] = PART_COLUMNS,
         action: str = "Open", prompt: str = "", multiple: bool = False,
         filter_toggle: tuple[str, Callable[[dict[str, str]], bool]] | None = None,
     ) -> None:
@@ -185,25 +188,14 @@ class RecordPicker(QDialog):
         layout = QVBoxLayout(self)
         if prompt:
             layout.addWidget(hint(prompt))
-        search_row = QHBoxLayout()
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Search saved records...")
-        self.search.setAccessibleName("Search saved records")
-        search_row.addWidget(self.search, 1)
         self.filter_switch: ToggleSwitch | None = None
-        if filter_toggle is not None:
-            self.filter_switch = ToggleSwitch(filter_toggle[0])
-            self.filter_switch.setChecked(True)
-            self.filter_switch.toggled.connect(lambda _checked: self._populate())
-            search_row.addWidget(self.filter_switch)
-        layout.addLayout(search_row)
         self.model = QStandardItemModel(self)
         self.model.setHorizontalHeaderLabels([heading for heading, _ in columns])
         self.proxy = QSortFilterProxyModel(self)
         self.proxy.setSourceModel(self.model)
         self.proxy.setFilterKeyColumn(-1)
         self.proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        self.search.textChanged.connect(self.proxy.setFilterFixedString)
+        self._add_filters(layout)
         self.table = QTableView()
         self.table.setModel(self.proxy)
         self.table.verticalHeader().hide()
@@ -230,12 +222,28 @@ class RecordPicker(QDialog):
         layout.addLayout(buttons)
         self._populate()
 
+    def _add_filters(self, layout: QVBoxLayout) -> None:
+        search_row = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search saved records...")
+        self.search.setAccessibleName("Search saved records")
+        self.search.textChanged.connect(self.proxy.setFilterFixedString)
+        search_row.addWidget(self.search, 1)
+        if self.filter_toggle is not None:
+            self.filter_switch = ToggleSwitch(self.filter_toggle[0])
+            self.filter_switch.setChecked(True)
+            self.filter_switch.toggled.connect(self._populate)
+            search_row.addWidget(self.filter_switch)
+        layout.addLayout(search_row)
+
+    def _matching_summaries(self) -> Iterable[dict[str, str]]:
+        if self.filter_toggle and self.filter_switch is not None and self.filter_switch.isChecked():
+            return filter(self.filter_toggle[1], self.summaries)
+        return self.summaries
+
     def _populate(self) -> None:
         self.model.removeRows(0, self.model.rowCount())
-        keep = self.filter_toggle[1] if self.filter_switch is not None and self.filter_switch.isChecked() else None
-        for summary in self.summaries:
-            if keep is not None and not keep(summary):
-                continue
+        for summary in self._matching_summaries():
             items = [QStandardItem(str(summary.get(key, ""))) for _, key in self.columns]
             items[0].setData(summary["id"], Qt.ItemDataRole.UserRole)
             self.model.appendRow(items)

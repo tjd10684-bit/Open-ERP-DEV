@@ -935,6 +935,6 @@ MODULES: list[ModuleEntry] = [
     ),
     # --- Quality & Tooling: standalone compliance/reference systems ---
     ModuleEntry("metrology_library", "Metrology Library", "Quality & Tooling", _build_metrology),
-    ModuleEntry("material_certificates", "Material Certificates", "Quality & Tooling", _build_material_certificates),
+    ModuleEntry("material_certificates", "Material Library", "Quality & Tooling", _build_material_certificates),
     ModuleEntry("tooling_library", "Tooling Library", "Quality & Tooling", _build_tooling_library),
 ]

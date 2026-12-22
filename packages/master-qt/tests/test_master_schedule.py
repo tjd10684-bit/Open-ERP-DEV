@@ -19,11 +19,16 @@ from PySide6.QtWidgets import (
 from crystal_ball.persistence import CrystalBallStore
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
-from erp_api.client import ApiClient, RemoteBoardStore
+from erp_api.client import ApiClient, RemoteBoardStore, RemoteProductionLookups
 from erp_api.local import LocalApiServer
+from inspection_front_end.modules.excel_storage import (
+    Batch, InspectionPlan, InspectionWorkbook, create_workbook, load_workbook_data, save_workbook_data,
+)
+from inspection_front_end.traveler_jobs import ordered_quantity, update_job_header
 from invoicing.invoice_model import Invoice
 from invoicing.persistence import InvoiceStore
-from job_traveler.persistence import JobStore
+from job_traveler.persistence import JobStore, save_job_tree
+from job_traveler.traveler_factory import build_job_tree
 from master_front_end import module_registry
 from master_front_end.access import FULL_ACCESS
 from master_qt import kanban_board
@@ -38,7 +43,7 @@ from master_schedule import blanket_traveler
 from master_schedule.calendar_model import INVOICE_DUE, PO_DUE, QUOTES
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 from part_builder.folders import ensure_part_build_folder_by_id
-from part_builder.part_model import OperationLine, PartBuild
+from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
@@ -670,6 +675,180 @@ def test_board_drops_start_and_finish_operations_and_undo_reopens(app, shop):
             page.close()
 
 
+@pytest.fixture
+def count_job(shop, tmp_path):
+    root = document_store.setup_document_root(tmp_path / "Documents")
+    line = shop.line_items[0]
+    build = PartBuildStore.load(line.part_build_id)
+    build.operation_lines = [
+        OperationLine(op_type="Saw Cut", total_minutes=1),
+        OperationLine(op_type="Inspect", total_minutes=2),
+    ]
+    PartBuildStore.save(build)
+    path = ensure_part_build_folder_by_id(root, build.entity_id) / "inspection.xlsx"
+    create_workbook(path, InspectionWorkbook(
+        InspectionPlan("P-1", "A", "Example"), Batch("B1", "P-1", "A", shop.po_number, expected_quantity=3),
+    ))
+    update_job_header(path, line_id=line.entity_id, po_number=shop.po_number, quantity=3, part="P-1", revision="A")
+    return path
+
+
+def test_board_prompts_on_finishing_saw_and_inspection_only_once(app, shop, count_job, monkeypatch):
+    line = shop.line_items[0].entity_id
+    prompts = []
+
+    def enter(dialog):
+        prompts.append((dialog.finish, dialog.cut.text()))
+        if dialog.finish:
+            dialog.finished.setText("6")
+        else:
+            dialog.cut.setText("7")
+        dialog.accept()
+        return QDialog.result(dialog)
+
+    monkeypatch.setattr(kanban_board.CountDialog, "exec", enter)
+    with LocalApiServer() as server:
+        page, board = open_board(app, server)
+        try:
+            board.drop_card(line, "Saw")
+            assert "Started" in saved(app, board) and prompts == []
+            board.drop_card(line, "Inspection")
+            assert "Counts saved" in saved(app, board)
+            assert prompts == [(False, "")] and load_workbook_data(count_job).batch.counts == (7, None)
+            board.drop_card(line, "Complete")
+            assert "Counts saved" in saved(app, board)
+            assert prompts == [(False, ""), (True, "7")]
+            assert load_workbook_data(count_job).batch.counts == (7, 6)
+            board.undo_last()
+            assert "undone" in saved(app, board)
+            board.drop_card(line, "Complete")
+            assert "Finished" in saved(app, board) and len(prompts) == 2
+            assert load_workbook_data(count_job).batch.counts == (7, 6)
+        finally:
+            page.close()
+
+
+def test_board_count_cancel_conflict_skip_and_other_line(app, shop, count_job, monkeypatch):
+    line, other = [item.entity_id for item in shop.line_items]
+    actions = ["cancel", "conflict", "skip"]
+
+    def respond(dialog):
+        action = actions.pop(0)
+        if action == "cancel":
+            dialog.reject()
+        elif action == "conflict":
+            changed = load_workbook_data(count_job)
+            changed.batch.notes = "Another operator"
+            save_workbook_data(count_job, changed)
+            dialog.cut.setText("12")
+            dialog.accept()
+        else:
+            dialog.skip.click()
+        return QDialog.result(dialog)
+
+    monkeypatch.setattr(kanban_board.CountDialog, "exec", respond)
+    with LocalApiServer() as server:
+        page, board = open_board(app, server)
+        try:
+            board.drop_card(line, "Saw")
+            saved(app, board)
+            board.drop_card(line, "Inspection")
+            assert "cancelled" in saved(app, board) and board.card_by_id(line).location == "Saw"
+            board.drop_card(line, "Inspection")
+            assert "workbook changed" in saved(app, board)
+            assert board.card_by_id(line).location == "Saw"
+            batch = load_workbook_data(count_job).batch
+            assert batch.notes == "Another operator" and batch.parts_cut is None
+            before = count_job.read_bytes()
+            board.drop_card(line, "Inspection")
+            assert "skipped" in saved(app, board) and board.card_by_id(line).location == "Inspection"
+            board.drop_card(other, "Saw")
+            saved(app, board)
+            board.drop_card(other, "Inspection")
+            assert "No linked inspection" in saved(app, board)
+            assert actions == [] and count_job.read_bytes() == before
+        finally:
+            page.close()
+
+
+def test_board_conflict_after_count_save_keeps_the_count_on_retry(app, shop, count_job, monkeypatch):
+    line = shop.line_items[0].entity_id
+    prompts = []
+
+    def enter(dialog):
+        prompts.append(dialog.finish)
+        RemoteBoardStore(board.client).relocate(board.card_by_id(line), "Mill")
+        dialog.cut.setText("8")
+        dialog.accept()
+        return QDialog.result(dialog)
+
+    monkeypatch.setattr(kanban_board.CountDialog, "exec", enter)
+    with LocalApiServer() as server:
+        page, board = open_board(app, server)
+        try:
+            board.drop_card(line, "Saw")
+            saved(app, board)
+            board.drop_card(line, "Inspection")
+            assert "Counts saved, but the board move was not confirmed" in saved(app, board)
+            assert board.card_by_id(line).location == "Mill"
+            assert load_workbook_data(count_job).batch.counts == (8, None)
+            board.drop_card(line, "Saw")
+            saved(app, board)
+            board.drop_card(line, "Inspection")
+            assert "Finished" in saved(app, board) and prompts == [False]
+        finally:
+            page.close()
+
+
+def test_component_finish_through_uses_component_workbook_and_quantity(app, shop, count_job, monkeypatch):
+    component = PartBuildStore.load(shop.line_items[0].part_build_id)
+    step = OperationLine(op_type="Sub Component")
+    assembly = PartBuild(
+        customer="Example", part_number="UNIT", revision="A",
+        operation_lines=[OperationLine(op_type="Mill", total_minutes=1), step],
+        expense_lines=[ExpenseLine(name="Insert", component_build_id=component.entity_id, component_quantity=2,
+                                   linked_operation_id=step.entity_id)],
+    )
+    PartBuildStore.save(assembly)
+    po = PurchaseOrder(customer="Example", po_number="ASSEMBLY")
+    po.add_line_item("UNIT", "A", 5, "2027-02-01", assembly.entity_id)
+    PurchaseOrderStore.save(po)
+    tree = build_job_tree(
+        assembly, 5, "2027-02-01", po.customer, po.po_number, po.entity_id, po.line_items[0].entity_id,
+    )
+    save_job_tree(tree, as_new=True)
+    job = tree.children[0].job
+    path = count_job.with_name("component.xlsx")
+    create_workbook(path, InspectionWorkbook(
+        InspectionPlan("P-1", "A", "Example"), Batch("B2", "P-1", "A", po.po_number, expected_quantity=3),
+    ))
+    update_job_header(path, line_id=job.entity_id, po_number=po.po_number, quantity=3, part="P-1", revision="A")
+
+    def enter(dialog):
+        dialog.cut.setText("12")
+        dialog.finished.setText("9")
+        dialog.accept()
+        return QDialog.result(dialog)
+
+    monkeypatch.setattr(kanban_board.CountDialog, "exec", enter)
+    with LocalApiServer() as server:
+        page, board = open_board(app, server)
+        try:
+            board.drop_card(job.entity_id, "Saw")
+            assert "Started" in saved(app, board)
+            card = board.card_by_id(job.entity_id)
+            board.run_move(card, kanban_board.finish_move(card, 1))
+            assert "Counts saved" in saved(app, board)
+            assert board.card_by_id(job.entity_id).location == "Complete"
+            batch = load_workbook_data(path).batch
+            assert batch.counts == (12, 9) and batch.expected_quantity == 3
+            ordered = ordered_quantity(RemoteProductionLookups(board.client), job.entity_id, "Example", batch)
+            assert ordered == 10 and batch.counts.stock_change(ordered) == -1
+            assert load_workbook_data(count_job).batch.counts == (None, None)
+        finally:
+            page.close()
+
+
 def test_board_moves_without_finishing_and_saves_comments(app, shop):
     line = shop.line_items[0].entity_id
     with LocalApiServer() as server:
@@ -1086,7 +1265,8 @@ def test_unquoted_invoice_uses_build_and_refuses_stale_edits(app, shop, monkeypa
             page.close()
 
 
-def test_invoice_draft_restores_incomplete_fields_and_preserves_original_baseline(app, shop, monkeypatch):
+@pytest.mark.parametrize("late_edit", [False, True])
+def test_invoice_draft_restores_incomplete_fields_and_preserves_original_baseline(app, shop, monkeypatch, late_edit):
     from master_qt.invoice_builder import InvoiceBuilderPage
 
     errors = []
@@ -1102,9 +1282,19 @@ def test_invoice_draft_restores_incomplete_fields_and_preserves_original_baselin
             wait_for(app, lambda: not page.busy)
             page.save()
             wait_for(app, lambda: not page.busy)
-            other = client.invoice(page.invoice.entity_id)
+            second = ApiClient(server.base_url, server.token)
+            other = second.invoice(page.invoice.entity_id)
             other.attn = "Changed elsewhere"
-            client.save_invoice(other)
+            if late_edit:
+                save = client.save_invoice
+
+                def save_after_other(*args, **kwargs):
+                    second.save_invoice(other)
+                    return save(*args, **kwargs)
+
+                monkeypatch.setattr(client, "save_invoice", save_after_other)
+            else:
+                second.save_invoice(other)
 
             page.attn.setText("Recovered attention")
             page.date.setText("2027-")
@@ -1120,7 +1310,8 @@ def test_invoice_draft_restores_incomplete_fields_and_preserves_original_baselin
             page.save()
             wait_for(app, lambda: not page.busy)
             assert len(errors) == 1 and "Reopen" in errors[0]
-            assert client.invoice(other.entity_id).attn == "Changed elsewhere"
+            assert client.invoice(other.entity_id) == other
+            assert page.attn.text() == "Recovered attention" and page.has_unsaved_changes()
         finally:
             page.close()
 

@@ -22,9 +22,9 @@ from typing import Any, Iterable, Optional
 from qms_common import inspection_documents as _reader
 from qms_common.inspection_documents import (
     BATCH_HEADERS, CHARACTERISTIC_HEADERS, DOCUMENT_HEADERS, MEASUREMENT_HEADERS,
-    PART_HEADERS, PLAN_FIELDS, SHEET_BATCH, SHEET_CHARACTERISTICS, SHEET_DOCUMENTS,
+    PART_HEADERS, PLAN_FIELDS, PRODUCTION_HEADERS, SHEET_BATCH, SHEET_CHARACTERISTICS, SHEET_DOCUMENTS,
     SHEET_MEASUREMENTS, SHEET_NAMES, SHEET_PARTS, SHEET_PLAN, SHEET_SUMMARY,
-    ExcelStorageError, loaded_plan as _loaded_plan, require_sheet as _require_sheet,
+    ExcelStorageError, ProductionCounts, loaded_plan as _loaded_plan, require_sheet as _require_sheet,
 )
 # Re-exported: callers import these through excel_storage.
 from qms_common.inspection_documents import VALID_MEASUREMENT_TYPES as VALID_MEASUREMENT_TYPES
@@ -88,6 +88,12 @@ class Batch:
     material_certificate: str = ""
     status: str = "In Progress"
     notes: str = ""
+    parts_cut: int | None = None
+    finished_pieces: int | None = None
+
+    @property
+    def counts(self) -> ProductionCounts:
+        return ProductionCounts(self.parts_cut, self.finished_pieces)
 
 
 @dataclass
@@ -146,6 +152,12 @@ class Document:
     file_name: str
     relative_path: str = ""
     description: str = ""
+    supplier: str = ""
+    material_class: str = ""
+    material_subclass: str = ""
+    material: str = ""
+    heat_number: str = ""
+    material_tag: str = ""
 
 
 @dataclass
@@ -485,8 +497,6 @@ def _write_characteristics(
 
 
 def _write_batch(sheet: Any, batch: Batch, Table: Any, TableStyleInfo: Any) -> None:
-    if "BatchInfo" in sheet.tables:
-        del sheet.tables["BatchInfo"]
     sheet.delete_rows(1, sheet.max_row)
     _write_row(sheet, 1, BATCH_HEADERS)
     _write_row(sheet, 2, (
@@ -500,9 +510,29 @@ def _write_batch(sheet: Any, batch: Batch, Table: Any, TableStyleInfo: Any) -> N
         batch.material_certificate,
         batch.status,
         batch.notes,
+        *_reader.workbook_counts(*batch.counts),
     ))
+    _batch_table(sheet, Table, TableStyleInfo)
+
+
+def _batch_table(sheet: Any, Table: Any, TableStyleInfo: Any) -> None:
     _style_header(sheet, len(BATCH_HEADERS))
-    _add_table(sheet, "A1:J2", "BatchInfo", Table, TableStyleInfo)
+    _add_table(sheet, f"A1:{_column_letter(len(BATCH_HEADERS))}2", "BatchInfo", Table, TableStyleInfo)
+
+
+def write_production_counts(sheet: Any, counts: ProductionCounts) -> None:
+    """Patch the two Batch cells only, extending the table on pre-count workbooks."""
+    values = _reader.workbook_counts(*counts)
+    if sheet.max_column <= 10:
+        _, _, Table, TableStyleInfo = _openpyxl()
+        for column, label in enumerate(PRODUCTION_HEADERS, start=11):
+            sheet.cell(1, column, label)
+        _batch_table(sheet, Table, TableStyleInfo)
+    headings = {cell.value: cell.column for cell in sheet[1][10:]}
+    for label, value in zip(PRODUCTION_HEADERS, values):
+        if label not in headings:
+            raise ExcelStorageError("Unexpected Batch columns. Review the workbook before saving counts.")
+        sheet.cell(2, headings[label]).value = value
 
 
 def _write_parts(sheet: Any, parts: list[Part], Table: Any, TableStyleInfo: Any) -> None:
@@ -635,6 +665,17 @@ def _write_documents(
             document.relative_path,
             document.description,
         ))
+        # Preserve the exact library text, even when a specification looks like an Excel formula.
+        snapshot = (
+            document.supplier, document.material_class, document.material_subclass,
+            document.material, document.heat_number, document.material_tag,
+        )
+        for column, value in enumerate(snapshot, start=7):
+            if len(value) > 32767:
+                raise ExcelStorageError(f"{DOCUMENT_HEADERS[column - 1]} exceeds Excel's 32,767 character limit.")
+            if value:
+                cell = sheet.cell(row, column, value)
+                cell.data_type = "s"
     end = max(2, len(documents) + 1)
     _style_header(sheet, len(DOCUMENT_HEADERS))
-    _add_table(sheet, f"A1:F{end}", "Documents", Table, TableStyleInfo)
+    _add_table(sheet, f"A1:{_column_letter(len(DOCUMENT_HEADERS))}{end}", "Documents", Table, TableStyleInfo)

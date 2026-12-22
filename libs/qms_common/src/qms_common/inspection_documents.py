@@ -2,9 +2,11 @@
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from . import desktop_api
 from .database import open_connection, table_columns
+from .number_input import whole_number
 from .workbook_reader import open_workbook, text
 
 
@@ -42,9 +44,11 @@ INDICATOR_EVIDENCE_FIELDS = {
     "calibration_certificate_path": "indicator_calibration_certificate_path",
     "previous_asset_tag": "indicator_previous_asset_tag",
 }
+PRODUCTION_HEADERS = ("Parts Cut", "Finished Pieces")
 BATCH_HEADERS = (
     "Batch ID", "Part Number", "Revision", "PO Number", "Expected Quantity",
     "Inspection Date", "Inspector", "Material Certificate", "Status", "Notes",
+    *PRODUCTION_HEADERS,
 )
 PART_HEADERS = (
     "Part ID", "Batch ID", "Serial Number", "Part Sequence", "Status",
@@ -62,6 +66,7 @@ MEASUREMENT_HEADERS = (
 )
 DOCUMENT_HEADERS = (
     "Document ID", "Batch ID", "Document Type", "File Name", "Relative Path", "Description",
+    "Supplier", "Material Class", "Material Subclass", "Material / Spec", "Heat / Lot", "Material Tag Line",
 )
 FULL_REPORT_SUBJECT = "Open ERP full inspection report"
 SUMMARY_REPORT_SUBJECT = "Open ERP summary inspection report"
@@ -74,6 +79,54 @@ DEFAULT_TYPES = SimpleNamespace(**{
 
 class ExcelStorageError(RuntimeError):
     """Raised when an inspection workbook cannot be read or written."""
+
+
+class ProductionCounts(NamedTuple):
+    """Production hand counts, independent of the parts sampled for inspection."""
+
+    parts_cut: int | None = None
+    finished_pieces: int | None = None
+
+    @classmethod
+    def parse(cls, parts_cut: object, finished_pieces: object) -> "ProductionCounts":
+        def count(value: object, label: str) -> int | None:
+            if value is None or not str(value).strip():
+                return None
+            number = whole_number(str(value), label)
+            if number < 0:
+                raise ValueError(f"{label} cannot be negative.")
+            if number >= 10**15:
+                raise ValueError(f"{label} exceeds Excel's 15-digit precision.")
+            return number
+
+        cut = count(parts_cut, "Parts cut")
+        finished = count(finished_pieces, "Finished pieces")
+        if cut is not None and finished is not None and finished > cut:
+            raise ValueError("Finished pieces cannot exceed parts cut. Correct the counts before saving.")
+        return cls(cut, finished)
+
+    @property
+    def scrap(self) -> int | None:
+        if self.parts_cut is None or self.finished_pieces is None:
+            return None
+        return self.parts_cut - self.finished_pieces
+
+    @property
+    def scrap_percent(self) -> float | None:
+        scrap = self.scrap
+        return 100 * scrap / self.parts_cut if self.parts_cut and scrap is not None else None
+
+    def stock_change(self, ordered: int | None) -> int | None:
+        if self.finished_pieces is None or ordered is None:
+            return None
+        return self.finished_pieces - ordered
+
+
+def workbook_counts(parts_cut: object, finished_pieces: object) -> ProductionCounts:
+    try:
+        return ProductionCounts.parse(parts_cut, finished_pieces)
+    except ValueError as error:
+        raise ExcelStorageError(str(error)) from error
 
 
 def as_int(value, field_name, default=0):
@@ -199,11 +252,14 @@ def read_batch(sheet, *, factory=SimpleNamespace):
     values = [sheet.cell(2, column).value for column in range(1, 11)]
     if not values[0]:
         raise ExcelStorageError("Batch sheet must contain a Batch ID in row 2.")
+    extra = {sheet.cell(1, col).value: sheet.cell(2, col).value for col in range(11, sheet.max_column + 1)}
+    counts = workbook_counts(*(extra.get(name) for name in PRODUCTION_HEADERS))
     return factory(
         batch_id=text(values[0]), part_number=text(values[1]), revision=text(values[2]),
         po_number=text(values[3]), expected_quantity=as_int(values[4], "Expected Quantity"),
         inspection_date=text(values[5]), inspector=text(values[6]), material_certificate=text(values[7]),
         status=text(values[8]), notes=text(values[9]),
+        parts_cut=counts.parts_cut, finished_pieces=counts.finished_pieces,
     )
 
 
@@ -271,13 +327,21 @@ def read_measurements(sheet, *, factory=SimpleNamespace):
 
 def read_documents(sheet, *, factory=SimpleNamespace):
     documents = []
+    headers = {text(sheet.cell(1, column).value): column for column in range(7, sheet.max_column + 1)}
     for row in range(2, sheet.max_row + 1):
         values = [sheet.cell(row, column).value for column in range(1, 7)]
         if not values[0]:
             continue
+
+        def optional(name):
+            return text(sheet.cell(row, headers[name]).value) if name in headers else ""
+
         documents.append(factory(
             document_id=text(values[0]), batch_id=text(values[1]), document_type=text(values[2]),
             file_name=text(values[3]), relative_path=text(values[4]), description=text(values[5]),
+            supplier=optional("Supplier"), material_class=optional("Material Class"),
+            material_subclass=optional("Material Subclass"), material=optional("Material / Spec"),
+            heat_number=optional("Heat / Lot"), material_tag=optional("Material Tag Line"),
         ))
     return documents
 

@@ -84,10 +84,11 @@ from .editing import ValidatedDialog
 from .flow_layout import flow_row
 from .formatting import parse_number
 from .opening import open_document
+from .part_search import PartPicker
 from .quality_results import format_number
 from .requests import RequestOwner, api_context
 from .toggle_switch import ToggleSwitch
-from .widgets import RecordPicker, SortItem, hint, menu_button, tree
+from .widgets import SortItem, hint, menu_button, tree
 
 PLAN_COLUMNS = (
     ("number", "#", 48),
@@ -1247,12 +1248,11 @@ class PlanPanel(RequestOwner, QWidget):
         self.launch(list_parts, self._pick_part_build, lambda error: self._failed("Select Part", error), freeze=True)
 
     def _pick_part_build(self, summaries) -> None:
-        picker = RecordPicker(self, summaries, title="Select Part Build", action="Select")
-        if not picker.exec() or not picker.selected_id:
+        build_id = PartPicker(
+            self, summaries, title="Select Part Build", action="Select", customer=self.fields["customer"].text(),
+        ).choose()
+        if not build_id or not self._confirm_change("Change Inspection Plan"):
             return
-        if not self._confirm_change("Change Inspection Plan"):
-            return
-        build_id = picker.selected_id
 
         def load_part():
             try:

@@ -7,11 +7,11 @@ from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
 from inspection_front_end.document_folders import find_inspection_job
 from inspection_front_end.modules.excel_storage import (
-    Characteristic, InspectionPlan, Part, Measurement, create_plan_workbook, load_workbook_data,
+    Characteristic, InspectionPlan, Part, Measurement, create_plan_workbook, file_signature, load_workbook_data,
     save_workbook_data,
 )
 from inspection_front_end.modules.general_inspection import get_inspection_filename
-from inspection_front_end.traveler_jobs import sync_traveler_inspection
+from inspection_front_end.traveler_jobs import sync_traveler_inspection, update_production_counts
 from job_traveler.traveler_factory import build_job_and_traveler
 from part_builder.folders import ensure_part_build_folder
 from part_builder.part_model import PartBuild, OperationLine
@@ -19,6 +19,7 @@ from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common import database, document_store
+from qms_common.inspection_documents import ProductionCounts
 
 
 @pytest.fixture
@@ -59,6 +60,35 @@ def test_unchanged_traveler_update_does_not_rewrite_inspection(setup):
     assert updated == path
     assert path.read_bytes() == before_bytes
     assert path.stat().st_mtime_ns == before_mtime
+
+
+def test_production_counts_upgrade_legacy_batch_and_require_unchanged_linked_job(setup):
+    job, traveler, folder, plan, _ = setup
+    create_plan_workbook(folder / get_inspection_filename("A"), plan)
+    path, _ = sync_traveler_inspection(job, traveler)
+    workbook = load_workbook(path)
+    batch = workbook["Batch"]
+    del batch.tables["BatchInfo"]
+    batch.delete_cols(11, 2)
+    workbook.create_sheet("Custom")["A1"] = "=1+2"
+    workbook.save(path)
+    workbook.close()
+    original = path.read_bytes()
+    signature = file_signature(path)
+    counts = ProductionCounts(6, 4)
+    with pytest.raises(ValueError, match="not linked"):
+        update_production_counts(path, counts, expected_signature=signature, line_id="other")
+    assert path.read_bytes() == original
+    update_production_counts(path, counts, expected_signature=signature, line_id=job.purchase_order_line_item_id)
+    with pytest.raises(ValueError, match="changed"):
+        update_production_counts(path, ProductionCounts(8, 7), expected_signature=signature)
+    sync_traveler_inspection(replace(job, quantity=3), traveler)
+    assert load_workbook_data(path).batch.counts == (6, 4)
+    workbook = load_workbook(path)
+    assert workbook["Batch"].tables["BatchInfo"].ref == "A1:L2"
+    assert workbook["ERP Link"]["B1"].value == job.purchase_order_line_item_id
+    assert workbook["Custom"]["A1"].value == "=1+2"
+    workbook.close()
 
 
 def test_create_then_update_preserves_inspection_and_custom_sheets(setup):

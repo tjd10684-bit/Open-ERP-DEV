@@ -277,7 +277,7 @@ def test_registry_certificates_link_multiple_jobs_and_replace_loaded_attachment(
     tabs, tmp_path, monkeypatch, shared_packet,
 ):
     from inspection_front_end.gui import job_info
-    from inspection_front_end.modules.excel_storage import load_workbook_data
+    from inspection_front_end.modules.excel_storage import load_workbook_data, save_workbook_data
     from material_certificates.persistence import Certificate, CertificateStore
     from qms_common import document_store
 
@@ -339,6 +339,9 @@ def test_registry_certificates_link_multiple_jobs_and_replace_loaded_attachment(
     assert not list(first_job.parent.glob("*.pdf"))
     assert not list(second_job.parent.glob("*.pdf"))
     assert source.exists() and other.exists()
+    prior = load_workbook_data(second_job)
+    prior.documents[0].heat_number = "Original heat"
+    save_workbook_data(second_job, prior)
     cert.cert_number = "Corrected 123"
     CertificateStore.save_metadata(cert)
     job.load_job(second_job)
@@ -348,6 +351,7 @@ def test_registry_certificates_link_multiple_jobs_and_replace_loaded_attachment(
     historical = load_workbook_data(second_job)
     assert historical.batch.material_certificate == "123"
     assert historical.documents[0].document_id == cert.entity_id
+    assert historical.documents[0].heat_number == "Original heat"
 
 
 def test_browsed_certificate_registers_once_and_conflicting_number_allows_retry(tabs, tmp_path, monkeypatch):

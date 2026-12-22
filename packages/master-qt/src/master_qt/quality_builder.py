@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import copy
+from dataclasses import astuple
 from datetime import date
 import logging
 import os
@@ -15,40 +16,43 @@ from pathlib import Path
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPushButton,
-    QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget,
+    QDialog, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
+    QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from erp_api.client import ApiClient, RemoteJobReviewStore
-from inspection_front_end.document_folders import find_inspection_job, inspection_line_id, link_from_job
+from inspection_front_end.document_folders import (
+    existing_part_folder, find_inspection_job, inspection_line_id, link_from_job,
+)
 from inspection_front_end.modules.excel_storage import (
     Document, ExcelStorageError, InspectionWorkbook, file_signature, load_workbook_data, save_workbook_data,
 )
 from inspection_front_end.stores import active
-from inspection_front_end.traveler_jobs import sync_traveler_inspection
+from inspection_front_end.traveler_jobs import sync_traveler_inspection, update_production_counts
 from job_traveler import po_review
 from job_traveler.scanning import traveler_id_from_scan
 from master_front_end import __version__, module_registry
 from material_certificates.labels import certificate_id_from_scan
 from material_certificates.persistence import Certificate
-from part_builder.folders import part_build_target
 from qms_common.document_store import DocumentRootNotConfigured, current_document_root
+from qms_common.inspection_documents import ProductionCounts
 from qms_common.measurement_modules.host import start_measurement_modules
 from qms_common.number_input import positive_whole_number
-from qms_common.record_folders import PART_BUILD, locate_record_folder
 
 from .date_field import DateField
 from .editing import button, edit_fields
 from .flow_layout import columns, flow_row
+from .material_certificates import MaterialPicker
 from .opening import open_document
+from .production_counts import CountDialog, StockAndScrap
 from .quality_in_process import InProcessPanel
 from .quality_inspection import InspectionPanel
 from .quality_plan import PlanPanel, show_stock_image_manager
 from .quality_results import ResultsPanel
 from .requests import RequestOwner, api_context
-from .widgets import PageLayout, RecordPicker, hint
+from .widgets import ElidedLabel, PageLayout, RecordPicker, hint
 
 logger = logging.getLogger(__name__)
 
@@ -87,16 +91,6 @@ def read_job(path: Path) -> InspectionWorkbook:
         raise ExcelStorageError(f"Cannot read inspection workbook {path}:\n{error}") from error
 
 
-def part_folder(build) -> Path | None:
-    """The part revision folder, found without creating anything (Tk creates it before preparing a job)."""
-    root = current_document_root()
-    folder = locate_record_folder(root, PART_BUILD, build.entity_id)
-    if folder is not None:
-        return folder
-    target = root / part_build_target(root, build)
-    return target if target.is_dir() else None
-
-
 def inspection_for_line(order_id: str, line_id: str) -> Found | None:
     """The saved inspection for a PO line, or None when an open line has none yet."""
     stores = active()
@@ -104,7 +98,7 @@ def inspection_for_line(order_id: str, line_id: str) -> Found | None:
     build = po_review.build_for_line(line, store=stores.part_builds)
     if build.customer.strip().casefold() != order.customer.strip().casefold():
         raise ValueError(CUSTOMER_MISMATCH)
-    folder = part_folder(build)
+    folder = existing_part_folder(build)
     existing = (
         find_inspection_job(folder, line.part_number, line.revision, order.display_number, line.entity_id)
         if folder is not None else None
@@ -147,7 +141,7 @@ def inspection_for_traveler(scan: str) -> Found | None:
         raise ValueError("The part build for this traveler is no longer available.")
     if build.customer.strip() and build.customer.strip().casefold() != po.customer.strip().casefold():
         raise ValueError(CUSTOMER_MISMATCH)
-    folder = part_folder(build)
+    folder = existing_part_folder(build)
     existing = (
         find_inspection_job(
             folder, job.part_number, job.revision, po.display_number,
@@ -239,6 +233,7 @@ class JobInfoPanel(RequestOwner, QWidget):
     """Open or prepare a job and update its workbook without replacing recorded measurements."""
 
     busy_changed = Signal(bool)
+    counts_saved = Signal(object, object, object, object)
 
     def __init__(self, client: ApiClient | None = None, default_inspector: str = "") -> None:
         super().__init__()
@@ -248,6 +243,7 @@ class JobInfoPanel(RequestOwner, QWidget):
         self.loaded: Callable[[Path, InspectionWorkbook], None] | None = None
         self.cleared: Callable[[], None] | None = None
         self.before_write: Callable[[], bool] = lambda: True
+        self.before_count: Callable[[], bool] = lambda: True
         self.before_change: Callable[[], bool] = lambda: True
         # Tk also asks before replacing a plan that New Job left on view.
         self.plan_shown: Callable[[], bool] = lambda: False
@@ -299,9 +295,8 @@ class JobInfoPanel(RequestOwner, QWidget):
         self.open_cert = QPushButton("Open")
         self.open_cert.clicked.connect(self.open_certificate)
         material_fields.addRow("Certificate:", field_row(self.cert_path, self.open_cert))
-        self.choose_cert = button("Choose from Registry...", self.pick_certificate)
+        self.choose_cert = button("Choose from Library...", self.pick_certificate)
         material_fields.addRow("", flow_row(self.choose_cert))
-        layout.addWidget(columns(job, material))
 
         self.new_button = QPushButton("New Job")
         self.new_button.clicked.connect(self.new_job)
@@ -309,10 +304,43 @@ class JobInfoPanel(RequestOwner, QWidget):
         self.edit_button = button("Edit Job...", self.edit_job)
         self.load_button = QPushButton("Load Job")
         self.load_button.clicked.connect(self.load_job)
-        layout.addWidget(flow_row(self.new_button, self.create_button, self.load_button, self.edit_button))
         self.status = hint("")
         self.status.setAccessibleName("Job status")
-        layout.addWidget(self.status)
+        actions = flow_row(self.new_button, self.create_button, self.load_button, self.edit_button, self.status)
+
+        self.material_snapshot = QGroupBox("Material Snapshot")
+        grid = QGridLayout(self.material_snapshot)
+        grid.setVerticalSpacing(4)
+        grid.setColumnStretch(1, 2)
+        grid.setColumnStretch(3, 1)
+        self.open_snapshot_cert = button("Open Cert PDF", self.open_certificate)
+        self.material_values: dict[str, ElidedLabel] = {}
+        for key, label, row, column in (
+            ("supplier", "Supplier", 0, 0), ("heat_number", "Heat / Lot", 0, 2),
+            ("material_class", "Class", 1, 0), ("material_subclass", "Subclass", 1, 2),
+            ("material_tag", "Material Tag Line", 2, 0),
+        ):
+            grid.addWidget(QLabel(f"{label}:"), row, column)
+            value = ElidedLabel()
+            value.setAccessibleName(label)
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            if key == "material_tag":
+                grid.addWidget(field_row(value, self.open_snapshot_cert), row, 1, 1, 3)
+            else:
+                grid.addWidget(value, row, column + 1)
+            self.material_values[key] = value
+        self.material_spec = QPlainTextEdit()
+        self.material_spec.setAccessibleName("Material / Spec")
+        self.material_spec.setReadOnly(True)
+        self.material_spec.setFixedHeight(self.material_spec.fontMetrics().lineSpacing() * 2 + 14)
+        grid.addWidget(QLabel("Material / Spec:"), 3, 0)
+        grid.addWidget(self.material_spec, 3, 1, 1, 3)
+
+        self.production = StockAndScrap(client, self.edit_counts)
+        layout.addWidget(columns(job, material))
+        layout.addWidget(columns(self.production, self.material_snapshot))
+        layout.addWidget(actions)
         layout.addStretch()
         self.clear_fields()
 
@@ -320,7 +348,8 @@ class JobInfoPanel(RequestOwner, QWidget):
         workspace = self.client is not None
         for widget in (self.scan, self.use_traveler, self.choose_po, self.create_button):
             widget.setEnabled(workspace and not busy)
-        for widget in (self.choose_cert, self.use_tag_button, self.tag, self.edit_button, self.inspection_date):
+        for widget in (self.choose_cert, self.use_tag_button, self.tag, self.edit_button, self.inspection_date,
+                       self.production.cut_button, self.production.finish_button):
             widget.setEnabled(workspace and not busy and self.current_job_path is not None)
         self.new_button.setEnabled(not busy)
         self.load_button.setEnabled(not busy)
@@ -361,9 +390,18 @@ class JobInfoPanel(RequestOwner, QWidget):
         self.inspection_date.clear()
         self.scan.clear()
         self.tag.clear()
+        self._show_material(None)
+        self.production.set_job(None, None)
         self._set_busy(False)
         self.scan_status.setText(SCAN_HINT)
-        self.open_cert.setEnabled(False)
+
+    def _show_material(self, document: Document | None) -> None:
+        for control in (self.open_cert, self.open_snapshot_cert):
+            control.setEnabled(bool(self.cert_path.text()))
+        # A legacy link has no snapshot. Never present today's library entry as historical data.
+        for key, value in self.material_values.items():
+            value.setText(getattr(document, key) if document else "")
+        self.material_spec.setPlainText(document.material if document else "")
 
     def _show(self, path: Path, inspection: InspectionWorkbook) -> None:
         batch = inspection.batch
@@ -384,7 +422,8 @@ class JobInfoPanel(RequestOwner, QWidget):
         self.cert_path.setText(
             os.path.normpath(path.parent / document.relative_path) if document and document.relative_path else ""
         )
-        self.open_cert.setEnabled(bool(self.cert_path.text()))
+        self._show_material(document)
+        self.production.set_job(path, inspection)
         self.tag.clear()
         self._set_busy(False)
 
@@ -394,8 +433,44 @@ class JobInfoPanel(RequestOwner, QWidget):
         return (
             batch.batch_id, batch.part_number, batch.revision, batch.po_number, batch.expected_quantity,
             batch.inspector, batch.inspection_date, batch.material_certificate,
-            tuple(doc.document_id for doc in workbook.documents if doc.document_type == "Material Certificate"),
+            tuple(astuple(doc) for doc in workbook.documents if doc.document_type == "Material Certificate"),
+            workbook.plan.customer,
         )
+
+    @classmethod
+    def _job_for_edit(
+        cls, path: Path, header: tuple, counts: ProductionCounts,
+    ) -> tuple[tuple[int, int], InspectionWorkbook]:
+        signature = file_signature(path)
+        workbook = read_job(path)
+        if signature is None or cls._job_header(workbook) != header or workbook.batch.counts != counts:
+            raise ValueError("The job changed. Reload it before saving.")
+        return signature, workbook
+
+    def edit_counts(self, finish: bool) -> None:
+        path = self.current_job_path
+        if self.client is None or path is None or self.busy:
+            return
+        expected, previous = self._header, self.production.counts
+        dialog = CountDialog(self, path.stem, previous, finish=finish)
+        accepted = dialog.exec()
+        counts = dialog.result
+        dialog.deleteLater()
+        if not accepted or counts == previous or not self.before_count():
+            return
+        line_id = self.production.line_id
+
+        def write():
+            signature, _ = self._job_for_edit(path, expected, previous)
+            update_production_counts(path, counts, expected_signature=signature, line_id=line_id)
+            return signature, file_signature(path)
+
+        def saved(signatures) -> None:
+            self.production.update_counts(counts)
+            self.counts_saved.emit(path, counts, *signatures)
+            self.status.setText("Counts saved.")
+
+        self._start("Stock and Scrap", "Saving counts...", write, saved)
 
     def edit_job(self) -> None:
         values = edit_fields(
@@ -423,19 +498,17 @@ class JobInfoPanel(RequestOwner, QWidget):
             self.inspection_date.setText(saved)
 
     def pick_certificate(self) -> None:
-        def pick(records: list[Certificate]) -> None:
-            rows = [
-                {"id": record.entity_id, "number": record.cert_number, "supplier": record.supplier,
-                 "heat": record.heat_number} for record in records
-            ]
-            picker = RecordPicker(self, rows, title="Material Certificates", columns=(
-                ("Cert #", "number"), ("Supplier", "supplier"), ("Heat / Lot", "heat"),
-            ))
+        def load():
+            store = active().certificates
+            return store.class_choices(), store.list_records(available_only=True)
+
+        def pick(result: tuple[dict[str, list[str]], list[Certificate]]) -> None:
+            picker = MaterialPicker(self, *result)
             if picker.exec() and picker.selected_id:
                 self.attach_certificate(picker.selected_id)
+            picker.deleteLater()
 
-        self._start("Material Certificates", "Loading certificates...",
-                    lambda: active().certificates.list_records(available_only=True), pick)
+        self._start("Material Library", "Loading certificates...", load, pick)
 
     def use_tag(self) -> None:
         try:
@@ -446,11 +519,14 @@ class JobInfoPanel(RequestOwner, QWidget):
         self.attach_certificate(key)
 
     def attach_certificate(self, key: str) -> None:
-        def confirm(record):
+        def confirm(record: Certificate):
+            action = "Replace the saved material" if self.cert_number.text() else "Save this material"
+            spec = self.fontMetrics().elidedText(" ".join(record.material.split()), Qt.TextElideMode.ElideRight, 440)
             if QMessageBox.question(
                 self, "Material Certificate",
-                f"Save certificate {record.cert_number} ({record.supplier}, heat {record.heat_number}) "
-                f"on inspection {self.po_number.text()}?",
+                f"{action} on inspection {self.po_number.text()}?\n\n"
+                f"Certificate: {record.cert_number}\nSupplier: {record.supplier}\n"
+                f"Heat / Lot: {record.heat_number}\nMaterial / Spec: {spec}",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
             ) == QMessageBox.StandardButton.Yes:
                 self.save_details(self.inspector.text(), self.inspection_date.text(), self.quantity.text(), record)
@@ -463,14 +539,11 @@ class JobInfoPanel(RequestOwner, QWidget):
         path = self.current_job_path
         if self.client is None or self.busy or not path or not self.before_write():
             return
-        expected = self._header
+        expected, original_counts = self._header, self.production.counts
 
         def write():
-            signature = file_signature(path)
-            workbook = read_job(path)
+            signature, workbook = self._job_for_edit(path, expected, original_counts)
             batch = workbook.batch
-            if self._job_header(workbook) != expected:
-                raise ValueError("The job changed. Reload it before saving.")
             count = positive_whole_number(quantity, "Quantity")
             if count < len(workbook.parts):
                 raise ValueError("Quantity cannot be below the number of recorded parts.")
@@ -489,8 +562,11 @@ class JobInfoPanel(RequestOwner, QWidget):
                 workbook.documents.append(Document(
                     record.entity_id, batch.batch_id, "Material Certificate", pdf.name,
                     link_from_job(path.parent, pdf), "Registered material certificate",
+                    supplier=record.supplier, material_class=record.material_class,
+                    material_subclass=record.material_subclass, material=record.material,
+                    heat_number=record.heat_number, material_tag=record.material_tag,
                 ))
-            if signature is None or signature != file_signature(path):
+            if signature != file_signature(path):
                 raise ValueError("The workbook changed during the edit. Reload it before saving.")
             save_workbook_data(path, workbook)
             return workbook
@@ -684,6 +760,7 @@ class QualityBuilderPage(QScrollArea):
         self.results = ResultsPanel(client)
         self.job_info.loaded = self._job_loaded
         self.job_info.before_write = self.inspection.confirm_close
+        self.job_info.before_count = self.inspection.confirm_workbook_saved
         self.job_info.before_change = self._before_job_change
         self.job_info.cleared = self._job_cleared
         self.job_info.plan_shown = (
@@ -694,6 +771,7 @@ class QualityBuilderPage(QScrollArea):
         self.inspection.plan_changed = self._plan_changed
         self.results.before_read = self.inspection.wait_for_saves
         for inspection in (self.inspection, self.in_process.inspection):
+            self.job_info.counts_saved.connect(inspection.production_counts_saved)
             inspection.restore_context = self._prepare_inspection_recovery
             inspection.restore_finished = self._inspection_recovered
 

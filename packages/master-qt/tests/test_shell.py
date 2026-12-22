@@ -11,6 +11,7 @@ from PySide6.QtCore import QAbstractAnimation, QSettings, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QSignalSpy, QTest
 
+from master_front_end import __version__
 from master_front_end.access import FULL_ACCESS, Access
 from master_front_end.module_registry import MODULES
 from master_qt.connection import WorkspaceSession
@@ -288,6 +289,8 @@ def test_current_database_reports_the_connected_workspace(app, tmp_path, monkeyp
     ):
         window = MasterQtShell(settings=settings, session=session)
         try:
+            assert window.windowTitle().startswith(f"Open ERP {__version__}")
+            assert "Qt Client Migration" not in window.windowTitle()
             window.database_menu.actions()[0].trigger()
             assert shown.pop() == ("Current Database", expected)
             if session is not None:
@@ -460,7 +463,7 @@ def test_selections_match_navigation_despite_system_accent(app, tmp_path):
         window = MasterQtShell(settings=QSettings(str(tmp_path / "selection.ini"), QSettings.Format.IniFormat))
         window.show()
         part = window.stack.currentWidget()
-        suggestions = part.part_number.completer().popup()
+        suggestions = part.part_completer.popup()
         assert window.open_module("tooling_library")
         tooling = window.stack.currentWidget()
         item = ToolItem(description="End mill", suppliers=[SupplierPrice(supplier="Tools")])

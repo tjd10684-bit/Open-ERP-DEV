@@ -10,7 +10,8 @@ from shutil import copy2
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
-from part_builder.folders import ensure_part_build_folder, ensure_revision_folder
+from part_builder.folders import ensure_part_build_folder, ensure_revision_folder, part_build_target
+from part_builder.part_model import PartBuild
 from qms_common.database import DatabaseError
 from qms_common.document_store import (
     DRAWINGS_FOLDER,
@@ -25,7 +26,7 @@ from qms_common.document_store import (
     sanitize_component,
     to_relative,
 )
-from qms_common.record_folders import relative_folder
+from qms_common.record_folders import PART_BUILD, locate_record_folder, relative_folder
 
 from .stores import active
 
@@ -110,6 +111,16 @@ def file_inspection_pdf(source: Path, plan_folder: Path, part: str, revision: st
 
 def inspection_filename(part_number: str, po_number: str) -> str:
     return sanitize_component(f"{part_number.strip()} INSPECTION PO {po_number.strip()}") + ".xlsx"
+
+
+def existing_part_folder(build: PartBuild) -> Path | None:
+    """Locate the part revision folder for a job lookup without creating anything."""
+    root = current_document_root()
+    folder = locate_record_folder(root, PART_BUILD, build.entity_id)
+    if folder is not None:
+        return folder
+    target = root / part_build_target(root, build)
+    return target if target.is_dir() else None
 
 
 def inspection_line_id(path: Path) -> str:

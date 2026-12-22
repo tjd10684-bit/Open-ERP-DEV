@@ -25,6 +25,7 @@ from master_qt import generated_files, job_builder
 from master_qt.connection import WorkspaceSession
 from master_qt.drafts import DraftsDialog
 from master_qt.job_builder import JobBuilderPage
+from master_qt.part_search import PartPicker
 from master_qt.shell import MasterQtShell
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
@@ -831,6 +832,41 @@ def test_packet_select_all_and_delete_selected_documents(app, tmp_path, monkeypa
     assert second.exists()
     assert [document.path for document in selected] == [second]
     assert output == target
+
+
+def test_relink_search_keeps_only_active_exact_candidates_and_defaults_to_po_customer(app, shop, monkeypatch):
+    line = shop.line_items[1]
+    expected = line.part_build_id
+    line.part_build_id = ""
+    PurchaseOrderStore.save(shop)
+    PartBuildStore.save(PartBuild(customer="Other", part_number="P-1", revision="A"))
+    PartBuildStore.save(PartBuild(customer="Example", part_number="P-1", revision="B"))
+    PartBuildStore.save(PartBuild(customer="Old", part_number="P-1", revision="A", status="Obsolete"))
+
+    def choose(picker):
+        assert picker.include_obsolete is None and picker.customer_filter.currentData() == "example"
+        assert picker.proxy.rowCount() == 1
+        picker.customer_filter.setCurrentIndex(0)
+        assert picker.proxy.rowCount() == 2
+        picker.search.setText("p-1 exampel")
+        assert picker.proxy.rowCount() == 1 and "suggestions" in picker.match_hint.text()
+        picker.table.selectRow(0)
+        picker.open_selected()
+        return picker.result()
+
+    monkeypatch.setattr(PartPicker, "exec", choose)
+    with LocalApiServer() as server:
+        page = JobBuilderPage(ApiClient(server.base_url, server.token), initial_line=(shop.entity_id, line.entity_id))
+        try:
+            wait_for(app, lambda: not page.busy)
+            assert not page.relink.isHidden()
+            page.relink.click()
+            wait_for(app, lambda: not page.busy)
+            repaired = PurchaseOrderStore.load(shop.entity_id).line_items[1]
+            assert repaired.part_build_id == expected
+            assert (repaired.quantity, repaired.due_date) == (line.quantity, line.due_date)
+        finally:
+            page.close()
 
 
 def test_choose_po_opens_picked_order(app, shop, monkeypatch):

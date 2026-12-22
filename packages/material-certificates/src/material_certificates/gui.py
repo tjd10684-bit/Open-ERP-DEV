@@ -277,6 +277,8 @@ class CertificateRegistryFrame(ttk.Frame):
                     raise ValueError("Existing certificate PDFs cannot be replaced. Use New Certificate instead.")
                 record.entity_id = self.current.entity_id
                 record.updated_at = self.current.updated_at
+                record.material_class = self.current.material_class
+                record.material_subclass = self.current.material_subclass
                 self.store.save_metadata(record)
                 record = self.store.load(record.entity_id)
             else:

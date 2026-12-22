@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from uuid import UUID
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPushButton, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
@@ -18,11 +18,14 @@ from inspection_tools.models import CalibrationEvent, InspectionTool
 from master_front_end.access import ADMIN_PERMISSION, Access
 from qms_common.document_store import current_document_root, to_absolute
 from qms_common.documents import open_file
+from qms_common.record_search import ranked_search
 
-from .editing import ValidatedDialog
 from .date_field import DateField
+from .editing import ValidatedDialog, registry_combo, registry_search
+from .flow_layout import flow_row, labelled
 from .formatting import parse_number
 from .requests import RequestOwner, api_context
+from .widgets import hint
 
 
 _TOOL_FIELDS = (
@@ -90,6 +93,14 @@ def format_range(range_min: float | None, range_max: float | None, range_unit: s
     if range_min is None or range_max is None:
         return ""
     return f"{range_min:g}-{range_max:g} {range_unit or ''}".strip()
+
+
+def _tool_columns(tool: InspectionTool) -> tuple[str, ...]:
+    return (
+        tool.name, tool.category, format_range(tool.range_min, tool.range_max, tool.range_unit),
+        tool.serial_number or "", tool.asset_tag or "",
+        tool.next_calibration_due_on.isoformat() if tool.next_calibration_due_on else "", tool.status,
+    )
 
 
 def _tool_fields(tool: InspectionTool | None = None) -> dict[str, str]:
@@ -271,7 +282,14 @@ class MetrologyLibraryPage(RequestOwner, QWidget):
         title = QLabel("Metrology Library")
         title.setStyleSheet("font-size: 18px; font-weight: bold")
         layout.addWidget(title)
-        actions = QHBoxLayout()
+        self.search = registry_search("Search all tool fields")
+        self.category_filter = registry_combo("Filter by category", 24)
+        self._update_categories()
+        layout.addWidget(flow_row(
+            labelled(QLabel("Search"), self.search), labelled(QLabel("Category"), self.category_filter),
+        ))
+        self.search.textChanged.connect(self._populate)
+        self.category_filter.currentIndexChanged.connect(self._populate)
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(self.refresh)
         self.add_button = QPushButton("Add Tool")
@@ -287,13 +305,10 @@ class MetrologyLibraryPage(RequestOwner, QWidget):
         self.tag_settings_button.setEnabled(
             client is not None and access is not None and access.allows(ADMIN_PERMISSION)
         )
-        for button in (
+        layout.addWidget(flow_row(
             self.refresh_button, self.add_button, self.edit_button, self.history_button,
             self.calibration_button, self.tag_settings_button,
-        ):
-            actions.addWidget(button)
-        actions.addStretch(1)
-        layout.addLayout(actions)
+        ))
         self.tag_find = QLineEdit()
         self.tag_find.setPlaceholderText("Find by Asset Tag")
         self.tag_find.returnPressed.connect(self.find_tag)
@@ -304,11 +319,15 @@ class MetrologyLibraryPage(RequestOwner, QWidget):
         self.find_button.clicked.connect(self.find_tag)
         actions2.addWidget(self.find_button)
         layout.addLayout(actions2)
+        self.match_hint = hint()
+        self.match_hint.hide()
+        layout.addWidget(self.match_hint)
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
             ["Name", "Category", "Range", "Serial Number", "Asset Tag", "Calibration Due", "Status"]
         )
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.itemSelectionChanged.connect(self._selection_changed)
@@ -323,11 +342,12 @@ class MetrologyLibraryPage(RequestOwner, QWidget):
             self.refresh()
 
     def _set_connected(self, connected: bool) -> None:
-        for button in (
-            self.refresh_button, self.add_button, self.edit_button, self.history_button,
-            self.calibration_button, self.find_button, self.tag_find,
+        for control in (
+            self.search, self.category_filter, self.refresh_button, self.add_button,
+            self.find_button, self.tag_find,
         ):
-            button.setEnabled(connected)
+            control.setEnabled(connected)
+        self._selection_changed()
 
     def _start(self, action, finished) -> None:
         if self.client is None or self.busy:
@@ -340,7 +360,7 @@ class MetrologyLibraryPage(RequestOwner, QWidget):
             finished(result)
         def failed(error):
             self.message.setText(str(error))
-        self.launch(run, done, failed)
+        self.launch(run, done, failed, freeze=True)
         self.message.setText("Working...")
 
     def refresh(self) -> None:
@@ -357,30 +377,56 @@ class MetrologyLibraryPage(RequestOwner, QWidget):
         tools, lookups = result
         self.tools = {str(tool.id): tool for tool in tools}
         self.categories = lookups["categories"]
-        self.table.setRowCount(0)
-        for tool in tools:
-            row = self.table.rowCount()
-            self.table.insertRow(row)
-            values = (
-                tool.name, tool.category, format_range(tool.range_min, tool.range_max, tool.range_unit),
-                tool.serial_number or "", tool.asset_tag or "",
-                tool.next_calibration_due_on.isoformat() if tool.next_calibration_due_on else "",
-                tool.status,
-            )
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                if column == 0:
-                    item.setData(Qt.ItemDataRole.UserRole, str(tool.id))
-                self.table.setItem(row, column, item)
+        self._update_categories()
+        self._populate()
         self.message.setText(f"{len(tools)} tool{'s' if len(tools) != 1 else ''} loaded.")
+
+    def _update_categories(self) -> None:
+        selected = self.category_filter.currentData()
+        names = {tool.category.casefold(): tool.category for tool in self.tools.values()}
+        names.update((name.casefold(), name) for name in self.categories)
+        with QSignalBlocker(self.category_filter):
+            self.category_filter.clear()
+            self.category_filter.addItem("All categories", "")
+            for key, name in sorted(names.items()):
+                self.category_filter.addItem(name, key)
+            self.category_filter.setCurrentIndex(max(0, self.category_filter.findData(selected)))
+
+    def _populate(self, *, reveal: str = "") -> None:
+        category = self.category_filter.currentData()
+        tools, suggested = ranked_search(
+            (tool for tool in self.tools.values() if not category or tool.category.casefold() == category),
+            self.search.text(),
+            lambda tool: (*_tool_columns(tool), tool.manufacturer, tool.model, tool.description),
+        )
+        # An exact asset-tag lookup must never open a different, still-visible tool.
+        if reveal and not any(str(tool.id) == reveal for tool in tools):
+            with QSignalBlocker(self.search), QSignalBlocker(self.category_filter):
+                self.search.clear()
+                self.category_filter.setCurrentIndex(0)
+            tools, suggested = list(self.tools.values()), False
+        message = "No direct matches. Showing close suggestions only." if suggested else ""
+        if not tools and self.tools:
+            message = "No tools match these filters."
+        self.match_hint.setText(message)
+        self.match_hint.setVisible(bool(message))
+        selected = reveal or self.selected_id
+        with QSignalBlocker(self.table):
+            self.table.setRowCount(0)
+            self.table.setRowCount(len(tools))
+            for row, tool in enumerate(tools):
+                for column, value in enumerate(_tool_columns(tool)):
+                    item = QTableWidgetItem(value)
+                    if column == 0:
+                        item.setData(Qt.ItemDataRole.UserRole, str(tool.id))
+                    self.table.setItem(row, column, item)
+                if str(tool.id) == selected:
+                    self.table.selectRow(row)
         self._selection_changed()
 
     def _selection_changed(self) -> None:
-        row = self.table.currentRow()
-        self.selected_id = (
-            str(self.table.item(row, 0).data(Qt.ItemDataRole.UserRole))
-            if row >= 0 and self.table.item(row, 0) else ""
-        )
+        rows = self.table.selectionModel().selectedRows()
+        self.selected_id = rows[0].data(Qt.ItemDataRole.UserRole) if rows else ""
         tool = self.tools.get(self.selected_id)
         self.edit_button.setEnabled(tool is not None and not self.busy)
         self.history_button.setEnabled(tool is not None and not self.busy)
@@ -421,12 +467,12 @@ class MetrologyLibraryPage(RequestOwner, QWidget):
         if tool is None:
             self.message.setText("No tool found with that Asset Tag.")
             return
-        row = next((index for index in range(self.table.rowCount())
-                    if self.table.item(index, 0).data(Qt.ItemDataRole.UserRole) == str(tool.id)), -1)
-        if row >= 0:
-            self.table.selectRow(row)
-            self.table.scrollToItem(self.table.item(row, 0))
+        self.tools[str(tool.id)] = tool
+        self._update_categories()
+        self._populate(reveal=str(tool.id))
+        self.table.scrollToItem(self.table.currentItem())
         self.tag_find.clear()
+        self.message.setText(f"Found {tool.name}.")
         self.edit_selected()
 
     def show_history(self) -> None:

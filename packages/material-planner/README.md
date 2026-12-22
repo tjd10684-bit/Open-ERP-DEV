@@ -47,7 +47,7 @@ direct local mode continue to use SQLite.
    that bar length as one row, shown as `144 (override)` with the Part Builder bar length in Check.
    The override is saved with the plan only; Part Builder is not changed.
    **Use Part Builder Bar Length** removes the override.
-5. **Choose Cert...** links lines to an available Material Certificates record. The link stores
+5. **Choose Cert...** links lines to an available Material Library record. The link stores
    only the certificate ID; the PDF stays in the certificate registry.
 6. **Cut Sheet PDF...** prints the material-to-order summary followed by a cut list for each material
    (with stock notes), using the same colors.

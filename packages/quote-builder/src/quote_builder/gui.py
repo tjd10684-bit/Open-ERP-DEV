@@ -853,15 +853,7 @@ class QuoteBuilderFrame(ttk.Frame):
     def _part_search_edited(self) -> None:
         if self.part_number_var.get() == self.quote.part_number:
             return
-        self.quote.part_number = ""
-        self.quote.revision = ""
-        self.quote.part_build_id = ""
-        self.quote.part_build_path = ""
-        self.quote.part_cost_snapshot = 0
-        self.quote.value_add_cost_snapshot = None
-        self.quote.non_value_add_cost_snapshot = 0
-        self.quote.service_operations = []
-        self.quote.assembly_costs = []
+        self.quote.clear_staged_part()
         self.revision_var.set("")
         self.part_build_label.configure(text="Select a saved part from the suggestions or Load Part Build.")
         self._refresh_pricing()

@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QItemSelectionModel, QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QPushButton
 
 from customer_registry.customer_model import Customer
 from erp_api.client import (
@@ -33,6 +33,7 @@ from master_qt.tooling_churn import ChurnProfileDialog, WearLineDialog
 from master_qt.tooling_library import ToolingLibraryPage
 from master_qt.tooling_types import ManageTypesDialog
 from master_schedule.capacity import Machine
+from material_certificates.persistence import Certificate
 from qms_common import database, document_store
 from tooling_library.churn import ChurnProfile, WearLine
 from tooling_library.fusion import read_library
@@ -136,6 +137,271 @@ def test_metrology_inventory_calibration_history_and_admin_guard(app, workspace,
         page.close()
 
 
+def test_metrology_search_and_category_preserve_only_visible_selections(app, workspace):
+    client, _ = workspace
+    store = RemoteMetrologyStore(client)
+    caliper = store.add_tool({
+        "name": "Digital Caliper", "category": "Caliper", "serial_number": "QC-17",
+        "manufacturer": "Mitutoyo", "model": "D42", "description": "Receiving bench",
+        "range_min": 0, "range_max": 150, "range_unit": "mm", "next_calibration_due_on": "2027-03-12",
+    })
+    gauge = store.add_tool({"name": "Digital", "category": "Custom Gauge", "status": "maintenance"})
+    page = MetrologyLibraryPage(client)
+    try:
+        wait_for(app, page)
+        page.search.setText("digital")
+        assert [page.table.item(i, 0).text() for i in range(2)] == ["Digital", "Digital Caliper"]
+        page.table.selectRow(0)
+        page.category_filter.setCurrentText("Caliper")
+        assert page.table.rowCount() == 1 and page.table.item(0, 0).text() == caliper.name
+        assert not page.selected_id and not page.edit_button.isEnabled() and not page.calibration_button.isEnabled()
+        page.search.setText("mitutoyo d42 bench 0-150 qc-17 2027-03")
+        assert page.table.rowCount() == 1
+        page.table.selectRow(0)
+        page.refresh_button.click()
+        wait_for(app, page)
+        assert page.category_filter.currentText() == "Caliper" and page.search.text().endswith("2027-03")
+        assert page.selected_id == str(caliper.id)
+        page.search.setText("maintenance")
+        assert not page.table.rowCount() and not page.history_button.isEnabled()
+        page.category_filter.setCurrentText("Custom Gauge")
+        assert page.table.rowCount() == 1 and page.table.item(0, 0).text() == gauge.name
+        page.category_filter.setCurrentIndex(0)
+        page.search.setText("calipr")
+        assert "suggestions" in page.match_hint.text() and page.table.rowCount() == 1
+        assert not page.selected_id
+        page.search.setText(caliper.asset_tag)
+        assert page.table.rowCount() == 1 and page.match_hint.isHidden()
+    finally:
+        page.close()
+
+
+def test_metrology_exact_tag_reveals_hidden_tool_instead_of_editing_selected_tool(app, workspace, monkeypatch):
+    client, _ = workspace
+    store = RemoteMetrologyStore(client)
+    store.add_tool({"name": "Caliper", "category": "Caliper"})
+    gauge = store.add_tool({"name": "Gauge", "category": "Height Gauge"})
+    opened = []
+
+    def inspect_tool(dialog):
+        opened.append(dialog.tool.id)
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(ToolDialog, "exec", inspect_tool)
+    page = MetrologyLibraryPage(client)
+    try:
+        wait_for(app, page)
+        page.search.setText("Caliper")
+        page.category_filter.setCurrentText("Caliper")
+        page.table.selectRow(0)
+        page.tag_find.setText(gauge.asset_tag)
+        page.find_button.click()
+        wait_for(app, page)
+        assert opened == [gauge.id] and page.selected_id == str(gauge.id)
+        assert not page.search.text() and page.category_filter.currentIndex() == 0
+    finally:
+        page.close()
+
+
+def test_certificate_ribbon_class_management_and_draft(app, workspace, tmp_path, monkeypatch):
+    client, _ = workspace
+    session = WorkspaceSession(client, Access(permissions=frozenset({"material_certificates"})), "Test API")
+    settings = QSettings(str(tmp_path / "classes.ini"), QSettings.Format.IniFormat)
+    window = MasterQtShell(session=session, settings=settings)
+    page = window.pages["material_certificates"]
+    names = iter(["Nickel", "Alloy 625", "625"])
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_, **kwargs: (next(names), True))
+
+    def manage(dialog):
+        dialog.add_class.click()
+        wait_for(app, dialog)
+        dialog.add_subclass.click()
+        wait_for(app, dialog)
+        dialog.rename.click()
+        wait_for(app, dialog)
+        assert dialog.view.currentItem().text(0) == "625"
+
+    monkeypatch.setattr(material_certificates.MaterialClassesDialog, "exec", manage)
+    try:
+        wait_for(app, page)
+        menu = window.module_menus["material_certificates"]
+        assert menu.title() == window.modules["material_certificates"].label == "Material Library"
+        action = next(action for action in menu.actions() if action.text() == "Manage Classes...")
+        action.trigger()
+        wait_for(app, page)
+        assert not page.dirty and not page.material_subclass.isEnabled()
+        page.material_class.setCurrentText("STAINLESS STEEL")
+        page.material_subclass.setCurrentText("316L")
+        assert page.material_subclass.currentText() == "316L" and page.dirty
+        page.material_class.setCurrentText("Nickel")
+        assert page.material_subclass.currentText() == "" and page.material_subclass.findText("316L") == -1
+        page.material_subclass.setCurrentText("625")
+        draft = json.loads(json.dumps(page.session_draft()))
+        page.display(None)
+        page.session_restore(draft)
+        pdf = tmp_path / "mill.pdf"
+        pdf.write_bytes(b"%PDF-1.4\nnickel\n%%EOF")
+        page.fields["cert_number"].setText("NI-1")
+        page.source = str(pdf)
+        page.save_button.click()
+        wait_for(app, page)
+        saved, = client.material_certificates()
+        assert (saved.material_class, saved.material_subclass) == ("Nickel", "625")
+        assert not page.dirty
+        page.material_class.setCurrentText("BRASS")
+        assert not page.material_subclass.isEnabled() and page.dirty
+        page.save_button.click()
+        wait_for(app, page)
+        updated = client.material_certificate(saved.entity_id)
+        assert (updated.material_class, updated.material_subclass) == ("BRASS", "")
+    finally:
+        page.display(None)
+        window.close()
+
+
+def test_certificate_filter_ranking_sorting_and_hidden_draft(app, workspace, tmp_path):
+    client, _ = workspace
+    store = RemoteCertificateStore(client)
+    for record in (
+        Certificate(cert_number="A-316L", supplier="Foundry", material_class="BRASS", heat_number="H-53"),
+        Certificate(cert_number="B", supplier="Mill", material_class="STAINLESS STEEL",
+                    material_subclass="316L", material="Round bar", notes="Pickled"),
+        Certificate(cert_number="C", material_class="STAINLESS STEEL", material="Plate", is_finished=True),
+    ):
+        pdf = tmp_path / f"{record.cert_number}.pdf"
+        pdf.write_bytes(b"%PDF-1.4\n" + record.cert_number.encode() + b"\n%%EOF")
+        store.register(record, pdf)
+    page = MaterialCertificatesPage(client)
+
+    def numbers():
+        return [page.table.item(row, 0).text() for row in range(page.table.rowCount())]
+
+    try:
+        wait_for(app, page)
+        assert page.table.isSortingEnabled()
+        page.table.sortByColumn(2, Qt.SortOrder.DescendingOrder)
+        assert numbers()[-1] == "A-316L"
+        page.search.setText("316l")
+        assert numbers() == ["B", "A-316L"]
+        page.search.setText("mill pickled round")
+        assert numbers() == ["B"]
+        page.search.setText("finished")
+        assert numbers() == ["C"]
+        page.search.setText("foundri")
+        assert numbers() == ["A-316L"] and "suggestions" in page.match_hint.text()
+        assert page.current is None
+        page.class_filter.setCurrentText("STAINLESS STEEL")
+        assert not numbers()
+        page.search.clear()
+        assert numbers() == ["B", "C"]
+        page.subclass_filter.setCurrentText("316L")
+        assert numbers() == ["B"]
+        page.table.selectRow(0)
+        page.notes.setPlainText("Unfinished edit")
+        draft = page.session_draft()
+        page.class_filter.setCurrentText("BRASS")
+        assert numbers() == ["A-316L"] and not page.subclass_filter.isEnabled()
+        assert page.session_draft() == draft and not page.table.selectedItems()
+        page.refresh_button.click()
+        wait_for(app, page)
+        assert page.session_draft() == draft and numbers() == ["A-316L"]
+        page.search.setText("h-53")
+        assert numbers() == ["A-316L"] and "suggestions" not in page.match_hint.text()
+        page.class_filter.setCurrentIndex(0)
+        page.search.clear()
+        assert page.table.item(page.table.currentRow(), 0).text() == "B"
+        assert page.session_draft() == draft
+    finally:
+        page.close()
+
+
+def test_certificate_save_and_shortcut_keep_typed_and_historical_suppliers(app, workspace, tmp_path, monkeypatch):
+    client, _ = workspace
+    contacts = RemoteCustomerStore(client)
+    supplier = Customer(name="Acme Metals", customer_code="ZX7", is_supplier=True, is_customer=False)
+    contacts.save(supplier)
+    contacts.save(Customer(name="Customer only", customer_code="BUY"))
+    contacts.save(Customer(name="Former", customer_code="OLD", is_supplier=True, inactive=True))
+    pdf = tmp_path / "mill.pdf"
+    pdf.write_bytes(b"%PDF-1.4\nmill\n%%EOF")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(pdf), ""))
+    page = MaterialCertificatesPage(client)
+    page.show()
+    try:
+        wait_for(app, page)
+        page.new_button.click()
+        page.save_button.click()
+        assert "Choose an existing PDF" in page.status.text()
+        page.choose_pdf_button.click()
+        page.save_button.click()
+        assert "certificate number" in page.status.text()
+        assert not client.material_certificates()
+        wait_for(app, page.supplier)
+        assert page.supplier.count() == 1 and page.supplier.itemText(0) == "Acme Metals"
+        assert page.supplier.currentText() == ""
+        completion = page.supplier.lineEdit().completer()
+        completion.setCompletionPrefix("zx7")
+        assert completion.currentCompletion() == "Acme Metals"
+        page.supplier.setCurrentIndex(0)
+        number = page.fields["cert_number"]
+        number.setText("M-1")
+        number.setFocus()
+        QTest.keyClick(number, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+        assert not page.save_button.isEnabled() and not page.supplier.isEnabled()
+        wait_for(app, page)
+        record, = client.material_certificates()
+        assert record.supplier == "Acme Metals" and not page.dirty
+        supplier.inactive = True
+        contacts.save(supplier)
+        page.supplier.showPopup()
+        wait_for(app, page.supplier)
+        page.supplier.hidePopup()
+        assert page.supplier.count() == 0 and page.supplier.currentText() == "Acme Metals"
+        assert not page.dirty
+        page.supplier.setEditText("One-off mill")
+        page.session_restore(page.session_draft())
+        page.save_button.click()
+        wait_for(app, page)
+        updated, = client.material_certificates()
+        assert updated.supplier == "One-off mill"
+        assert (updated.entity_id, updated.file_path) == (record.entity_id, record.file_path)
+    finally:
+        page.close()
+
+
+def test_certificate_row_switch_protects_new_entries_and_shared_pdf_lines(app, workspace, tmp_path, monkeypatch):
+    client, _ = workspace
+    pdf = tmp_path / "packet.pdf"
+    pdf.write_bytes(b"%PDF-1.4\npacket\n%%EOF")
+    answers = iter([QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Discard] * 2)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *_: next(answers))
+    page = MaterialCertificatesPage(client)
+    page.show()
+    try:
+        wait_for(app, page)
+        page.source = str(pdf)
+        page.fields["cert_number"].setText("A")
+        page.save_button.click()
+        wait_for(app, page)
+        original = page.current
+        assert original is not None
+        for button in (page.new_button, page.new_material_button):
+            button.click()
+            wait_for(app, page)
+            if button is page.new_button:
+                page.fields["cert_number"].setText("B")
+                page.source = str(pdf)
+            page.fields["material"].setText("Unfinished")
+            draft = page.session_draft()
+            cell = page.table.visualItemRect(page.table.item(0, 0)).center()
+            QTest.mouseClick(page.table.viewport(), Qt.MouseButton.LeftButton, pos=cell)
+            assert page.session_draft() == draft and not page.table.selectedItems()
+            QTest.mouseClick(page.table.viewport(), Qt.MouseButton.LeftButton, pos=cell)
+            assert page.current == original and not page.dirty
+    finally:
+        page.close()
+
+
 def test_certificate_registration_separate_material_line_and_stale_metadata(app, workspace, tmp_path, monkeypatch):
     client, root = workspace
     pdf = tmp_path / "mill-certificate.pdf"
@@ -149,7 +415,7 @@ def test_certificate_registration_separate_material_line_and_stale_metadata(app,
         page.fields["supplier"].setText("Supplier")
         page.fields["material"].setText("316L")
         page.source = str(pdf)
-        page.register_pdf()
+        page.save_button.click()
         wait_for(app, page)
         records = store.list_records()
         assert len(records) == 1 and page.table.rowCount() == 1
@@ -167,7 +433,7 @@ def test_certificate_registration_separate_material_line_and_stale_metadata(app,
         page.fields["cert_number"].setText("ignored on duplicate")
         page.fields["material"].setText("316L")
         page.source = str(pdf)
-        page.register_pdf()
+        page.save_button.click()
         wait_for(app, page)
         assert len(store.list_records()) == 1
 
@@ -175,9 +441,11 @@ def test_certificate_registration_separate_material_line_and_stale_metadata(app,
         wait_for(app, page)
         assert page.fields["cert_number"].text() == "CERT-100"
         assert Path(page.source).is_relative_to(root)
+        page.save_button.click()
+        assert "Enter the Material / Spec" in page.status.text()
         page.fields["material"].setText("17-4 PH")
         page.fields["heat_number"].setText("H-2")
-        page.register_pdf()
+        page.save_button.click()
         wait_for(app, page)
         records = store.list_records()
         assert len(records) == 2
@@ -189,9 +457,17 @@ def test_certificate_registration_separate_material_line_and_stale_metadata(app,
         external.notes = "Saved elsewhere"
         store.save_metadata(external)
         page.notes.setPlainText("My stale edit")
-        page.save_metadata()
+        row = page.table.currentRow()
+        page.table.clearSelection()
+        page.table.selectRow(row)
+        assert page.notes.toPlainText() == "My stale edit"
+        monkeypatch.setattr(QMessageBox, "warning", lambda *_: QMessageBox.StandardButton.Cancel)
+        page.table.selectRow(1 - row)
+        assert page.table.currentRow() == row and page.notes.toPlainText() == "My stale edit"
+        page.save_button.click()
         wait_for(app, page)
         assert "changed by someone else" in page.status.text()
+        assert page.dirty
         assert store.load(current.entity_id).notes == "Saved elsewhere"
     finally:
         page.close()
@@ -213,7 +489,7 @@ def test_certificate_draft_preserves_pdf_and_stale_metadata_protection(app, work
         page.session_restore(draft)
         assert page.source == str(pdf)
         assert page.fields["material"].text() == "316L"
-        page.register_pdf()
+        page.save_button.click()
         wait_for(app, page)
 
         page.notes.setPlainText("Local edit")
@@ -222,7 +498,7 @@ def test_certificate_draft_preserves_pdf_and_stale_metadata_protection(app, work
         external.notes = "Changed elsewhere"
         store.save_metadata(external)
         page.session_restore(draft)
-        page.save_metadata()
+        page.save_button.click()
         wait_for(app, page)
         assert "changed by someone else" in page.status.text()
         assert page.notes.toPlainText() == "Local edit"
@@ -321,7 +597,7 @@ def test_material_label_uses_workspace_root_and_close_guard(app, workspace, tmp_
         page.fields["material"].setText("316 Stainless")
         page.fields["material_tag"].setText("316L bar")
         page.source = str(pdf)
-        page.register_pdf()
+        page.save_button.click()
         wait_for(app, page)
         record = page.current
         assert record is not None

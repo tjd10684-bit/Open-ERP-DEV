@@ -1,9 +1,9 @@
-# Open ERP Qt client migration
+# Open ERP Qt desktop client
 
-Incremental PySide6/Qt Widgets replacement for the desktop client.
-The 0.4.x installers launch Qt for an early-access pilot. Use a training workspace and document
-copy; this is not a release-ready replacement yet. Qt will replace the Tk client
-([ADR 0027](../../docs/adr/0027-qt-only-desktop-client.md)); Tk is frozen.
+PySide6/Qt Widgets desktop client for Open ERP 0.4.2. Keep the database and document folder
+backed up before installing updates, and upgrade all PCs that share inspection workbooks
+together. The remaining Qt cutover and recovery work is tracked in the checklist below;
+Tk is frozen for new features ([ADR 0027](../../docs/adr/0027-qt-only-desktop-client.md)).
 
 ## Run from source
 
@@ -90,16 +90,26 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   `flow_layout.flow_row` wraps a row of buttons; `flow_layout.columns` puts group boxes in
   equal-width columns that stack only when the window is too narrow (Quality Builder Job Info).
   `editing.RefreshCombo` reloads registry choices each time its list opens (customer fields).
+  `part_search.PartPicker` is the shared saved-build search for Part Builder, Sub Components,
+  Quote and PO Builder, Job Builder relinking and Inspection Plan. It starts with the current
+  customer; choose **All customers** to widen the list. The **Part #** fields in Part, Quote and
+  PO Builder use the same ranking, including partial and multi-word matches and labelled close
+  suggestions. Pick a revision explicitly. Quote, PO and relink offer active builds only;
+  relink stays limited to the PO line's exact part and revision.
 - **Workspace chooser:** create or open local SQLite files, restore backups into a new file, or
   sign in to a private HTTPS server. A first-run example is created or reused; replacing it
   requires confirmation. Reuses Tk's local preparation, workspace list and server profiles.
 - **Part Builder:** create, edit, save, **Save As** (new part # and revision, optionally copying
   manufacturing drawings) or delete builds, and mark them obsolete or reactivate them with a
-  reason. Obsolete parts are hidden from searches unless included. Customer offers the active
-  Contact Registry customers, reloaded each time the list opens. The identity (customer, part
+  reason. Obsolete parts are hidden from searches unless included. Type in **Customer** to
+  filter active Contact Registry customers by any part of their name, or open the dropdown
+  to refresh the list. One-off names are also accepted. The identity (customer, part
   number, revision) must stay unique, and a renamed record offers to move its document folder.
-  The **Include obsolete** toggle sits at the right of the New Part Build / Open / Save toolbar
-  row.
+  - **Open...** searches all five part columns and narrows results by **Customer**. Choosing
+    a **Part #** suggestion opens that build, asking before discarding other edits. Typing
+    without choosing a suggestion still lets you enter a new number.
+    **Include obsolete** is beside the filters and shares its setting with the Part Builder
+    menu. Change any filter to clear the selection, then select a visible build to open it.
   - **Steps and expenses:** native dialogs add, edit (also by double-click), reorder and remove
     steps; the Move Up / Move Down arrow buttons sit to the left of the step table. Purchase
     Stock, Sub Component and Service types carry no time or charge, and
@@ -115,13 +125,18 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
     stored drawings; **Documents...** opens the part's folder in the file manager.
 - **Quote Builder:** start a draft or open a saved quote. Choose an active customer and contact
   or type a one-off name, select a salesperson, load a part and save with **Ctrl+S**. Settings
-  controls workspace rounding and closing messages.
+  controls workspace rounding and closing messages. **Part Build** and **Quantity & Pricing**
+  start at equal widths when space allows. Drag the divider to adjust them.
+  Choose a **Part #** suggestion or use **Load Part Build...**. Editing the number clears
+  the staged revision and costs, not the tiers or existing quote lines.
   - **Quantity & Pricing:** right-click a tier to add, edit or remove it. Right-click an empty
     table to add the first tier. Select a row or type directly in **Qty** to preview markup,
     unit price and total. **Markup Reference** compares prices for the selected tier.
     **Apply Preset** replaces the tier list. **Add to Quote** freezes a line's price; later
-    tier or rounding changes do not reprice it. Override a price, record a No Quote reason
-    or use **Restore Calculated** to return to the frozen calculation.
+    tier or rounding changes do not reprice it. Select one line and use **No Quote...** or
+    enter zero in **Override Price...** to open **No Quote Reason**. The reason prints on
+    the customer PDF. Cancel keeps the original price and reason. **Restore Calculated**
+    returns to the frozen calculation and clears the reason.
   - **Assembly Breakdown** compares component costs and pricing policies. **Quote History**
     filters saved prices by customer, revision and quantity, with nominal and CPI-adjusted
     charts. Only administrators can refresh CPI data from the Quote Builder menu.
@@ -132,7 +147,8 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
 - **PO Builder:** customer/PO header, order type and parent Blanket, plus ordered part/quantity/
   unit-price/due-date lines. Opens the newest non-INT PO on entry or another saved PO from the API;
   search saved POs by number or customer, choose a registered customer or type an unregistered
-  name, and choose a saved part build from part-number suggestions. Adding a line requires an
+  name, and use **Load Part Build...** to search by part number or customer, or choose a
+  part-number suggestion. Adding a line requires an
   active saved part build and rechecks it before adding. Price preview uses a matching parent
   Blanket line's price (or its original-quantity quote), then an exact customer/part/revision/
   quantity quote. Create Standard, Blanket or
@@ -190,7 +206,11 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   next work center's colour. Drag a card onto its next work center (dashed outline while
   dragging) to finish the current operation, or onto the current operation's work center to
   start it. Dropping farther along the route offers "Finish Ops ... and move" or "Move ... without
-  finishing"; any other column only moves the card. Right-click a card for Finish/Start, Finish
+  finishing"; any other column only moves the card. Finishing Saw or the last Inspection
+  (including Finish through) offers to save missing cut or finished counts in the existing
+  inspection workbook linked to that PO line or component. **Skip** advances without writing;
+  **Cancel** leaves the card where it is. A failed count save stops the move. Undo reverses
+  the board move, not a saved hand count. Right-click a card for Finish/Start, Finish
   through, Move only to, Reopen, the current operation's machine, Open Traveler/Drawing, and
   Print Job Tag... (Complete through Paid, not component jobs): the line's packing label with an
   editable quantity, saved in Downloads / Open ERP - Job Tags, whose folder then opens. Each
@@ -236,10 +256,21 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   line's saved inspection. If missing, confirm creation from a matching saved plan. Job fields sit
   in two columns, **Job** (PO, quantity, inspector, date) and **Material** (tag scan and
   certificate), which stack only on a narrow window. The Inspection Date picker saves to the job
-  when a date is picked or typed; Edit Job updates inspector, date and quantity. Choose a
-  registered material certificate or scan a tag.
-  Inspection Plan: the **Part Number** button (where the part number label sits) selects a saved
-  part build; the **Plan** menu (New, Load, Save, Save Plan As), **Balloons** menu (add, remove, refresh, set
+  when a date is picked or typed; Edit Job updates inspector, date and quantity. Scan a tag
+  or **Choose from Library...** and confirm. The picker uses the Material Library's ranked search,
+  spelling suggestions and Class / Subclass filters, but only lists available materials.
+  **Material Snapshot** stays visible below **Material**, blank until the job has a saved snapshot.
+  It shows the supplier, class, subclass, heat/lot, tag line and full material/spec. **Open Cert PDF** beside
+  the tag line opens the job's linked certificate. Later changes in
+  Material Library do not change this history. Older jobs keep their links without inventing a snapshot.
+  **Stock and Scrap** sits below **Job**, above the job buttons. Use **Set Cut Count...**
+  and **Finish Count...** to enter or correct the two production hand counts. The workbook stores
+  the counts, not the estimates. Scrap is cut minus finished, as pieces and a percentage of cut.
+  Expected stock change is finished minus the linked PO line or component quantity, not the
+  inspection sample. Returning to Job Info refreshes the counts and Crystal Ball shelf reading;
+  neither action adjusts stock.
+  Inspection Plan: the **Part Number** button selects a saved part build (**Include obsolete**
+  reveals retired builds). The **Plan** menu (New, Load, Save, Save Plan As), **Balloons** menu (add, remove, refresh, set
   location, set or clear image) and **PDF** menu (Browse, Show Drawing, Open PDF, Scan PDF, Review
   Extracted) replace the row of buttons. Show Drawing opens a PyMuPDF page view with the selected
   balloon outlined (zoom, pan, Fit), and Open PDF launches the drawing. Inspection: the Tk
@@ -310,10 +341,19 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   report with linked documents.
   Bank rules and payee hints suggest posting accounts and matches but never post automatically.
   Period reopen permissions follow the administrator access rule.
-- **Metrology Library:** manage tools, calibration records and certificates through the API;
- measurement-tag settings remain administrator-gated.
-- **Material Certificates:** register and edit certificates, generate PDFs and material labels,
- and guard close while work is busy.
+- **Metrology Library:** combine **Search** and **Category** to filter the inventory. Search
+  covers every table column plus manufacturer, model and description. Close spellings appear
+  as suggestions only when there are no direct matches. **Find by Asset Tag** still looks up
+  an exact tag or alias and clears filters if needed to reveal that tool. Manage tools,
+  calibration records and certificates through the API; asset tag settings remain administrator-only.
+- **Material Library:** choose a PDF and enter the certificate number, then use **Save**
+  or **Ctrl+S**. The same action edits a saved entry without replacing its PDF. Choose an
+  active supplier by name or contact code, type a name or leave it blank. Optional **Class**
+  and **Subclass** dropdowns use the workspace list in **Material Library > Manage Classes...**
+  on the ribbon. Filter by both levels, click column headings to sort or search across fields.
+  Close-spelling suggestions are labelled and appear only if no direct matches remain.
+  **New Material Line** can share a registered PDF. Switching records prompts before discarding unfinished work.
+  **Material Label** generates a PNG.
 - **Tooling Library:** edit or duplicate catalog items, assemblies and reusable wear profiles
   through the workspace API. **Keep Draft** and **Resume Draft** hold unfinished work on each
   tab for the current Qt session only.
@@ -436,10 +476,11 @@ workspace they stay greyed out with a tooltip saying so.
        cannot be opened in Qt will need to be reentered.
        - [ ] Verify Qt drafts retain their original record versions or baselines and do not
          overwrite records or files changed since the draft was captured.
-         Time Tracker drafts now retain their original session and use an atomic save check.
+         Time Tracker, PO Builder and Invoice Builder keep the original record in drafts.
+         Their API saves check it inside the write transaction, so a changed or deleted
+         record is not overwritten and the user's edits stay on screen for review.
          Recovered Tooling Library item drafts can overwrite later edits; other Tooling editors
-         still need verification. PO and Invoice compare their baselines before saving, but the
-         check and write are separate, not atomic.
+         still need verification.
        - [ ] Test Qt recovery, cancellation and failures, retaining drafts when their contents
          cannot be safely restored.
      - [x] 3. Connect local timeout to the warning, existing draft recovery, recovery snapshot,

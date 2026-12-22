@@ -1,19 +1,35 @@
-# Material Certificates
+# Material Library
 
 Searchable material certificate registry in the shared Open ERP database (SQLite or PostgreSQL).
 Concurrent registrations of the same PDF reuse the existing record unless a separate material
 line is explicitly requested. PDFs still live in the shared document folder. Each record
-has an internal UUID, supplier-issued cert number, supplier, material/specification, heat/lot,
+has an internal UUID, supplier-issued cert number, supplier, optional class and subclass, material/specification, heat/lot,
 notes and a portable PDF link. Cert numbers may repeat; the picker shows supplier, heat and
 internal ID to distinguish them. Supplier suggestions come from active supplier-marked Contact
 Registry records, with name/contact-code search and refresh when opened. Saved inactive or typed
 supplier names remain on existing certificates; hiding a choice does not rewrite a record.
 
-Saved records appear in the table immediately. **Refresh** reloads records from the database;
-the search field filters that table by number, supplier, material, heat/lot, ID or notes.
-The table displays a single-line material/spec preview. Select a certificate to see its
-complete, wrapped specification below the list; scroll that view for longer text. Line
-breaks in the saved specification are preserved.
+## Classes and finding certificates (Qt)
+
+Below **Supplier**, choose a **Class**, then optionally a **Subclass** from that class.
+Changing the class clears the subclass. Existing certificates start unclassified. Classification
+does not change the supplier's **Material / Spec**, the printed tag line or PDF identity.
+
+Use **Material Library > Manage Classes...** on the ribbon to add, rename or remove
+workspace choices. The starting classes are STEEL, STAINLESS STEEL (with subclass 316L),
+BRASS, COPPER, ALUMINUM and PLASTIC. Renaming updates linked certificates, including finished
+ones. Only unused choices can be removed; remove subclasses before their parent. You can add
+choices while filling out a certificate. Save or discard edits before renaming or removing.
+
+The filter bar above the buttons is independent of the editor. Choose a class to narrow
+the subclass list. **Search** checks all columns plus the tag line, notes, file path and
+internal ID. Words can match different fields. Exact matches rank above partial matches.
+If nothing matches directly, labelled spelling suggestions stay within the selected filters.
+Verify the supplier, certificate number and heat before using a suggestion. Click a column
+heading to sort. Changing the search returns to match order.
+
+**Refresh** reloads the registry, choices and a clean open record without replacing unfinished
+edits. Filters can hide a record without discarding its form; the screen indicates this.
 
 ## Used or finished material
 
@@ -99,7 +115,7 @@ Each line has its own UUID, metadata, availability flag and QR label, sharing on
 PDF rather than creating renamed copies. Identical cert-number/supplier/material/heat
 entries are reused, not duplicated, even if notes or tag text differ; edit that line instead.
 Once a PDF covers multiple records, browsing it alone cannot choose a material for inspection:
-use **Choose from Registry...** or scan that material's QR tag. The same PDF may appear in
+use **Choose from Library...** or scan that material's QR tag. The same PDF may appear in
 multiple jobs; changing one line's metadata or finished status does not affect the others.
 
 Existing PDFs cannot be replaced or deleted here;
@@ -114,11 +130,14 @@ the API host copies it into `200 MATERIAL CERTS`; a PDF already in that folder i
 place after a content-hash check. The API host and every desktop must use the same Document
 Folder. Opening PDFs and printing labels stay on the desktop.
 
-**Quality Builder > Job Info > Choose from Registry...** searches the registry and
-fills the cert number and PDF. Create/Save Job writes the internal ID and a relative PDF link
-into the inspection workbook; it does not copy the PDF. Changing the attachment on a loaded
-job is supported. Existing workbooks and unregistered legacy links remain readable.
-Browsing/dropping a PDF during inspection registers it on Create/Save when a shared document
+In **Quality Builder > Job Info**, open a job and use **Choose from Library...** or scan a
+tag. Confirming saves the cert number, internal ID and relative PDF link without copying
+the PDF. The workbook also saves the supplier, class, subclass, material/spec, heat/lot
+and tag line from that exact material record. Changing the library record later does not
+rewrite a job. Confirming a new attachment replaces the job's link and snapshot together.
+Older links remain readable without a snapshot.
+
+In the legacy editor, browsing/dropping a PDF registers it on Create/Save when a shared document
 root is available. A cert number is required for registration. Outside the configured root,
 the previous standalone copy-next-to-job workflow remains available.
 

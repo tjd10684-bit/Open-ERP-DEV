@@ -27,8 +27,8 @@ selection. Validate each packaged build separately.
 ## Building a release
 
 1. Bump the version in `packages/master-front-end/src/master_front_end/__init__.py`
-   (`__version__ = "0.2.0"`). That one value feeds the window title, Help > About, the exe's
-   file properties and the installer name.
+   (for example, `__version__ = "0.4.2"`). That one value feeds the window title, Help >
+   About, the exe's file properties and the installer name.
 2. Run the full test suite, then **commit** (the source zip below is made from the last commit,
    so it must be the commit you are releasing).
 3. Build:
@@ -68,6 +68,39 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 `collect_submodules("reportlab.graphics.barcode")`) and rebuild.
 
 ## Giving it to a coworker
+
+### Version 0.4.2
+
+The Qt desktop client is now published as the standard update-check release.
+**Back up the database and document folder before installing.** Update every PC sharing
+inspection workbooks together.
+
+- **Safer PO and Invoice edits.** A save checks its original record and its write together.
+  If another user has changed or deleted it, the save is refused and your edits stay open
+  for review instead of overwriting newer work.
+- **Production counts and material history.** Quality Builder stores the material details
+  attached to a job and optional parts-cut and finished-piece counts in the inspection
+  workbook. Older editing clients may discard these new workbook columns if they save it,
+  so upgrade all clients that edit the same workbooks together.
+- **Part search across the Job Pipeline.** Six Qt saved-build pickers now share ranked,
+  customer-aware search; Part, Quote and PO Builder also suggest saved revisions as you type.
+- **Material Library and Metrology.** Material classifications and dependent subclasses,
+  filters and search; searchable material selection in Quality Builder; and text/category
+  filters for Metrology.
+- **Quote and layout improvements.** No Quote reasons now prompt reliably, including when
+  entering a zero price. Quote Builder's part and quantity panes start at equal widths.
+- The title bar identifies the installed release version and workspace.
+- **Known limitations.** Some Tooling Library drafts can still be lost at timeout or overwrite
+  newer edits during recovery. Some unsupported screens or dialogs may be discarded at timeout.
+  The Qt guided tour still uses legacy Tk screenshots; measurement modules must be verified
+  with isolated settings and a simulator before connecting real equipment.
+- Run the self-test with `packaging\dist\OpenERP\OpenERP.exe --self-test`. It checks legacy
+  Tk modules; it is not a Qt workflow test. Validate the packaged Qt client on a backed-up,
+  disposable workspace before wider deployment.
+
+Installing 0.3.0 again remains the rollback path. The 0.4.x Shop Board adds the Invoiced
+column, which 0.3.0 does not interpret as 0.4.x does. Do not share one workspace between
+0.3.x and 0.4.x clients; roll back or upgrade all shared-workspace PCs together.
 
 ### Version 0.4.1 - early-access pilot update
 

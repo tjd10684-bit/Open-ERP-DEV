@@ -3,6 +3,7 @@ import os
 import time
 import tkinter as tk
 from concurrent.futures import Future
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,11 +12,12 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QDate, QRect, QSettings, QTimer
+from PySide6.QtCore import QDate, QSettings, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QFormLayout, QGroupBox, QMessageBox, QPushButton,
 )
 
+from crystal_ball.persistence import CrystalBallStore
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
 from erp_api.client import ApiClient
@@ -34,6 +36,7 @@ from master_front_end.access import FULL_ACCESS
 from master_qt import quality_builder, quality_inspection, quality_plan, shell
 from master_qt.connection import WorkspaceSession
 from master_qt.date_field import DateField
+from master_qt.production_counts import CountDialog
 from master_qt.quality_builder import NO_WORKSPACE, NOT_PREPARED, OPENED, QualityBuilderPage
 from master_qt.quality_drawing import DrawingWindow, PdfDocument
 from master_qt.quality_equipment import EquipmentSetupDialog
@@ -48,6 +51,8 @@ from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common import database, document_store
+from qms_common.inspection_documents import ProductionCounts
+from qms_common.part_stock import part_key
 
 CALIPER = {"id": "A-1", "tag": "CAL-1", "name": "Caliper", "display": "CAL-1 - Caliper", "category": "Caliper"}
 
@@ -101,7 +106,7 @@ def wait_for(app, condition):
     deadline = time.monotonic() + 10
     while not condition():
         app.processEvents()
-        if time.monotonic() > deadline:
+        if time.monotonic() > deadline and not condition():
             pytest.fail("Quality Builder did not finish")
         time.sleep(0.01)
     app.processEvents()
@@ -408,6 +413,9 @@ def test_failed_workbook_write_is_recovered_before_more_inspection(app, shop, me
     monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [])
     path = job_workbook(shop.tmp, Characteristic(1, "Length", nominal=1))
     original = load_workbook_data(path)
+    original.documents[0].material = "316L round bar"
+    original.batch.parts_cut = 40
+    save_workbook_data(path, original)
     page, restored_page = QualityBuilderPage(None), QualityBuilderPage(None)
     try:
         inspection = page.inspection
@@ -423,6 +431,8 @@ def test_failed_workbook_write_is_recovered_before_more_inspection(app, shop, me
 
         restored = restored_page.inspection
         restored.session_restore(draft)
+        assert restored_page.job_info.material_spec.toPlainText() == "316L round bar"
+        assert restored_page.job_info.production.parts_cut.text() == "40"
         assert restored._recovery_pending and restored.recover_button.isVisibleTo(restored)
         assert not restored.equipment_button.isEnabled() and not restored.asset_combo.isEnabled()
         assert not restored.confirm_close()
@@ -430,7 +440,10 @@ def test_failed_workbook_write_is_recovered_before_more_inspection(app, shop, me
         assert load_workbook_data(path).measurements == []
         restored.save_recovered_results()
         wait_for(app, lambda: not restored._recovery_pending)
-        assert [item.measurement_id for item in load_workbook_data(path).measurements] == ["M-1"]
+        recovered = load_workbook_data(path)
+        assert [item.measurement_id for item in recovered.measurements] == ["M-1"]
+        assert recovered.documents[0].material == "316L round bar"
+        assert recovered.batch.counts == (40, None)
         assert restored._save_error is None
         assert restored.equipment_button.isEnabled() and restored.asset_combo.isEnabled()
     finally:
@@ -692,6 +705,9 @@ def test_load_job_fills_job_info_plan_inspection_and_results(app, shop, messages
             info.po_number, info.quantity, info.inspector, info.inspection_date, info.cert_number, info.cert_path,
         )] == ["PO-9", "3", "Pat Inspector", "2026-05-01", "MC-7", os.path.normpath(path.parent / "certs/cert.pdf")]
         assert info.open_cert.isEnabled()
+        assert not info.material_snapshot.isHidden()
+        assert not any(field.text() for field in info.material_values.values())
+        assert not info.material_spec.toPlainText()
         assert page.plan_view.fields["part_number"].text() == "P-1"
         assert plan_rows(page) == [
             ["1", "1.25", "0.01", "0.01", "direct", "Length", "", "", "", "", "None"],
@@ -1145,9 +1161,17 @@ def test_failed_plan_load_keeps_the_job_and_edits(app, shop, messages, monkeypat
 
 
 def test_inspection_plan_select_part_loads_existing_plan(app, shop, monkeypatch):
+    PartBuildStore.save(PartBuild(customer="Example", part_number="P-1", revision="B", status="Obsolete"))
+
     def select_build(self):
-        self.selected_id = shop.build.entity_id
-        return QDialog.DialogCode.Accepted
+        self.search.setText("example p-1")
+        assert self.proxy.rowCount() == 1
+        self.include_obsolete.click()
+        assert self.proxy.rowCount() == 2
+        self.include_obsolete.click()
+        self.table.selectRow(0)
+        self.open_selected()
+        return self.result()
 
     monkeypatch.setattr(quality_builder.RecordPicker, "exec", select_build)
     page = QualityBuilderPage(None)
@@ -1318,7 +1342,10 @@ def test_material_tag_preserves_queued_measurements_and_rejects_stale_headers(ap
     order, _, path = linked_inspection(shop.build)
     pdf = shop.tmp / "heat.pdf"
     pdf.write_bytes(b"%PDF certificate")
-    record, _ = CertificateStore.register(Certificate(cert_number="MC-42", heat_number="123"), pdf)
+    record, _ = CertificateStore.register(Certificate(
+        cert_number="MC-42", supplier="Mill A", material_class="STAINLESS STEEL", material_subclass="316L",
+        material="1.25 inch round bar, ASTM A276", heat_number="00123", material_tag="316L ROUND",
+    ), pdf)
     with LocalApiServer() as server:
         page = QualityBuilderPage(ApiClient(server.base_url, server.token), "Pat Inspector")
         try:
@@ -1338,6 +1365,12 @@ def test_material_tag_preserves_queued_measurements_and_rejects_stale_headers(ap
             assert saved.measurements[0].final_measurement == 1.005
             assert [doc.document_id for doc in saved.documents] == ["D1", record.entity_id]
             assert Path(info.cert_path.text()).samefile(CertificateStore.pdf(record))
+            assert not info.material_snapshot.isHidden()
+            assert {key: value.text() for key, value in info.material_values.items()} == {
+                "supplier": "Mill A", "material_class": "STAINLESS STEEL", "material_subclass": "316L",
+                "heat_number": "00123", "material_tag": "316L ROUND",
+            }
+            assert info.material_spec.toPlainText() == "1.25 inch round bar, ASTM A276"
             assert page.inspection.batch.material_certificate == "MC-42"
             assert quality_builder.inspection_line_id(path) == order.line_items[0].entity_id
             saved.batch.inspector = "Other Inspector"
@@ -1346,6 +1379,262 @@ def test_material_tag_preserves_queued_measurements_and_rejects_stale_headers(ap
             wait_for(app, lambda: not info.busy)
             assert "Reload" in messages.shown[-1][2]
             assert load_workbook_data(path).batch.inspector == "Other Inspector"
+        finally:
+            page.close()
+
+    record.heat_number = "Corrected"
+    record.is_finished = True
+    CertificateStore.save_metadata(record)
+    offline = QualityBuilderPage(None)
+    try:
+        load(offline, path, monkeypatch)
+        info = offline.job_info
+        assert info.material_values["heat_number"].text() == "00123"
+        assert info.material_values["material_subclass"].text() == "316L"
+        opened = []
+        monkeypatch.setattr(quality_builder, "open_document", lambda _parent, _title, pdf, _label: opened.append(pdf))
+        info.open_snapshot_cert.click()
+        assert len(opened) == 1 and opened[0].samefile(CertificateStore.pdf(record))
+        info.new_job()
+        assert not info.material_snapshot.isHidden()
+        assert not info.open_snapshot_cert.isEnabled() and not info.open_cert.isEnabled()
+        assert not info.material_values["heat_number"].text()
+    finally:
+        offline.close()
+
+
+def test_material_picker_ranks_matches_and_requires_a_new_selection_after_filtering(app):
+    dialog = quality_builder.MaterialPicker(None, {"BRASS": [], "STAINLESS STEEL": ["316L"]}, [
+        Certificate(cert_number="42", heat_number="A", material_class="BRASS", notes="Alternate 316L"),
+        Certificate(cert_number="42", heat_number="B", supplier="Foundry", material="Round bar",
+                    material_class="STAINLESS STEEL", material_subclass="316L", notes="Pickled"),
+    ])
+    try:
+        browser = dialog.browser
+        table = browser.table
+        table.sortByColumn(5, Qt.SortOrder.AscendingOrder)
+        browser.search.setText("316l")
+        assert [table.item(i, 5).text() for i in range(table.rowCount())] == ["B", "A"]
+        browser.search.setText("round pickled")
+        assert table.rowCount() == 1 and table.item(0, 5).text() == "B"
+        table.selectRow(0)
+        assert dialog.open_button.isEnabled()
+        browser.search.setText("foundri")
+        assert "suggestions" in browser.match_hint.text() and table.rowCount() == 1
+        assert not table.selectedItems() and not dialog.open_button.isEnabled()
+        browser.class_filter.setCurrentText("BRASS")
+        assert table.rowCount() == 0 and "No certificates" in browser.match_hint.text()
+        browser.search.clear()
+        assert not browser.subclass_filter.isEnabled() and table.item(0, 5).text() == "A"
+    finally:
+        dialog.close()
+
+
+def test_material_library_picker_and_rescan_only_replace_confirmed_snapshot(app, shop, messages, monkeypatch):
+    _, _, path = linked_inspection(shop.build)
+    pdf = shop.tmp / "packet.pdf"
+    pdf.write_bytes(b"%PDF multiple heats")
+    first, _ = CertificateStore.register(Certificate(
+        cert_number="42", material="Brass", heat_number="A", material_class="BRASS",
+    ), pdf)
+    second, _ = CertificateStore.register(
+        Certificate(cert_number="42", material="Round bar", heat_number="B",
+                    material_class="STAINLESS STEEL", material_subclass="316L"),
+        pdf, separate_material=True,
+    )
+    CertificateStore.register(
+        Certificate(cert_number="42", material="Plate", heat_number="C", material_class="STAINLESS STEEL"),
+        pdf, separate_material=True,
+    )
+    CertificateStore.register(
+        Certificate(cert_number="42", material="Finished", heat_number="D", is_finished=True),
+        pdf, separate_material=True,
+    )
+
+    def pick(dialog):
+        assert dialog.windowTitle() == "Material Library"
+        browser = dialog.browser
+        table = browser.table
+        assert table.rowCount() == 3 and not dialog.open_button.isEnabled()
+        browser.class_filter.setCurrentText("STAINLESS STEEL")
+        assert table.rowCount() == 2
+        browser.subclass_filter.setCurrentText("316L")
+        assert table.rowCount() == 1 and table.item(0, 5).text() == "B"
+        browser.class_filter.setCurrentText("BRASS")
+        assert not browser.subclass_filter.isEnabled() and table.item(0, 5).text() == "A"
+        browser.class_filter.setCurrentIndex(0)
+        table.sortByColumn(5, Qt.SortOrder.DescendingOrder)
+        table.selectRow(1)
+        dialog.open_button.click()
+        return dialog.result()
+
+    monkeypatch.setattr(quality_builder.MaterialPicker, "exec", pick)
+    with LocalApiServer() as server:
+        page = QualityBuilderPage(ApiClient(server.base_url, server.token))
+        try:
+            load(page, path, monkeypatch)
+            info = page.job_info
+            info.choose_cert.click()
+            wait_for(app, lambda: not info.busy)
+            assert info.material_spec.toPlainText() == "Round bar", messages.shown
+            messages.answers.append(QMessageBox.StandardButton.No)
+            info.tag.setText(labels.scan_payload(first))
+            info.use_tag()
+            wait_for(app, lambda: not info.busy)
+            assert info.material_values["heat_number"].text() == "B"
+            assert load_workbook_data(path).documents[0].document_id == second.entity_id
+            info.use_tag()
+            wait_for(app, lambda: not info.busy)
+            assert info.material_spec.toPlainText() == "Brass"
+            saved = load_workbook_data(path)
+            assert saved.documents[0].document_id == first.entity_id
+            saved.documents[0].heat_number = "Another operator's correction"
+            save_workbook_data(path, saved)
+            info.attach_certificate(second.entity_id)
+            wait_for(app, lambda: not info.busy)
+            assert "Reload" in messages.shown[-1][2]
+            assert load_workbook_data(path).documents[0].heat_number == "Another operator's correction"
+            load(page, job_workbook(shop.tmp), monkeypatch)
+            assert info.cert_number.text() == "MC-7" and not info.material_snapshot.isHidden()
+            assert not info.material_spec.toPlainText() and not any(v.text() for v in info.material_values.values())
+        finally:
+            page.close()
+
+
+def test_hand_counts_use_order_not_sample_and_never_adjust_crystal_ball(app, shop, messages, monkeypatch):
+    order, _, path = linked_inspection(shop.build, quantity=36)
+    workbook = load_workbook_data(path)
+    workbook.batch.expected_quantity = 3
+    batch_id = workbook.batch.batch_id
+    workbook.parts.append(Part("P1", batch_id, status="PASS"))
+    workbook.documents.append(Document("cert", batch_id, "Material Certificate", "cert.pdf", material="316L"))
+    save_workbook_data(path, workbook)
+    CrystalBallStore.set_stock("Example", "P-1", "A", 17, date.today())
+
+    def enter(dialog):
+        assert dialog.cut.text() == ("" if not dialog.finish else "40")
+        if dialog.finish:
+            dialog.finished.setText("41")
+            dialog.accept()
+            assert "cannot exceed" in dialog.error.text() and dialog.result is None
+            dialog.finished.setText(str(totals.pop(0)))
+        else:
+            dialog.cut.setText("40")
+        dialog.accept()
+        return QDialog.result(dialog)
+
+    totals = [38, 35, 36, 0]
+    monkeypatch.setattr(CountDialog, "exec", enter)
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        page = QualityBuilderPage(client, "Pat Inspector")
+        info, production = page.job_info, page.job_info.production
+        try:
+            assert not production.cut_button.isEnabled() and not production.finish_button.isEnabled()
+            load(page, path, monkeypatch)
+            wait_for(app, lambda: not production.busy)
+            assert production.stock.text() == "17" and production.order.text() == "36 ordered"
+            assert not production.finished_pieces.text() and not production.change.text()
+            page.plan_view.fields["customer"].setText("Unfinished plan edit")
+            page.inspection.state = "In Progress"
+            page.inspection.measurement_entry.setText("1.00")
+            workbook.measurements.append(Measurement("M1", batch_id, "P1", 1, final_measurement=1, result="PASS"))
+            page.inspection._queue_workbook_save(workbook)
+            production.cut_button.click()
+            wait_for(app, lambda: not info.busy and not production.busy)
+            assert production.parts_cut.text() == "40" and not production.scrap.text()
+            assert load_workbook_data(path).batch.counts == (40, None)
+            for good, change, tone, scrap in (
+                (38, "+2", "positive", "2 (5%)"), (35, "-1", "negative", "5 (12.5%)"),
+                (36, "0", "", "4 (10%)"), (0, "-36", "negative", "40 (100%)"),
+            ):
+                production.finish_button.click()
+                wait_for(app, lambda: not info.busy and not production.busy)
+                assert production.finished_pieces.text() == str(good), messages.shown
+                assert production.change.text() == change and production.change.property("stockChange") == tone
+                assert production.scrap.text() == scrap and production.stock.text() == "17"
+            saved = load_workbook_data(path)
+            assert saved.batch.counts == (40, 0) and saved.batch.expected_quantity == 3
+            assert saved.documents == workbook.documents and saved.measurements == workbook.measurements
+            assert page.plan_view.fields["customer"].text() == "Unfinished plan edit"
+            assert page.inspection.measurement_entry.text() == "1.00"
+            assert not any(kind == "question" for kind, _, _ in messages.shown)
+            assert page.inspection.batch.counts == (40, 0)
+            assert page.inspection.session_draft()["source_signature"] == list(file_signature(path))
+            assert quality_builder.inspection_line_id(path) == order.line_items[0].entity_id
+            assert client.crystal_ball_stock_counts()[part_key("Example", "P-1", "A")] == (17, date.today().isoformat())
+            production.refresh()
+            info.new_job()
+            wait_for(app, lambda: not production.busy)
+            assert not any(label.text() for label in (
+                production.stock, production.parts_cut, production.finished_pieces, production.change, production.scrap,
+            ))
+        finally:
+            page.close()
+
+    offline = QualityBuilderPage()
+    try:
+        load(offline, path, monkeypatch)
+        production = offline.job_info.production
+        assert production.finished_pieces.text() == "0" and production.scrap.text() == "40 (100%)"
+        assert production.stock.text() == "Unavailable" and not production.change.text()
+        assert not production.finish_button.isEnabled()
+    finally:
+        offline.close()
+
+
+def test_finish_count_with_unknown_or_zero_cut_and_invalid_cut_correction(app):
+    info = quality_builder.JobInfoPanel()
+    try:
+        finish = CountDialog(info, "Order", ProductionCounts(), finish=True)
+        finish.finished.setText("0")
+        job = InspectionWorkbook(InspectionPlan(), Batch("job"))
+        job.batch.parts_cut, job.batch.finished_pieces = finish.value()
+        info.production.set_job(Path("inspection.xlsx"), job)
+        assert info.production.finished_pieces.text() == "0" and not info.production.scrap.text()
+        finish.cut.setText("0")
+        info.production.update_counts(finish.value())
+        assert info.production.parts_cut.text() == info.production.scrap.text() == "0"
+
+        cut = CountDialog(info, "Order", ProductionCounts(8, 7), finish=False)
+        cut.cut.setText("6")
+        cut.accept()
+        assert cut.result is None and "cannot exceed" in cut.error.text()
+        cut.cut.setText("9")
+        assert cut.value() == (9, 7)
+    finally:
+        info.close()
+
+
+def test_job_info_guards_external_counts_refreshes_on_return_and_requires_link_for_delta(
+    app, shop, messages, monkeypatch,
+):
+    path = job_workbook(shop.tmp)
+    with LocalApiServer() as server:
+        page = QualityBuilderPage(ApiClient(server.base_url, server.token))
+        page.show()
+        try:
+            load(page, path, monkeypatch)
+            info, production = page.job_info, page.job_info.production
+            wait_for(app, lambda: not production.busy)
+            assert production.stock.text() == "Not counted"
+            saved = load_workbook_data(path)
+            saved.batch.parts_cut, saved.batch.finished_pieces = 8, 7
+            save_workbook_data(path, saved)
+            info.save_details("Pat", "", "3")
+            wait_for(app, lambda: not info.busy)
+            assert "Reload" in messages.shown[-1][2]
+            assert load_workbook_data(path).batch.counts == (8, 7)
+            CrystalBallStore.set_stock("Example", "P-1", "A", 0, date.today())
+            page.tabs.setCurrentWidget(page.plan_view)
+            page.tabs.setCurrentWidget(info)
+            wait_for(app, lambda: not production.busy)
+            assert production.stock.text() == "0" and production.finished_pieces.text() == "7"
+            assert production.scrap.text() == "1 (12.5%)"
+            assert not production.change.text() and production.order.text() == "No order link"
+            info.save_details("Pat", "", "2")
+            wait_for(app, lambda: not info.busy and not production.busy)
+            assert load_workbook_data(path).batch.counts == (8, 7)
         finally:
             page.close()
 
@@ -1384,33 +1673,52 @@ def test_inspection_date_picker_saves_to_the_loaded_job(app, shop, messages, mon
 
 
 def test_job_info_shows_job_and_material_side_by_side_and_stacks_when_narrow(app):
-    page = QualityBuilderPage(None, "Pat Inspector")
+    info = quality_builder.JobInfoPanel(None, "Pat Inspector")
     try:
-        info = page.job_info
         groups = {box.title(): box for box in info.findChildren(QGroupBox)}
-        assert set(groups) == {"Job", "Material"}
+        assert set(groups) == {"Job", "Material", "Material Snapshot", "Stock and Scrap"}
         job, material = groups["Job"], groups["Material"]
+        stock = groups["Stock and Scrap"]
         assert all(job.isAncestorOf(field) for field in (
             info.po_number, info.choose_po, info.quantity, info.inspector, info.inspection_date,
         ))
         assert all(material.isAncestorOf(field) for field in (
             info.tag, info.use_tag_button, info.cert_number, info.cert_path, info.open_cert, info.choose_cert,
         ))
-        layout = job.parentWidget().layout()
-        # The tab only needs one column's width, so a narrow window never scrolls sideways.
-        assert layout.minimumSize().width() == max(job.minimumSizeHint().width(), material.minimumSizeHint().width())
+        def bounds(widget):
+            return widget.rect().translated(widget.mapTo(info, widget.rect().topLeft()))
 
-        wide = 2 * layout.minimumSize().width() + 100
-        layout.setGeometry(QRect(0, 0, wide, layout.heightForWidth(wide)))
-        assert job.y() == material.y() and job.x() < material.x()
-        assert job.width() == material.width() and job.height() == material.height()
+        def check_snapshot():
+            snapshot = bounds(info.material_snapshot)
+            assert snapshot.left() == bounds(material).left() and snapshot.width() == material.width()
+            assert bounds(stock).left() == bounds(job).left() and stock.width() == job.width()
+            assert bounds(stock).top() > bounds(material).bottom()
+            assert bounds(info.new_button).top() > max(snapshot.bottom(), bounds(stock).bottom())
+            tag = bounds(info.material_values["material_tag"])
+            pdf = bounds(info.open_snapshot_cert)
+            assert pdf.left() > tag.right() and pdf.top() <= tag.center().y() <= pdf.bottom()
+            assert snapshot.contains(pdf) and snapshot.contains(bounds(info.material_spec))
 
-        narrow = layout.minimumSize().width()
-        layout.setGeometry(QRect(0, 0, narrow, layout.heightForWidth(narrow)))
-        assert job.x() == material.x() and material.y() > job.y() + job.height() - 1
+        narrow = info.minimumSizeHint().width()
+        info.resize(2 * narrow + 100, 1100)
+        info.show()
+        app.processEvents()
+        assert bounds(job).top() == bounds(material).top() and bounds(job).right() < bounds(material).left()
+        assert job.width() == material.width()
+        assert bounds(stock).top() == bounds(info.material_snapshot).top()
+        assert info.material_snapshot.isVisible() and not info.material_spec.toPlainText()
+        check_snapshot()
+
+        info._show_material(Document("D1", "B1", "Material Certificate", "test.pdf", material_tag="316L ROUND"))
+        info.resize(narrow, 1100)
+        app.processEvents()
+        assert bounds(job).left() == bounds(material).left() and bounds(material).top() > bounds(job).bottom()
         assert job.width() == material.width() == narrow
+        assert bounds(info.material_snapshot).top() > bounds(stock).bottom()
+        check_snapshot()
+        assert not info.open_snapshot_cert.isEnabled()
     finally:
-        page.close()
+        info.close()
 
 
 def test_scan_traveler_opens_inspection_and_needs_new_job_before_another(app, shop, messages):

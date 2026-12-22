@@ -8,15 +8,65 @@ from pathlib import Path
 
 from part_builder.folders import ensure_part_build_folder
 from qms_common.document_store import current_document_root, INSPECTION_PLAN_FOLDER
+from qms_common.inspection_documents import ProductionCounts
+from qms_common.part_stock import part_key
 from job_traveler.job_model import Job, JobTraveler
 
 from .document_folders import find_inspection_job, inspection_filename, inspection_line_id
-from .stores import active
+from .stores import ProductionLookups, active
 from .modules.excel_storage import (
-    Batch, InspectionWorkbook, create_workbook, load_plan_workbook, load_workbook_data,
-    wait_for_background_save,
+    Batch, InspectionWorkbook, create_workbook, file_signature, load_plan_workbook, load_workbook_data,
+    wait_for_background_save, write_production_counts,
 )
 from .modules.general_inspection import get_inspection_filename
+
+
+def ordered_quantity(production: ProductionLookups, line_id: str, customer: str, batch: Batch) -> int | None:
+    """Resolve the exact order or component, never the editable inspection sample quantity."""
+    if not line_id:
+        return None
+    key = part_key(customer, batch.part_number, batch.revision)
+    for line in production.line_summaries():
+        if line["line_id"] == line_id:
+            if part_key(line["customer"], line["part_number"], line["revision"]) != key:
+                raise ValueError("The linked PO line no longer matches this inspection.")
+            return line["quantity"]
+    job = production.job(line_id)
+    if not job or not job.parent_job_id or part_key(job.customer, job.part_number, job.revision) != key:
+        raise ValueError("No matching PO line or component job was found for this inspection.")
+    return job.quantity
+
+
+def _replace_job(path: Path, workbook, signature: tuple[int, int] | None) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix="~$", suffix=".xlsx", delete=False) as stream:
+        temporary = Path(stream.name)
+    try:
+        workbook.save(temporary)
+        wait_for_background_save(path)
+        if signature is None or file_signature(path) != signature:
+            raise ValueError("The inspection workbook changed. Reload it before saving.")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def update_production_counts(
+    path: Path, counts: ProductionCounts, *, expected_signature: tuple[int, int], line_id: str = "",
+) -> None:
+    """Save hand counts without rewriting inspection results or changing a traveler's link."""
+    from openpyxl import load_workbook
+
+    wait_for_background_save(path)
+    if file_signature(path) != expected_signature:
+        raise ValueError("The inspection workbook changed. Reload it before saving counts.")
+    workbook = load_workbook(path)
+    try:
+        if line_id and ("ERP Link" not in workbook.sheetnames or workbook["ERP Link"]["B1"].value != line_id):
+            raise ValueError("The inspection workbook is not linked to this job. No counts were saved.")
+        write_production_counts(workbook["Batch"], counts)
+        _replace_job(path, workbook, expected_signature)
+    finally:
+        workbook.close()
 
 
 def update_job_header(path: Path, *, line_id: str = "", po_number: str,
@@ -25,6 +75,7 @@ def update_job_header(path: Path, *, line_id: str = "", po_number: str,
     from openpyxl import load_workbook
 
     wait_for_background_save(path)
+    signature = file_signature(path)
     inspection = load_workbook_data(path)
     if (inspection.batch.part_number, inspection.batch.revision) != (part, revision):
         raise ValueError("Inspection part/revision changed. Review the existing inspection; it was not overwritten.")
@@ -32,7 +83,6 @@ def update_job_header(path: Path, *, line_id: str = "", po_number: str,
         raise ValueError(f"Quantity {quantity} is below the {len(inspection.parts)} recorded inspection parts. "
                          "Review the quantity; no inspection data was changed.")
     workbook = load_workbook(path)
-    temporary = None
     try:
         stored = ""
         if "ERP Link" in workbook.sheetnames:
@@ -50,14 +100,9 @@ def update_job_header(path: Path, *, line_id: str = "", po_number: str,
             link.sheet_state = "hidden"
         sheet.cell(2, 4, po_number)
         sheet.cell(2, 5, quantity)
-        with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".xlsx", delete=False) as stream:
-            temporary = Path(stream.name)
-        workbook.save(temporary)
-        os.replace(temporary, path)
+        _replace_job(path, workbook, signature)
     finally:
         workbook.close()
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
 
 
 def sync_traveler_inspection(job: Job, traveler: JobTraveler) -> tuple[Path | None, str]:

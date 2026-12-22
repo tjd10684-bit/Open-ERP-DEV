@@ -56,18 +56,23 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   keep getting their business role on the trusted host.
   Local Qt timeout now warns and keeps supported drafts before taking the configured automatic
   snapshot; unsupported dialogs and Tooling Library work may be discarded. Draft or snapshot
-  failure keeps the window open. Tooling draft stale checks and atomic PO/Invoice save checks
-  remain incomplete. The Qt agent screen hooks and PostgreSQL chooser remain open.
-- **Latest validation:** The 2026-12-21 parallel suite (`tests/run_parallel.py`, Qt tests split
-  into groups) passed **3,979 tests, none failed**, in 6 min 18 s; one Qt process alone used to
-  take 17 min. Tk GUI checks that depend on real windows (keyboard focus, which widget is under
-  a screen point) occasionally fail in parallel runs and pass alone: inspection Ctrl+R (`9`
-  instead of `2`), the inspection visual-check button (`Accept` instead of `GO`) and the
-  certificate list click test. On 2026-12-22 the same suite on tag `v0.4.1` passed 3,978 of
-  3,979; the Master Schedule calendar switch's arrow-key test failed the same way and passed
-  alone. Tk is frozen, so these are noted, not chased. Earlier failures
-  listed here (inspection-image layout, package count with an untracked prototype, Quality
-  Builder version literal, Quote Builder layout) did not recur.
+  failure keeps the window open. Qt PO and invoice edits, including recovered drafts, now use
+  atomic checked saves through the local API. Tooling draft stale checks, Qt agent screen hooks
+  and the PostgreSQL chooser remain open.
+- **Latest validation:** The 2026-12-22 full parallel suite (`tests/run_parallel.py`) passed
+  **4,017 tests in 25 groups**, with no failures. The first 0.4.2 attempt had two transient
+  Windows `WinError 5` failures while publishing staged recovery snapshots in `erp-api` and
+  `master-front-end`; both affected tests passed sequentially and the full rerun passed without
+  code changes.
+- **Earlier test-run flakiness:** The 2026-12-21 parallel suite passed **3,979 tests, none
+  failed**, in 6 min 18 s; one Qt process alone used to take 17 min. Tk GUI checks that depend
+  on real windows (keyboard focus, which widget is under a screen point) occasionally fail in
+  parallel runs and pass alone: inspection Ctrl+R (`9` instead of `2`), the inspection
+  visual-check button (`Accept` instead of `GO`) and the certificate list click test. On
+  2026-12-22 the same suite on tag `v0.4.1` passed 3,978 of 3,979; the Master Schedule calendar
+  switch's arrow-key test failed the same way and passed alone. Tk is frozen, so these are noted,
+  not chased. Earlier failures listed here (inspection-image layout, package count with an
+  untracked prototype, Quality Builder version literal, Quote Builder layout) did not recur.
 - **Test isolation fixes (2026-12-21):** The self-test now clears its API routing and restores
   Metrology's database selection. The root `conftest.py` restores Metrology's selection after every test.
   Certificate saves and new POs now get strictly increasing timestamps

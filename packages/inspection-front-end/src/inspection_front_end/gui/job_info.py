@@ -1167,7 +1167,8 @@ class JobInfoFrame(ttk.Frame):
             self.plan_frame.prepare_inspection_pdf(self.current_job_path.parent)
             plan = self.plan_frame.get_current_plan()
             inspection.plan = plan
-            if document is not None:
+            # An unchanged registry link may carry a historical material snapshot from Qt.
+            if document is not None and document.document_id != existing_certificate_id:
                 inspection.documents = [
                     item for item in inspection.documents if item.document_type != "Material Certificate"
                 ] + [document]

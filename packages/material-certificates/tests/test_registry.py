@@ -168,6 +168,9 @@ def test_old_certificate_schema_upgrades_without_changing_records(store, tmp_pat
     with database.open_connection() as connection:
         connection.execute("ALTER TABLE material_certificates DROP COLUMN is_finished")
         connection.execute("ALTER TABLE material_certificates DROP COLUMN material_tag")
+        connection.execute("ALTER TABLE material_certificates DROP COLUMN material_class")
+        connection.execute("ALTER TABLE material_certificates DROP COLUMN material_subclass")
+        connection.execute("DROP TABLE material_classes")
         connection.execute("UPDATE schema_migrations SET version=1 WHERE module='material_certificates'")
     assert CertificateStore.load(record.entity_id) == record
     with database.open_connection() as connection:
@@ -175,7 +178,8 @@ def test_old_certificate_schema_upgrades_without_changing_records(store, tmp_pat
         ensure_schema(connection)
         assert connection.execute(
             "SELECT version FROM schema_migrations WHERE module='material_certificates'"
-        ).fetchone()["version"] == 4
+        ).fetchone()["version"] == 5
+    assert CertificateStore.class_choices()["STAINLESS STEEL"] == ["316L"]
     assert CertificateStore.pdf(record).is_file()
 
 
@@ -308,6 +312,7 @@ def test_v3_unique_pdf_migration_preserves_planner_links_and_all_metadata(
         assert sorted(names) == sorted([
             "id", "cert_number", "supplier", "material", "heat_number", "notes", "file_path",
             "sha256", "created_at", "updated_at", "is_finished", "material_tag",
+            "material_class", "material_subclass",
         ])
         assert len(connection.execute("SELECT * FROM material_certificates").fetchall()) == 1
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []

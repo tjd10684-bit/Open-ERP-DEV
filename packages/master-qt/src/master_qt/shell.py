@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from time import monotonic
 
+from master_front_end import __version__
 from PySide6.QtCore import QEvent, QSettings, QThread, QTimer
 from PySide6.QtGui import QAction, QColor, QKeySequence, QPalette
 from PySide6.QtWidgets import (
@@ -65,6 +66,8 @@ QLabel#warning { color: @warning; }
 QLabel[stock="covers"] { color: @success; }
 QLabel[stock="partial"] { color: @calendar_due_soon; }
 QLabel[stock="none"] { color: @note; }
+QLabel[stockChange="positive"] { color: @success; font-weight: 700; }
+QLabel[stockChange="negative"] { color: @warning; font-weight: 700; }
 QToolButton { padding: 6px 12px; color: @fg; }
 QToolButton:disabled { color: @disabled_fg; }
 QToolButton#iconButton { background: @button; border: 1px solid @border; border-radius: 5px; padding: 5px; }
@@ -191,10 +194,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.active_module_id: str | None = None
         self.back_history: list[str] = []
         self.forward_history: list[str] = []
-        # Like Tk, the window title identifies the connected workspace instead of the ribbon.
         self.setWindowTitle(
-            f"Open ERP | Qt Client Migration - "
-            f"{session.label if session is not None else 'Shell only, no workspace connected'}"
+            f"Open ERP {__version__}" + (f" | {session.label}" if session is not None else "")
         )
         self.resize(1300, 800)
         self.setMinimumSize(1000, 600)

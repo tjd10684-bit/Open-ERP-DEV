@@ -67,7 +67,7 @@ def test_guide_readonly_copy_and_module_sections():
                         "QUALITY BUILDER", "INVOICE BUILDER", "MASTER SCHEDULE",
                         "CRYSTAL BALL", "MATERIAL PLANNER", "CONTACT REGISTRY", "SALES",
                         "EXPENSE TRACKER", "FINANCE", "METROLOGY LIBRARY",
-                        "MATERIAL CERTIFICATES", "TOOLING LIBRARY"):
+                        "MATERIAL LIBRARY", "TOOLING LIBRARY"):
             assert heading in before
         text.insert("1.0", "unwanted edit")
         text.delete("1.0", "2.0")

@@ -101,8 +101,6 @@ def save_invoice(
 ) -> Invoice:
     invoice_date = date.fromisoformat(draft.date)
     new = baseline is None
-    if baseline is not None and client.invoice(draft.entity_id) != baseline:
-        raise ValueError("This invoice changed or was deleted. Reopen it before saving.")
     order = client.purchase_order(draft.purchase_order_id)
     if order is None:
         raise ValueError("This purchase order no longer exists.")
@@ -131,7 +129,7 @@ def save_invoice(
     if new or not draft.invoice_number:
         draft.invoice_number = client.next_invoice_number(code, invoice_date)
     try:
-        return client.save_invoice(draft, as_new=new, allow_paid=allow_paid)
+        return client.save_invoice(draft, as_new=new, allow_paid=allow_paid, baseline=baseline)
     except ValueError as error:
         if not new or "already in use" not in str(error):
             raise

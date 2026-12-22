@@ -41,6 +41,7 @@ from .generated_files import (
     choose_destination, complete_generated_files, confirm_generated_replacement, resolve_destination,
 )
 from .pdf_packet import choose_packet
+from .part_search import PartPicker
 from .requests import RequestOwner, api_context
 from .widgets import RecordPicker, set_notice, set_style_property, table
 
@@ -846,11 +847,14 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         review = self.line_review
         if self.busy or not review or not review.relink_candidates:
             return
-        picker = RecordPicker(self, review.relink_candidates, title="Relink Part Build", action="Save Link")
-        if picker.exec() and picker.selected_id:
+        key = PartPicker(
+            self, review.relink_candidates, title="Relink Part Build", action="Save Link",
+            customer=review.order.customer, active_only=True,
+        ).choose()
+        if key:
             if self.has_unsaved_changes() and not self._confirm_discard_component_edits():
                 return
-            key, po_id, line_id = picker.selected_id, review.order.entity_id, self.line_id
+            po_id, line_id = review.order.entity_id, self.line_id
             self._start("Saving build link...",
                         lambda: self.store.relink_build(po_id, line_id, key, reviewed_version=review.version),
                         lambda _: self.load_order(po_id, line_id))

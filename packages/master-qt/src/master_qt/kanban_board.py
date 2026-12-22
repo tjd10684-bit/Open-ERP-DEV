@@ -11,6 +11,7 @@ import hashlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QRectF, QSize, Qt, QTimer, Signal
@@ -23,6 +24,9 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from erp_api.client import ApiClient, RemoteBoardStore
+from inspection_front_end.document_folders import existing_part_folder, find_inspection_job, inspection_line_id
+from inspection_front_end.modules.excel_storage import file_signature, load_workbook_data, wait_for_background_save
+from inspection_front_end.traveler_jobs import update_production_counts
 from invoicing.packing_labels import generate_job_tag_images
 from job_traveler.document_gathering import collect_documents
 from master_schedule.board_model import (
@@ -36,13 +40,16 @@ from master_schedule.schedule_model import PAID, OrderProgress, ScheduleRow
 from qms_common import desktop_api
 from qms_common.database import DatabaseError
 from qms_common.document_gathering import DocumentPart
-from qms_common.document_store import current_document_root
+from qms_common.document_store import DocumentRootNotConfigured, current_document_root
 from qms_common.documents import open_file
+from qms_common.inspection_documents import ProductionCounts
+from qms_common.part_stock import part_key
 
 from .editing import add_buttons
 from .flow_layout import flow_row
 from .opening import open_local_or_alert
-from .requests import RequestOwner
+from .production_counts import CountDialog
+from .requests import RequestOwner, api_context
 from .toggle_switch import ToggleSwitch
 from .widgets import colors_for, hint, segmented, set_style_property, table
 
@@ -327,6 +334,46 @@ def where_text(card: BoardCard) -> str:
 
 
 # -- documents and history (worker thread) --------------------------------------------
+
+
+@dataclass(frozen=True)
+class LinkedCounts:
+    path: Path
+    line_id: str
+    signature: tuple[int, int]
+    counts: ProductionCounts
+
+
+def linked_counts(client: ApiClient, row: ScheduleRow) -> LinkedCounts | None:
+    """Only an existing, explicitly linked inspection can receive a board hand count."""
+    line_id = row.job_id if row.is_component_job else row.line_id
+    if not line_id or not row.part_build_id:
+        return None
+    with api_context(client):
+        build = client.part_build(row.part_build_id)
+        if build is None:
+            return None
+        try:
+            folder = existing_part_folder(build)
+        except DocumentRootNotConfigured:
+            return None
+        if folder is None:
+            return None
+        path = find_inspection_job(folder, row.part_number, row.revision, row.display_number, line_id)
+    if path is None:
+        return None
+    wait_for_background_save(path)
+    signature = file_signature(path)
+    if inspection_line_id(path) != line_id:
+        return None
+    job = load_workbook_data(path)
+    if signature is None or file_signature(path) != signature:
+        raise ValueError("The inspection workbook changed while checking counts.")
+    if part_key(job.plan.customer, job.batch.part_number, job.batch.revision) != part_key(
+        row.customer, row.part_number, row.revision,
+    ):
+        raise ValueError("The linked inspection does not match this customer, part and revision.")
+    return LinkedCounts(path, line_id, signature, job.batch.counts)
 
 
 @dataclass(frozen=True)
@@ -1602,15 +1649,82 @@ class KanbanBoard(RequestOwner, QWidget):
         if blocked := (self.write_block() if move.kind == "reopen" else self.move_block(card)):
             self.notify(blocked)
             return
+        saw, inspection = card.production_count_steps(move.finished)
+        if not saw and not inspection:
+            self._save_move(card, move)
+            return
+        client = self.client
+
+        def offer(target: LinkedCounts | None) -> None:
+            self._update_actions()
+            if blocked := self.move_block(card):
+                self.notify(blocked)
+                return
+            if target is None:
+                self._save_move(card, move, note="No linked inspection workbook; no counts recorded.")
+                return
+            finish = inspection and target.counts.finished_pieces is None
+            if not finish and not (saw and target.counts.parts_cut is None):
+                self._save_move(card, move)
+                return
+            dialog = CountDialog(
+                self, f"PO {card.row.display_number} - {self.title(card)}", target.counts, finish=finish, board=True,
+            )
+            accepted = dialog.exec()
+            dialog.deleteLater()
+            if not accepted:
+                self.notify("Move cancelled.")
+                return
+            if dialog.result is None:
+                self._save_move(card, move, note="Count entry skipped.")
+                return
+            save_counts = partial(
+                update_production_counts, target.path, dialog.result,
+                expected_signature=target.signature, line_id=target.line_id,
+            )
+            self._save_move(card, move, save_counts=save_counts, note="Counts saved. Undo moves the card only.")
+
+        def unavailable(error: Exception) -> None:
+            self._update_actions()
+            if QMessageBox.question(
+                self, "Stock and Scrap", f"Could not check inspection counts:\n{error}\n\n"
+                "Skip count entry and finish the operation?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+            ) == QMessageBox.StandardButton.Yes:
+                self._save_move(card, move, note="Count entry skipped.")
+            else:
+                self.notify("Move cancelled.")
+
+        self.launch(lambda: linked_counts(client, card.row), offer, unavailable)
+        self._message(f"Checking inspection counts for {self.title(card)}...", timeout=0)
+        self._update_actions()
+
+    def _save_move(
+        self, card: BoardCard, move: Move, *, save_counts: Callable[[], None] | None = None, note: str = "",
+    ) -> None:
+        if blocked := self.write_block():
+            self.notify(blocked)
+            return
         line_id, previous, title = card.row.line_id, card.location, self.title(card)
         store = RemoteBoardStore(self.client)
+
+        def write() -> None:
+            if save_counts:
+                save_counts()
+            try:
+                apply_move(store, card, move)
+            except (DatabaseError, ValueError, OSError) as error:
+                if save_counts:
+                    raise RuntimeError(f"Counts saved, but the board move was not confirmed: {error}") from error
+                raise
 
         def saved() -> None:
             self.last_move = ((line_id,), move, previous, title)
             self.history_stale.add(line_id)
-            self._message(f"{title}: {move.done_text}", timeout=UNDO_MS, undo=self.undo_last)
+            text = f"{title}: {move.done_text}" + (f". {note}" if note else "")
+            self._message(text, timeout=UNDO_MS, undo=self.undo_last)
 
-        if self._write(lambda: apply_move(store, card, move), f"Saving {title}: {move.label}...", saved):
+        if self._write(write, f"Saving {title}: {move.label}...", saved):
             self._show_moved(line_id, move.station)
 
     def run_group_move(self, cards: list[BoardCard], stage: str, refused: Sequence[str] = ()) -> None:

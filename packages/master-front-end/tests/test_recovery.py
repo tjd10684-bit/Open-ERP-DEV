@@ -1102,8 +1102,11 @@ def test_material_certificate_registry_recovery_preserves_ids_and_pdf_links(tmp_
     document_store.setup_document_root(tmp_path / "ERP", database_path=source)
     pdf = tmp_path / "cert.pdf"
     pdf.write_bytes(b"%PDF cert")
+    CertificateStore.change_class("remove", "PLASTIC")
+    CertificateStore.change_class("add", "304", parent="STAINLESS STEEL")
     record, _ = CertificateStore.register(
-        Certificate(cert_number="123", supplier="Supplier", heat_number="H1", is_finished=True), pdf,
+        Certificate(cert_number="123", supplier="Supplier", heat_number="H1", is_finished=True,
+                    material_class="STAINLESS STEEL", material_subclass="304"), pdf,
     )
     second, _ = CertificateStore.register(
         Certificate(cert_number="123-2", supplier="Supplier", material="316 round", heat_number="H2"),
@@ -1115,12 +1118,19 @@ def test_material_certificate_registry_recovery_preserves_ids_and_pdf_links(tmp_
     if legacy:
         export_path = snapshot / "material_certificates.json"
         exported = json.loads(export_path.read_text(encoding="utf-8"))
+        exported["tables"].pop("material_classes")
         for row in exported["tables"]["material_certificates"]:
             row.pop("is_finished")
+            row.pop("material_class")
+            row.pop("material_subclass")
         export_path.write_text(json.dumps(exported), encoding="utf-8")
         record.is_finished = False
+        record.material_class = record.material_subclass = ""
     restored = restore_database_from_exports(tmp_path / "restored.sqlite3", snapshot)
     monkeypatch.setattr(suite_database, "_database_path", restored)
+    choices = CertificateStore.class_choices()
+    assert ("PLASTIC" in choices) == legacy
+    assert ("304" in choices["STAINLESS STEEL"]) != legacy
     assert CertificateStore.load(record.entity_id) == record
     assert CertificateStore.load(second.entity_id) == second
     assert CertificateStore.pdf(second) == CertificateStore.pdf(record)

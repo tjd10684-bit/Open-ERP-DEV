@@ -43,6 +43,21 @@ def test_drop_on_current_operation_starts_it_and_never_finishes_away_from_it():
     assert finish_move(card, 1) is None
 
 
+def test_hand_counts_follow_finished_operations_and_only_the_last_inspection():
+    card = make_card("New")
+    card.steps = [
+        BoardStep("Cutting", "Saw Cut", "", 1), BoardStep("Inspection", "First article", "", 1),
+        BoardStep("Mill", "Mill", "", 1), BoardStep("QC", "Inspect", "", 1),
+        BoardStep("Pack", "Pack", "", 1),
+    ]
+    assert card.production_count_steps(finish_move(card).finished) == (False, False)
+    card.location = "Cutting"
+    finish, relocate = drop_choices(card, "Mill")[0]
+    assert card.production_count_steps(relocate.finished) == (False, False)
+    assert card.production_count_steps(finish.finished) == (True, False)
+    assert card.production_count_steps(finish_move(card, 3).finished) == (True, True)
+
+
 def test_refused_drops_explain_why():
     assert drop_choices(make_card("New"), "Complete") == ([], "Finish the route before moving to Complete.")
     assert relocate_block(make_card("Mill", 1), "New") == (

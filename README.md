@@ -31,12 +31,12 @@ particular purpose. See [LICENSE](./LICENSE) for the full text.
 
 ## Layout
 
-The incremental [Qt desktop client](./packages/master-qt/README.md) is under development.
-Its folding sidebar opens API-backed editors, the shop board,
-inspection, planning, finance and registry screens. **Saves change the connected workspace.**
-Use a training copy for evaluation. The 0.4.x installers launch Qt for an
-early-access pilot; the existing Tk release remains the production client until Qt replaces it
-([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)). Tk now receives bug fixes only.
+The [Qt desktop client](./packages/master-qt/README.md) is the 0.4.2 release client.
+Its folding sidebar opens API-backed editors, the shop board, inspection, planning, finance
+and registry screens. **Saves change the connected workspace.** Back up the database and
+document folder before updating, and update all PCs sharing workbooks together. Tk is frozen
+for new features and remains available for rollback until the cutover is complete
+([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)).
 
 ```
 Open_ERP/
@@ -225,9 +225,10 @@ one-page bench build sheet per assembly. Its **Tooling Churn** tab stores reusab
 wear profiles; Part Builder copies them and applies their usage percentages to its own summed
 operation-type times, adding wear as a separate per-part charge without extra markup.
 
-[Material Certificates](./packages/material-certificates/README.md), under Quality & Tooling,
+[Material Library](./packages/material-certificates/README.md), under Quality & Tooling,
 indexes the PDFs already stored in `200 MATERIAL CERTS/<year>`. Register a PDF once and use
-Quality Builder's **Choose from Registry...** to link it to subsequent jobs without copies.
+Quality Builder's **Choose from Library...** or scan a tag to link it to a job without copying
+the PDF. The inspection workbook keeps the material details as they were when attached.
 Existing cert files can be registered in place. Internal IDs distinguish repeated supplier cert
 numbers. Database snapshots include registry metadata; back up the Document Folder separately
 for the PDFs themselves.

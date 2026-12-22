@@ -66,7 +66,9 @@ def test_multiline_material_preview_and_selected_details(frame, tmp_path, availa
     source = tmp_path / "multiline.pdf"
     source.write_bytes(b"%PDF multiline")
     material = "Extreme-Strength Highly Machinable\n1144 Carbon Steel, 1 inch"
-    record, _ = CertificateStore.register(Certificate(cert_number="MULTI", material=material), source)
+    record, _ = CertificateStore.register(Certificate(
+        cert_number="MULTI", material=material, material_class="STAINLESS STEEL", material_subclass="316L",
+    ), source)
     listing = gui.CertificateList(screen, available_only=available_only)
     try:
         assert listing.tree.set(record.entity_id, "material") == (
@@ -83,7 +85,9 @@ def test_multiline_material_preview_and_selected_details(frame, tmp_path, availa
         listing.search.set("no matching certificate")
         screen.update()
         assert listing.material_detail.get("1.0", "end-1c") == ""
-        assert CertificateStore.load(record.entity_id).material == material
+        updated = CertificateStore.load(record.entity_id)
+        assert updated.material == material
+        assert (updated.material_class, updated.material_subclass) == ("STAINLESS STEEL", "316L")
         assert not errors
     finally:
         listing.destroy()

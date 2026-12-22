@@ -7,10 +7,11 @@ import tempfile
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from qms_common.database import (
+    Connection,
     DatabaseError,
     begin_write,
     initialize_database,
@@ -28,7 +29,9 @@ from qms_common.document_store import (
     file_sha256, material_certs_folder, to_absolute, to_relative,
 )
 
-_FIELDS = ("cert_number", "supplier", "material", "material_tag", "heat_number", "notes")
+_FIELDS = ("cert_number", "supplier", "material", "material_tag", "heat_number", "notes",
+           "material_class", "material_subclass")
+ClassAction = Literal["add", "rename", "remove"]
 CERTS_FOLDER = "200 MATERIAL CERTS"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
@@ -55,6 +58,8 @@ class Certificate:
     is_finished: bool = False
     # Stored version for stale-save checks; blank on drafts, so it never affects equality.
     updated_at: str = field(default="", compare=False)
+    material_class: str = ""
+    material_subclass: str = ""
 
     @property
     def status(self) -> str:
@@ -99,6 +104,23 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         connection.execute(
             "ALTER TABLE material_certificates ADD COLUMN material_tag TEXT NOT NULL DEFAULT ''"
         )
+    for name in ("material_class", "material_subclass"):
+        if name not in columns:
+            connection.execute(f"ALTER TABLE material_certificates ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+    if not table_exists(connection, "material_classes"):
+        # An empty subclass is the parent entry. Seed only once, even if all choices are later removed.
+        connection.execute("""
+            CREATE TABLE material_classes (
+                material_class TEXT NOT NULL,
+                material_subclass TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (material_class, material_subclass)
+            )
+        """)
+        connection.executemany(
+            "INSERT INTO material_classes (material_class, material_subclass) VALUES (?, ?)",
+            [("STEEL", ""), ("STAINLESS STEEL", ""), ("STAINLESS STEEL", "316L"),
+             ("BRASS", ""), ("COPPER", ""), ("ALUMINUM", ""), ("PLASTIC", "")],
+        )
     postgres = isinstance(connection, PostgreSQLConnection)
     if postgres:
         _drop_postgresql_pdf_uniqueness(connection)
@@ -120,7 +142,8 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
                 file_path TEXT NOT NULL, sha256 TEXT NOT NULL,
                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
                 is_finished INTEGER NOT NULL DEFAULT 0 CHECK (is_finished IN (0, 1)),
-                material_tag TEXT NOT NULL DEFAULT ''
+                material_tag TEXT NOT NULL DEFAULT '',
+                material_class TEXT NOT NULL DEFAULT '', material_subclass TEXT NOT NULL DEFAULT ''
             )
         """)
         names = ("id", *_FIELDS, "file_path", "sha256", "created_at", "updated_at", "is_finished")
@@ -136,7 +159,7 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
     connection.execute("CREATE INDEX IF NOT EXISTS material_certificates_number_idx "
                        f"ON material_certificates({number_sort})")
     connection.execute("CREATE INDEX IF NOT EXISTS material_certificates_hash_idx ON material_certificates(sha256)")
-    record_schema_version(connection, "material_certificates", 4)
+    record_schema_version(connection, "material_certificates", 5)
 
 
 def _drop_postgresql_pdf_uniqueness(connection: PostgreSQLConnection) -> None:
@@ -171,6 +194,26 @@ def _record(row: sqlite3.Row) -> Certificate:
     })
 
 
+def _class_choices(connection: Connection) -> dict[str, list[str]]:
+    choices: dict[str, list[str]] = {}
+    for row in connection.execute(
+        "SELECT material_class, material_subclass FROM material_classes "
+        "ORDER BY LOWER(material_class), LOWER(material_subclass)"
+    ):
+        children = choices.setdefault(row["material_class"], [])
+        if row["material_subclass"]:
+            children.append(row["material_subclass"])
+    return choices
+
+
+def _validate_class(connection: Connection, record: Certificate) -> None:
+    pair = record.material_class.strip(), record.material_subclass.strip()
+    if any(pair) and connection.execute(
+        "SELECT 1 FROM material_classes WHERE material_class=? AND material_subclass=?", pair,
+    ).fetchone() is None:
+        raise ValueError("Unknown material class or subclass. Refresh and choose a valid combination.")
+
+
 class CertificateStoreLike(Protocol):
     """What certificate screens need; ``CertificateStore`` or the API-backed store."""
 
@@ -185,6 +228,67 @@ class CertificateStoreLike(Protocol):
 
 
 class CertificateStore:
+    @staticmethod
+    def class_choices() -> dict[str, list[str]]:
+        with open_connection() as connection:
+            ensure_schema(connection)
+            return _class_choices(connection)
+
+    @staticmethod
+    def change_class(
+        action: ClassAction, name: str, *, parent: str = "", new_name: str = "",
+    ) -> dict[str, list[str]]:
+        """Edit one workspace choice. A parent identifies a subclass within that class."""
+        name, parent, new_name = (value.strip() for value in (name, parent, new_name))
+        if action not in ("add", "rename", "remove"):
+            raise ValueError("Choose add, rename or remove.")
+        if not name or (action == "rename" and not new_name):
+            raise ValueError("Enter a material class or subclass name.")
+        if max(len(name), len(parent), len(new_name)) > 100:
+            raise ValueError("Material class and subclass names are limited to 100 characters.")
+        with open_connection() as connection:
+            ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
+            choices = _class_choices(connection)
+            if parent and parent not in choices:
+                raise ValueError("The parent class no longer exists. Refresh the list.")
+            siblings = choices[parent] if parent else list(choices)
+            if action != "add" and name not in siblings:
+                raise ValueError("This choice no longer exists. Refresh the list.")
+            target = new_name if action == "rename" else name
+            if action != "remove" and any(
+                other.casefold() == target.casefold() and (action == "add" or other != name)
+                for other in siblings
+            ):
+                raise ValueError("A choice with that name already exists.")
+            where = "material_class=? AND material_subclass=?" if parent else "material_class=?"
+            args = (parent, name) if parent else (name,)
+            if action == "add":
+                connection.execute(
+                    "INSERT INTO material_classes (material_class, material_subclass) VALUES (?, ?)",
+                    (parent, name) if parent else (name, ""),
+                )
+            elif action == "remove":
+                if not parent and choices[name]:
+                    raise ValueError("Remove this class's subclasses first.")
+                if connection.execute(f"SELECT 1 FROM material_certificates WHERE {where} LIMIT 1", args).fetchone():
+                    raise ValueError("This choice is in use. Reassign its certificates before removing it.")
+                connection.execute(f"DELETE FROM material_classes WHERE {where}", args)
+            elif new_name != name:
+                column = "material_subclass" if parent else "material_class"
+                connection.execute(f"UPDATE material_classes SET {column}=? WHERE {where}", (new_name, *args))
+                previous = connection.execute(
+                    f"SELECT MAX(updated_at) FROM material_certificates WHERE {where}", args,
+                ).fetchone()[0]
+                if previous is not None:
+                    stamp = stamp_after(previous, datetime.now(timezone.utc))
+                    connection.execute(
+                        f"UPDATE material_certificates SET {column}=?, updated_at=? WHERE {where}",
+                        (new_name, stamp, *args),
+                    )
+            return _class_choices(connection)
+
     @staticmethod
     def list_records(*, available_only: bool = False) -> list[Certificate]:
         with open_connection() as connection:
@@ -237,6 +341,7 @@ class CertificateStore:
                 ensure_schema(connection)
                 connection.commit()
                 begin_write(connection)
+                _validate_class(connection, record)
                 matches = [_record(row) for row in connection.execute(
                     "SELECT * FROM material_certificates WHERE sha256=? ORDER BY id", (digest,)
                 )]
@@ -326,7 +431,7 @@ class CertificateStore:
             return CertificateStore.register(record, source, separate_material=separate_material)
 
     @staticmethod
-    def save_metadata(record: Certificate) -> None:
+    def save_metadata(record: Certificate, *, preserve_classification: bool = False) -> None:
         """Save editable fields; when ``record.updated_at`` is set, refuse to overwrite a newer save."""
         if not record.cert_number.strip():
             raise ValueError("Enter the supplier-issued certificate number.")
@@ -336,12 +441,17 @@ class CertificateStore:
                 connection.commit()
                 begin_write(connection)
                 stored = connection.execute(
-                    "SELECT updated_at FROM material_certificates WHERE id=?", (record.entity_id,)
+                    "SELECT updated_at, material_class, material_subclass FROM material_certificates WHERE id=?",
+                    (record.entity_id,),
                 ).fetchone()
                 if stored is None:
                     raise ValueError("The selected certificate is no longer in the registry.")
                 if record.updated_at and stored["updated_at"] != record.updated_at:
                     raise StaleCertificateError(record.cert_number.strip())
+                if preserve_classification:
+                    record.material_class = stored["material_class"]
+                    record.material_subclass = stored["material_subclass"]
+                _validate_class(connection, record)
                 # updated_at is the stale-save version, so every save must change it.
                 now = stamp_after(stored["updated_at"], datetime.now(timezone.utc))
                 connection.execute(

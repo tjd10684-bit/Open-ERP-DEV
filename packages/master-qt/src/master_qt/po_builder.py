@@ -5,7 +5,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, QPoint, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QAction, QPalette, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QAction, QPalette
 from PySide6.QtWidgets import (
     QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit,
@@ -34,7 +34,8 @@ from .document_panel import DocumentList, DocumentSource, DocumentStrip
 from .editing import BuilderPage, RefreshCombo, confirm_discard
 from .date_field import DateField
 from .opening import open_local_or_alert
-from .requests import api_context
+from .part_search import PartCompleter, load_active_part, pick_active_part
+from .requests import RequestOwner, api_context
 from .widgets import ElidedLabel, RecordPicker, hint, menu_button, table
 
 LINE_ACTIONS = (
@@ -43,12 +44,6 @@ LINE_ACTIONS = (
     ("ph.calendar-blank-light", "Change Due Date...", "Reschedule the selected line(s); saved to the PO at once."),
     ("ph.prohibit-light", "Cancel / Review Line...", "Place or finalize a cancellation hold on the selected line."),
 )
-PART_NUMBER_ROLE = Qt.ItemDataRole.UserRole + 1
-
-
-class PartBuildCompleter(QCompleter):
-    def pathFromIndex(self, index) -> str:
-        return str(index.data(PART_NUMBER_ROLE) or index.data())
 
 
 def lookup_entry_unit_price(
@@ -243,10 +238,7 @@ def read_purchase_order(client: ApiClient, entity_id: str) -> PurchaseOrder:
 
 def save_order(client: ApiClient, draft: PurchaseOrder, baseline: PurchaseOrder | None) -> PurchaseOrder:
     if baseline:
-        current = read_purchase_order(client, draft.entity_id)
-        if current != baseline:
-            raise ValueError("This PO has changed. Reopen it before saving.")
-        removed = {line.entity_id for line in current.line_items} - {line.entity_id for line in draft.line_items}
+        removed = {line.entity_id for line in baseline.line_items} - {line.entity_id for line in draft.line_items}
         if removed and client.purchase_order_line_usage(list(removed)):
             raise ValueError("A removed line is in use. Reopen the PO and review it.")
 
@@ -267,7 +259,7 @@ def save_order(client: ApiClient, draft: PurchaseOrder, baseline: PurchaseOrder 
                     or release_lines(other) != release_lines(draft)):
                 continue
         raise ValueError("A matching PO already exists. Open it instead of creating a duplicate.")
-    return client.save_purchase_order(draft, as_new=baseline is None)
+    return client.save_purchase_order(draft, as_new=baseline is None, baseline=baseline)
 
 
 def check_save_requirements(
@@ -325,6 +317,15 @@ def check_save_requirements(
                 raise ValueError("The matching obsolete part build no longer exists. Refresh and retry.")
             check_build(build)
     return registered, list(obsolete.values())
+
+
+class PricePreviewTimer(RequestOwner, QTimer):
+    """A pending price lookup must not block the page's next part selection."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setSingleShot(True)
+        self.setInterval(250)
 
 
 class PurchaseOrderBuilderPage(BuilderPage):
@@ -449,12 +450,9 @@ class PurchaseOrderBuilderPage(BuilderPage):
         self.unit_price = self.field("Unit price")
         self.unit_price.setPlaceholderText("Quoted price")
         self.unit_price.setToolTip("Optional manual override. Leave blank to use the previewed quote or Blanket price.")
-        self.part_suggestions = QStandardItemModel(self)
-        self.part_completer = PartBuildCompleter(self.part_suggestions, self)
-        self.part_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        self.part_completer.setFilterMode(Qt.MatchFlag.MatchContains)
-        self.part_number.setCompleter(self.part_completer)
-        self.part_completer.activated[QModelIndex].connect(self.select_part_suggestion)
+        self.part_completer = PartCompleter(
+            self, self.part_number, self.customer.currentText, lambda key: load_active_part(self, key, self.stage),
+        )
         self.part_customer = ""
         self.entry_fields = (self.part_number, self.revision, self.quantity, self.due_date, self.unit_price)
         self.part_number_label = QLabel("Part #")
@@ -481,9 +479,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
         add_layout.addLayout(entry_buttons, 1, 5, 1, 2)
         self.unit_price_preview = hint("Select a saved part build to preview its price.")
         add_layout.addWidget(self.unit_price_preview, 2, 1, 1, 6)
-        self.price_preview_timer = QTimer(self)
-        self.price_preview_timer.setSingleShot(True)
-        self.price_preview_timer.setInterval(250)
+        self.price_preview_timer = PricePreviewTimer(self)
         self.price_preview_timer.timeout.connect(self.refresh_price_preview)
         add_layout.setColumnStretch(2, 3)
         add_layout.setColumnStretch(4, 1)
@@ -532,9 +528,11 @@ class PurchaseOrderBuilderPage(BuilderPage):
             self.order_type.currentTextChanged.connect(self.order_type_changed)
             self.blanket.currentTextChanged.connect(self.blanket_changed)
             self.part_number.textEdited.connect(self.unlink_part)
+            self.part_number.textEdited.connect(self.revision.clear)
             self.revision.textEdited.connect(self.unlink_part)
             self.editor_actions = {
-                "Save": self.save, "Add to PO": self.add_line, "Load Part Build...": self.choose_part_build,
+                "Save": self.save, "Add to PO": self.add_line,
+                "Load Part Build...": lambda: pick_active_part(self, self.customer.currentText(), self.stage),
                 "Remove": self.remove, "Edit Unit Price...": self.edit_price,
                 "Change Due Date...": self.reschedule, "Cancel / Review Line...": self.cancel_line,
                 "Clear Entry": self.clear_entry,
@@ -674,60 +672,6 @@ class PurchaseOrderBuilderPage(BuilderPage):
         entity_id = self.blanket.currentData()
         return str(entity_id) if entity_id else ""
 
-    def set_part_suggestions(self, rows: list[dict[str, str]]) -> None:
-        self.part_suggestions.clear()
-        for row in rows:
-            label = " | ".join(
-                item for item in (
-                    f"{row['part_number']} Rev {row['revision'] or '-'}",
-                    row["customer"], row.get("description", ""),
-                ) if item
-            )
-            suggestion = QStandardItem(label)
-            suggestion.setData(row["id"], Qt.ItemDataRole.UserRole)
-            suggestion.setData(row["part_number"], PART_NUMBER_ROLE)
-            self.part_suggestions.appendRow(suggestion)
-
-    def select_part_suggestion(self, index: QModelIndex) -> None:
-        entity_id = index.data(Qt.ItemDataRole.UserRole)
-        if entity_id:
-            self.load_part_build(str(entity_id))
-
-    def choose_part_build(self) -> None:
-        client = self.client
-        if client is None or self.busy:
-            return
-
-        def choose(rows: list[dict[str, str]]) -> None:
-            self.set_part_suggestions(rows)
-            picker = RecordPicker(
-                self, rows, title="Load Part Build",
-                columns=(
-                    ("Part #", "part_number"), ("Revision", "revision"), ("Customer", "customer"),
-                    ("Description", "description"), ("Updated", "updated_at"),
-                ),
-                search_label="Search (Part # or Customer):",
-            )
-            if picker.exec() == QDialog.DialogCode.Accepted and picker.selected_id:
-                self.load_part_build(picker.selected_id)
-
-        self.run(lambda: client.part_build_summaries(include_obsolete=False), choose)
-
-    def load_part_build(self, entity_id: str) -> None:
-        client = self.client
-        if client is None:
-            return
-
-        def loaded(part: PartBuild | None) -> None:
-            if part is None:
-                self.failed(ValueError("The selected part build no longer exists. Choose another part."))
-            elif part.is_obsolete:
-                self.failed(ValueError("This part build is obsolete. Choose an active saved part build."))
-            else:
-                self.stage(part)
-
-        self.run(lambda: client.part_build(entity_id), loaded)
-
     def schedule_price_preview(self, *_args) -> None:
         self.price_preview_timer.start()
 
@@ -757,7 +701,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
             return
         revision = self.revision.text().strip()
         context = (self.part_id, customer, part, revision, quantity_text, blanket_id)
-        if self.busy:
+        if self.busy or self.price_preview_timer.busy:
             self.price_preview_timer.start()
             return
         self.unit_price_preview.setText("Looking up price...")
@@ -780,9 +724,9 @@ class PurchaseOrderBuilderPage(BuilderPage):
             if is_current():
                 self.unit_price_preview.setText(f"Price lookup failed: {error}")
 
-        self.launch(
+        self.price_preview_timer.launch(
             lambda: lookup_entry_unit_price(client, blanket_id, customer, part, revision, quantity),
-            loaded, failed, freeze=False,
+            loaded, failed,
         )
 
     def refresh_line_icons(self) -> None:
@@ -1191,9 +1135,9 @@ class PurchaseOrderBuilderPage(BuilderPage):
         self.part_build_label.setText("")
         self.part_build_label.setToolTip("")
         self.update_entry_actions()
-        self.schedule_price_preview()
+        self.unit_price_preview.setText("Select a saved part build to preview its price.")
 
-    def stage(self, part) -> None:
+    def stage(self, part: PartBuild) -> None:
         customer = self.customer.currentText().strip()
         if customer and part.customer and customer.casefold() != part.customer.casefold():
             self.notice.setText("Choose a part for this customer.")
@@ -1216,7 +1160,6 @@ class PurchaseOrderBuilderPage(BuilderPage):
         self.unlink_part()
         for field in (self.part_number, self.revision, self.quantity, self.due_date, self.unit_price):
             field.clear()
-        self.unit_price_preview.setText("Select a saved part build to preview its price.")
 
     def add_line(self) -> None:
         part, rev = self.part_number.text().strip(), self.revision.text().strip()
@@ -1562,24 +1505,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
         self.notice.setText("Looking for the most recent saved purchase order...")
         self.actions["Open..."].setEnabled(False)
         client = self.client
-        def load():
-            entity_id = client.newest_purchase_order_id(exclude_prefix="INT")
-            try:
-                part_summaries = client.part_build_summaries(include_obsolete=False)
-            except DatabaseError as error:
-                return entity_id, [], error
-            return entity_id, part_summaries, None
-
-        self.run(load, self._initial_data_loaded)
-
-    def _initial_data_loaded(
-        self, result: tuple[str | None, list[dict[str, str]], DatabaseError | None],
-    ) -> None:
-        entity_id, part_summaries, suggestions_error = result
-        self.set_part_suggestions(part_summaries)
-        self._newest_loaded(entity_id)
-        if suggestions_error is not None:
-            self.notice.setText(f"Part suggestions unavailable: {suggestions_error}")
+        self.run(lambda: client.newest_purchase_order_id(exclude_prefix="INT"), self._newest_loaded)
 
     def _newest_loaded(self, entity_id: str | None) -> None:
         self.actions["Open..."].setEnabled(True)

@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QAbstractAnimation, QItemSelectionModel, QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
-from PySide6.QtTest import QSignalSpy
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QGroupBox, QInputDialog, QLabel, QMessageBox
 
 from customer_registry.customer_model import Customer
@@ -27,6 +27,7 @@ from master_qt.po_builder import (
     PurchaseOrderBuilderPage, check_save_requirements, lookup_entry_unit_price, purchase_order_folder,
 )
 from master_qt.shell import MasterQtShell
+from master_qt.widgets import RecordPicker
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
 from po_builder.persistence import DueDateChange, OrderAction, PurchaseOrderStore
@@ -164,12 +165,16 @@ def test_po_draft_keeps_unfinished_line_documents_and_original(app, tmp_path, mo
             page.close()
 
 
-def test_recovered_po_draft_rejects_an_existing_concurrent_change(app, tmp_path, monkeypatch):
+@pytest.mark.parametrize("late_edit", [False, True])
+def test_recovered_po_draft_rejects_concurrent_change(app, tmp_path, monkeypatch, late_edit):
     monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "stale-draft-po.sqlite3"))
+    CustomerStore.save(Customer(name="Customer", customer_code="CU"))
     order = PurchaseOrder(po_number="PO-DRAFT", customer="Customer")
+    order.add_line_item("P1", "A", 2, "2027-02-01", unit_price=12.25)
     PurchaseOrderStore.save(order)
     with LocalApiServer() as server:
         client = ApiClient(server.base_url, server.token)
+        other = ApiClient(server.base_url, server.token)
         page = PurchaseOrderBuilderPage(client)
         try:
             wait_for(app, lambda: not page.busy and not page.documents.busy)
@@ -177,15 +182,24 @@ def test_recovered_po_draft_rejects_an_existing_concurrent_change(app, tmp_path,
             wait_for(app, lambda: not page.documents.busy)
             page.po_number.setText("Unfinished edit")
             draft = json.loads(json.dumps(page.session_draft()))
-            changed = client.purchase_order(order.entity_id)
-            changed.po_number = "Changed elsewhere"
-            client.save_purchase_order(changed)
+            changed = other.purchase_order(order.entity_id)
+            changed.line_items[0].due_date = "2027-04-15"
+            if late_edit:
+                save = client.save_purchase_order
+
+                def save_after_other(*args, **kwargs):
+                    other.save_purchase_order(changed)
+                    return save(*args, **kwargs)
+
+                monkeypatch.setattr(client, "save_purchase_order", save_after_other)
+            else:
+                other.save_purchase_order(changed)
             page.session_restore(draft)
             wait_for(app, lambda: not page.documents.busy)
             page.save()
             wait_for(app, lambda: not page.busy)
             assert "changed" in page.notice.text().lower()
-            assert client.purchase_order(order.entity_id).po_number == "Changed elsewhere"
+            assert client.purchase_order(order.entity_id) == changed
             assert page.po_number.text() == "Unfinished edit" and page.has_unsaved_changes()
         finally:
             wait_for(app, lambda: not page.busy and not page.documents.busy)
@@ -197,6 +211,8 @@ def test_po_builder_reads_latest_saved_order_through_api(app, tmp_path, monkeypa
     CustomerStore.save(Customer(name="PO Customer", customer_code="PC"))
     part = PartBuild(customer="PO Customer", part_number="PART-901", revision="A")
     PartBuildStore.save(part)
+    PartBuildStore.save(PartBuild(customer="PO Customer", part_number="PART-901", revision="B", status="Obsolete"))
+    PartBuildStore.save(PartBuild(customer="Other", part_number="PART-902", revision="A"))
     order = PurchaseOrder(po_number="PO-900", customer="PO Customer", date_received="2027-01-03")
     order.add_line_item("PART-900", "B", 12, "2027-02-10", unit_price=3.5)
     PurchaseOrderStore.save(order)
@@ -227,10 +243,41 @@ def test_po_builder_reads_latest_saved_order_through_api(app, tmp_path, monkeypa
             assert not page.po_number.isReadOnly()
             assert not page.blanket.isVisible()
             assert page.actions["Open..."].isEnabled()
-            page.part_number.setText("PART-901")
+
+            def pick_part(picker):
+                assert picker.customer_filter.currentData() == "po customer"
+                assert picker.proxy.rowCount() == 1
+                picker.customer_filter.setCurrentIndex(0)
+                assert picker.proxy.rowCount() == 2
+                picker.search.setText("part-910")
+                assert "suggestions" in picker.match_hint.text()
+                picker.search.setText("po customer")
+                assert picker.proxy.rowCount() == 1
+                picker.search.setText("part-901")
+                assert picker.proxy.rowCount() == 1
+                picker.table.selectRow(0)
+                picker.open_button.click()
+                return picker.result()
+
+            monkeypatch.setattr(RecordPicker, "exec", pick_part)
+            page.actions["Load Part Build..."].click()
+            wait_for(app, lambda: not page.busy)
+            assert page.part_id == part.entity_id and page.revision.text() == "A"
             page.quantity.setText("4")
             page.due_date.setText("2027-03-01")
-            page.stage(client.part_build(part.entity_id))
+            page.unit_price.setText("8.50")
+            page.part_number.setFocus()
+            page.part_number.selectAll()
+            QTest.keyClicks(page.part_number, "part-90")
+            assert not page.part_id and not page.revision.text() and not page.unit_price.text()
+            popup = page.part_completer.popup()
+            wait_for(app, popup.isVisible)
+            assert popup.model().rowCount() == 1
+            QTest.keyClick(popup, Qt.Key.Key_Down)
+            QTest.keyClick(popup, Qt.Key.Key_Return)
+            wait_for(app, lambda: not page.busy)
+            assert page.part_id == part.entity_id and page.revision.text() == "A"
+            assert page.quantity.text() == "4" and page.due_date.text() == "2027-03-01"
             page.unit_price.setText("2.50")
             page.actions["Save"].click()
             assert not page.busy and "Add to PO" in page.notice.text()
@@ -241,6 +288,7 @@ def test_po_builder_reads_latest_saved_order_through_api(app, tmp_path, monkeypa
             wait_for(app, lambda: not page.busy)
             saved = client.purchase_order(order.entity_id)
             assert saved.line_items[0] == order.line_items[0]
+            assert saved.line_items[1].part_build_id == part.entity_id
             assert saved.line_items[1].unit_price == 2.5
             assert not page.dirty
 
@@ -249,6 +297,47 @@ def test_po_builder_reads_latest_saved_order_through_api(app, tmp_path, monkeypa
             assert window.stack.currentWidget() is page
         finally:
             window.close()
+
+
+def test_part_selection_is_not_lost_while_previous_price_is_loading(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "purchase-orders.sqlite3"))
+    first = PartBuild(customer="Example", part_number="OLD", revision="A")
+    second = PartBuild(customer="Example", part_number="NEW", revision="B")
+    PartBuildStore.save(first)
+    PartBuildStore.save(second)
+    reading, release = threading.Event(), threading.Event()
+
+    def lookup(_customer, part, _revision, _quantity):
+        if part == "OLD":
+            reading.set()
+            assert release.wait(10)
+            return {"price_each": 100}
+        return {"price_each": 25}
+
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        monkeypatch.setattr(client, "quote_line_price", lookup)
+        page = PurchaseOrderBuilderPage(client)
+        page.show()
+        try:
+            wait_for(app, lambda: not page.busy)
+            page.stage(first)
+            page.quantity.setText("5")
+            wait_for(app, reading.is_set)
+            page.part_number.setFocus()
+            page.part_number.selectAll()
+            QTest.keyClicks(page.part_number, "new")
+            popup = page.part_completer.popup()
+            wait_for(app, popup.isVisible)
+            QTest.keyClick(popup, Qt.Key.Key_Down)
+            QTest.keyClick(popup, Qt.Key.Key_Return)
+            release.set()
+            wait_for(app, lambda: not page.busy)
+            assert page.part_id == second.entity_id and page.revision.text() == "B"
+            wait_for(app, lambda: "$25.00" in page.unit_price_preview.text())
+        finally:
+            release.set()
+            page.close()
 
 
 def test_release_save_prompts_to_remove_typed_suffix(app, monkeypatch):

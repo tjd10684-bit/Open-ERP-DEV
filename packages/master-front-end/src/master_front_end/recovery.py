@@ -431,7 +431,7 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
                      "job_purchased_component_requirements"),
                 ),
                 ("customer_registry", ("customers", "customer_contacts")),
-                ("material_certificates", ("material_certificates",)),
+                ("material_certificates", ("material_classes", "material_certificates")),
                 ("material_planner", ("material_plans", "material_plan_lines", "material_plan_bar_overrides",
                                       "material_planner_part_materials")),
                 ("master_schedule", ("master_schedule_line_notes", *BOARD_TABLES, "shop_board_machines",
@@ -454,6 +454,8 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
                 if not isinstance(module_tables, dict):
                     raise DatabaseError(f"{module} export contains an invalid tables object.")
                 for table in table_names:
+                    if table == "material_classes" and table in module_tables:
+                        connection.execute("DELETE FROM material_classes")
                     records = module_tables.get(table, [])
                     if not isinstance(records, list):
                         raise DatabaseError(f"Export table {table} must be a list of records.")

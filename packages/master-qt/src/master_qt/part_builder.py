@@ -1,10 +1,11 @@
 """Part Builder with API-backed drafts and cost calculations."""
 
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QSignalBlocker, QStringListModel, Qt
+from PySide6.QtCore import QEvent, QRect, QSignalBlocker, Qt
 from PySide6.QtGui import QAction, QBrush, QColor, QIcon
 from PySide6.QtWidgets import (
     QComboBox, QCompleter, QDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
@@ -25,10 +26,10 @@ from .part_files import (
     DRAWINGS, copy_drawings, drawings_to_copy, move_part_folder, part_folder, planned_folder_move,
 )
 from .part_rates import load_rates, open_rates
+from .part_search import PartCompleter, PartPicker
 from .ribbon import unavailable_action
 from .tooling_widgets import confirm
-from .toggle_switch import ToggleSwitch
-from .widgets import IconButton, RecordPicker as PartPicker, bold, table
+from .widgets import IconButton, bold, table
 
 ROW_COLORS = {"note": "#6b7280", "charge": "#b45309", "purchase_stock": "#0f766e"}
 STEP_MOVES = (
@@ -168,6 +169,56 @@ def reject_duplicate(client: ApiClient, build: PartBuild, create: bool, saved_id
         raise ValueError(DUPLICATE_MESSAGE)
 
 
+class CustomerCombo(RefreshCombo):
+    """Use the same searchable popup for typing and the dropdown arrow."""
+
+    def __init__(self, client: ApiClient | None, failed: Callable[[str], None]) -> None:
+        super().__init__(
+            (lambda: client.customer_summaries(customers_only=True, active_only=True)) if client else None,
+            self._choices, failed, editable=True,
+        )
+        self.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.completer().setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+        self._loaded = False
+        self._show_all = False
+        self.lineEdit().textEdited.connect(self._typed)
+
+    def _typed(self, text: str) -> None:
+        self._show_all = False
+        if text and not self._loaded:
+            self.refresh()
+
+    def showPopup(self) -> None:
+        self._show_all = not self.lineEdit().isModified() or not self.currentText()
+        self.refresh()
+
+    def hidePopup(self) -> None:
+        self.completer().popup().hide()
+        super().hidePopup()
+
+    def _choices(self, rows: list[dict[str, str]]) -> None:
+        editor = self.lineEdit()
+        current = editor.text()
+        modified = editor.isModified()
+        cursor, start, length = editor.cursorPosition(), editor.selectionStart(), editor.selectionLength()
+        with QSignalBlocker(self), QSignalBlocker(editor):
+            self.clear()
+            for row in rows:
+                self.addItem(row["name"], row["id"])
+            self.setCurrentIndex(self.findText(current, Qt.MatchFlag.MatchFixedString))
+            self.setEditText(current)
+            editor.setModified(modified)
+            if length:
+                editor.setSelection(start, length)
+            else:
+                editor.setCursorPosition(cursor)
+        self._loaded = True
+        if self.isVisible() and self.hasFocus() and (self._show_all or (modified and current)):
+            self.completer().setCompletionPrefix("" if self._show_all else current)
+            self.completer().complete()
+
+
 class StepMoveButton(IconButton):
     def paintEvent(self, event) -> None:
         option = QStyleOptionToolButton()
@@ -190,7 +241,6 @@ class PartBuilderPage(BuilderPage):
     def __init__(self, client: ApiClient | None = None) -> None:
         super().__init__(client)
         self.build: PartBuild | None = None
-        self.picker: PartPicker | None = None
         self._active_line_editor = None
         self._pending_line_editor = None
         self.setWidgetResizable(True)
@@ -217,8 +267,9 @@ class PartBuilderPage(BuilderPage):
         self.actions["Save"] = self.save_button
         toolbar.addWidget(self.save_button)
         toolbar.addWidget(self.unavailable_button("Documents..."))
-        self.include_obsolete = ToggleSwitch("Include obsolete")
-        self.include_obsolete.setEnabled(client is not None)
+        self.show_obsolete_action = QAction("Show obsolete in part search", self)
+        self.show_obsolete_action.setCheckable(True)
+        self.show_obsolete_action.setEnabled(client is not None)
         self.notice = self.hint("No workspace connected. Part Builder layout only." if client is None else "")
         actions = QFormLayout()
         actions.setSpacing(6)
@@ -226,11 +277,7 @@ class PartBuilderPage(BuilderPage):
         actions.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         actions.setLayout(0, QFormLayout.ItemRole.LabelRole, toolbar)
         actions.setWidget(0, QFormLayout.ItemRole.FieldRole, self.notice)
-        top_row = QHBoxLayout()
-        top_row.setSpacing(6)
-        top_row.addLayout(actions, 1)
-        top_row.addWidget(self.include_obsolete, 0, Qt.AlignmentFlag.AlignTop)
-        layout.addLayout(top_row)
+        layout.addLayout(actions)
         recovery = QHBoxLayout()
         self.resume_line = QPushButton("Resume Part Line Draft...")
         self.resume_line.clicked.connect(self.resume_line_editor)
@@ -241,7 +288,6 @@ class PartBuilderPage(BuilderPage):
             recovery.addWidget(control)
         recovery.addStretch()
         layout.addLayout(recovery)
-        self.suggestions = QStringListModel(self)
         drawings = DocumentStrip(client, DRAWINGS)
         self.drawing_panel = drawings.panel
         self.actions.update(self.drawing_panel.buttons)
@@ -257,18 +303,13 @@ class PartBuilderPage(BuilderPage):
         fields.setColumnStretch(1, 1)
         fields.setColumnStretch(3, 1)
         self.part_number = QLineEdit()
-        completer = QCompleter(self.suggestions, self.part_number)
-        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        self.part_number.setCompleter(completer)
         self.revision = QLineEdit()
-        # Active Contact Registry customers, reloaded each time the list opens, as in Tk and Quote Builder.
-        self.customer = RefreshCombo(
-            (lambda: client.customer_summaries(customers_only=True, active_only=True)) if client else None,
-            self.set_customer_choices, lambda error: self.notice.setText(f"Customer lookup: {error}"),
-            editable=True,
+        self.customer = CustomerCombo(client, lambda error: self.notice.setText(f"Customer lookup: {error}"))
+        self._before_search = ("", False)
+        self.part_number.installEventFilter(self)
+        self.part_completer = PartCompleter(
+            self, self.part_number, self.customer.currentText, self._open_suggestion, obsolete=self.show_obsolete_action,
         )
-        self.customer.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
-        self.customer.completer().setFilterMode(Qt.MatchFlag.MatchContains)
         self.description = QLineEdit()
         for field, name in (
             (self.part_number, "Part number"), (self.revision, "Revision"),
@@ -362,7 +403,9 @@ class PartBuilderPage(BuilderPage):
         self.rates_action: QAction | None = None
         if client:
             self.build = PartBuild()
-            for field in (self.part_number, self.revision, self.description):
+            self.part_number.setReadOnly(False)
+            self.part_number.textChanged.connect(super().mark_dirty)
+            for field in (self.revision, self.description):
                 field.setReadOnly(False)
                 field.textChanged.connect(self.mark_dirty)
             self.customer.setEnabled(True)
@@ -395,13 +438,7 @@ class PartBuilderPage(BuilderPage):
         else:
             self.rates_action = menu.addAction("Manage Operation Rates...", self.manage_rates)
         menu.addSeparator()
-        # Tk keeps this option only in the menu; here it mirrors the page's Include obsolete checkbox.
-        self.show_obsolete_action = menu.addAction("Show obsolete in part search")
-        self.show_obsolete_action.setCheckable(True)
-        self.show_obsolete_action.setChecked(self.include_obsolete.isChecked())
-        self.show_obsolete_action.setEnabled(self.include_obsolete.isEnabled())
-        self.show_obsolete_action.toggled.connect(self.include_obsolete.setChecked)
-        self.include_obsolete.toggled.connect(self.show_obsolete_action.setChecked)
+        menu.addAction(self.show_obsolete_action)
         if self.client is None:
             unavailable_action(menu, "Delete Part Build...")
         else:
@@ -865,32 +902,36 @@ class PartBuilderPage(BuilderPage):
         if self.client is None or self.busy:
             return
         client = self.client
-        include_obsolete = self.include_obsolete.isChecked()
         self.actions["Open..."].setEnabled(False)
         self.notice.setText("Loading saved parts...")
-        self.run(lambda: client.part_build_summaries(include_obsolete=include_obsolete), self.show_picker)
+        self.run(lambda: client.part_build_summaries(include_obsolete=True), self.show_picker)
 
     def show_picker(self, summaries: list[dict[str, str]]) -> None:
         self.actions["Open..."].setEnabled(True)
         self.notice.clear()
-        self.remember(summaries)
-        self.picker = PartPicker(self, summaries)
-        if self.picker.exec() == QDialog.DialogCode.Accepted and self.picker.selected_id is not None:
-            self.load_part(self.picker.selected_id)
+        key = PartPicker(
+            self, summaries, customer=self.customer.currentText(), obsolete=self.show_obsolete_action,
+        ).choose()
+        if key:
+            self.load_part(key)
 
-    def remember(self, summaries: list[dict[str, str]]) -> None:
-        """Offer saved part numbers while typing, as Tk's Part # field does."""
-        self.suggestions.setStringList(sorted({s["part_number"] for s in summaries if s.get("part_number")}, key=str.casefold))
+    def mark_dirty(self) -> None:
+        super().mark_dirty()
+        # A recalculation or draft restore can mark the build dirty without moving focus.
+        self._before_search = (self._before_search[0], True)
 
-    def set_customer_choices(self, rows: list[dict[str, str]]) -> None:
-        # A refresh keeps whatever is typed and must not mark the part as edited.
-        current = self.customer.currentText()
-        with QSignalBlocker(self.customer), QSignalBlocker(self.customer.lineEdit()):
-            self.customer.clear()
-            for row in rows:
-                self.customer.addItem(row["name"], row["id"])
-            self.customer.setCurrentIndex(self.customer.findText(current, Qt.MatchFlag.MatchFixedString))
-            self.customer.setEditText(current)
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.FocusIn and watched is self.part_number:
+            if event.reason() != Qt.FocusReason.PopupFocusReason:
+                self._before_search = (self.part_number.text(), self.dirty)
+        return super().eventFilter(watched, event)
+
+    def _open_suggestion(self, entity_id: str) -> None:
+        # The search itself isn't an edit to discard. Cancel must keep the previous build intact.
+        number, self.dirty = self._before_search
+        with QSignalBlocker(self.part_number):
+            self.part_number.setText(number)
+        self.load_part(entity_id)
 
     def load_part(self, entity_id: str) -> None:
         if self.client is None or not self.confirm_close():
@@ -959,6 +1000,7 @@ class PartBuilderPage(BuilderPage):
         self.other_summary.setText(details.other)
         self.refresh_hints(build)
         self.is_new, self.dirty = new, False
+        self._before_search = (build.part_number, False)
         status = self.actions["Mark Obsolete..."]
         status.setEnabled(not new)
         status.setText("Reactivate..." if build.is_obsolete else "Mark Obsolete...")

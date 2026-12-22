@@ -167,7 +167,8 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/invoices/{id}/deletion-check` | Lists deletion blockers, the current save time, and whether the invoice is a blanket closeout. |
 | DELETE | `/v1/invoices/{id}` | Requires `expected_updated_at` and `confirmed_unissued_and_unshipped=true`. Rechecks blockers and takes a recovery snapshot before deletion. Returns 503 `backup_failed` without deleting if the snapshot fails. |
 | POST | `/v1/invoices` | Creates an invoice and assigns server-side IDs. |
-| PUT | `/v1/invoices/{id}` | Saves an invoice. 409 `paid` if the invoice is paid and `allow_paid` is not set; 400 `invalid` for validation errors. |
+| POST | `/v1/invoices/{id}/checked` | Edit an existing invoice with `{invoice, baseline}`. `baseline` is the complete invoice originally opened, including lines and payment details. Returns 409 `stale` without writing if changed or deleted. A paid correction requires `allow_paid=true`, which does not bypass the baseline check. |
+| PUT | `/v1/invoices/{id}` | Legacy save without a baseline check. 409 `paid` if the invoice is paid and `allow_paid` is not set; 400 `invalid` for validation errors. |
 | PUT | `/v1/invoices/{id}/paid-date` | Sets or clears the payment date. 409 `stale` if another user changed the payment; 404 if the invoice does not exist. |
 | GET | `/v1/master-schedule/rows` | Complete Master Schedule row snapshot, including closed lines and component jobs. |
 | PUT | `/v1/master-schedule/rows/{line_id}/comment` | Saves a schedule-line comment. |
@@ -215,7 +216,8 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/purchase-orders/newest` | Newest PO ID, with optional `exclude_prefix`, `exclude_blankets` and `exclude_fully_closed` filters. |
 | GET | `/v1/purchase-orders/{id}` | One PO and its lines; 404 when it does not exist. |
 | POST | `/v1/purchase-orders` | Creates a PO and assigns server-side IDs and Release number. |
-| PUT | `/v1/purchase-orders/{id}` | Saves a PO and its lines. |
+| POST | `/v1/purchase-orders/{id}/checked` | Edit an existing PO with `{order, baseline}`. `baseline` is the complete order originally opened, including lines. Checks and writes in one transaction; returns 409 `stale` without writing if changed or deleted. |
+| PUT | `/v1/purchase-orders/{id}` | Legacy save of a PO and its lines without a baseline check. |
 | POST | `/v1/purchase-orders/line-usage` | Checks whether PO lines are already used by Jobs or Invoices. |
 | GET | `/v1/purchase-orders/closed-line-ids` | Lists PO lines closed in Master Schedule. |
 | GET | `/v1/purchase-orders/{id}/deletion-check` | Lists records blocking deletion and returns the PO's current save time. |
@@ -376,7 +378,7 @@ Screens moved to the API so far:
   identity and folder links. Cleanup checks run before local deletion; filesystem changes
   and database acknowledgments are separate operations.
 
-- **Material Certificates:** list, open, register and metadata saves (with the "changed by
+- **Material Library:** list, open, register and metadata saves (with the "changed by
   someone else" check) use the API through `erp_api.client.RemoteCertificateStore`. The supplier
   picker uses the API-backed contact store. New PDFs are uploaded to the host, which deduplicates
   them by content hash and copies them into `200 MATERIAL CERTS` (50 MB limit). A PDF already in
@@ -384,6 +386,12 @@ Screens moved to the API so far:
   means the desktop and API host are not using the same document folder. Opening certificate PDFs
   and printing labels remain local. Material Planner uses the API-backed certificate store when
   API mode is enabled.
+  Certificate records include `material_class` and `material_subclass`. A metadata PUT that
+  omits both preserves the stored choices; send two empty strings to clear them.
+  `GET /v1/material-classes` returns a map from class names to lists of subclass names.
+  `POST /v1/material-classes` takes `action` (`add`, `rename` or `remove`), `name`, optional
+  `parent` for subclasses and `new_name` for renames. It returns the updated map. Renames
+  update linked certificates and their edit versions atomically; only unused choices can be removed.
 
 - **Material Planner:** saved plans, remembered materials, PO line imports and certificate lookups
   use the API. Part Builder stock reads also use API-backed builds. Cut-sheet PDFs are generated
