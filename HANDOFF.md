@@ -78,10 +78,14 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Certificate saves and new POs now get strictly increasing timestamps
   (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
   sorting correct. The live dashboard retries while the open page is reading its snapshot.
-- Latest tester release: **0.4.1** (Qt early-access pilot, built 2026-12-21), the release the
-  update check offers since 2026-12-22, when it was rechecked from the published files and
-  promoted from pre-release. **0.4.0** stays a manual-download pre-release; **0.3.0**
-  (2026-12-16, Tk) is the rollback. The version lives in `packages/master-front-end/src/master_front_end/__init__.py`.
+- Latest tester release: **0.4.2**, published as the standard release on 2026-12-22 and verified
+  as the Downloads repository's stable Latest; the update-check endpoint returns `v0.4.2`.
+  Setup, source archive and `SHA256SUMS.txt` were uploaded and their hashes verified. The source
+  is commit `8f88407`, tagged `v0.4.2` in this repository. The packaged legacy self-test passed
+  all 18 modules, and the packaged Qt layout passed an offscreen startup smoke test without
+  opening a workspace. **0.4.1** remains available; **0.4.0** stays a manual-download
+  pre-release; **0.3.0** (2026-12-16, Tk) is the rollback. The version lives in
+  `packages/master-front-end/src/master_front_end/__init__.py`.
   This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
