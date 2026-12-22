@@ -11,8 +11,10 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings, QTimer
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QFormLayout, QMessageBox, QPushButton
+from PySide6.QtCore import QDate, QRect, QSettings, QTimer
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QFileDialog, QFormLayout, QGroupBox, QMessageBox, QPushButton,
+)
 
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
@@ -31,6 +33,7 @@ from master_front_end import __version__, module_registry
 from master_front_end.access import FULL_ACCESS
 from master_qt import quality_builder, quality_inspection, quality_plan, shell
 from master_qt.connection import WorkspaceSession
+from master_qt.date_field import DateField
 from master_qt.quality_builder import NO_WORKSPACE, NOT_PREPARED, OPENED, QualityBuilderPage
 from master_qt.quality_drawing import DrawingWindow, PdfDocument
 from master_qt.quality_equipment import EquipmentSetupDialog
@@ -1345,6 +1348,69 @@ def test_material_tag_preserves_queued_measurements_and_rejects_stale_headers(ap
             assert load_workbook_data(path).batch.inspector == "Other Inspector"
         finally:
             page.close()
+
+
+def test_inspection_date_picker_saves_to_the_loaded_job(app, shop, messages, monkeypatch):
+    _order, _traveler, path = linked_inspection(shop.build)
+    with LocalApiServer() as server:
+        page = QualityBuilderPage(ApiClient(server.base_url, server.token), "Pat Inspector")
+        try:
+            info = page.job_info
+            assert isinstance(info.inspection_date, DateField) and not info.inspection_date.isEnabled()
+            load(page, path, monkeypatch)
+            assert info.inspection_date.isEnabled()
+            info.inspection_date.open_calendar()
+            info.inspection_date._popup.calendar.clicked.emit(QDate(2027, 1, 5))
+            wait_for(app, lambda: not info.busy)
+            assert load_workbook_data(path).batch.inspection_date == "2027-01-05", messages.shown
+            assert info.inspection_date.text() == "2027-01-05"
+
+            info.inspection_date.setText("not a date")
+            info.inspection_date.editingFinished.emit()
+            assert info.inspection_date.text() == "2027-01-05" and not info.busy
+            assert "YYYY-MM-DD" in info.status.text()
+
+            saved = load_workbook_data(path)
+            saved.batch.inspector = "Other Inspector"
+            save_workbook_data(path, saved)
+            info.inspection_date.setText("2027-02-01")
+            info.inspection_date.editingFinished.emit()
+            wait_for(app, lambda: not info.busy)
+            assert "Reload" in messages.shown[-1][2]
+            assert info.inspection_date.text() == "2027-01-05"
+            assert load_workbook_data(path).batch.inspection_date == "2027-01-05"
+        finally:
+            page.close()
+
+
+def test_job_info_shows_job_and_material_side_by_side_and_stacks_when_narrow(app):
+    page = QualityBuilderPage(None, "Pat Inspector")
+    try:
+        info = page.job_info
+        groups = {box.title(): box for box in info.findChildren(QGroupBox)}
+        assert set(groups) == {"Job", "Material"}
+        job, material = groups["Job"], groups["Material"]
+        assert all(job.isAncestorOf(field) for field in (
+            info.po_number, info.choose_po, info.quantity, info.inspector, info.inspection_date,
+        ))
+        assert all(material.isAncestorOf(field) for field in (
+            info.tag, info.use_tag_button, info.cert_number, info.cert_path, info.open_cert, info.choose_cert,
+        ))
+        layout = job.parentWidget().layout()
+        # The tab only needs one column's width, so a narrow window never scrolls sideways.
+        assert layout.minimumSize().width() == max(job.minimumSizeHint().width(), material.minimumSizeHint().width())
+
+        wide = 2 * layout.minimumSize().width() + 100
+        layout.setGeometry(QRect(0, 0, wide, layout.heightForWidth(wide)))
+        assert job.y() == material.y() and job.x() < material.x()
+        assert job.width() == material.width() and job.height() == material.height()
+
+        narrow = layout.minimumSize().width()
+        layout.setGeometry(QRect(0, 0, narrow, layout.heightForWidth(narrow)))
+        assert job.x() == material.x() and material.y() > job.y() + job.height() - 1
+        assert job.width() == material.width() == narrow
+    finally:
+        page.close()
 
 
 def test_scan_traveler_opens_inspection_and_needs_new_job_before_another(app, shop, messages):

@@ -58,7 +58,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   failure keeps the window open. Tooling draft stale checks and atomic PO/Invoice save checks
   remain incomplete. The Qt agent screen hooks and PostgreSQL chooser remain open.
 - **Latest validation:** The 2026-12-21 parallel suite (`tests/run_parallel.py`, Qt tests split
-  into groups) passed **3,969 tests, none failed**, in 6 min 43 s; one Qt process alone used to
+  into groups) passed **3,979 tests, none failed**, in 6 min 18 s; one Qt process alone used to
   take 17 min. Tk GUI checks that depend on real windows (keyboard focus, which widget is under
   a screen point) occasionally fail in parallel runs and pass alone: inspection Ctrl+R (`9`
   instead of `2`), the inspection visual-check button (`Accept` instead of `GO`) and the
@@ -295,6 +295,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   at temporary locations, so tests never reach real data, settings or installed
   modules. Redirect any new such path there. It also restores Metrology's own database
   selection after each test, because any Metrology screen sets it for the whole process.
+- **Test safety nets.** `tests/test_static_names.py` fails when source code uses a name it never
+  imports or defines (otherwise it only crashes when that line runs). Qt tests answer unexpected
+  message, input and file pop-ups and fail (`@pytest.mark.real_dialogs` opts out). A real
+  `QMenu.exec` still waits forever offscreen: replace the module's `QMenu` with a subclass whose
+  `exec` records the menu (see `test_finished_cards_print_a_job_tag_with_the_packing_label`).
 - **Builder screens** keep header values in Tk variables; only `_read_header_into_*` copies them
   into the model. Calling `_write_header_from_*` without reading first (or a confirmed discard)
   wipes what was typed.

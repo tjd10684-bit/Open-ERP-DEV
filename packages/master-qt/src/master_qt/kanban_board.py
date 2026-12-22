@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from erp_api.client import ApiClient, RemoteBoardStore
+from invoicing.packing_labels import generate_job_tag_images
 from job_traveler.document_gathering import collect_documents
 from master_schedule.board_model import (
     FINISHED_STAGES, FIXED_STAGES, INVOICE_STAGES, BoardCard, BoardStep, StationLoad, estimated_minutes, station_loads,
@@ -40,6 +41,7 @@ from qms_common.documents import open_file
 
 from .editing import add_buttons
 from .flow_layout import flow_row
+from .opening import open_local_or_alert
 from .requests import RequestOwner
 from .toggle_switch import ToggleSwitch
 from .widgets import colors_for, hint, segmented, set_style_property, table
@@ -48,6 +50,8 @@ CARD_MIME = "application/x-open-erp-board-card"
 GROUP_MIME = "application/x-open-erp-board-po-group"
 PAID_STAGE = "Paid"
 GROUP_STAGES = ("Complete", "Invoiced", "Delivered")
+# Job tags are printed for finished work: Complete through Paid (Paid shows delivered, fully paid cards).
+TAG_STAGES = (*FINISHED_STAGES, PAID_STAGE)
 # PO box colors: clearly different hues, none green, amber or red (invoice-ready, late and warning).
 PO_COLORS = ("#3d7be0", "#8a5cd6", "#17a2b8", "#c2549c", "#8091a5")
 COLUMN_WIDTH = 248
@@ -129,6 +133,15 @@ def needs_invoice(card: BoardCard, station: str) -> bool:
     """True when missing invoice coverage is the only thing keeping ``card`` out of ``station``."""
     return (station in INVOICE_STAGES and station != card.location and not card.row.is_component_job
             and card.route_ready and card.current is None and not card.row.delivery_ready)
+
+
+def job_tag_block(card: BoardCard) -> str:
+    """Why ``card`` cannot print a job tag; "" when it can."""
+    if card.row.is_component_job:
+        return "Component jobs are not shipped on their own; tag the assembly's card."
+    if card.location not in TAG_STAGES:
+        return "Job tags are for cards in Complete through Paid."
+    return ""
 
 
 def invoice_needed_text(cards: list[BoardCard], station: str) -> str:
@@ -1841,6 +1854,11 @@ class KanbanBoard(RequestOwner, QWidget):
         menu.addSeparator()
         menu.addAction("Open Traveler").triggered.connect(lambda: self.panel.open_document(TRAVELERS))
         menu.addAction("Open Drawing").triggered.connect(lambda: self.panel.open_document(DRAWINGS))
+        tag = menu.addAction("Print Job Tag...")
+        tag_block = job_tag_block(card) or ("" if self.client is not None else "No workspace connected.")
+        tag.setEnabled(not tag_block)
+        tag.setToolTip(tag_block)
+        tag.triggered.connect(lambda: self.print_job_tag(card))
         menu.addSeparator()
         review = menu.addAction("Review Route...", lambda: self.review_route(card))
         review.setEnabled(not self.write_block() and not card.row.closed)
@@ -1849,3 +1867,30 @@ class KanbanBoard(RequestOwner, QWidget):
         if self.open_job:
             job.triggered.connect(lambda: self.open_job(card.row.purchase_order_id, card.row.line_id))
         menu.exec(position)
+
+    def print_job_tag(self, card: BoardCard) -> None:
+        """Make the line's packing label (Invoice Builder's layout) and open its Downloads folder."""
+        client, row = self.client, card.row
+        if client is None or job_tag_block(card):
+            return
+        if self.busy:
+            self.notify("Wait for the current save or refresh to finish.")
+            return
+        quantity, accepted = QInputDialog.getInt(
+            self, "Print Job Tag", f"Quantity on the tag for {self.title(card)}:", row.quantity, 1, 1_000_000,
+        )
+        if not accepted:
+            return
+
+        def make_tag() -> Path:
+            order = client.purchase_order(row.purchase_order_id)
+            if order is None:
+                raise ValueError("The purchase order no longer exists.")
+            return generate_job_tag_images(order, row.line_id, quantity, company=client.company_profile())
+
+        def made(folder: Path) -> None:
+            self.notify(f"Job tag saved to {folder}.")
+            open_local_or_alert(self, "Print Job Tag", folder)
+
+        self.launch(make_tag, made, lambda error: self.notify(f"Job tag not saved: {error}", error=True))
+        self._message("Making the job tag...", timeout=0)

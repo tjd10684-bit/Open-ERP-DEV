@@ -444,6 +444,8 @@ def test_main_starts_measurements_after_connect_and_reports_startup_failure(monk
     application = Mock()
     application.exec.return_value = 0
     monkeypatch.setattr(qt_main, "QApplication", lambda *_args: application)
+    wheel_guard = Mock()
+    monkeypatch.setattr(qt_main, "install_wheel_guard", wheel_guard)
     reporter = Mock()
     monkeypatch.setattr(qt_main, "ErrorReporter", lambda _app: reporter)
     session = Mock()
@@ -461,6 +463,7 @@ def test_main_starts_measurements_after_connect_and_reports_startup_failure(monk
     stop = Mock()
     monkeypatch.setattr(qt_main, "stop_measurement_modules", stop)
     assert qt_main.main() == 0
+    wheel_guard.assert_called_once_with(application)
     start.assert_called_once_with()
     stop.assert_called_once_with()
     session.close.assert_called_once_with()

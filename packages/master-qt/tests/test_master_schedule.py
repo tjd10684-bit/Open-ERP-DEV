@@ -10,9 +10,10 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QMimeData, QSettings, Qt
+from PySide6.QtCore import QDate, QMimeData, QPoint, QSettings, Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QInputDialog, QLabel, QLineEdit, QMessageBox, QTableWidget,
+    QApplication, QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
+    QTableWidget,
 )
 
 from crystal_ball.persistence import CrystalBallStore
@@ -593,6 +594,52 @@ def test_board_groups_same_po_in_complete_invoiced_delivered_and_paid(app):
         board.close()
 
 
+def test_finished_cards_print_a_job_tag_with_the_packing_label(app, shop, tmp_path, monkeypatch):
+    from invoicing import packing_labels
+
+    monkeypatch.setattr(packing_labels, "downloads_folder", lambda: tmp_path / "Downloads")
+    line = shop.line_items[0]
+
+    def card(location, component=False):
+        row = ScheduleRow(
+            line.entity_id, shop.entity_id, "PO-1", "Example", "P-1", "A", line.quantity, line.due_date,
+            board_location=location, is_component_job=component,
+        )
+        return BoardCard(row, location=location)
+
+    menus = []
+
+    class RecordedMenu(QMenu):
+        def exec(self, *_args):
+            menus.append({action.text(): action for action in self.actions()})
+
+    monkeypatch.setattr(kanban_board, "QMenu", RecordedMenu)
+    with LocalApiServer() as server:
+        board = kanban_board.KanbanBoard(ApiClient(server.base_url, server.token))
+        try:
+            for location, component, enabled in (
+                ("New", False, False), ("Complete", True, False), ("Invoiced", False, True),
+                ("Delivered", False, True), ("Paid", False, True), ("Complete", False, True),
+            ):
+                board.card_menu(card(location, component), QPoint())
+                assert menus[-1]["Print Job Tag..."].isEnabled() == enabled, (location, component)
+
+            asked, opened = [], []
+            monkeypatch.setattr(QInputDialog, "getInt", lambda *args: asked.append(args) or (3, True))
+            monkeypatch.setattr(kanban_board, "open_local_or_alert", lambda _parent, _title, path: opened.append(path))
+            menus[-1]["Print Job Tag..."].trigger()
+            wait_for(app, lambda: opened)
+            assert asked[0][3] == line.quantity
+            folder = opened[0]
+            assert folder.parent == tmp_path / "Downloads" / "Open ERP - Job Tags"
+            assert [path.name for path in folder.iterdir()] == ["Label 001.png"]
+            with fitz.open(folder.with_suffix(".pdf")) as document:
+                text = document[0].get_text()
+            assert "Example" in text and "P-1" in text and "PO-1" in text and "\n3\n" in text
+        finally:
+            board.close()
+
+
 def test_board_drops_start_and_finish_operations_and_undo_reopens(app, shop):
     line = shop.line_items[0].entity_id
     with LocalApiServer() as server:
@@ -1101,6 +1148,37 @@ def test_new_invoice_draft_keeps_selected_line_and_unadded_quantity(app, shop):
             with pytest.raises(KeyError):
                 page.session_restore(draft)
             assert page.scan.text() == "unfinished scan"
+        finally:
+            page.close()
+
+
+def test_mark_paid_records_the_payment_from_its_dialog(app, shop):
+    from master_qt.invoice_builder import InvoiceBuilderPage
+
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        page = InvoiceBuilderPage(client)
+        try:
+            page.start_invoice(shop.entity_id, shop.line_items[0].entity_id)
+            wait_for(app, lambda: not page.busy)
+            page.quantity.setValue(2)
+            page.add.click()
+            wait_for(app, lambda: not page.busy)
+            page.save()
+            wait_for(app, lambda: not page.busy)
+            titles = []
+
+            def press_ok():
+                dialog = QApplication.activeModalWidget()
+                titles.append(dialog.windowTitle())
+                dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+
+            QTimer.singleShot(0, press_ok)
+            page.mark_paid()
+            wait_for(app, lambda: not page.busy)
+            assert titles == ["Customer Payment"]
+            today = QDate.currentDate().toString("yyyy-MM-dd")
+            assert client.invoice(page.invoice.entity_id).paid_date == today
         finally:
             page.close()
 

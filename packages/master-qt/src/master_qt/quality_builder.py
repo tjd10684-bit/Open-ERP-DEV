@@ -17,7 +17,7 @@ from zipfile import BadZipFile
 
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPushButton,
+    QDialog, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -39,8 +39,9 @@ from qms_common.measurement_modules.host import start_measurement_modules
 from qms_common.number_input import positive_whole_number
 from qms_common.record_folders import PART_BUILD, locate_record_folder
 
+from .date_field import DateField
 from .editing import button, edit_fields
-from .flow_layout import flow_row
+from .flow_layout import columns, flow_row
 from .opening import open_document
 from .quality_in_process import InProcessPanel
 from .quality_inspection import InspectionPanel
@@ -218,6 +219,19 @@ def form() -> QFormLayout:
     return layout
 
 
+def short(field: QLineEdit, characters: int) -> QLineEdit:
+    """Size a field for a short value (a quantity, cert number or date) instead of the whole column."""
+    field.setMaximumWidth(field.fontMetrics().horizontalAdvance("0" * characters) + 40)
+    return field
+
+
+def group(title: str) -> tuple[QGroupBox, QFormLayout]:
+    box = QGroupBox(title)
+    fields = form()
+    box.setLayout(fields)
+    return box, fields
+
+
 # -- Job Info -----------------------------------------------------------------------------------
 
 
@@ -252,30 +266,42 @@ class JobInfoPanel(RequestOwner, QWidget):
         self.scan_status = hint(SCAN_HINT)
         self.scan_status.setAccessibleName("Traveler scan status")
         fields.addRow("", self.scan_status)
+        layout.addLayout(fields)
+
+        # The job on the left and its material on the right; they stack only on a narrow window.
+        job, job_fields = group("Job")
         self.po_number = read_only("PO Number")
         self.choose_po = QPushButton("Choose PO / Inspection...")
         self.choose_po.clicked.connect(self.choose_po_inspection)
-        fields.addRow("PO Number:", field_row(self.po_number, self.choose_po))
-        self.quantity = read_only("Quantity")
-        fields.addRow("Quantity:", self.quantity)
+        job_fields.addRow("PO Number:", field_row(self.po_number, self.choose_po))
+        self.quantity = short(read_only("Quantity"), 8)
+        job_fields.addRow("Quantity:", self.quantity)
         self.inspector = read_only("Inspector")
-        fields.addRow("Inspector:", self.inspector)
-        self.inspection_date = read_only("Inspection Date")
-        fields.addRow("Inspection Date:", self.inspection_date)
-        self.cert_number = read_only("Material Cert Number")
-        fields.addRow("Material Cert Number:", self.cert_number)
-        self.cert_path = read_only("Material Certificate")
-        self.open_cert = QPushButton("Open")
-        self.open_cert.clicked.connect(self.open_certificate)
-        self.choose_cert = button("Choose from Registry...", self.pick_certificate)
-        fields.addRow("Material Certificate:", field_row(self.cert_path, self.open_cert, self.choose_cert))
+        job_fields.addRow("Inspector:", self.inspector)
+        # Picking or typing a date saves it to the loaded job, through Edit Job's checks.
+        self.inspection_date = short(DateField(), 12)
+        self.inspection_date.setAccessibleName("Inspection Date")
+        self.inspection_date.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.inspection_date.chosen.connect(self.change_inspection_date)
+        self.inspection_date.editingFinished.connect(self.change_inspection_date)
+        job_fields.addRow("Inspection Date:", self.inspection_date)
+
+        material, material_fields = group("Material")
         self.tag = QLineEdit()
         self.tag.setAccessibleName("Scan Material Tag")
         self.tag.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.tag.returnPressed.connect(self.use_tag)
         self.use_tag_button = button("Use Tag", self.use_tag)
-        fields.addRow("Scan Material Tag:", field_row(self.tag, self.use_tag_button))
-        layout.addLayout(fields)
+        material_fields.addRow("Scan Material Tag:", field_row(self.tag, self.use_tag_button))
+        self.cert_number = short(read_only("Material Cert Number"), 18)
+        material_fields.addRow("Cert Number:", self.cert_number)
+        self.cert_path = read_only("Material Certificate")
+        self.open_cert = QPushButton("Open")
+        self.open_cert.clicked.connect(self.open_certificate)
+        material_fields.addRow("Certificate:", field_row(self.cert_path, self.open_cert))
+        self.choose_cert = button("Choose from Registry...", self.pick_certificate)
+        material_fields.addRow("", flow_row(self.choose_cert))
+        layout.addWidget(columns(job, material))
 
         self.new_button = QPushButton("New Job")
         self.new_button.clicked.connect(self.new_job)
@@ -294,7 +320,7 @@ class JobInfoPanel(RequestOwner, QWidget):
         workspace = self.client is not None
         for widget in (self.scan, self.use_traveler, self.choose_po, self.create_button):
             widget.setEnabled(workspace and not busy)
-        for widget in (self.choose_cert, self.use_tag_button, self.tag, self.edit_button):
+        for widget in (self.choose_cert, self.use_tag_button, self.tag, self.edit_button, self.inspection_date):
             widget.setEnabled(workspace and not busy and self.current_job_path is not None)
         self.new_button.setEnabled(not busy)
         self.load_button.setEnabled(not busy)
@@ -381,6 +407,21 @@ class JobInfoPanel(RequestOwner, QWidget):
         if values:
             self.save_details(*values)
 
+    def change_inspection_date(self) -> None:
+        if self.current_job_path is None or self.busy:
+            return
+        saved = self._header[6]  # the loaded job's inspection date (see _job_header)
+        value = self.inspection_date.iso_text()
+        if value == saved:
+            return
+        if value and not self.inspection_date.date().isValid():
+            self.inspection_date.setText(saved)
+            self.status.setText("Enter the inspection date as YYYY-MM-DD.")
+            return
+        self.save_details(self.inspector.text(), value, self.quantity.text())
+        if not self.busy:  # The save did not start (no workspace or unsaved work declined).
+            self.inspection_date.setText(saved)
+
     def pick_certificate(self) -> None:
         def pick(records: list[Certificate]) -> None:
             rows = [
@@ -460,7 +501,11 @@ class JobInfoPanel(RequestOwner, QWidget):
                 self.loaded(path, workbook)
             self.status.setText("Job saved.")
 
-        self._start("Save Job", "Saving job...", write, saved)
+        def failed(error: Exception) -> None:
+            self.inspection_date.setText(expected[6])  # Show the date the job still has.
+            QMessageBox.critical(self, "Save Job", str(error))
+
+        self._start("Save Job", "Saving job...", write, saved, failed)
 
     def _open(self, path: Path, inspection: InspectionWorkbook) -> None:
         if not self.before_change():

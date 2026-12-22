@@ -1,7 +1,11 @@
-"""62 mm square packing-label PDFs and PNG sets for Brother QL-800 / DK-2251 rolls."""
+"""62 mm square packing-label PDFs and PNG sets for Brother QL-800 / DK-2251 rolls.
+
+Invoice packing labels and Shop Board job tags share one label layout.
+"""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date
 from io import BytesIO
 import os
@@ -10,7 +14,7 @@ import re
 import shutil
 import tempfile
 
-from po_builder.po_model import PurchaseOrder, release_reference
+from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem, release_reference
 from qms_common.company_profile import CompanyProfile, load_company_profile, markup
 from qms_common.documents import downloads_folder
 
@@ -19,6 +23,7 @@ from .invoice_model import Invoice
 
 LABEL_SIZE_MM = 62
 LABEL_DPI = 300
+JOB_TAGS_FOLDER = "Open ERP - Job Tags"
 
 
 def copy_labels_to_downloads(invoice: Invoice, source: Path) -> Path:
@@ -68,6 +73,25 @@ def generate_packing_images(
     company: CompanyProfile | None = None,
 ) -> Path:
     """Save a replaceable label set beside a retained PDF used by Gather Documents."""
+    return _publish_label_images(output_path, lambda pdf: generate_packing_labels(invoice, order, pdf, company))
+
+
+def generate_job_tag_images(
+    order: PurchaseOrder, line_id: str, quantity: int, output_path: str | Path | None = None,
+    company: CompanyProfile | None = None,
+) -> Path:
+    """A finished job's tag as a replaceable label image set and PDF; Downloads\\Open ERP - Job Tags by default."""
+    target = Path(output_path) if output_path is not None else job_tag_path(order, line_id)
+    return _publish_label_images(target, lambda pdf: generate_job_tag(order, line_id, quantity, pdf, company))
+
+
+def job_tag_path(order: PurchaseOrder, line_id: str) -> Path:
+    number, line = _order_line(order, line_id)
+    name = _safe_name(f"JOB TAG {_label_po_number(order.po_number, order)} LINE {number} {line.part_number}")
+    return downloads_folder() / JOB_TAGS_FOLDER / f"{name}.png"
+
+
+def _publish_label_images(output_path: str | Path, write_pdf: Callable[[Path], Path]) -> Path:
     import fitz
 
     target = Path(output_path)
@@ -84,7 +108,7 @@ def generate_packing_images(
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".packing-labels-", dir=target.parent) as temporary:
         staging = Path(temporary)
-        staged_pdf = generate_packing_labels(invoice, order, staging / "labels.pdf", company)
+        staged_pdf = write_pdf(staging / "labels.pdf")
         staged_images = staging / "images"
         staged_images.mkdir()
         if folder.exists():
@@ -111,10 +135,50 @@ def generate_packing_images(
 
 
 def default_labels_filename(invoice: Invoice) -> str:
-    identity = invoice.invoice_number.strip() or invoice.entity_id
-    identity = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", identity).strip(". ")
-    identity = re.sub(r"\s+", " ", identity)
-    return f"PACKING LABELS {identity}.pdf"
+    return f"PACKING LABELS {_safe_name(invoice.invoice_number.strip() or invoice.entity_id)}.pdf"
+
+
+def _safe_name(text: str) -> str:
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", text).strip(". ")
+    return re.sub(r"\s+", " ", text)
+
+
+def _order_line(order: PurchaseOrder, line_id: str) -> tuple[int, PurchaseOrderLineItem]:
+    for number, line in enumerate(order.line_items, 1):
+        if line.entity_id == line_id:
+            return number, line
+    raise ValueError("This PO line no longer exists. Refresh the board.")
+
+
+def _label_po_number(po_number: str, order: PurchaseOrder) -> str:
+    return release_reference(po_number, order.release_number) if order.release_number else po_number
+
+
+def _due_text(part_number: str, due_date: str) -> str:
+    if not due_date.strip():
+        return "-"
+    try:
+        parsed = date.fromisoformat(due_date)
+    except ValueError as error:
+        raise ValueError(f"PO line {part_number} has an invalid due date: {due_date}") from error
+    return f"{parsed.month}/{parsed.day}/{parsed.year}"
+
+
+def generate_job_tag(
+    order: PurchaseOrder, line_id: str, quantity: int, output_path: str | Path,
+    company: CompanyProfile | None = None,
+) -> Path:
+    """One packing label for a PO line, to tag a finished job before or after it is invoiced."""
+    _number, line = _order_line(order, line_id)
+    if not order.customer.strip() or not order.po_number.strip():
+        raise ValueError("Customer and customer PO number are required for a job tag.")
+    if not line.part_number.strip():
+        raise ValueError("A job tag needs a part number.")
+    if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity <= 0:
+        raise ValueError("The tag quantity must be a positive whole number.")
+    po_number = _label_po_number(order.po_number, order)
+    row = (line.part_number, str(quantity), po_number, _due_text(line.part_number, line.due_date))
+    return _draw_labels(order.customer, [row], output_path, company, f"Job Tag {po_number} {line.part_number}")
 
 
 def generate_packing_labels(
@@ -138,18 +202,18 @@ def generate_packing_labels(
             raise ValueError("Every packing label needs a part number.")
         if not isinstance(line.quantity_shipped, int) or line.quantity_shipped <= 0:
             raise ValueError(f"Qty Shipped for {line.part_number} must be a positive whole number.")
-        due = "-"
-        if source.due_date.strip():
-            try:
-                parsed = date.fromisoformat(source.due_date)
-            except ValueError as error:
-                raise ValueError(f"PO line {line.part_number} has an invalid due date: {source.due_date}") from error
-            due = f"{parsed.month}/{parsed.day}/{parsed.year}"
-        po_number = invoice.customer_po_number
-        if order.release_number:
-            po_number = release_reference(po_number, order.release_number)
-        rows.append((line.part_number, str(line.quantity_shipped), po_number, due))
+        due = _due_text(line.part_number, source.due_date)
+        rows.append((line.part_number, str(line.quantity_shipped),
+                     _label_po_number(invoice.customer_po_number, order), due))
+    return _draw_labels(invoice.customer, rows, output_path, company,
+                        f"Packing Labels {invoice.invoice_number}".strip())
 
+
+def _draw_labels(
+    customer: str, rows: list[tuple[str, str, str, str]], output_path: str | Path,
+    company: CompanyProfile | None, title: str,
+) -> Path:
+    """One 62 mm page per (part, quantity, PO, due date) row, headed by the customer name."""
     company = company if company is not None else load_company_profile()
     company.validate_print_settings()
     try:
@@ -192,7 +256,7 @@ def generate_packing_labels(
         with tempfile.NamedTemporaryFile(dir=destination.parent, suffix=".pdf", delete=False) as stream:
             temporary = Path(stream.name)
         canvas = Canvas(str(temporary), pagesize=(size, size))
-        canvas.setTitle(f"Packing Labels {invoice.invoice_number}".strip())
+        canvas.setTitle(title)
         canvas.setAuthor(company.author)
 
         def text_box(text: str, x: float, y: float, w: float, h: float,
@@ -212,7 +276,7 @@ def generate_packing_labels(
             raise ValueError(f"Text is too long to fit a 62 mm packing label: {text!r}")
 
         for values in rows:
-            text_box(invoice.customer, margin, size - 2 * mm - 7 * mm, width, 7 * mm,
+            text_box(customer, margin, size - 2 * mm - 7 * mm, width, 7 * mm,
                      font_size=14, accent=True)
             table_top = size - 9.5 * mm
             row_height = 6 * mm

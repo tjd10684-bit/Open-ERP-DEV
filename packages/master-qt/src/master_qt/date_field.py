@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QDate, QEvent, QPoint, Qt
+from PySide6.QtCore import QDate, QEvent, QPoint, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QPalette, QTextCharFormat
 from PySide6.QtWidgets import (
     QCalendarWidget, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QLineEdit,
@@ -76,17 +76,23 @@ class _CalendarPopup(QFrame):
     def _select(self, value: QDate) -> None:
         self.owner.setDate(value)
         self.close()
+        self.owner.chosen.emit()
 
     def _clear(self) -> None:
         self.owner.clear()
         self.close()
+        self.owner.chosen.emit()
 
 
 class DateField(QLineEdit):
     """An editable ISO date field with an inline button and themed calendar popup.
 
     It remains a QLineEdit so existing text-based persistence and validation keep working.
+    ``chosen`` fires when a date is picked or cleared in the calendar; typed dates finish with
+    ``editingFinished`` as usual.
     """
+
+    chosen = Signal()
 
     def __init__(
         self, value: str = "", *, clearable: bool = True, parent: QWidget | None = None,

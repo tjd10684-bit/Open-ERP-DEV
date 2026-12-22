@@ -1613,6 +1613,10 @@ Company Color; monochrome uses black text and a grayscale logo.
 For DK-2251 choose appropriate driver color settings and test one label before a batch.
 Labels can be made before saving and never change quantities, but save first so
 the file name uses the invoice number. Regenerating asks before replacing.
+Job tags: in the Qt Shop Board, right-click a card in Complete through Paid (not a
+component job) and choose Print Job Tag... It makes the same label for that PO line.
+Enter the quantity (the line quantity is filled in). The PNG and PDF are saved in
+Downloads > Open ERP - Job Tags, and that folder opens. Reprinting replaces the tag.
 
 PLANNING & REPORTS
 ==================

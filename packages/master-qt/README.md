@@ -64,11 +64,14 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   warns two minutes before closing; supported unfinished work is kept as drafts. Tooling Library
   drafts and other unsupported screens or dialogs may be lost.
 - **Appearance:** View > Dark Mode; dark by default. The Qt preference is stored separately
-  from Tk using `QSettings("OpenERP", "QtClient")`. Both use the existing shared color palettes.
+  from Tk using `QSettings("OpenERP", "QtClient")` (tests redirect it with
+  `OPEN_ERP_QT_SETTINGS`). Both use the existing shared color palettes.
   In both modes, selected rows, text and autocomplete suggestions use the same blue and white
   as the active sidebar item and primary buttons, independent of the system accent color.
   Use the shared `master_qt.toggle_switch.ToggleSwitch` for on/off settings and
-  `widgets.segmented` for a choice among a few options.
+  `widgets.segmented` for a choice among a few options. Drop-downs and number boxes ignore the
+  mouse wheel until clicked or tabbed into, so scrolling a page never changes them
+  (`wheel_guard`, installed at start-up for every box).
 - **Shared building blocks:** new screens should reuse these instead of copying them.
   `requests.RequestOwner` runs API calls off the GUI thread (`launch`, with `freeze` and
   `queue`) and keeps stale replies away from the screen; `editing.ValidatedDialog` and
@@ -81,14 +84,19 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   button whose tooltip names and explains it, and whose glyph follows the light/dark theme).
   Use `date_field.DateField` for date entry: it keeps ISO text values, provides a blue-themed
   calendar button, accepts typed dates, supports optional blank dates and keyboard day/month
-  stepping, and can be used in `edit_fields` via its `date_fields` option. Use
+  stepping, and can be used in `edit_fields` via its `date_fields` option; its `chosen` signal
+  fires when a date is picked or cleared in the calendar. Use
   `date_field.date_input_dialog` when a date is needed in a focused prompt.
+  `flow_layout.flow_row` wraps a row of buttons; `flow_layout.columns` puts group boxes in
+  equal-width columns that stack only when the window is too narrow (Quality Builder Job Info).
+  `editing.RefreshCombo` reloads registry choices each time its list opens (customer fields).
 - **Workspace chooser:** create or open local SQLite files, restore backups into a new file, or
   sign in to a private HTTPS server. A first-run example is created or reused; replacing it
   requires confirmation. Reuses Tk's local preparation, workspace list and server profiles.
 - **Part Builder:** create, edit, save, **Save As** (new part # and revision, optionally copying
   manufacturing drawings) or delete builds, and mark them obsolete or reactivate them with a
-  reason. Obsolete parts are hidden from searches unless included. The identity (customer, part
+  reason. Obsolete parts are hidden from searches unless included. Customer offers the active
+  Contact Registry customers, reloaded each time the list opens. The identity (customer, part
   number, revision) must stay unique, and a renamed record offers to move its document folder.
   The **Include obsolete** toggle sits at the right of the New Part Build / Open / Save toolbar
   row.
@@ -183,7 +191,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   dragging) to finish the current operation, or onto the current operation's work center to
   start it. Dropping farther along the route offers "Finish Ops ... and move" or "Move ... without
   finishing"; any other column only moves the card. Right-click a card for Finish/Start, Finish
-  through, Move only to, Reopen, the current operation's machine, and Open Traveler/Drawing. Each
+  through, Move only to, Reopen, the current operation's machine, Open Traveler/Drawing, and
+  Print Job Tag... (Complete through Paid, not component jobs): the line's packing label with an
+  editable quantity, saved in Downloads / Open ERP - Job Tags, whose folder then opens. Each
   change shows the card in its new column at once, then an Undo bar for 20 seconds (Ctrl+Z also
   works); Undo only reverses the latest change. Click a card for the details panel (Esc closes
   it): main action, route (right-click an operation to finish through it), one comment per line,
@@ -223,8 +233,11 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   and respects prior-year locks.
 - **Quality Builder:** opens saved inspection jobs and runs them. Job Info: Load Job (any job
   workbook), Choose PO / Inspection (Hide closed lines on by default) or a traveler scan opens the
-  line's saved inspection. If missing, confirm creation from a matching saved plan. Edit Job
-  updates inspector, date and quantity. Choose a registered material certificate or scan a tag.
+  line's saved inspection. If missing, confirm creation from a matching saved plan. Job fields sit
+  in two columns, **Job** (PO, quantity, inspector, date) and **Material** (tag scan and
+  certificate), which stack only on a narrow window. The Inspection Date picker saves to the job
+  when a date is picked or typed; Edit Job updates inspector, date and quantity. Choose a
+  registered material certificate or scan a tag.
   Inspection Plan: the **Part Number** button (where the part number label sits) selects a saved
   part build; the **Plan** menu (New, Load, Save, Save Plan As), **Balloons** menu (add, remove, refresh, set
   location, set or clear image) and **PDF** menu (Browse, Show Drawing, Open PDF, Scan PDF, Review

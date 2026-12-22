@@ -166,6 +166,10 @@ module's schema follows.
   **Gather Documents...** includes saved standard-named label PDFs from that invoice folder
   under **Packing Slips**, before Invoice. It never generates labels while gathering.
   Files saved elsewhere or renamed are not automatically discovered by the invoice lookup.
+  **Job tags** use the same label for one PO line (`generate_job_tag_images`): the Qt Shop
+  Board's **Print Job Tag...** (cards in Complete through Paid, not component jobs) asks for
+  the quantity, prefilled with the line quantity, and saves `Label 001.png` and a PDF under
+  **Downloads / Open ERP - Job Tags** as `JOB TAG <PO> LINE <n> <part>`. A reprint replaces it.
 - **Gather Documents...** - opens the same PDF checklist used by Master Schedule, for every
   part/revision actually on this invoice (not every line on its PO). It finds PDFs throughout
   those revision folders, including drawings, ballooned drawings, saved inspection reports,

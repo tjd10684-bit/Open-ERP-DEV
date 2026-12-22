@@ -198,6 +198,41 @@ def test_default_filename_is_stable_safe_and_distinct_from_invoice(shipment):
     assert invoice.entity_id in default_labels_filename(invoice)
 
 
+def test_job_tag_is_one_packing_label_for_a_po_line(tmp_path, shipment):
+    _invoice, order = shipment
+    second = order.line_items[1]
+    path = packing_labels.generate_job_tag(order, second.entity_id, 7, tmp_path / "tag.pdf",
+                                           CompanyProfile(name="Example Shop"))
+    with fitz.open(path) as document:
+        assert len(document) == 1
+        text = document[0].get_text()
+        assert "EXAMPLE CUSTOMER" in text and "PART-100" in text and "78325" in text
+        assert "\n7\n" in text and "11/15/2026" in text
+    order.release_number = 3
+    path = packing_labels.generate_job_tag(order, second.entity_id, 7, tmp_path / "tag.pdf",
+                                           CompanyProfile(name="Example Shop"))
+    with fitz.open(path) as document:
+        assert "78325-R03" in document[0].get_text()
+    with pytest.raises(ValueError, match="positive whole number"):
+        packing_labels.generate_job_tag(order, second.entity_id, 0, tmp_path / "tag.pdf", CompanyProfile())
+    with pytest.raises(ValueError, match="no longer exists"):
+        packing_labels.generate_job_tag(order, "missing-line", 1, tmp_path / "tag.pdf", CompanyProfile())
+
+
+def test_job_tag_images_go_to_downloads_job_tags_and_replace_a_reprint(tmp_path, shipment, monkeypatch):
+    _invoice, order = shipment
+    monkeypatch.setattr(packing_labels, "downloads_folder", lambda: tmp_path / "Downloads")
+    second = order.line_items[1]
+    folder = packing_labels.generate_job_tag_images(order, second.entity_id, 7, company=CompanyProfile())
+    assert folder == tmp_path / "Downloads" / "Open ERP - Job Tags" / "JOB TAG 78325 LINE 2 PART-100"
+    assert sorted(path.name for path in folder.iterdir()) == ["Label 001.png"]
+    with fitz.open(folder.with_suffix(".pdf")) as document:
+        assert "\n7\n" in document[0].get_text()
+    packing_labels.generate_job_tag_images(order, second.entity_id, 5, company=CompanyProfile())
+    with fitz.open(folder.with_suffix(".pdf")) as document:
+        assert "\n5\n" in document[0].get_text()
+
+
 @pytest.fixture
 def label_screen(tmp_path, monkeypatch, shipment):
     monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))

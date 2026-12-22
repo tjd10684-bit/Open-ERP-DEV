@@ -4,7 +4,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QStringListModel, Qt
+from PySide6.QtCore import QRect, QSignalBlocker, QStringListModel, Qt
 from PySide6.QtGui import QAction, QBrush, QColor, QIcon
 from PySide6.QtWidgets import (
     QComboBox, QCompleter, QDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
@@ -17,7 +17,7 @@ from part_builder.part_model import ASSEMBLY_PRICING_POLICIES, ExpenseLine, Oper
 from qms_common.session_core import jsonable
 
 from .document_panel import DocumentStrip
-from .editing import BuilderPage, confirm_discard
+from .editing import BuilderPage, RefreshCombo, confirm_discard
 from .part_churn import PartChurnDialog, load_churn_context
 from .opening import open_local_or_alert
 from .part_dialogs import ExpenseDialog, RateBook, SaveAsDialog, StepDialog, SubComponentDialog, load_rate_book
@@ -261,8 +261,14 @@ class PartBuilderPage(BuilderPage):
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.part_number.setCompleter(completer)
         self.revision = QLineEdit()
-        self.customer = QComboBox()
-        self.customer.setEditable(True)
+        # Active Contact Registry customers, reloaded each time the list opens, as in Tk and Quote Builder.
+        self.customer = RefreshCombo(
+            (lambda: client.customer_summaries(customers_only=True, active_only=True)) if client else None,
+            self.set_customer_choices, lambda error: self.notice.setText(f"Customer lookup: {error}"),
+            editable=True,
+        )
+        self.customer.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.customer.completer().setFilterMode(Qt.MatchFlag.MatchContains)
         self.description = QLineEdit()
         for field, name in (
             (self.part_number, "Part number"), (self.revision, "Revision"),
@@ -873,15 +879,18 @@ class PartBuilderPage(BuilderPage):
             self.load_part(self.picker.selected_id)
 
     def remember(self, summaries: list[dict[str, str]]) -> None:
-        """Offer saved part numbers and customers while typing, as Tk's Part Info fields do."""
+        """Offer saved part numbers while typing, as Tk's Part # field does."""
         self.suggestions.setStringList(sorted({s["part_number"] for s in summaries if s.get("part_number")}, key=str.casefold))
-        customers = sorted({s["customer"] for s in summaries if s.get("customer")}, key=str.casefold)
+
+    def set_customer_choices(self, rows: list[dict[str, str]]) -> None:
+        # A refresh keeps whatever is typed and must not mark the part as edited.
         current = self.customer.currentText()
-        self.customer.blockSignals(True)
-        self.customer.clear()
-        self.customer.addItems(customers)
-        self.customer.setCurrentText(current)
-        self.customer.blockSignals(False)
+        with QSignalBlocker(self.customer), QSignalBlocker(self.customer.lineEdit()):
+            self.customer.clear()
+            for row in rows:
+                self.customer.addItem(row["name"], row["id"])
+            self.customer.setCurrentIndex(self.customer.findText(current, Qt.MatchFlag.MatchFixedString))
+            self.customer.setEditText(current)
 
     def load_part(self, entity_id: str) -> None:
         if self.client is None or not self.confirm_close():

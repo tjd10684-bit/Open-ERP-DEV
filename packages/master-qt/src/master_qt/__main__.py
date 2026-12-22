@@ -14,6 +14,7 @@ from qms_common.measurement_modules.host import stop_measurement_modules
 from .company_profile import apply_window_icon
 from .connection import WorkspaceDialog
 from .shell import MasterQtShell
+from .wheel_guard import install_wheel_guard
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,7 @@ def main() -> int:
     setup_logging()
     app = QApplication(sys.argv[:1])
     app.setStyle("Fusion")
+    install_wheel_guard(app)
     reporter = ErrorReporter(app)
     sys.excepthook = reporter.report
     apply_window_icon()

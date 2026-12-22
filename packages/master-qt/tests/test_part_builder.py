@@ -538,6 +538,29 @@ def saved_part(number="QT-200", revision="A", **extra):
     return build
 
 
+def test_customer_list_offers_active_registry_customers(app, shop):
+    CustomerStore.save(Customer(name="Acme Tooling", customer_code="AT"))
+    CustomerStore.save(Customer(name="Zeta Fabrication", customer_code="ZF"))
+    CustomerStore.save(Customer(name="Brook Supply", customer_code="BS", is_customer=False, is_supplier=True))
+    CustomerStore.save(Customer(name="Old Works", customer_code="OW", inactive=True))
+    with LocalApiServer() as server:
+        page = PartBuilderPage(ApiClient(server.base_url, server.token))
+        page.show()
+        try:
+            wait_for(app, lambda: not page.busy)
+            page.customer.showPopup()
+            wait_for(app, lambda: not page.customer.busy and page.customer.count())
+            names = sorted(page.customer.itemText(index) for index in range(page.customer.count()))
+            assert names == ["Acme Tooling", "Zeta Fabrication"]
+            assert not page.dirty
+            # Browsing saved parts offers their part numbers but keeps the registry's customers.
+            page.remember([{"part_number": "QT-9", "customer": "Not in the registry"}])
+            assert page.customer.count() == 2
+        finally:
+            page.customer.hidePopup()
+            page.close()
+
+
 def accepting(monkeypatch, dialog_class, fill):
     def run(dialog):
         fill(dialog)
