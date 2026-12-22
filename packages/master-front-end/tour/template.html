@@ -71,13 +71,15 @@
     color: var(--fg); border: 1px solid #50545b; border-radius: 4px; padding: 6px; font: inherit; resize: vertical; }
   .status { color: var(--ok); margin-left: 8px; }
   .muted { color: var(--hint); }
+  .legacy-note { max-width: 1000px; padding: 9px 12px; margin: 0 0 12px; border-left: 4px solid #f0b429;
+    background: var(--panel); color: #f4d58d; }
 </style>
 </head>
 <body>
 <header>
   <h1>Open ERP {{VERSION}} - Guided Tour</h1>
   <span class="muted" id="built"></span>
-  <span class="muted">This tour shows local and example workspaces, not the server setup pilot.</span>
+  <span class="muted">Qt refresh in progress: pages marked Legacy Tk still show the earlier interface.</span>
   <span class="spacer"></span>
   <label><input type="checkbox" id="showSpots" checked> Show highlights</label>
 </header>
@@ -178,6 +180,8 @@ function renderChecklist() {
   const state = loadChecks();
   const box = el("div", {class: "checklist"});
   const status = el("span", {class: "status"});
+  if (TOUR.legacyChecklist) box.append(el("p", {class: "legacy-note"},
+    "This tester checklist has not yet been refreshed for the Qt client. Verify each workflow in a disposable workspace."));
   box.append(el("p", {class: "intro"},
     "Work through these on a test database (Database > Current Database... shows which one is open). " +
     "Tick each item when done and note anything odd. Your notes stay in this browser on this PC. " +
@@ -227,6 +231,8 @@ function show(index) {
   main.scrollTop = 0;
   const title = view.kind === "checklist" ? "Tester Checklist" : view.page.title;
   main.append(el("h2", {}, title));
+  if (view.kind === "page" && view.page.legacy) main.append(el("p", {class: "legacy-note"},
+    "Legacy Tk page — this section has not yet been refreshed for the Qt client."));
   if (view.kind === "page" && view.page.intro) main.append(el("p", {class: "intro"}, view.page.intro));
   main.append(el("div", {class: "pager"},
     el("button", {onclick: () => show(current - 1), ...(current === 0 ? {disabled: ""} : {})}, "\u2190 Back"),

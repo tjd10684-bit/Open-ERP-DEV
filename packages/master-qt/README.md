@@ -56,8 +56,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
 - **Help:** User Guide... opens the same bundled guide as Tk in a read-only window: type in
   Search to highlight every match, Enter/Next and Shift+Enter/Previous step through them, and
   Copy All or Ctrl+C copies text. Guided Tour... opens the bundled picture tour in the web
-  browser; its screenshots still show the Tk client. Check for Updates... uses Tk's release
-  checks and verified downloads, and an automatic check runs at most once a day at start-up.
+  browser. The tour refresh is staged: Getting Started, Job Pipeline and Quality Builder pages show
+  Qt; the other pages and tester checklist are labeled Legacy Tk. Check for Updates... uses Tk's
+  release checks and verified downloads; an automatic check runs at most once a day at start-up.
 - **Start-up:** installed measurement modules start after connecting. Local workspaces also apply
   the company's window icon, offer session drafts and the To Do window (unless "Don't show again
   today"), and show the monthly folder cleanup reminder in the status bar. The local idle timeout
@@ -450,10 +451,10 @@ The Tk equivalent is named where the label differs.
 
 1. [x] **User Guide...** - searchable bundled guide, with topic jumps (Company Profile's logo
    help uses one).
-2. [x] **Guided Tour...** - opens the bundled tour. Its screenshots show Tk until the tour is
-   rebuilt from Qt screens.
-   - [ ] Rebuild the tour from the Qt client (`packages/master-front-end/tour/build_tour.py`
-     captures Tk today).
+2. [x] **Guided Tour...** - opens the bundled tour. Getting Started, Job Pipeline and Quality
+   Builder pages now show Qt screenshots; other pages and the tester checklist remain marked
+   Legacy Tk.
+   - [ ] Refresh remaining pages and the tester checklist from the Qt client.
 3. [x] **Check for Updates...** - manual check, plus the automatic check at start-up. Testers
    get new versions this way.
 

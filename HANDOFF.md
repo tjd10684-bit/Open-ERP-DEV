@@ -89,6 +89,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
+- **Guided Tour refresh (in progress):** 16 Qt pages across
+  Getting Started, Job Pipeline and Quality Builder. The remaining 33 pages and tester checklist
+  are marked Legacy Tk. The Qt generator uses an offscreen window and disposable example workspace;
+  the old Tk capture builder requires `--legacy`. Do not describe this as a complete tour cutover.
 - **0.3.0 milestone:** The loopback API is now the default in source runs and installed builds
   (`OPEN_ERP_API=0` falls back to direct database access). It handles
   Part Builder part reads/writes, lifecycle status, safe deletion and operation rates; Master
@@ -259,7 +263,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   2. Remaining gaps from the
      [cutover checklist](./packages/master-qt/README.md#cutover-checklist): local-timeout draft
      safety, the in-process measurement accessory settings hook, the packaged self-test,
-     gauge capture on real hardware and the Qt guided tour.
+     gauge capture on real hardware and the remaining Qt guided-tour pages and tester checklist.
   3. One-week Qt shop trial on both PCs; the 0.3.x Tk installer stays available.
   4. Remove Tk screens, tests, the standalone Metrology/Inspection launchers and Tk/Tcl.
   5. Redesign testing: a parallel test set with a log of run times and failures.

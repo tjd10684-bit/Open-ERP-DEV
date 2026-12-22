@@ -67,6 +67,7 @@ def test_navigation_reuses_pages_and_history(app, tmp_path):
         assert list(planning.buttons)[:2] == ["master_schedule", "shop_board"]
         assert planning.buttons["shop_board"].label == "Shop Board"
         assert window.active_module_id == "part_builder"
+        assert window.statusBar().currentMessage() == "Ready"
         first = window.stack.currentWidget()
         assert window.stack.count() == 1
         buttons = window.navigation.buttons

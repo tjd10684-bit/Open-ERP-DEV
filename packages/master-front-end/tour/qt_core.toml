@@ -1,0 +1,418 @@
+[[page]]
+replace = "Orientation"
+module = "part_builder"
+title = "Orientation"
+section = "Getting Started"
+prepare = "part"
+intro = """
+Open ERP 0.4.2 opens in the Qt desktop client. The sidebar groups the workflow screens, and the
+ribbon holds workspace, appearance, module and help commands. The Job Pipeline pages below follow
+a part build from quoting and ordering through traveler review and inspection. This first tour
+refresh covers that pipeline and Quality Builder; pages still being refreshed are marked Legacy Tk.
+Use a disposable example workspace for practice, not production records.
+"""
+[[page.hotspots]]
+kind = "nav"
+target = "Part Builder"
+label = "Job Pipeline navigation"
+what = "The sidebar switches between Qt modules. Job Pipeline screens follow the path from saved part builds to travelers."
+[[page.hotspots]]
+kind = "button"
+target = "Database"
+label = "Workspace commands"
+what = "Workspace commands include the current database, recovery, shared document folder and preferences."
+[[page.hotspots]]
+kind = "button"
+target = "Help"
+label = "Help"
+what = "Open the user guide, this tour, update checks, About and the error-log folder."
+
+[[page]]
+replace = "Keyboard Shortcuts and Foot Pedals"
+module = "inspection_front_end"
+title = "Keyboard Shortcuts and Foot Pedals"
+section = "Getting Started"
+prepare = "inspection"
+tab = "Job Info"
+intro = """
+Ctrl+S saves the focused editor using its normal validation and prompts. It does not save hidden
+modules or submit measurements. Quality Builder's Inspection and In Process screens support
+Ctrl+R to remeasure, Ctrl+M to capture from a configured gauge, and Ctrl+N to advance after a
+part is complete. Keep focus in the inspection view; these are not Windows-wide shortcuts.
+"""
+[[page.hotspots]]
+kind = "tab"
+target = "Inspection"
+label = "Inspection shortcuts"
+what = "Inspection and In Process accept measurement shortcuts only while their view has focus. Hardware capture requires a configured measurement module."
+[[page.hotspots]]
+kind = "button"
+target = "Use Traveler"
+label = "Traveler workflow"
+what = "A scanned traveler can locate a saved inspection or start preparation for a new one."
+
+[[page]]
+replace = "Part Builder"
+module = "part_builder"
+title = "Part Builder"
+section = "Job Pipeline"
+prepare = "part"
+intro = """
+A saved part build records its customer, part number, revision, drawings, ordered operations and
+additional expenses. Quotes, purchase orders, travelers and inspection plans can reuse the saved
+revision. Shown: fictional example EX-200, revision A.
+"""
+[[page.hotspots]]
+kind = "button"
+target = "Open..."
+label = "Find a saved build"
+what = "Search saved builds by customer and part details. The picker ranks matches and can include obsolete builds when appropriate."
+[[page.hotspots]]
+kind = "button"
+target = "Save"
+label = "Save the revision"
+what = "Save the build after editing. Conflicting changes are refused so newer work is not overwritten."
+[[page.hotspots]]
+kind = "group"
+target = "Part Info"
+label = "Part identity"
+what = "Customer, part number, revision and description identify this build."
+[[page.hotspots]]
+kind = "group"
+target = "Ordered Build Steps"
+label = "Routing"
+what = "Operations are ordered and feed estimating, travelers and inspection planning."
+
+[[page]]
+replace = "Part Builder: Assemblies"
+module = "part_builder"
+title = "Part Builder: Assemblies"
+section = "Job Pipeline"
+prepare = "assembly_part"
+intro = """
+Assemblies combine their own routing with linked saved sub-components. A Sub Component operation
+points to a specific part build and records its quantity per assembly; nested assemblies are
+supported. The selected pricing policy controls how Quote Builder handles component quantities,
+assembly labor and purchased items. Shown: fictional example EX-500.
+"""
+[[page.hotspots]]
+kind = "button"
+target = "Add Step..."
+label = "Add an assembly operation"
+what = "Add a routing step. Choose Sub Component to link a saved component build."
+[[page.hotspots]]
+kind = "group"
+target = "Additional Expenses"
+label = "Component links and expenses"
+what = "A Sub Component row stores the linked build and quantity per assembly, alongside other material and expense entries."
+
+[[page]]
+replace = "Quote Builder"
+module = "quote_builder"
+title = "Quote Builder"
+section = "Job Pipeline"
+prepare = "quote"
+intro = """
+Quotes can load a saved part revision, set quantity tiers and calculate prices from the build cost
+and markup. Customer, requested-by and salesperson fields are kept with the quote. Shown: fictional
+example EX-Q-002.
+"""
+[[page.hotspots]]
+kind = "group"
+target = "Customer / Quote Info"
+label = "Quote details"
+what = "Record the customer, quote number, request contact, salesperson and requested date."
+[[page.hotspots]]
+kind = "group"
+target = "Quantity && Pricing"
+label = "Quantity and pricing"
+what = "Review quantity tiers and choose the markup preset for the quote."
+[[page.hotspots]]
+kind = "button"
+target = "Load Part Build..."
+label = "Load a saved revision"
+what = "Find and link a saved part build; its part, revision and cost snapshot are used for pricing."
+
+[[page]]
+replace = "Quote Builder: Quote Lines and Output"
+module = "quote_builder"
+title = "Quote Builder: Quote Lines and Output"
+section = "Job Pipeline"
+prepare = "quote"
+scroll_to = "Generate Quote"
+select_quote_line = true
+intro = """
+Add a price tier to the quote, review existing lines, and generate the customer-facing quote.
+No Quote... records why a line is not being quoted, including when its price is set to zero.
+"""
+[[page.hotspots]]
+kind = "button"
+target = "Add to Quote"
+label = "Add a price tier"
+what = "Add the currently selected quantity and calculated or overridden price to the quote."
+[[page.hotspots]]
+kind = "button"
+target = "Generate Quote"
+label = "Generate the quote"
+what = "Create the quote output from the saved quote lines."
+[[page.hotspots]]
+kind = "button"
+target = "No Quote..."
+label = "Record a No Quote reason"
+what = "Record why the selected line is not quoted. The reason dialog also appears for a zero price."
+[[page.hotspots]]
+kind = "group"
+target = "Quote Lines"
+label = "Saved quote lines"
+what = "Review the quantities and prices included in the quote."
+
+[[page]]
+replace = "Quote Builder: Assembly Pricing"
+module = "quote_builder"
+title = "Quote Builder: Assembly Pricing"
+section = "Job Pipeline"
+prepare = "assembly_quote"
+intro = """
+Assembly quotes use the pricing policy on the linked build. Review the assembly breakdown to see
+how component quantities, purchased items and assembly labor contribute to its price.
+"""
+[[page.hotspots]]
+kind = "button"
+target = "Assembly Breakdown..."
+label = "Inspect assembly pricing"
+what = "Open the assembly breakdown for the selected quote and inspect its linked components and pricing basis."
+[[page.hotspots]]
+kind = "group"
+target = "Part Build"
+label = "Linked part build"
+what = "The quote keeps its selected part revision and cost snapshot."
+
+[[page]]
+replace = "PO Builder"
+module = "po_builder"
+title = "PO Builder"
+section = "Job Pipeline"
+prepare = "po"
+intro = """
+Create a purchase order for a customer. Load a saved part build to reuse its revision and quoted
+price, then add a quantity and due date to the PO. Shown: fictional example EX-PO-002.
+"""
+[[page.hotspots]]
+kind = "group"
+target = "Customer / PO Info"
+label = "Purchase order details"
+what = "Enter the customer PO number, customer, date received and order type."
+[[page.hotspots]]
+kind = "button"
+target = "Load Part Build..."
+label = "Load a saved build"
+what = "Search and select a saved part revision; the builder stages its part and price for the PO line."
+[[page.hotspots]]
+kind = "group"
+target = "PO Lines"
+label = "PO lines"
+what = "Review the saved part, revision, quantity, due date and unit price."
+
+[[page]]
+replace = "PO Builder: Blankets and Releases"
+module = "po_builder"
+title = "PO Builder: Blankets and Releases"
+section = "Job Pipeline"
+prepare = "po_release"
+intro = """
+A blanket order sets the customer commitment; release POs draw quantities from it. Each release
+retains its own due dates and lines while linking back to the parent blanket. Shown: fictional
+example release EX-BL-001-R02.
+"""
+[[page.hotspots]]
+kind = "field"
+target = "Parent Blanket"
+label = "Parent blanket"
+what = "A release must identify its saved blanket order."
+[[page.hotspots]]
+kind = "group"
+target = "Customer / PO Info"
+label = "Release details"
+what = "The release keeps its customer PO number, received date and release order type."
+[[page.hotspots]]
+kind = "group"
+target = "PO Lines"
+label = "Released quantities"
+what = "Release lines record the part, quantity and due date assigned to this release."
+
+[[page]]
+replace = "Job Builder"
+module = "job_traveler"
+title = "Job Builder"
+section = "Job Pipeline"
+prepare = "job"
+intro = """
+Job Builder reviews a purchase-order line against its saved part build and traveler. Confirm the
+operation review before creating or updating the traveler used by production and Quality Builder.
+Shown: fictional EX-PO-002.
+"""
+[[page.hotspots]]
+kind = "group"
+target = "PO Lines - select a line to review"
+label = "Select a PO line"
+what = "Choose a purchase-order line to review its part, quantity, due date and saved traveler status."
+[[page.hotspots]]
+kind = "group"
+target = "Job Info - from selected PO line (read-only)"
+label = "Selected PO line"
+what = "Review the PO number, customer, part, quantity and due date before traveler work."
+[[page.hotspots]]
+kind = "button"
+target = "Choose PO..."
+label = "Choose a purchase order"
+what = "Search saved purchase orders and select a PO line for traveler review."
+[[page]]
+replace = "Job Builder: Assembly Components"
+module = "job_traveler"
+title = "Job Builder: Assembly Components"
+section = "Job Pipeline"
+prepare = "assembly_job"
+scroll_to = "Update Traveler"
+intro = """
+When a PO line is for an assembly, Job Builder reviews linked component jobs as well as the
+assembly's routing. Component travelers remain linked to the parent order for traceability.
+"""
+[[page.hotspots]]
+kind = "group"
+target = "Assembly Components"
+label = "Assembly components"
+what = "Review the component jobs required by the selected assembly order."
+[[page.hotspots]]
+kind = "group"
+target = "Operation Review"
+label = "Parent routing"
+what = "Review the assembly's own routing separately from its component jobs."
+[[page.hotspots]]
+kind = "button"
+target = "Update Traveler"
+label = "Update the traveler"
+what = "Save a traveler from the reviewed PO line and linked part build."
+
+[[page]]
+replace = "Job Info"
+module = "inspection_front_end"
+title = "Job Info"
+section = "Quality Builder"
+prepare = "inspection"
+tab = "Job Info"
+intro = """
+Job Info shows the inspection workbook's PO, quantity, inspector and date. Material Snapshot keeps
+the historical material details with the job; Stock and Scrap shows workbook counts and a read-only
+Crystal Ball stock comparison. These displays do not change inventory.
+"""
+[[page.hotspots]]
+kind = "group"
+target = "Job"
+label = "Inspection job"
+what = "Review the job's PO, quantity, inspector and inspection date."
+[[page.hotspots]]
+kind = "group"
+target = "Material Snapshot"
+label = "Historical material snapshot"
+what = "The snapshot shows material details saved with the inspection workbook, even if the live library changes."
+[[page.hotspots]]
+kind = "group"
+target = "Stock and Scrap"
+label = "Production counts and stock"
+what = "Parts cut and finished pieces are workbook counts. Crystal Ball stock and expected change are read-only estimates."
+
+[[page]]
+replace = "Inspection Plan"
+module = "inspection_front_end"
+title = "Inspection Plan"
+section = "Quality Builder"
+prepare = "inspection"
+tab = "Inspection Plan"
+intro = """
+Inspection Plan shows the saved revision's characteristics and inspection instructions. The plan
+is shared with the PO inspection workbook; save plan edits before measuring parts.
+"""
+[[page.hotspots]]
+kind = "tab"
+target = "Inspection Plan"
+label = "Inspection Plan tab"
+what = "Open the inspection-plan editor for the saved part revision."
+[[page.hotspots]]
+kind = "button"
+target = "Plan"
+label = "Plan actions"
+what = "Plan actions let you load, create or save a revision's inspection plan."
+
+[[page]]
+replace = "In Process"
+module = "inspection_front_end"
+title = "In Process"
+section = "Quality Builder"
+prepare = "inspection"
+tab = "In Process"
+intro = """
+In Process supports in-process checks without requiring a final-inspection job. Select a
+characteristic, enter or capture the reading, and save the measurement to the inspection workbook
+when a job is loaded.
+"""
+[[page.hotspots]]
+kind = "tab"
+target = "In Process"
+label = "In Process tab"
+what = "Use this view for in-process checks and stock inspections."
+[[page.hotspots]]
+kind = "button"
+target = "Button"
+label = "Button input mode"
+what = "Select button continuation mode. The screenshot does not represent a configured pedal or measurement device."
+[[page.hotspots]]
+kind = "field"
+target = "Measurement"
+label = "Current measurement"
+what = "Enter a reading for the current characteristic, or use a configured device when available."
+
+[[page]]
+replace = "Inspection"
+module = "inspection_front_end"
+title = "Starting an Inspection"
+section = "Quality Builder"
+prepare = "inspection"
+tab = "Job Info"
+intro = """
+This screenshot shows the job before inspection begins. Selecting the Inspection tab normally
+opens equipment review and starts the inspection sequence; the static tour avoids that activation
+so it does not connect to a live device. Configure a measurement device separately before using
+hardware capture.
+"""
+[[page.hotspots]]
+kind = "tab"
+target = "Inspection"
+label = "Start inspection"
+what = "Selecting this tab normally opens equipment review and starts final inspection. The static tour does not activate it or connect a live device."
+[[page.hotspots]]
+kind = "group"
+target = "Job"
+label = "Review job details"
+what = "Confirm the purchase order, quantity, inspector and date before beginning inspection."
+
+[[page]]
+replace = "Results"
+module = "inspection_front_end"
+title = "Results"
+section = "Quality Builder"
+prepare = "inspection"
+tab = "Results"
+intro = """
+Results summarizes saved measurements for the loaded job. Use it to review recorded readings,
+inspection outcomes and any notes before generating a report.
+"""
+[[page.hotspots]]
+kind = "tab"
+target = "Results"
+label = "Results tab"
+what = "Review the measurements saved in the current inspection workbook."
+[[page.hotspots]]
+kind = "button"
+target = "Generate Report"
+label = "Generate inspection report"
+what = "Create a report from the saved inspection results."

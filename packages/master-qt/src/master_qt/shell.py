@@ -265,9 +265,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self._layout_workspace(self.navigation.visible_width)
         root.installEventFilter(self)
         self.setCentralWidget(root)
-        self.statusBar().showMessage(
-            "Client migration in progress. Existing Tk application, API, and measurement capture are unchanged."
-        )
+        self.statusBar().showMessage("Ready")
         self.open_module(next(iter(self.modules)))
         self.session_timer = QTimer(self)
         if session is not None and session.server_session is not None:

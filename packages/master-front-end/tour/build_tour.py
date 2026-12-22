@@ -1,15 +1,12 @@
-"""Build the guided tour HTML from the running app.
+"""Legacy Tk screenshot builder for pages that have not yet been refreshed to Qt.
 
-Opens the suite on a throwaway copy of the example database (dark theme, temporary settings),
-screenshots each page listed in ``content.toml`` and records where its buttons, tabs and lists
-are, then writes one self-contained HTML file.
+This builder opens a topmost Tk window and captures the real desktop. Use
+``build_qt_core_tour.py`` for the staged Qt tour. The legacy builder requires ``--legacy``.
 
-    python packages\\master-front-end\\tour\\build_tour.py              # build the tour
-    python packages\\master-front-end\\tour\\build_tour.py --inventory  # list every control
+    python packages\\master-front-end\\tour\\build_tour.py --legacy
+    python packages\\master-front-end\\tour\\build_tour.py --legacy --inventory
 
-The window must stay visible while it runs (it is kept on top); screenshots are taken from the
-screen. Controls on a page that have no description are listed at the end so the content file
-can be kept complete.
+The window must stay visible while it runs. Do not run it while the user needs the desktop.
 """
 
 from __future__ import annotations
@@ -544,5 +541,9 @@ def _version() -> str:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--inventory", action="store_true", help="list each page's controls instead of building")
-    sys.exit(build(parser.parse_args().inventory))
+    parser.add_argument("--legacy", action="store_true", help="allow the Tk builder to capture the live desktop")
+    parser.add_argument("--inventory", action="store_true", help="list controls instead of writing the tour")
+    args = parser.parse_args()
+    if not args.legacy:
+        parser.error("This legacy builder captures the live desktop. Use build_qt_core_tour.py for Qt pages.")
+    sys.exit(build(args.inventory))

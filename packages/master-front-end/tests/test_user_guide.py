@@ -27,19 +27,33 @@ def test_tour_isolates_inherited_data_settings_and_module_paths(tmp_path, monkey
         assert Path(os.environ[name]).is_relative_to(tmp_path), name
 
 
-def test_guided_tour_matches_content_and_has_valid_screenshots():
-    content_path = Path(__file__).resolve().parents[1] / "tour" / "content.toml"
-    content = tomllib.loads(content_path.read_text(encoding="utf-8"))
+def test_guided_tour_has_current_qt_core_and_marked_legacy_pages():
+    tour_dir = Path(__file__).resolve().parents[1] / "tour"
+    content = tomllib.loads((tour_dir / "content.toml").read_text(encoding="utf-8"))
+    qt_core = tomllib.loads((tour_dir / "qt_core.toml").read_text(encoding="utf-8"))
     html = guided_tour.TOUR_PATH.read_text(encoding="utf-8")
     data, _ = json.JSONDecoder().raw_decode(html.split("const TOUR = ", 1)[1])
-    assert [p["title"] for p in data["pages"]] == [p["title"] for p in content["page"]]
+    refreshed = {page["title"]: page for page in qt_core["page"]}
+    expected_titles = {
+        page["replace"]: page["title"] for page in qt_core["page"]
+    }
+    assert [p["title"] for p in data["pages"]] == [
+        expected_titles.get(page["title"], page["title"]) for page in content["page"]
+    ]
     assert "Sales: Customer Documents" in [p["title"] for p in data["pages"]]
-    for page, source in zip(data["pages"], content["page"]):
-        assert len(page["hotspots"]) == len(source["items"]), page["title"]
-        assert page["intro"].split() == source.get("intro", "").split(), page["title"]
-        assert sorted((h["what"].split(), h["links"].split()) for h in page["hotspots"]) == sorted(
-            (item["what"].split(), item.get("links", "").split()) for item in source["items"].values()
-        ), page["title"]
+    core_titles = set(refreshed)
+    for page in data["pages"]:
+        if page["title"] in core_titles:
+            source = refreshed[page["title"]]
+            assert page["legacy"] is False
+            assert page["intro"].split() == source["intro"].split(), page["title"]
+            assert sorted((h["label"], h["what"].split(), h["links"].split()) for h in page["hotspots"]) == sorted(
+                (item["label"], item["what"].split(), item.get("links", "").split())
+                for item in source["hotspots"]
+            ), page["title"]
+        else:
+            assert page["legacy"] is True, page["title"]
+            assert page["section"].startswith("Legacy Tk"), page["title"]
         with Image.open(io.BytesIO(base64.b64decode(page["image"], validate=True))) as image:
             assert image.format == "PNG"
             assert image.size == (page["width"], page["height"])
@@ -50,6 +64,7 @@ def test_guided_tour_matches_content_and_has_valid_screenshots():
             assert 0 <= hotspot["y"] < page["height"]
             assert 0 < hotspot["w"] <= page["width"] - hotspot["x"]
             assert 0 < hotspot["h"] <= page["height"] - hotspot["y"]
+    assert data["legacyChecklist"] is True
     assert [(item["title"], item["steps"].split()) for item in data["checklist"]] == [
         (item["title"], item["steps"].split()) for item in content["checklist"]
     ]

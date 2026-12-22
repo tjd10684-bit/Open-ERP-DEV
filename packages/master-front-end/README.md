@@ -394,19 +394,28 @@ Ctrl+N for the next completed part. The guide explains pedal setup, focus and pr
 
 **Help > Guided Tour** opens the bundled, offline
 [picture tour](src/master_front_end/assets/guided-tour.html), including a shortcut reference and
-tester checklist. To refresh it after UI changes, edit [tour/content.toml](tour/content.toml), then
-run from the repository root:
+tester checklist. The Qt refresh is staged: 16 pages across Getting Started, Job Pipeline and
+Quality Builder have current screenshots; the other pages and checklist are labeled Legacy Tk.
+To refresh the current Qt section, edit [tour/qt_core.toml](tour/qt_core.toml) and run from the
+repository root:
 
 ```powershell
-.\.venv\Scripts\python.exe packages\master-front-end\tour\build_tour.py
+$sourceRoots = foreach ($root in @('packages', 'libs')) {
+    Get-ChildItem $root -Directory | ForEach-Object {
+        $source = Join-Path $_.FullName 'src'
+        if (Test-Path $source) { $source }
+    }
+}
+$env:PYTHONPATH = $sourceRoots -join ';'
+.\.venv\Scripts\python.exe packages\master-front-end\tour\build_qt_core_tour.py
 .\.venv\Scripts\python.exe -m pytest packages\master-front-end\tests\test_user_guide.py -q
 ```
 
-The generator uses a temporary synthetic database, documents and settings, with an empty module
-location (no live gauges). Leave its topmost window visible while it captures every page.
-Resolve its missing/stale control descriptions; `--inventory` lists the actual visible controls.
-Commit the regenerated HTML alongside its source. Its screenshots show the standard module-free
-installation, not hardware capture verification.
+The Qt generator uses a temporary example workspace, documents and settings, with an empty
+measurement-module location. It forces Qt's offscreen platform and captures only its own
+window; `--inventory` lists the controls on the refreshed pages. The old `build_tour.py` is a
+legacy Tk desktop-capture tool and requires an explicit `--legacy` flag. Commit the generated
+HTML alongside its source. Screenshots do not verify physical gauge hardware.
 
 Or from VS Code: **Run and Debug** panel -> **Run: Master Front End** (`F5`). See the root
 [README](../../README.md#runningdebugging-from-vs-code-no-packaging-required) for details.

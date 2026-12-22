@@ -92,8 +92,9 @@ inspection workbooks together.
 - The title bar identifies the installed release version and workspace.
 - **Known limitations.** Some Tooling Library drafts can still be lost at timeout or overwrite
   newer edits during recovery. Some unsupported screens or dialogs may be discarded at timeout.
-  The Qt guided tour still uses legacy Tk screenshots; measurement modules must be verified
-  with isolated settings and a simulator before connecting real equipment.
+  Guided Tour is being refreshed in stages: Getting Started, Job Pipeline and Quality Builder show
+  Qt; remaining pages and the tester checklist are marked Legacy Tk. Measurement modules must be
+  verified with isolated settings and a simulator before connecting real equipment.
 - Run the self-test with `packaging\dist\OpenERP\OpenERP.exe --self-test`. It checks legacy
   Tk modules; it is not a Qt workflow test. Validate the packaged Qt client on a backed-up,
   disposable workspace before wider deployment.
