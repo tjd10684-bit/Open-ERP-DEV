@@ -31,7 +31,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   without Tk by splitting mixed logic/Tk modules. The API already loads without Tk;
   `tests/test_toolkit_boundaries.py` lists Qt's remaining Tk importers. Then close the
   remaining gaps, run a one-week Qt shop trial and remove Tk.
-- **Qt migration:** Since 2026-12-22 the update check offers the Qt early-access pilot (0.4.1)
+- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.3)
   to every tester; 0.3.0 (Tk) stays available for rollback. Tk stays frozen until removal.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
   publishing. The workspace chooser remains available, so select a training
@@ -80,13 +80,15 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Certificate saves and new POs now get strictly increasing timestamps
   (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
   sorting correct. The live dashboard retries while the open page is reading its snapshot.
-- Latest tester release: **0.4.2**, published as the standard release on 2026-12-22 and verified
-  as the Downloads repository's stable Latest; the update-check endpoint returns `v0.4.2`.
-  Setup, source archive and `SHA256SUMS.txt` were uploaded and their hashes verified. The source
-  is commit `8f88407`, tagged `v0.4.2` in this repository. The packaged legacy self-test passed
-  all 18 modules, and the packaged Qt layout passed an offscreen startup smoke test without
-  opening a workspace. **0.4.1** remains available; **0.4.0** stays a manual-download
-  pre-release; **0.3.0** (2026-12-16, Tk) is the rollback. The version lives in
+- Latest tester release: **0.4.3**, published as the standard release on 2026-12-22 and verified
+  as the Downloads repository's stable Latest; the update-check endpoint and the app's own
+  checker return `v0.4.3`. It fixes Qt refusing Google Drive workspaces with "Not checked:
+  interrupted". Setup, source archive and `SHA256SUMS.txt` were uploaded, downloaded
+  anonymously and their hashes verified. The source is commit `785f2ba`, tagged `v0.4.3` in this
+  repository. The packaged legacy self-test passed all 18 modules, and the packaged Qt layout
+  passed an offscreen startup smoke test without opening a workspace. **0.4.2** and **0.4.1**
+  remain available; **0.4.0** stays a manual-download pre-release; **0.3.0** (2026-12-16, Tk)
+  is the rollback. The version lives in
   `packages/master-front-end/src/master_front_end/__init__.py`.
   This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
