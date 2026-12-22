@@ -432,7 +432,7 @@ open just the read-only Schedule tab. Use the existing read-only database role a
 stored in the OS vault. For the local training pilot:
 
 ```powershell
-.\.venv\Scripts\python.exe -m erp_api.schedule_preview --port 55432 --database open_erp_schedule_stage --username schedule_reader --credential-id postgresql:local-dev-schedule-reader --part ACBF347513
+.\.venv\Scripts\python.exe -m erp_api.schedule_preview --port 55432 --database open_erp_schedule_stage --username schedule_reader --credential-id postgresql:local-dev-schedule-reader --part PART-100
 ```
 
 The preview loads its rows over the loopback API, starts with closed lines visible, and does not
