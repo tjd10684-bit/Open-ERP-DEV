@@ -84,7 +84,10 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 - **Rolling back.** Installing 0.3.0 again works with the same workspace. 0.4.x adds an
   **Invoiced** Shop Board column that 0.3.0 treats as an ordinary column, so don't share one
   workspace between 0.3.0 and 0.4.x PCs.
-- The 0.4.0 notes below still apply: training data only, and the same known limits.
+- **Offered by the update check.** Published as a manual-download pre-release on 2026-12-21
+  and made the latest release on 2026-12-22, so 0.3.0 and 0.4.0 installs are offered it. Its
+  notes no longer limit it to training data; back up the database and documents before
+  updating. The 0.4.0 known limits below still apply.
 
 ### Version 0.4.0 - early-access pilot
 

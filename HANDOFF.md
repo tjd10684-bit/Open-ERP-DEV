@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-21
+Last updated: 2026-12-22
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -31,7 +31,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   without Tk by splitting mixed logic/Tk modules. The API already loads without Tk;
   `tests/test_toolkit_boundaries.py` lists Qt's remaining Tk importers. Then close the
   remaining gaps, run a one-week Qt shop trial and remove Tk.
-- **Qt migration:** Tk remains the production client until then; 0.4.x is a Qt early-access pilot.
+- **Qt migration:** Since 2026-12-22 the update check offers the Qt early-access pilot (0.4.1)
+  to every tester; 0.3.0 (Tk) stays available for rollback. Tk stays frozen until removal.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
   publishing. The workspace chooser remains available, so select a training
   workspace and document copy manually. The packaged `--self-test` still checks Tk, not Qt.
@@ -62,7 +63,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   take 17 min. Tk GUI checks that depend on real windows (keyboard focus, which widget is under
   a screen point) occasionally fail in parallel runs and pass alone: inspection Ctrl+R (`9`
   instead of `2`), the inspection visual-check button (`Accept` instead of `GO`) and the
-  certificate list click test. Tk is frozen, so these are noted, not chased. Earlier failures
+  certificate list click test. On 2026-12-22 the same suite on tag `v0.4.1` passed 3,978 of
+  3,979; the Master Schedule calendar switch's arrow-key test failed the same way and passed
+  alone. Tk is frozen, so these are noted, not chased. Earlier failures
   listed here (inspection-image layout, package count with an untracked prototype, Quality
   Builder version literal, Quote Builder layout) did not recur.
 - **Test isolation fixes (2026-12-21):** The self-test now clears its API routing and restores
@@ -70,8 +73,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Certificate saves and new POs now get strictly increasing timestamps
   (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
   sorting correct. The live dashboard retries while the open page is reading its snapshot.
-- Latest tester release: **0.3.0** (2026-12-16), the release the update check offers. Qt pilot
-  pre-releases: **0.4.0** and **0.4.1** (2026-12-21), downloaded manually. The version lives in `packages/master-front-end/src/master_front_end/__init__.py`.
+- Latest tester release: **0.4.1** (Qt early-access pilot, built 2026-12-21), the release the
+  update check offers since 2026-12-22, when it was rechecked from the published files and
+  promoted from pre-release. **0.4.0** stays a manual-download pre-release; **0.3.0**
+  (2026-12-16, Tk) is the rollback. The version lives in `packages/master-front-end/src/master_front_end/__init__.py`.
   This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
