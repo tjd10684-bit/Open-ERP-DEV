@@ -6,7 +6,7 @@ from urllib.error import HTTPError, URLError
 
 import pytest
 
-from master_front_end import updates
+from master_front_end import update_dialogs, updates
 
 
 def release_payload(version="0.1.9"):
@@ -125,13 +125,13 @@ class ImmediateThread:
 @pytest.fixture
 def checker(tmp_path, monkeypatch):
     root = FakeRoot()
-    controller = updates.UpdateChecker(root)
-    monkeypatch.setattr(updates, "get_config_dir", lambda: tmp_path)
-    monkeypatch.setattr(updates, "Thread", ImmediateThread)
-    monkeypatch.setattr(updates, "__version__", "0.1.8")
+    controller = update_dialogs.UpdateChecker(root)
+    monkeypatch.setattr(update_dialogs, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(update_dialogs, "Thread", ImmediateThread)
+    monkeypatch.setattr(update_dialogs, "__version__", "0.1.8")
     dialogs = []
     for name in ("showinfo", "showwarning", "showerror", "askyesno"):
-        monkeypatch.setattr(updates.messagebox, name,
+        monkeypatch.setattr(update_dialogs.messagebox, name,
                             lambda *args, _name=name, **_kw: dialogs.append((_name, args)) or False)
     return controller, root, dialogs, tmp_path / "update-check.json"
 
@@ -139,7 +139,7 @@ def checker(tmp_path, monkeypatch):
 def test_daily_startup_throttle_and_manual_override(checker, monkeypatch):
     controller, root, dialogs, path = checker
     calls = []
-    monkeypatch.setattr(updates, "fetch_latest_release", lambda: calls.append(True))
+    monkeypatch.setattr(update_dialogs, "fetch_latest_release", lambda: calls.append(True))
     controller.schedule_startup()
     assert next(iter(root.callbacks.values()))[0] == 2500
     root.tick()
@@ -149,7 +149,7 @@ def test_daily_startup_throttle_and_manual_override(checker, monkeypatch):
     assert updates.last_attempt(path) is not None
     controller.check()
     assert len(calls) == 1 and not root.callbacks
-    restarted = updates.UpdateChecker(root)
+    restarted = update_dialogs.UpdateChecker(root)
     restarted.check()
     assert len(calls) == 1 and not root.callbacks
     controller.check(manual=True)
@@ -165,7 +165,7 @@ def test_daily_startup_throttle_and_manual_override(checker, monkeypatch):
 def test_future_cache_clock_does_not_suppress_checks_forever(checker, monkeypatch):
     controller, root, _dialogs, path = checker
     updates.save_attempt(path, datetime.now(timezone.utc) + timedelta(days=30))
-    monkeypatch.setattr(updates, "fetch_latest_release", lambda: None)
+    monkeypatch.setattr(update_dialogs, "fetch_latest_release", lambda: None)
     controller.check()
     root.tick()
     assert updates.last_attempt(path) < datetime.now(timezone.utc)
@@ -179,7 +179,7 @@ def test_automatic_failure_logs_and_is_throttled_manual_failure_visible(checker,
         calls.append(True)
         raise URLError("offline")
 
-    monkeypatch.setattr(updates, "fetch_latest_release", fail)
+    monkeypatch.setattr(update_dialogs, "fetch_latest_release", fail)
     controller.check()
     root.tick()
     assert not dialogs
@@ -195,7 +195,7 @@ def test_automatic_failure_logs_and_is_throttled_manual_failure_visible(checker,
 @pytest.mark.parametrize("version", ["0.1.8", "0.1.7"])
 def test_current_or_newer_installed_version_has_no_startup_prompt(checker, monkeypatch, version):
     controller, root, dialogs, _path = checker
-    monkeypatch.setattr(updates, "fetch_latest_release", lambda: updates.Release(version, "unused"))
+    monkeypatch.setattr(update_dialogs, "fetch_latest_release", lambda: updates.Release(version, "unused"))
     controller.check()
     root.tick()
     assert not dialogs
@@ -208,18 +208,18 @@ def test_current_or_newer_installed_version_has_no_startup_prompt(checker, monke
 def test_new_version_prompts_and_opens_only_after_acceptance(checker, monkeypatch):
     controller, root, dialogs, _path = checker
     url = f"{updates.REPOSITORY_URL}/releases/tag/v0.1.9"
-    monkeypatch.setattr(updates, "fetch_latest_release", lambda: updates.Release("0.1.9", url))
+    monkeypatch.setattr(update_dialogs, "fetch_latest_release", lambda: updates.Release("0.1.9", url))
     opened = []
-    monkeypatch.setattr(updates.webbrowser, "open", lambda value: opened.append(value) or True)
+    monkeypatch.setattr(update_dialogs.webbrowser, "open", lambda value: opened.append(value) or True)
     controller.check()
     root.tick()
     assert dialogs[-1][0] == "askyesno"
     assert not opened
-    monkeypatch.setattr(updates.messagebox, "askyesno", lambda *_a, **_kw: True)
+    monkeypatch.setattr(update_dialogs.messagebox, "askyesno", lambda *_a, **_kw: True)
     controller.check(manual=True)
     root.tick()
     assert opened == [url]
-    monkeypatch.setattr(updates.webbrowser, "open", lambda _value: False)
+    monkeypatch.setattr(update_dialogs.webbrowser, "open", lambda _value: False)
     controller.check(manual=True)
     root.tick()
     assert dialogs[-1][0] == "showerror"
@@ -228,7 +228,7 @@ def test_new_version_prompts_and_opens_only_after_acceptance(checker, monkeypatc
 def test_poll_waits_for_modals_and_manual_reuses_inflight_check(checker, monkeypatch):
     controller, root, dialogs, _path = checker
     calls = []
-    monkeypatch.setattr(updates, "fetch_latest_release", lambda: calls.append(True))
+    monkeypatch.setattr(update_dialogs, "fetch_latest_release", lambda: calls.append(True))
     controller.check()
     controller.check(manual=True)
     assert len(calls) == 1
@@ -242,7 +242,7 @@ def test_poll_waits_for_modals_and_manual_reuses_inflight_check(checker, monkeyp
 
 def test_manual_check_cancels_scheduled_startup_and_stop_cancels_poll(checker, monkeypatch):
     controller, root, dialogs, _path = checker
-    monkeypatch.setattr(updates, "fetch_latest_release", lambda: None)
+    monkeypatch.setattr(update_dialogs, "fetch_latest_release", lambda: None)
     controller.schedule_startup()
     controller.check(manual=True)
     assert len(root.callbacks) == 1
@@ -259,12 +259,12 @@ def test_settings_failures_are_logged_not_mistaken_for_success(checker, monkeypa
     def fail(*_args):
         raise PermissionError("read-only settings")
 
-    monkeypatch.setattr(updates, "save_attempt", fail)
-    monkeypatch.setattr(updates, "fetch_latest_release", lambda: None)
+    monkeypatch.setattr(update_dialogs, "save_attempt", fail)
+    monkeypatch.setattr(update_dialogs, "fetch_latest_release", lambda: None)
     controller.check()
     root.tick()
     assert "Could not save update-check state" in caplog.text
-    monkeypatch.setattr(updates, "get_config_dir", fail)
+    monkeypatch.setattr(update_dialogs, "get_config_dir", fail)
     controller.check(manual=True)
     assert dialogs[-1][0] == "showwarning"
     assert "read-only settings" in dialogs[-1][1][1]
@@ -272,8 +272,8 @@ def test_settings_failures_are_logged_not_mistaken_for_success(checker, monkeypa
 
 def test_network_worker_never_calls_tk_and_does_not_block_startup(tmp_path, monkeypatch):
     root = FakeRoot()
-    controller = updates.UpdateChecker(root)
-    monkeypatch.setattr(updates, "get_config_dir", lambda: tmp_path)
+    controller = update_dialogs.UpdateChecker(root)
+    monkeypatch.setattr(update_dialogs, "get_config_dir", lambda: tmp_path)
     started, finish = Event(), Event()
     threads = []
 
@@ -283,7 +283,7 @@ def test_network_worker_never_calls_tk_and_does_not_block_startup(tmp_path, monk
         assert finish.wait(5)
         return None
 
-    monkeypatch.setattr(updates, "fetch_latest_release", fetch)
+    monkeypatch.setattr(update_dialogs, "fetch_latest_release", fetch)
     try:
         controller.check()
         assert started.wait(2)

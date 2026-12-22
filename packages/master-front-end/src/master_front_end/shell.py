@@ -34,7 +34,7 @@ from .module_update_dialogs import TkModuleUpdates
 from .recovery import missing_known_module_exports, restore_database_from_exports
 from .session_timeout import DraftsDialog, SessionTimeout, change_timeout
 from .todo_window import TodoSettingsDialog, show_todo
-from .updates import UpdateChecker
+from .update_dialogs import UpdateChecker
 from qms_common.backup_policy import backups_enabled
 from qms_common import sync_guard
 from qms_common.cpi_updates import get_cpi_updater

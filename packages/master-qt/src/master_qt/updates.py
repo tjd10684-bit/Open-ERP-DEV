@@ -1,4 +1,4 @@
-"""Help > Check for Updates and the daily start-up check, with Tk's release checks and verified downloads.
+"""Help > Check for Updates and the daily start-up check, with the shared release checks and verified downloads.
 
 Only the windows are Qt: finding the release, checking its SHA-256 and installing measurement modules reuse
 `master_front_end.updates` and `master_front_end.module_updates`, so both clients accept the same releases.

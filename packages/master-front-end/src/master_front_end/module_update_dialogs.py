@@ -10,7 +10,7 @@ from tkinter import messagebox
 
 from qms_common.measurement_modules import current_manager
 
-from . import updates
+from . import update_dialogs
 from .diagnostics import logger
 from .module_updates import ModuleUpdate, ModuleUpdates, download_package
 
@@ -37,7 +37,7 @@ class TkModuleUpdates(ModuleUpdates):
                 next_update()
                 return
             self._active.add(update.module_id)
-            updates._DownloadDialog(
+            update_dialogs._DownloadDialog(
                 parent, update,
                 lambda _update, package: self._install(parent, update, package, next_update),
                 lambda _update, error: self._failed(parent, update, error, next_update),

@@ -48,7 +48,6 @@ KNOWN_QT_TK_IMPORTERS = {
     "master_front_end.icon_crop_dialog",
     "master_front_end.module_registry",
     "master_front_end.sync_guard_dialog",
-    "master_front_end.updates",
     "qms_common.database_picker",
     "qms_common.file_field",
     "qms_common.folder_actions",

@@ -59,10 +59,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   remain incomplete. The Qt agent screen hooks and PostgreSQL chooser remain open.
 - **Latest validation:** The 2026-12-21 parallel suite (`tests/run_parallel.py`, Qt tests split
   into groups) passed **3,969 tests, none failed**, in 6 min 43 s; one Qt process alone used to
-  take 17 min. An earlier run's only failure was a Tk inspection Ctrl+R check (`9` instead of
-  `2`) that passed when rerun; Tk is frozen, so it is noted, not chased. A later run's only
-  failure was another Tk inspection check (`test_visual_check_needs_no_gauge_or_limits_...`,
-  `Accept` instead of `GO`) that passed alone and in a full inspection run. Earlier failures
+  take 17 min. Tk GUI checks that depend on real windows (keyboard focus, which widget is under
+  a screen point) occasionally fail in parallel runs and pass alone: inspection Ctrl+R (`9`
+  instead of `2`), the inspection visual-check button (`Accept` instead of `GO`) and the
+  certificate list click test. Tk is frozen, so these are noted, not chased. Earlier failures
   listed here (inspection-image layout, package count with an untracked prototype, Quality
   Builder version literal, Quote Builder layout) did not recur.
 - **Test isolation fixes (2026-12-21):** The self-test now clears its API routing and restores

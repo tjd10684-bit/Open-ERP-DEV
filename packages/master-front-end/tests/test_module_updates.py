@@ -9,7 +9,7 @@ import zipfile
 
 import pytest
 
-from master_front_end import module_update_dialogs, module_updates, updates
+from master_front_end import module_update_dialogs, module_updates, update_dialogs, updates
 
 REPO = "tjd10684-bit/U-wave-module"
 MODULE_ID = "mitutoyo-u-wave"
@@ -212,7 +212,7 @@ def offer(monkeypatch, tmp_path):
     calls = {"dialogs": [], "downloads": []}
     answers = {"askyesno": True}
     for name in ("showinfo", "showerror", "askyesno"):
-        monkeypatch.setattr(updates.messagebox, name,
+        monkeypatch.setattr(update_dialogs.messagebox, name,
                             lambda *args, _n=name, **_k: calls["dialogs"].append((_n, args)) or answers.get(_n))
     package = tmp_path / PACKAGE_NAME
     outcome = {"result": ("done", package)}
@@ -223,7 +223,7 @@ def offer(monkeypatch, tmp_path):
         kind, value = outcome["result"]
         (on_success if kind == "done" else on_failure)(release, value)
 
-    monkeypatch.setattr(updates, "_DownloadDialog", dialog)
+    monkeypatch.setattr(update_dialogs, "_DownloadDialog", dialog)
     manager = FakeManager()
     monkeypatch.setattr(module_update_dialogs, "current_manager", lambda create=True: manager)
     return module_update_dialogs.TkModuleUpdates(), calls, answers, outcome, manager, package
@@ -285,7 +285,7 @@ def test_download_dialog_runs_a_caller_supplied_download(tmp_path):
             progress(5, 10)
             return tmp_path / PACKAGE_NAME
 
-        dialog = updates._DownloadDialog(
+        dialog = update_dialogs._DownloadDialog(
             root, update_for(b"x"), lambda r, p: done.append(p), lambda r, e: done.append(e),
             title="Downloading Module Update", heading="Downloading Mitutoyo U-WAVE 0.1.1...", total=10,
             download=download,
@@ -350,14 +350,14 @@ def checker(tmp_path, monkeypatch):
     def build(scan, release):
         root_ = FakeRoot()
         modules = FakeModules(scan)
-        controller = updates.UpdateChecker(root_, module_updates=modules)
-        monkeypatch.setattr(updates, "get_config_dir", lambda: tmp_path)
-        monkeypatch.setattr(updates, "Thread", ImmediateThread)
-        monkeypatch.setattr(updates, "__version__", "0.1.8")
-        monkeypatch.setattr(updates, "fetch_latest_release", lambda: release)
+        controller = update_dialogs.UpdateChecker(root_, module_updates=modules)
+        monkeypatch.setattr(update_dialogs, "get_config_dir", lambda: tmp_path)
+        monkeypatch.setattr(update_dialogs, "Thread", ImmediateThread)
+        monkeypatch.setattr(update_dialogs, "__version__", "0.1.8")
+        monkeypatch.setattr(update_dialogs, "fetch_latest_release", lambda: release)
         dialogs = []
         for name in ("showinfo", "showwarning", "showerror", "askyesno"):
-            monkeypatch.setattr(updates.messagebox, name,
+            monkeypatch.setattr(update_dialogs.messagebox, name,
                                 lambda *args, _n=name, **_k: dialogs.append((_n, args)) or False)
         return controller, root_, modules, dialogs
 

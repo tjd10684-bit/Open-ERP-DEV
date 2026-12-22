@@ -540,6 +540,7 @@ unsaved-edit guards also need to be included in the shell's close check.
 - `src/master_front_end/module_registry.py` — the list of modules shown in the sidebar and how each one builds its content.
 - `src/master_front_end/__main__.py` — the entry point.
 - `src/master_front_end/todo_summary.py`, `todo_window.py` — the To Do summary (see above).
-- `src/master_front_end/module_updates.py` — the measurement-module update scan, shared with Qt;
-  `module_update_dialogs.py` adds Tk's prompts.
+- `src/master_front_end/updates.py`, `module_updates.py` — Open ERP release and measurement-module
+  update checks and verified downloads, shared with Qt; `update_dialogs.py` and
+  `module_update_dialogs.py` add Tk's windows and prompts.
 - `tests/` — pytest test suite (constructs a real Tk window, so needs a display).

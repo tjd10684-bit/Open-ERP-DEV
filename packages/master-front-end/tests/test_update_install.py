@@ -6,7 +6,7 @@ import tkinter as tk
 
 import pytest
 
-from master_front_end import updates
+from master_front_end import update_dialogs, updates
 
 BASE = f"{updates.REPOSITORY_URL}/releases/download/v0.1.9/"
 INSTALLER = b"MZ fake installer bytes" * 50
@@ -144,14 +144,14 @@ def flow(monkeypatch):
         calls["confirm"].append(True)
         return confirm["value"]
 
-    controller = updates.UpdateChecker(FakeRoot(), confirm_close, lambda: calls["finish"].append(True))
+    controller = update_dialogs.UpdateChecker(FakeRoot(), confirm_close, lambda: calls["finish"].append(True))
     answers = {"askyesno": True}
     for name in ("showinfo", "showwarning", "showerror", "askyesno"):
-        monkeypatch.setattr(updates.messagebox, name,
+        monkeypatch.setattr(update_dialogs.messagebox, name,
                             lambda *args, _n=name, **_k: calls["dialogs"].append((_n, args))
                             or answers.get(_n))
-    monkeypatch.setattr(updates.os, "startfile", lambda path: calls["started"].append(path), raising=False)
-    monkeypatch.setattr(updates.webbrowser, "open", lambda url: calls["opened"].append(url) or True)
+    monkeypatch.setattr(update_dialogs.os, "startfile", lambda path: calls["started"].append(path), raising=False)
+    monkeypatch.setattr(update_dialogs.webbrowser, "open", lambda url: calls["opened"].append(url) or True)
     outcome = {"result": ("done", Path("C:/temp/OpenERP-Setup-0.1.9.exe"))}
 
     def dialog(_root, release, on_success, on_failure):
@@ -159,7 +159,7 @@ def flow(monkeypatch):
         kind, value = outcome["result"]
         (on_success if kind == "done" else on_failure)(release, value)
 
-    monkeypatch.setattr(updates, "_DownloadDialog", dialog)
+    monkeypatch.setattr(update_dialogs, "_DownloadDialog", dialog)
     return controller, calls, answers, confirm, outcome
 
 
@@ -195,7 +195,7 @@ def test_installer_launch_failure_keeps_app_open(flow, monkeypatch):
     def fail(_path):
         raise OSError("blocked")
 
-    monkeypatch.setattr(updates.os, "startfile", fail, raising=False)
+    monkeypatch.setattr(update_dialogs.os, "startfile", fail, raising=False)
     controller._offer_update(installable())
     assert not calls["finish"]
     assert calls["dialogs"][-1][0] == "showerror" and "blocked" in calls["dialogs"][-1][1][1]
@@ -220,7 +220,7 @@ def test_release_without_installer_or_shell_uses_download_page(flow):
     controller._offer_update(updates.Release("0.1.9", "https://page"))
     assert "Open the download page" in calls["dialogs"][-1][1][1]
     assert calls["opened"] == ["https://page"] and not calls["downloads"]
-    plain = updates.UpdateChecker(FakeRoot())
+    plain = update_dialogs.UpdateChecker(FakeRoot())
     plain._offer_update(installable())
     assert calls["opened"][-1] == installable().url and not calls["downloads"]
 
@@ -230,12 +230,12 @@ def test_download_dialog_reports_progress_and_completion(monkeypatch, tmp_path):
         progress(5, 10)
         return tmp_path / release.installer_name
 
-    monkeypatch.setattr(updates, "download_installer", fake_download)
+    monkeypatch.setattr(update_dialogs, "download_installer", fake_download)
     root = tk.Tk()
     root.withdraw()
     try:
         done = []
-        dialog = updates._DownloadDialog(root, installable(10), lambda r, p: done.append(p),
+        dialog = update_dialogs._DownloadDialog(root, installable(10), lambda r, p: done.append(p),
                                          lambda r, e: done.append(e))
         for _ in range(100):
             root.update()
@@ -253,12 +253,12 @@ def test_download_dialog_cancel(monkeypatch):
         assert cancel.wait(5)
         raise updates.DownloadCancelled()
 
-    monkeypatch.setattr(updates, "download_installer", fake_download)
+    monkeypatch.setattr(update_dialogs, "download_installer", fake_download)
     root = tk.Tk()
     root.withdraw()
     try:
         results = []
-        dialog = updates._DownloadDialog(root, installable(), lambda r, p: results.append(p),
+        dialog = update_dialogs._DownloadDialog(root, installable(), lambda r, p: results.append(p),
                                          lambda r, e: results.append(("failed", e)))
         dialog._cancel()
         for _ in range(100):
