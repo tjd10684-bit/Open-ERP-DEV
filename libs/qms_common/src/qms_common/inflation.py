@@ -18,6 +18,8 @@ from .database import DatabaseError, begin_write, open_connection, schema_setup
 
 
 CPI_SOURCE = "BLS CPI-U, U.S. city average, all items, not seasonally adjusted"
+UPDATE_TITLE = "Update CPI Data"
+UPDATE_LABEL = "Update CPI Data..."
 CPI_SOURCE_URL = (
     "https://api.bls.gov/publicAPI/v2/timeseries/data/CUUR0000SA0"
 )

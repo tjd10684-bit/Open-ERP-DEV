@@ -46,7 +46,7 @@ def test_error_handler_logs_details_and_tells_user_where(isolated_log, monkeypat
     root = tk.Tk()
     try:
         root.withdraw()
-        diagnostics.install_error_handler(root)
+        entry.install_error_handler(root)
         try:
             raise ValueError("boom in a button")
         except ValueError:

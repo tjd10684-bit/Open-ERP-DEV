@@ -1,7 +1,8 @@
 """Version, error log, and crash reporting for the Open ERP window.
 
 Testers run a windowed build with no console, so unexpected errors are written to a per-user
-log (``%APPDATA%\\Open ERP\\logs``) and shown in a dialog instead of disappearing.
+log (``%APPDATA%\\Open ERP\\logs``) and each client shows them in its own dialog. Nothing here
+draws a window, so every client can use it.
 """
 
 from __future__ import annotations
@@ -9,10 +10,8 @@ from __future__ import annotations
 import logging
 import platform
 import sys
-import tkinter as tk
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from tkinter import messagebox
 
 from qms_common.database import get_config_dir
 
@@ -74,26 +73,6 @@ def setup_logging() -> Path:
 
 def log_exception(message: str, exc_type, exc, tb) -> None:
     logger.error(message, exc_info=(exc_type, exc, tb))
-
-
-def install_error_handler(root: tk.Tk) -> None:
-    """Log Tk callback errors and tell the user where the details went."""
-
-    def report(exc_type, exc, tb) -> None:
-        log_exception("Unhandled error in the Open ERP window", exc_type, exc, tb)
-        try:
-            if not root.winfo_exists():
-                return
-            messagebox.showerror(
-                "Open ERP Error",
-                f"Something went wrong:\n\n{exc}\n\nDetails were saved to:\n{log_path()}\n\n"
-                "Please send that file along with what you were doing.",
-                parent=root,
-            )
-        except tk.TclError:
-            pass
-
-    root.report_callback_exception = report
 
 
 def license_folder() -> Path | None:

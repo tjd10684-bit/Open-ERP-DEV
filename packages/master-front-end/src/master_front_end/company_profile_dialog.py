@@ -24,7 +24,7 @@ from qms_common.report_widgets import ScrollableTab
 from qms_common.save_shortcut import SaveButton
 from qms_common.theme import theme_menu
 
-from .user_guide import show_user_guide
+from qms_common.user_guide import show_user_guide
 from .application_icon import set_window_icon
 from .icon_crop_dialog import IconCropDialog
 

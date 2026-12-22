@@ -60,7 +60,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - **Latest validation:** The 2026-12-21 parallel suite (`tests/run_parallel.py`, Qt tests split
   into groups) passed **3,969 tests, none failed**, in 6 min 43 s; one Qt process alone used to
   take 17 min. An earlier run's only failure was a Tk inspection Ctrl+R check (`9` instead of
-  `2`) that passed when rerun; Tk is frozen, so it is noted, not chased. Earlier failures
+  `2`) that passed when rerun; Tk is frozen, so it is noted, not chased. A later run's only
+  failure was another Tk inspection check (`test_visual_check_needs_no_gauge_or_limits_...`,
+  `Accept` instead of `GO`) that passed alone and in a full inspection run. Earlier failures
   listed here (inspection-image layout, package count with an untracked prototype, Quality
   Builder version literal, Quote Builder layout) did not recur.
 - **Test isolation fixes (2026-12-21):** The self-test now clears its API routing and restores
@@ -270,7 +272,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - Version 0.2.17 release preparation corrects `README.txt` in the Downloads support-files
   zip: the STEP models measure about 2.6 x 4.4 in (66 x 111 mm), fitting the 62 x 88 mm material
   label without trimming. Model/layout files are unchanged; their legacy filenames are retained.
-- [ ] Low priority: `diagnostics.install_error_handler` opens one modal dialog per occurrence of a
+- [ ] Low priority: Tk's `__main__.install_error_handler` opens one modal dialog per occurrence of a
   repeating exception.
 - [ ] Before a wider public release: choose a new project name ("OpenERP" was Odoo's former name)
   and check it for trademarks. Keep the installer's `AppId` so upgrades still work, and plan for

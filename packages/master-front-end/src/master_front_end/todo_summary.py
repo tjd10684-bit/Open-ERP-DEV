@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import random
-import tkinter as tk
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -27,6 +26,8 @@ from qms_common.todo_settings import (
 from quote_builder.followup import OPEN, FollowUpStore
 
 if TYPE_CHECKING:
+    import tkinter as tk
+
     from erp_api.client import ApiClient
 
 SECTION_HINTS = {

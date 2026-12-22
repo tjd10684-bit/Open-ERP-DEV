@@ -21,7 +21,7 @@ from customer_registry.folders import ensure_quotes_folder
 from erp_api.client import ApiClient, RemoteOperationRates
 from master_front_end.access import ADMIN_PERMISSION, FULL_ACCESS, Access
 from part_builder.part_model import ASSEMBLY_PRICING_POLICIES, PartBuild
-from qms_common.cpi_updates import UPDATE_LABEL
+from qms_common.inflation import UPDATE_LABEL
 from qms_common.database import DatabaseError
 from qms_common.number_input import positive_whole_number
 from quote_builder.followup import OPEN, STATUSES, FollowUp, default_follow_up_date

@@ -9,7 +9,7 @@ import zipfile
 
 import pytest
 
-from master_front_end import module_updates, updates
+from master_front_end import module_update_dialogs, module_updates, updates
 
 REPO = "tjd10684-bit/U-wave-module"
 MODULE_ID = "mitutoyo-u-wave"
@@ -225,8 +225,8 @@ def offer(monkeypatch, tmp_path):
 
     monkeypatch.setattr(updates, "_DownloadDialog", dialog)
     manager = FakeManager()
-    monkeypatch.setattr(module_updates, "current_manager", lambda create=True: manager)
-    return module_updates.ModuleUpdates(), calls, answers, outcome, manager, package
+    monkeypatch.setattr(module_update_dialogs, "current_manager", lambda create=True: manager)
+    return module_update_dialogs.TkModuleUpdates(), calls, answers, outcome, manager, package
 
 
 def root():

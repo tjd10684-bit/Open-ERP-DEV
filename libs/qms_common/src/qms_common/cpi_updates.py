@@ -17,11 +17,11 @@ from urllib.error import URLError
 
 from .database import DatabaseError
 from .gui_helpers import input_grabbed
-from .inflation import CPI_ANNUAL, claim_cpi_check, fetch_annual_cpi, save_cpi_update
+from .inflation import (
+    CPI_ANNUAL, UPDATE_LABEL, UPDATE_TITLE, claim_cpi_check, fetch_annual_cpi, save_cpi_update,
+)
 
 _logger = logging.getLogger(__name__)
-UPDATE_TITLE = "Update CPI Data"
-UPDATE_LABEL = "Update CPI Data..."
 
 
 class CPIUpdater:

@@ -9,9 +9,11 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageStat
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
+import webbrowser
 
 from master_front_end import user_guide as guided_tour
+from master_front_end.shell import open_guided_tour
 from qms_common import user_guide
 
 
@@ -182,23 +184,22 @@ def test_guided_tour_is_bundled_and_opens_in_the_browser(monkeypatch):
     html = guided_tour.TOUR_PATH.read_text(encoding="utf-8")
     assert "/*TOUR_DATA*/null" not in html and '"checklist"' in html
     opened = []
-    monkeypatch.setattr(guided_tour.webbrowser, "open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
     root = tk.Tk()
     try:
-        assert guided_tour.open_guided_tour(root)
+        assert open_guided_tour(root)
         assert opened == [guided_tour.TOUR_PATH.as_uri()]
     finally:
         root.destroy()
 
 
 def test_missing_guided_tour_reports_error(tmp_path, monkeypatch):
-    monkeypatch.setattr(guided_tour, "TOUR_PATH", tmp_path / "missing.html")
-    monkeypatch.setattr(guided_tour.webbrowser, "open", lambda url: pytest.fail("browser should not open"))
+    monkeypatch.setattr(webbrowser, "open", lambda url: pytest.fail("browser should not open"))
     errors = []
-    monkeypatch.setattr(guided_tour.messagebox, "showerror", lambda *a, **kw: errors.append(a))
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **kw: errors.append(a))
     root = tk.Tk()
     try:
-        assert not guided_tour.open_guided_tour(root)
+        assert not open_guided_tour(root, tmp_path / "missing.html")
         assert errors and "Could not open the guided tour" in errors[0][1]
     finally:
         root.destroy()

@@ -30,7 +30,7 @@ from .module_registry import (
     set_schedule_comment_saver,
     set_schedule_rows_loader,
 )
-from .module_updates import ModuleUpdates
+from .module_update_dialogs import TkModuleUpdates
 from .recovery import missing_known_module_exports, restore_database_from_exports
 from .session_timeout import DraftsDialog, SessionTimeout, change_timeout
 from .todo_window import TodoSettingsDialog, show_todo
@@ -39,7 +39,8 @@ from qms_common.backup_policy import backups_enabled
 from qms_common import sync_guard
 from qms_common.cpi_updates import get_cpi_updater
 from qms_common.administrator import is_administrator, set_administrator, set_signed_in_employee
-from .user_guide import open_guided_tour, show_user_guide
+from .user_guide import TOUR_PATH
+from qms_common.user_guide import show_user_guide
 from qms_common.database import DatabaseRegistry, create_recovery_snapshot, get_database_path
 from qms_common.document_store import DocumentRootNotConfigured, DocumentRootUnavailable, current_document_root
 from qms_common.document_cleanup import acknowledge_reminder, reminder_due
@@ -80,6 +81,20 @@ QT_DRAFT_MARKERS = {
     "inspection_front_end.inspection": "source_signature",
     "inspection_front_end.in_process": "source_signature",
 }
+
+
+def open_guided_tour(parent: tk.Misc, path: Path = TOUR_PATH) -> bool:
+    """Open the bundled HTML tour (screenshots with described buttons) in the default browser."""
+    try:
+        if not path.is_file():
+            raise OSError(f"{path} is missing.")
+        if not webbrowser.open(path.as_uri()):
+            raise OSError("No web browser could be started.")
+    except OSError as error:
+        logger.error("Could not open guided tour: %s", error)
+        messagebox.showerror("Guided Tour", f"Could not open the guided tour:\n{error}", parent=parent)
+        return False
+    return True
 
 
 class MasterShell:
@@ -126,7 +141,7 @@ class MasterShell:
         # Parallel to the Listbox rows: the module a row selects, or None for a group-header row.
         self._row_module_ids: list[str | None] = []
         self.dark_mode_var = tk.BooleanVar(master=root, value=current_mode() == DARK)
-        self.update_checker = UpdateChecker(root, self._confirm_close, self._finish_close, ModuleUpdates())
+        self.update_checker = UpdateChecker(root, self._confirm_close, self._finish_close, TkModuleUpdates())
         self.cpi_updater = get_cpi_updater(root)
         # Only an administrator refreshes the shared CPI table or changes shared Metrology tag settings.
         set_administrator(root, access.allows(ADMIN_PERMISSION))

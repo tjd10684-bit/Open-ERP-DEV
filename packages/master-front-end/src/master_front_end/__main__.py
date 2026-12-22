@@ -18,12 +18,32 @@ from qms_common import sync_guard
 from . import __version__
 from .access import FULL_ACCESS, Access, sign_in
 from .application_icon import set_window_icon as _set_window_icon
-from .diagnostics import install_error_handler, log_exception, logger, setup_logging
+from .diagnostics import log_exception, log_path, logger, setup_logging
 from .example_setup import create_example_database, example_database_path, register_example_on_first_run
 from .shell import MasterShell
 from .recovery import recover_database_dialog
 from .sync_guard_dialog import confirm_safe_to_open
 from .workspace_startup import prepare_database as _prepare_database, start_local_api
+
+
+def install_error_handler(root: tk.Tk) -> None:
+    """Log Tk callback errors and tell the user where the details went."""
+
+    def report(exc_type, exc, tb) -> None:
+        log_exception("Unhandled error in the Open ERP window", exc_type, exc, tb)
+        try:
+            if not root.winfo_exists():
+                return
+            messagebox.showerror(
+                "Open ERP Error",
+                f"Something went wrong:\n\n{exc}\n\nDetails were saved to:\n{log_path()}\n\n"
+                "Please send that file along with what you were doing.",
+                parent=root,
+            )
+        except tk.TclError:
+            pass
+
+    root.report_callback_exception = report
 
 
 def _is_shared_database_file(database_path) -> bool:

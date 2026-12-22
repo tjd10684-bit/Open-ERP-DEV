@@ -140,7 +140,7 @@ class DownloadDialog(QDialog):
 
 
 class QtModuleUpdates(ModuleUpdates):
-    """Tk's module scan and verified install, with Qt prompts."""
+    """The shared module scan and verified install, with Qt prompts."""
 
     def offer(self, parent: QWidget, available: Iterable[ModuleUpdate]) -> None:
         """Ask about each update in turn; nothing is downloaded or installed without a yes."""

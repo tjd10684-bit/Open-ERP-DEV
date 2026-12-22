@@ -411,8 +411,9 @@ Or from VS Code: **Run and Debug** panel -> **Run: Master Front End** (`F5`). Se
 
 `master_front_end.__version__` is the suite's version. It appears in the window title and in
 **Help > About Open ERP...**, which also shows the database in use and the error log location.
-`diagnostics.py` writes a rotating log to `%APPDATA%\Open ERP\logs\open-erp.log`
-and shows an "Open ERP Error" dialog for unexpected errors instead of failing silently.
+`diagnostics.py` writes a rotating log to `%APPDATA%\Open ERP\logs\open-erp.log`; it draws no
+window, so Qt uses it too. Tk's `__main__.install_error_handler` shows an "Open ERP Error"
+dialog for unexpected errors instead of failing silently.
 **Help > Open Error Log Folder** opens that folder.
 
 `open-erp --self-test` (or `OpenERP.exe --self-test`) opens every module and checks the PDF,
@@ -539,4 +540,6 @@ unsaved-edit guards also need to be included in the shell's close check.
 - `src/master_front_end/module_registry.py` — the list of modules shown in the sidebar and how each one builds its content.
 - `src/master_front_end/__main__.py` — the entry point.
 - `src/master_front_end/todo_summary.py`, `todo_window.py` — the To Do summary (see above).
+- `src/master_front_end/module_updates.py` — the measurement-module update scan, shared with Qt;
+  `module_update_dialogs.py` adds Tk's prompts.
 - `tests/` — pytest test suite (constructs a real Tk window, so needs a display).
