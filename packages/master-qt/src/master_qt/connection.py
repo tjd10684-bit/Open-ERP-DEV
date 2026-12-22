@@ -97,7 +97,7 @@ def connect_local(
     path: Path, employee: str, registry: DatabaseRegistry, *,
     accepted_stale: sync_guard.StaleCopy | None = None, accepted_marker: sync_guard.InUseMarker | None = None,
 ) -> WorkspaceSession:
-    state, message = check_database(path)
+    state, message = check_database(path, time_limit=None)
     if state != "Ready":
         raise ValueError(f"{state}: {message}")
     example = example_database_path()
@@ -384,7 +384,10 @@ class WorkspaceDialog(RequestOwner, QDialog):
         self.launch(action, self.connected, self.failed)
 
     def _connect_local(self, path: Path, employee: str, *, stale=None, marker=None) -> None:
-        self.status.setText("Connecting and checking workspace access...")
+        self.status.setText(
+            "Checking the workspace file and access... A file on Google Drive or another synced "
+            "folder can take a few minutes while it downloads."
+        )
         self.tabs.setEnabled(False)
         self.open_button.setEnabled(False)
         registry = self.registry

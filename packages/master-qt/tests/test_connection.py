@@ -123,6 +123,32 @@ def test_local_connection_checks_access_and_uses_existing_startup(tmp_path, monk
     assert database._database_path is None
 
 
+def test_local_connection_waits_for_a_slow_synced_file_instead_of_refusing_it(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from qms_common import database_picker
+
+    path = create_database_file(tmp_path / "workspace.sqlite3")
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("CREATE TABLE filler (value TEXT)")
+        connection.executemany("INSERT INTO filler VALUES (?)", [("x" * 50,)] * 2000)
+    clock = iter(range(0, 10**9, 60))
+    # Each SQLite progress callback sees another minute pass, like a Google Drive file still downloading.
+    monkeypatch.setattr(database_picker, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    assert database_picker.check_database(path) == ("Not checked", "interrupted")
+    monkeypatch.setattr(database, "_database_path", None)
+    monkeypatch.setattr("master_qt.connection.sign_in", Mock(return_value=FULL_ACCESS))
+    monkeypatch.setattr("master_qt.connection.sync_guard.check_stale", lambda path: None)
+    monkeypatch.setattr("master_qt.connection.sync_guard.open_elsewhere", lambda path: None)
+    monkeypatch.setattr("master_qt.connection.sync_guard.begin_session", Mock())
+    monkeypatch.setattr("master_qt.connection.sync_guard.end_session", Mock())
+    client = Mock()
+    client.workspace.return_value = {"workspace_id": "c5525fbf-6977-43a8-8465-22dba79477da"}
+    monkeypatch.setattr("master_qt.connection.start_local_api", Mock(return_value=(Mock(), client)))
+    session = connect_local(path, "42", DatabaseRegistry(tmp_path / "databases.json"))
+    assert session.client is client
+    session.close()
+
+
 def test_stale_copy_requires_confirmation_and_rechecks_changing_warnings(app, monkeypatch, chooser_settings, tmp_path):
     registry, _example = chooser_settings
     path = create_database_file(tmp_path / "workspace.sqlite3")

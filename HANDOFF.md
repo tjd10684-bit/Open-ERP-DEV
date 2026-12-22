@@ -59,11 +59,13 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   failure keeps the window open. Qt PO and invoice edits, including recovered drafts, now use
   atomic checked saves through the local API. Tooling draft stale checks, Qt agent screen hooks
   and the PostgreSQL chooser remain open.
-- **Latest validation:** The 2026-12-22 full parallel suite (`tests/run_parallel.py`) passed
-  **4,017 tests in 25 groups**, with no failures. The first 0.4.2 attempt had two transient
-  Windows `WinError 5` failures while publishing staged recovery snapshots in `erp-api` and
-  `master-front-end`; both affected tests passed sequentially and the full rerun passed without
-  code changes.
+- **Latest validation:** The 2026-12-22 full parallel suite for 0.4.3 passed **4,034 of 4,035
+  tests in 25 groups**. The one failure was the known inspection visual-check Tk test (its
+  No-Go dialog was not ready under parallel load); it passed alone, and the whole
+  `inspection-front-end` area then passed (355). The phone certificate-at-saw tests (15) also
+  passed on a disposable PostgreSQL 17 cluster. The 0.4.2 run passed **4,017 tests**, after a
+  first attempt had two transient Windows `WinError 5` failures while publishing staged
+  recovery snapshots in `erp-api` and `master-front-end`.
 - **Earlier test-run flakiness:** The 2026-12-21 parallel suite passed **3,979 tests, none
   failed**, in 6 min 18 s; one Qt process alone used to take 17 min. Tk GUI checks that depend
   on real windows (keyboard focus, which widget is under a screen point) occasionally fail in

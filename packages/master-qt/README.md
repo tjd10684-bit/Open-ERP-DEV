@@ -1,6 +1,6 @@
 # Open ERP Qt desktop client
 
-PySide6/Qt Widgets desktop client for Open ERP 0.4.2. Keep the database and document folder
+PySide6/Qt Widgets desktop client for Open ERP 0.4.3. Keep the database and document folder
 backed up before installing updates, and upgrade all PCs that share inspection workbooks
 together. The remaining Qt cutover and recovery work is tracked in the checklist below;
 Tk is frozen for new features ([ADR 0027](../../docs/adr/0027-qt-only-desktop-client.md)).

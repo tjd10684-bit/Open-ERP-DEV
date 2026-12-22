@@ -27,7 +27,7 @@ selection. Validate each packaged build separately.
 ## Building a release
 
 1. Bump the version in `packages/master-front-end/src/master_front_end/__init__.py`
-   (for example, `__version__ = "0.4.2"`). That one value feeds the window title, Help >
+   (for example, `__version__ = "0.4.3"`). That one value feeds the window title, Help >
    About, the exe's file properties and the installer name.
 2. Run the full test suite, then **commit** (the source zip below is made from the last commit,
    so it must be the commit you are releasing).
@@ -68,6 +68,28 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 `collect_submodules("reportlab.graphics.barcode")`) and rebuild.
 
 ## Giving it to a coworker
+
+### Version 0.4.3
+
+A fix release for opening workspaces from Google Drive.
+**Back up the database and document folder before installing.** Update every PC sharing a
+workspace together.
+
+- **Google Drive workspaces open again.** Opening a workspace on Google Drive or another synced
+  folder could stop with **Not checked: interrupted**, because the damage check before opening
+  gave up after 10 seconds while the file was still downloading. The check now finishes before
+  the workspace opens, and damaged or missing files are still refused. The first open of a file
+  Drive has not downloaded yet can take a few minutes.
+- **Phone material-tag scan at the saw (private server pilot).** A signed-in Shop Floor, Office
+  or Admin account can scan a job's traveler and material tag from a phone and attach the tag to
+  the job. The server re-runs Quality Builder's checks and records who attached it, when, and
+  which checks passed. Quality Builder then fills **Scan Material Tag** with it; **Use Tag**
+  remains the only way into the inspection workbook. A linked certificate cannot be deleted, and
+  correcting or removing a link is not built yet. This adds a table to the workspace (Material
+  Certificates schema v6) that 0.4.2 ignores.
+- **Guided Tour.** Getting Started, Job Pipeline and Quality Builder show the Qt client; the
+  other pages and the tester checklist are marked Legacy Tk.
+- The 0.4.2 notes below still apply, including the known limitations and the 0.3.0 rollback.
 
 ### Version 0.4.2
 
