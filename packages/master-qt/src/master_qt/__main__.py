@@ -75,10 +75,9 @@ def main() -> int:
         if not args.layout:
             window.update_checker.schedule_startup()
             window.cpi_startup.schedule_startup()
-            if session.local_server is not None:
-                QTimer.singleShot(500, window.offer_drafts)
-                QTimer.singleShot(1000, lambda: window.show_todo(automatic=True))
-                window.start_cleanup_reminders()
+            QTimer.singleShot(500, window.offer_drafts)
+            QTimer.singleShot(1000, lambda: window.show_todo(automatic=True))
+            window.start_cleanup_reminders()
         return app.exec()
     except Exception as error:  # noqa: BLE001 - unexpected startup errors must be visible in windowed builds.
         log_exception("Unhandled error starting Open ERP", *sys.exc_info())

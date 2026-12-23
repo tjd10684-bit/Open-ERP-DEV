@@ -21,6 +21,12 @@ name the PC sends, and only the Admin role may reopen one, as on the desktop. Ba
 reach the server as uploads that it copies into its own document folder; the reconciliation actions
 that only record a link to a file already copied there are refused on a server.
 
+Shop-wide settings (idle timeout, margin colors, To Do settings, the CPI update) and Folder Cleanup
+are for the Admin role; every role reads the idle timeout. The CPI update records the signed-in
+person as who updated it. Changing the document folder and Users & Permissions stay on the desktop:
+the server PC sets up its folder (``server_pilot --document-folder``) and manages accounts
+(``auth_admin``).
+
 Routes registered before the shared ones (sign-in, setup, schedule and board, phone material tags)
 make their own role checks and audit records, so they are not listed here.
 """
@@ -234,8 +240,11 @@ SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     ("GET", "/v1/crystal-ball/pricing-analysis"): _on(CRYSTAL_BALL),
     ("GET", "/v1/crystal-ball/stock-label-settings"): _on(CRYSTAL_BALL),
     ("POST", "/v1/crystal-ball/pricing-folder"): _on(CRYSTAL_BALL),
-    # Inflation figures for Crystal Ball and Quote history. Updating them stays on the desktop.
+    # Inflation figures for Crystal Ball and Quote history. The Admin role updates them: the PC downloads
+    # the published figures and sends them, and the server records the signed-in person.
     ("GET", "/v1/settings/cpi"): _on(CRYSTAL_BALL, QUOTES),
+    ("POST", "/v1/settings/cpi/check"): _on(ADMIN),
+    ("PUT", "/v1/settings/cpi"): _on(ADMIN),
     # Material Planner
     ("GET", _PLAN): _on(PLANNER),
     ("GET", _PLAN + "/material-suggestions"): _on(PLANNER),
@@ -308,6 +317,20 @@ SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     ("GET", "/v1/documents/folder"): _on(*_FOLDER_SCREENS, QUALITY, EMPLOYEES),
     ("PUT", "/v1/documents/folder"): _on(*_FOLDER_SCREENS, EMPLOYEES),
     ("PUT", "/v1/documents/move"): _DOCUMENTS,
+    # Folder Cleanup and its monthly reminder. The PC checks and changes the folders it can see.
+    ("GET", "/v1/documents/reminder"): _on(ADMIN),
+    ("PUT", "/v1/documents/reminder"): _on(ADMIN),
+    ("GET", "/v1/documents/cleanup"): _on(ADMIN),
+    ("POST", "/v1/documents/cleanup/check"): _on(ADMIN),
+    ("PUT", "/v1/documents/cleanup/deleted"): _on(ADMIN),
+    ("PUT", "/v1/documents/cleanup/renamed"): _on(ADMIN),
+    # Shop-wide settings: every role reads the idle timeout and the Schedule's users the To Do
+    # settings; only the Admin role changes them.
+    ("GET", "/v1/settings/timeout"): SERVER_MODULES,
+    ("PUT", "/v1/settings/timeout"): _on(ADMIN),
+    ("GET", "/v1/settings/todo"): _on(SCHEDULE),
+    ("PUT", "/v1/settings/todo"): _on(ADMIN),
+    ("PUT", "/v1/settings/margin-limits"): _on(ADMIN),
 }
 
 # What Shop Floor sees of each listed route it can reach: field path -> the value sent instead of the real one.
@@ -372,6 +395,8 @@ SHOP_FLOOR_VIEWS: dict[tuple[str, str], dict[str, object]] = {
         ("GET", "/v1/documents/folder"),
         ("PUT", "/v1/documents/folder"),
         ("PUT", "/v1/documents/move"),
+        ("GET", "/v1/settings/timeout"),
+        ("GET", "/v1/settings/todo"),
     )},
 }
 

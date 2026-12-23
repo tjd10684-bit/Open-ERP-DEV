@@ -104,11 +104,10 @@ class QuoteBuilderPage(BuilderPage):
 
     def __init__(
         self, client: ApiClient | None = None, *, access: Access = FULL_ACCESS,
-        open_employees: Callable[[], bool] | None = None, cpi_available: bool = True,
+        open_employees: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(client)
         self.access = access
-        self.cpi_available = cpi_available
         self.open_employees = open_employees
         self.quote: Quote | None = None
         self.pending_open: tuple[str, bool] | None = None
@@ -826,14 +825,12 @@ class QuoteBuilderPage(BuilderPage):
         if self.open_employees:
             employees.triggered.connect(self.open_employees)
         cpi = menu.addAction(UPDATE_LABEL)
-        cpi.setEnabled(self.client is not None and self.cpi_available and self.access.allows(ADMIN_PERMISSION))
-        if not self.cpi_available:
-            cpi.setToolTip("Not available on a private server workspace yet.")
+        cpi.setEnabled(self.client is not None and self.access.allows(ADMIN_PERMISSION))
         cpi.triggered.connect(self.update_cpi)
         return menu
 
     def update_cpi(self) -> None:
-        if not self.client or not self.cpi_available or not self.access.allows(ADMIN_PERMISSION) or self.busy:
+        if not self.client or not self.access.allows(ADMIN_PERMISSION) or self.busy:
             return
 
         def finished(year: int) -> None:

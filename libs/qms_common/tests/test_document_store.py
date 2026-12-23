@@ -393,6 +393,18 @@ def test_current_root_is_found_on_another_computer_by_drive_scan(tmp_path):
     assert root.name == found.name
 
 
+def test_current_root_is_found_on_a_share_mapped_straight_to_the_root(tmp_path):
+    database = _database(tmp_path)
+    ds.setup_document_root(tmp_path / "G" / "Example Shop ERP", database_path=database, registry=_registry(tmp_path))
+    # Another PC maps the shared root itself as a drive, e.g. "Z:\" is "Example Shop ERP".
+    os.rename(tmp_path / "G" / "Example Shop ERP", tmp_path / "Z")
+    other_computer = ds.DocumentRootRegistry(tmp_path / "pc2" / "document_roots.json")
+
+    found = ds.current_document_root(database_path=database, registry=other_computer, drives=[tmp_path / "Z"])
+
+    assert found == (tmp_path / "Z").resolve()
+
+
 def test_locate_accepts_matching_root_and_records_rename(tmp_path):
     database = _database(tmp_path)
     registry = _registry(tmp_path)
@@ -423,6 +435,31 @@ def test_locate_rejects_other_database_and_marks_unmarked_only_on_request(tmp_pa
 
     ds.locate_root_manually(blank, database_path=database, registry=registry, mark_if_unmarked=True)
     assert ds.read_root_marker(blank).root_id == ds.load_root_setting(database).root_id
+
+
+def test_server_workspace_locate_only_remembers_the_marked_root_on_this_computer(tmp_path):
+    database = _database(tmp_path)
+    root = ds.setup_document_root(tmp_path / "ERP", database_path=database, registry=_registry(tmp_path))
+    setting = ds.load_root_setting(database)
+    mapped = tmp_path / "Mapped as Z"
+    os.rename(root, mapped)
+    blank = tmp_path / "Restored"
+    blank.mkdir()
+    this_computer = ds.DocumentRootRegistry(tmp_path / "pc2" / "document_roots.json")
+
+    with pytest.raises(ds.DocumentStoreError, match="the server PC set up") as raised:
+        ds.locate_root_manually(
+            blank, database_path=database, registry=this_computer, mark_if_unmarked=True, this_computer_only=True,
+        )
+    assert not isinstance(raised.value, ds.DocumentRootUnmarked)
+    assert ds.read_root_marker(blank) is None
+
+    located = ds.locate_root_manually(mapped, database_path=database, registry=this_computer, this_computer_only=True)
+
+    assert located == mapped.resolve()
+    assert this_computer.get(setting.root_id) == mapped.resolve()
+    # The shared name stays as the server PC set it, so other PCs still search for "ERP".
+    assert ds.load_root_setting(database) == setting
 
 
 def test_locate_requires_configured_database(tmp_path):

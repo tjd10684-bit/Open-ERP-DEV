@@ -115,6 +115,45 @@ def test_document_folder_sets_up_finds_and_relocates_the_root(app, workspace, tm
         dialog.close()
 
 
+def test_server_document_folder_only_finds_the_folder_the_server_pc_set_up(app, workspace, tmp_path, monkeypatch):
+    _server, client = workspace
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda _parent, _title, text: errors.append(text))
+    this_computer = DocumentRootRegistry(tmp_path / "pc2" / "roots.json")
+    dialog = DocumentFolderDialog(None, client, "operator | https://shop.example", None, this_computer, server=True)
+    try:
+        wait_for(app, lambda: dialog.loaded)
+        assert dialog.status.text() == (
+            "Not set up. The document folder is set up on the server PC "
+            "(python -m erp_api.server_pilot --document-folder)."
+        )
+        for control in (dialog.folder, dialog.browse_button, dialog.setup_button, dialog.locate_button):
+            assert not control.isVisibleTo(dialog)
+
+        root = document_store.setup_document_root(tmp_path / "Batch D Server Documents")
+        mapped = root.rename(tmp_path / "Mapped Drive Z")
+        dialog.refresh()
+        wait_for(app, lambda: not dialog.busy)
+        assert "'Batch D Server Documents' was not found" in dialog.status.text()
+        assert dialog.locate_button.isVisibleTo(dialog) and not dialog.setup_button.isVisibleTo(dialog)
+
+        # An unmarked folder is refused outright; a server PC's folder is never marked from a desktop.
+        unmarked = tmp_path / "Some Other Folder"
+        unmarked.mkdir()
+        monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_args: str(unmarked))
+        dialog.locate()
+        wait_for(app, lambda: errors)
+        assert "the server PC set up" in errors[0] and read_root_marker(unmarked) is None
+
+        monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_args: str(mapped))
+        dialog.locate()
+        wait_for(app, lambda: dialog.root_path is not None)
+        assert dialog.root_path == mapped.resolve()
+        assert client.document_root_setting().name == "Batch D Server Documents"
+    finally:
+        dialog.close()
+
+
 def test_open_document_folder_offers_setup_until_one_exists(app, workspace, tmp_path, opened, answers, monkeypatch):
     server, client = workspace
     shown = []

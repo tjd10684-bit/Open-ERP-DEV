@@ -49,8 +49,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   active module's menu (Part Builder, Quote Builder, PO Builder, Job Builder, Invoice Builder, Master Schedule,
   Shop Board, Material Planner, Crystal Ball or Quality Builder) and Help, with To Do at the
   right for Master Schedule users. Items follow Tk's permission rules. The Help menu and the
-  Database menu work except the Agent API commands; some
-  Database commands are local-workspace only (see the [cutover checklist](#cutover-checklist)).
+  Database menu work except the Agent API commands; on a server workspace some Database
+  commands need the Admin role or a setup administrator and two stay on the server PC (see the
+  [cutover checklist](#cutover-checklist)).
   Other commands are listed but disabled until migrated, and the layout preview disables every
   workspace command. The connected workspace appears in the window title.
 - **Help:** User Guide... opens the same bundled guide as Tk in a read-only window: type in
@@ -59,9 +60,10 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   browser. The tour refresh is staged: Getting Started, Job Pipeline and Quality Builder pages show
   Qt; the other pages and tester checklist are labeled Legacy Tk. Check for Updates... uses Tk's
   release checks and verified downloads; an automatic check runs at most once a day at start-up.
-- **Start-up:** installed measurement modules start after connecting. Local workspaces also apply
-  the company's window icon, offer session drafts and the To Do window (unless "Don't show again
-  today"), and show the monthly folder cleanup reminder in the status bar. The local idle timeout
+- **Start-up:** installed measurement modules start after connecting. Qt also applies the
+  company's window icon, offers session drafts and the To Do window (unless "Don't show again
+  today"), and shows the monthly folder cleanup reminder in the status bar (on a server
+  workspace, only to the Admin role). The local idle timeout
   warns two minutes before closing; supported unfinished work is kept as drafts. Tooling Library
   drafts and other unsupported screens or dialogs may be lost.
 - **Appearance:** View > Dark Mode; dark by default. The Qt preference is stored separately
@@ -423,7 +425,13 @@ session check. Sign Out closes the client and revokes the remote session.
 A private server serves the screens in
 [what the server workspace opens](../erp-api/README.md#what-the-server-workspace-opens). Qt
 offers only the screens the server reports in `modules` for the account's role; every screen is
-served now. Settings and Database menu commands the server does not offer yet stay greyed out.
+served now. The Database menu follows the role: Session Timeout, To Do Settings, Margin Colors,
+Folder Cleanup and the CPI update need the Admin role; Create Recovery Snapshot Now and Backup
+Settings need a server setup administrator; Browse and Restore Host Snapshots and Users &
+Permissions stay greyed out because those are done on the server PC. Each greyed-out command's
+tooltip says why. Document Folder only finds the folder the server PC set up. Drafts are kept on
+this PC per server workspace and account, and the idle lock uses the server's timeout, read at
+sign-in.
 
 ## Tests
 
@@ -480,11 +488,11 @@ The Tk equivalent is named where the label differs.
 
 **Database menu**
 
-Commands marked *local* use API routes that a private server does not offer yet; on a server
-workspace they stay greyed out with a tooltip saying so.
+Commands marked *local* stay greyed out on a server workspace, with a tooltip saying why; the
+others follow the account's role there.
 
 4. [x] **Company Profile...** - including the window icon, applied at start-up and after saving.
-5. [x] **Session Timeout...** (*local*)
+5. [x] **Session Timeout...**
    - [ ] Idle timeout for local workspaces, with a two-minute warning and draft report.
      - [x] 1. Recover Quality Builder plans, measurements and pending workbook writes.
        - [x] Inspection-plan drafts preserve unfinished fields, balloons and extracted dimensions.
@@ -510,20 +518,20 @@ workspace they stay greyed out with a tooltip saying so.
        When automatic backups are disabled, the report notes that no snapshot was created.
      - [ ] 4. Test recovery and failure cases, including the combined-run PO selection test failure.
      Local timeout is enabled; the remaining draft-safety and failure checks are still open.
-6. [x] **Unsaved Drafts...** (*local*) - plus Tk's offer to restore drafts at start-up.
+6. [x] **Unsaved Drafts...** - plus Tk's offer to restore drafts at start-up.
 7. [x] **To Do** (ribbon button, Master Schedule users) and **To Do Settings...** (administrators),
-   including Tk's automatic To Do at start-up. (*local*)
-8. [x] **Document Folder...** and **Open Document Folder** (*local*)
-9. [x] **Document Inbox...** (*local*)
-10. [x] **Folder Cleanup...** (*local*) - plus Tk's monthly reminder, shown in the status bar.
-11. [x] **Create Recovery Snapshot Now** and **Browse and Restore Host Snapshots...** (*local*;
+   including Tk's automatic To Do at start-up.
+8. [x] **Document Folder...** and **Open Document Folder**
+9. [x] **Document Inbox...**
+10. [x] **Folder Cleanup...** - plus Tk's monthly reminder, shown in the status bar.
+11. [x] **Create Recovery Snapshot Now** and **Browse and Restore Host Snapshots...** (restore is *local*;
     local Tk without the API shows **Restore Database from JSON Exports...** and **Open Backup
     Folder** instead)
 12. [x] **Backup Settings...** (administrators)
 13. [x] **Users & Permissions...** (administrators, *local*) - through new local-API routes
     (`/v1/access`); private servers don't offer them, because server accounts get their
     business role on the trusted host (setup item 24).
-14. [x] **Margin Colors...** (administrators, *local*) - open Quote Builder and Pricing screens
+14. [x] **Margin Colors...** (administrators) - open Quote Builder and Pricing screens
     recolor on save.
 15. [ ] **Agent API...**, **Start Assistant** and **Assistant Program...** (Master Schedule users) -
     the existing Agent API and assistant are not yet connected to the Qt shell; all three
@@ -539,9 +547,8 @@ workspace they stay greyed out with a tooltip saying so.
 **Module commands**
 
 16. [x] Crystal Ball menu: **Update CPI Data...** (administrators), plus Tk's automatic quarterly
-    CPI refresh at start-up. Quote Builder and Crystal Ball share the update logic. These commands
-    and the automatic check stay desktop-only on private server workspaces, which serve the CPI
-    figures for reading only.
+    CPI refresh at start-up. Quote Builder and Crystal Ball share the update logic. On a private
+    server they need the Admin role, and the server records the signed-in person as the updater.
 17. [x] Crystal Ball part right-click menu: **Print Stock Label...**
 18. [x] Crystal Ball Pricing: **Save PDF + JSON** in the part revision's ERP document folder.
 19. [x] Master Schedule, Blankets tab: **Show on Schedule**

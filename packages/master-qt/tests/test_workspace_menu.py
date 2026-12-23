@@ -15,13 +15,17 @@ from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 from erp_api.client import ApiClient
 from erp_api.local import LocalApiServer
 from erp_api.maintenance_client import RemoteBackups
-from master_front_end.access import FULL_ACCESS, Access
+from master_front_end.access import ADMIN_ROLE, FULL_ACCESS, OFFICE_ROLE, SHOP_FLOOR_ROLE, Access
+from master_front_end.workspace_connection import ServerSession
 from master_qt import shell as shell_module, todo
 from master_qt.backups import BackupSettingsDialog, HostSnapshotsDialog
 from master_qt.connection import WorkspaceSession
 from master_qt.drafts import DraftsDialog
 from master_qt.margin_colors import MarginColorsDialog
-from master_qt.shell import LOCAL_ONLY, MasterQtShell
+from master_qt.requests import Request
+from master_qt.shell import (
+    ACCOUNTS_ON_SERVER, ADMIN_ROLE_ONLY, INBOX_NEEDS_SCREENS, RESTORE_ON_SERVER, SETUP_ADMIN_ONLY, MasterQtShell,
+)
 from master_qt.todo import TodoSettingsDialog
 from master_qt.widgets import colors_for
 from po_builder.persistence import PurchaseOrderStore
@@ -50,6 +54,22 @@ def shell(tmp_path, client, server=None) -> MasterQtShell:
         session=WorkspaceSession(client, FULL_ACCESS, "Test", local_server=server),
         settings=QSettings(str(tmp_path / "shell.ini"), QSettings.Format.IniFormat),
     )
+
+
+def server_shell(tmp_path, client, role: str, *, is_admin: bool = False) -> MasterQtShell:
+    remote = ServerSession(client, "c5525fbf-6977-43a8-8465-22dba79477da", "postgresql", "user1", "operator",
+                           is_admin, role)
+    return MasterQtShell(
+        session=WorkspaceSession(client, remote.access, "Server", server_session=remote),
+        settings=QSettings(str(tmp_path / f"{role}.ini"), QSettings.Format.IniFormat),
+    )
+
+
+def close_when_idle(app, window: MasterQtShell) -> None:
+    """A shell refuses to close mid-request; one left open would keep checking the stopped test server."""
+    wait_for(app, lambda: not any(request.running for request in window.findChildren(Request)))
+    window.close()
+    assert not window.session_timer.isActive()
 
 
 def action(window: MasterQtShell, text: str):
@@ -329,17 +349,93 @@ def test_local_timeout_report_is_visible_and_respects_disabled_backups(app, work
         window.close()
 
 
-def test_private_server_disables_local_only_commands(app, workspace, tmp_path):
+SERVER_COMMANDS = (
+    "Create Recovery Snapshot Now", "Browse and Restore Host Snapshots...", "Document Folder...",
+    "Open Document Folder", "Document Inbox...", "Folder Cleanup...", "Company Profile...", "Session Timeout...",
+    "Unsaved Drafts...", "Users & Permissions...", "Backup Settings...", "To Do Settings...", "Margin Colors...",
+)
+
+
+def server_commands(window: MasterQtShell) -> dict[str, str]:
+    """The Database menu's workspace commands: "" when usable, otherwise the reason shown."""
+    found = {item.text().replace("&&", "&"): item for item in window.database_menu.actions()}
+    return {text: "" if found[text].isEnabled() else found[text].toolTip() for text in SERVER_COMMANDS if text in found}
+
+
+def test_server_database_menu_follows_the_role_and_the_setup_administrator(app, workspace, tmp_path):
     _server, client = workspace
-    window = shell(tmp_path, client)
+    everyone = {
+        "Browse and Restore Host Snapshots...": RESTORE_ON_SERVER, "Document Folder...": "",
+        "Open Document Folder": "", "Company Profile...": "", "Unsaved Drafts...": "",
+    }
+    expected = {
+        (SHOP_FLOOR_ROLE, False): everyone | {
+            "Create Recovery Snapshot Now": SETUP_ADMIN_ONLY, "Document Inbox...": INBOX_NEEDS_SCREENS,
+            "Folder Cleanup...": ADMIN_ROLE_ONLY, "Session Timeout...": ADMIN_ROLE_ONLY,
+        },
+        # The setup administrator runs backups; shop-wide settings still need the Admin role.
+        (OFFICE_ROLE, True): everyone | {
+            "Create Recovery Snapshot Now": "", "Document Inbox...": "", "Folder Cleanup...": ADMIN_ROLE_ONLY,
+            "Session Timeout...": ADMIN_ROLE_ONLY, "Backup Settings...": "",
+        },
+        (ADMIN_ROLE, False): everyone | {
+            "Create Recovery Snapshot Now": SETUP_ADMIN_ONLY, "Document Inbox...": "", "Folder Cleanup...": "",
+            "Session Timeout...": "", "Users & Permissions...": ACCOUNTS_ON_SERVER,
+            "Backup Settings...": SETUP_ADMIN_ONLY, "To Do Settings...": "", "Margin Colors...": "",
+        },
+    }
+    for (role, is_admin), commands in expected.items():
+        window = server_shell(tmp_path, client, role, is_admin=is_admin)
+        try:
+            assert window.local_timeout is None
+            assert server_commands(window) == commands, role
+            assert window.todo_action.isEnabled()
+        finally:
+            close_when_idle(app, window)
+
+
+def test_server_session_locks_after_the_shared_idle_timeout(app, workspace, tmp_path, monkeypatch):
+    _server, client = workspace
+    client.save_timeout_minutes(25)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, text: warnings.append(text))
+    window = server_shell(tmp_path, client, ADMIN_ROLE)
+    window.show()
     try:
-        assert window.local_timeout is None
-        for text in ("Session Timeout...", "Unsaved Drafts...", "To Do Settings..."):
-            assert not action(window, text).isEnabled() and action(window, text).toolTip() == LOCAL_ONLY
-        assert not window.todo_action.isEnabled() and window.todo_action.toolTip() == LOCAL_ONLY
-        assert action(window, "Company Profile...").isEnabled()
+        wait_for(app, lambda: window.server_timeout_minutes == 25)
+        # 26 idle minutes is under the 60-minute default, so only the shop's 25-minute setting locks here.
+        window.last_activity -= 26 * 60
+        window.check_session()
+        assert window.locked
+        wait_for(app, lambda: not window.isVisible())
+        assert warnings == ["Server session locked after inactivity. Sign in again to continue."]
     finally:
-        window.close()
+        close_when_idle(app, window)
+
+
+def test_server_admin_changes_the_idle_timeout_and_gets_cleanup_reminders(app, workspace, tmp_path, monkeypatch):
+    _server, client = workspace
+    shown = []
+    monkeypatch.setattr(QInputDialog, "getInt", lambda *_args: (15, True))
+    monkeypatch.setattr(QMessageBox, "information", lambda _parent, _title, text: shown.append(text))
+    admin = server_shell(tmp_path, client, ADMIN_ROLE)
+    office = server_shell(tmp_path, client, OFFICE_ROLE, is_admin=True)
+    try:
+        wait_for(app, lambda: admin.server_timeout_minutes == 60 and not admin.busy)
+        action(admin, "Session Timeout...").trigger()
+        wait_for(app, lambda: shown)
+        assert admin.server_timeout_minutes == 15 and client.timeout_minutes() == 15
+
+        checks = []
+        for window in (admin, office):
+            monkeypatch.setattr(window, "check_folder_cleanup", lambda window=window: checks.append(window))
+            window.start_cleanup_reminders()
+        assert admin.cleanup_timer.isActive() and not office.cleanup_timer.isActive()
+        wait_for(app, lambda: checks)
+        assert checks == [admin]
+    finally:
+        close_when_idle(app, admin)
+        close_when_idle(app, office)
 
 
 def test_unsaved_drafts_reopen_in_their_screen_and_can_be_deleted(app, workspace, tmp_path, monkeypatch):

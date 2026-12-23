@@ -1,7 +1,8 @@
 """Toolkit-neutral session timeout settings, unsaved-work drafts and the participant protocol.
 
 Open ERP times out an idle window: each screen is asked to save its unsaved work, and whatever
-cannot be saved is kept as a *draft* file beside the database to reopen later. This module holds
+cannot be saved is kept as a *draft* file beside the database to reopen later (on this PC for a
+server workspace, see :func:`use_draft_folder`). This module holds
 the parts every client shares (API, Tk and Qt); :mod:`qms_common.session` adds Tk's unattended
 save and re-exports everything here.
 """
@@ -12,6 +13,7 @@ import getpass
 import json
 import os
 import platform
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -19,7 +21,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from . import desktop_api
-from .database import begin_write, get_database_path, open_connection
+from .database import begin_write, get_config_dir, get_database_path, open_connection
 
 SESSION_TIMEOUT_KEY = "session_timeout_minutes"
 DEFAULT_TIMEOUT_MINUTES = 60
@@ -102,10 +104,33 @@ class DraftRecord:
         return f"{self.title} ({self.created_at} on {self.computer})"
 
 
+_draft_folder: Path | None = None
+
+
+def use_draft_folder(folder: Path | None) -> None:
+    """Keep drafts in ``folder`` instead of beside the database; None goes back to the database."""
+    global _draft_folder
+    _draft_folder = Path(folder) if folder is not None else None
+
+
+def server_draft_folder(workspace_id: str, account_id: str) -> Path:
+    """This PC's drafts for one server workspace and account (a server has no database file here)."""
+    for part in (workspace_id, account_id):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", part):
+            raise ValueError(f"The server sent an identity that cannot name a drafts folder: {part!r}")
+    return get_config_dir() / "Server drafts" / workspace_id / account_id
+
+
 class DraftStore:
-    """Draft files kept beside the database (``<name>_drafts``) so either PC can reopen them."""
+    """Draft files kept beside the database (``<name>_drafts``) so either PC can reopen them.
+
+    While a server workspace is open they are kept in its own folder on this PC (``use_draft_folder``).
+    """
 
     def __init__(self, database_path: Path | str | None = None) -> None:
+        if database_path is None and _draft_folder is not None:
+            self.folder = _draft_folder
+            return
         database = Path(database_path) if database_path else get_database_path()
         self.folder = database.parent / f"{database.stem}_drafts"
 

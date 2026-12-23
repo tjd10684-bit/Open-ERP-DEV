@@ -15,7 +15,7 @@ from erp_api.local import LocalApiServer
 from master_front_end.access import ADMIN_ROLE, OFFICE_ROLE, SHOP_FLOOR_ROLE, FULL_ACCESS, AccessStore, sign_in
 from master_qt import shell as shell_module
 from master_qt.connection import WorkspaceSession
-from master_qt.shell import LOCAL_ONLY, MasterQtShell
+from master_qt.shell import ACCOUNTS_ON_SERVER, MasterQtShell
 from master_qt.users_permissions import ALLOW, DENY, NO_ROLE, ROLE_DEFAULT, UsersPermissionsDialog
 from qms_common import database
 
@@ -191,6 +191,6 @@ def test_private_server_workspace_disables_users_and_permissions(app, workspace,
     )
     try:
         action = next(item for item in window.database_menu.actions() if item.text() == "Users && Permissions...")
-        assert not action.isEnabled() and action.toolTip() == LOCAL_ONLY
+        assert not action.isEnabled() and action.toolTip() == ACCOUNTS_ON_SERVER
     finally:
         window.close()

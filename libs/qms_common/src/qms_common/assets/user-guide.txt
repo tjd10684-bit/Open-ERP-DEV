@@ -72,11 +72,17 @@ needs your account linked to your employee record on the server PC; you then
 see only your own time (the Admin role sees everyone's). Closing or reopening a
 Finance month records the person signed in, and only the Admin role can reopen
 one. Bank statement files are copied to the server when you import them. The
-server checks every request and records every saved change. Some settings and
-Database menu commands are not on the server yet. The older Tk window opens
-only the Master Schedule.
-Open ERP locks the server session after the configured idle timeout and checks the
-server session periodically. Use Lock / Switch User to sign out sooner or change
+server checks every request and records every saved change.
+On the Database menu, Session Timeout, To Do Settings, Margin Colors, Folder
+Cleanup and the CPI update need the Admin role; Create Recovery Snapshot Now and
+Backup Settings need a server setup administrator. Restore snapshots and manage
+accounts on the server PC. Document Folder only finds the folder the server PC
+set up; it cannot set one up, rename it or change it. Unsaved drafts stay on
+this PC, kept separately for each server workspace and account. The older Tk
+window opens only the Master Schedule.
+Open ERP locks the server session after the shop's idle timeout (Database >
+Session Timeout; other PCs use a new value from their next sign-in) and checks
+the server session periodically. Use Lock / Switch User to sign out sooner or change
 users; an expired, revoked or role-changed session closes the open screens.
 Workspace administrators can view active sessions and sign out another user's
 session from Manage Accounts. The administrator's current session is protected.

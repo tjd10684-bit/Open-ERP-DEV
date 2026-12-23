@@ -24,6 +24,7 @@ from master_qt.shell import MasterQtShell
 from master_qt import __main__ as qt_main, quality_builder
 from qms_common import database, sync_guard
 from qms_common.database import DatabaseRegistry, create_database_file
+from qms_common.session_core import DraftStore
 
 
 @pytest.fixture(scope="module")
@@ -77,6 +78,8 @@ for module in (
 
 
 def test_private_connection_reuses_verified_profiles_and_business_access(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
+    monkeypatch.setattr(database, "_database_path", tmp_path / "local" / "shop.sqlite3")
     client = Mock(base_url="https://shop.example")
     client.health.return_value = {"status": "ok", "api_version": "1"}
     client.workspace.return_value = {
@@ -89,8 +92,13 @@ def test_private_connection_reuses_verified_profiles_and_business_access(tmp_pat
     assert session.access.module_allowed("master_schedule")
     assert not session.access.module_allowed("part_builder")
     assert profiles.load() == {client.base_url: client.workspace.return_value["workspace_id"]}
+    # Unsaved work is kept on this PC per server workspace and account, not beside the local database.
+    assert DraftStore().folder == (
+        tmp_path / "settings" / "Open ERP" / "Server drafts" / "c5525fbf-6977-43a8-8465-22dba79477da" / "user1"
+    )
     session.close()
     client.logout.assert_called_once()
+    assert DraftStore().folder == tmp_path / "local" / "shop_drafts"
     client.logout.reset_mock()
     client.current_user.return_value["role"] = None
     with pytest.raises(ValueError, match="no business role"):
@@ -494,6 +502,8 @@ def test_main_starts_measurements_after_connect_and_reports_startup_failure(monk
     stop.assert_called_once_with()
     session.close.assert_called_once_with()
     window.show.assert_called_once_with()
+    # Drafts, the To Do list and folder cleanup reminders start on server workspaces too.
+    window.start_cleanup_reminders.assert_called_once_with()
     log = Mock()
     monkeypatch.setattr(qt_main, "log_exception", log)
     shell.side_effect = RuntimeError("Cannot create window")
@@ -504,6 +514,7 @@ def test_main_starts_measurements_after_connect_and_reports_startup_failure(monk
 
 def test_expired_server_session_closes_shell(app, monkeypatch):
     client = Mock()
+    client.timeout_minutes.return_value = 25
     remote = Mock()
     remote.account_id = "user1"
     remote.username = "operator"
@@ -513,6 +524,12 @@ def test_expired_server_session_closes_shell(app, monkeypatch):
     window.show()
     monkeypatch.setattr("master_qt.shell.QMessageBox.warning", Mock())
     try:
+        deadline = time.monotonic() + 10
+        # The shell reads the server's idle timeout first; a locked window waits for that request to close.
+        while window.server_timeout_minutes != 25 and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        assert window.server_timeout_minutes == 25
         window.lock_session(ApiError("Session expired"))
         assert window.locked
         assert not window.isVisible()

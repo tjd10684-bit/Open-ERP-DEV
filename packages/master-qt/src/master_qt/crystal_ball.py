@@ -427,12 +427,10 @@ class CrystalBallPage(RequestOwner, QScrollArea):
     changed = Signal()
     cpi_updated = Signal()
 
-    def __init__(self, client: ApiClient | None = None, *, access: Access = FULL_ACCESS,
-                 cpi_available: bool = True) -> None:
+    def __init__(self, client: ApiClient | None = None, *, access: Access = FULL_ACCESS) -> None:
         super().__init__()
         self.client = client
         self.access = access
-        self.cpi_available = cpi_available
         self.store = RemoteCrystalBallStore(client) if client is not None else None
         self.parts: list[PartRecord] = []
         self.parts_by_id: dict[str, PartRecord] = {}
@@ -664,14 +662,12 @@ class CrystalBallPage(RequestOwner, QScrollArea):
         menu = QMenu("Crystal Ball", self)
         menu.addAction("Combine / Set Revision...", self.combine_revisions).setEnabled(self.store is not None)
         cpi = menu.addAction(UPDATE_LABEL)
-        cpi.setEnabled(self.client is not None and self.cpi_available and self.access.allows(ADMIN_PERMISSION))
-        if not self.cpi_available:
-            cpi.setToolTip("Not available on a private server workspace yet.")
+        cpi.setEnabled(self.client is not None and self.access.allows(ADMIN_PERMISSION))
         cpi.triggered.connect(self.update_cpi)
         return menu
 
     def update_cpi(self) -> None:
-        if self.client is None or not self.cpi_available or not self.access.allows(ADMIN_PERMISSION) or self.busy:
+        if self.client is None or not self.access.allows(ADMIN_PERMISSION) or self.busy:
             return
 
         def finished(year: int) -> None:

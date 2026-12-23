@@ -26,7 +26,9 @@ from qms_common.document_store import DocumentRootNotConfigured, DocumentRootUna
 from part_builder.folder_cleanup import root_identity as cleanup_root_identity
 from qms_common.measurement_modules.host import stop_measurement_modules
 from qms_common.theme import DARK, LIGHT, PALETTES
-from qms_common.session_core import MAX_TIMEOUT_MINUTES, MIN_TIMEOUT_MINUTES, DraftRecord, DraftStore, get_timeout_minutes
+from qms_common.session_core import (
+    DEFAULT_TIMEOUT_MINUTES, MAX_TIMEOUT_MINUTES, MIN_TIMEOUT_MINUTES, DraftRecord, DraftStore,
+)
 
 from .company_profile import CompanyProfileDialog
 from .app_settings import app_settings
@@ -50,7 +52,15 @@ from .user_guide import open_guided_tour, show_user_guide
 from .users_permissions import UsersPermissionsDialog
 
 NEEDS_WORKSPACE = "Requires a connected workspace."
-LOCAL_ONLY = "Not available on a private server workspace yet."
+# Why a command is greyed out on a server workspace.
+ADMIN_ROLE_ONLY = "Only the Admin role can use this on a server workspace."
+SETUP_ADMIN_ONLY = "Only a server setup administrator can use this."
+RESTORE_ON_SERVER = "Restore snapshots on the server PC."
+ACCOUNTS_ON_SERVER = (
+    "Server accounts and their roles are managed on the server PC (python -m erp_api.auth_admin)."
+)
+INBOX_SCREENS = ("customer_registry", "part_builder", "po_builder", "job_traveler")
+INBOX_NEEDS_SCREENS = "Needs access to Contact Registry, Part Builder, PO Builder and Job Builder."
 logger = logging.getLogger(__name__)
 
 
@@ -181,6 +191,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.access = access
         self.session = session
         self.last_activity = monotonic()
+        # A server workspace's idle timeout, read from the server once it is open.
+        self.server_timeout_minutes = DEFAULT_TIMEOUT_MINUTES
         self.locked = False
         self._timeout_closing = False
         self.local_timeout: LocalTimeout | None = None
@@ -209,7 +221,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.update_checker = UpdateChecker(self, self.confirm_close, self.close, QtModuleUpdates())
         self.cpi_startup = CPIStartup(
             self, session.client if session else None, access.employee_name,
-            allowed=bool(session and session.local_server is not None and access.allows(ADMIN_PERMISSION)),
+            allowed=bool(session and access.allows(ADMIN_PERMISSION)),
         )
         self.cpi_startup.updated.connect(self._cpi_updated)
         saved_mode = self.settings.value("appearance/theme", DARK)
@@ -258,9 +270,9 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.cleanup_timer.timeout.connect(self.check_folder_cleanup)
         if access.module_allowed("master_schedule"):
             self.todo_action = QAction("To Do", self)
-            if session is None or session.local_server is None:
+            if session is None:
                 self.todo_action.setEnabled(False)
-                self.todo_action.setToolTip(NEEDS_WORKSPACE if session is None else LOCAL_ONLY)
+                self.todo_action.setToolTip(NEEDS_WORKSPACE)
             else:
                 self.todo_action.triggered.connect(lambda: self.show_todo())
             self.ribbon.addAction(self.todo_action)
@@ -279,6 +291,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
             app.installEventFilter(self)
             self.session_timer.timeout.connect(self.check_session)
             self.session_timer.start(15_000)
+            self.launch(session.client.timeout_minutes, self._set_server_timeout, self._server_timeout_failed,
+                        queue=True)
         elif session is not None and session.local_server is not None:
             self.local_timeout = LocalTimeout(self)
 
@@ -301,10 +315,18 @@ class MasterQtShell(RequestOwner, QMainWindow):
             return
         if self.busy:
             return
-        if monotonic() - self.last_activity >= get_timeout_minutes() * 60:
+        if monotonic() - self.last_activity >= self.server_timeout_minutes * 60:
             self.lock_session(ValueError("Server session locked after inactivity. Sign in again to continue."))
             return
         self.launch(self.session.client.current_user, self.check_identity, self.lock_session)
+
+    def _set_server_timeout(self, minutes: int) -> None:
+        self.server_timeout_minutes = int(minutes)
+
+    def _server_timeout_failed(self, error: Exception) -> None:
+        logger.warning(
+            "Could not read the server's idle timeout; using %s minutes: %s", self.server_timeout_minutes, error,
+        )
 
     def check_identity(self, identity: dict) -> None:
         session = self.session.server_session
@@ -403,49 +425,66 @@ class MasterQtShell(RequestOwner, QMainWindow):
     def _build_database_menu(self) -> QMenu:
         menu = QMenu("Database", self)
         menu.addAction("Current Database...").triggered.connect(self._show_database_location)
-        self._workspace_action(menu, "Create Recovery Snapshot Now", self.create_recovery_snapshot)
+        server = self.session is not None and self.session.local_server is None
+        # The server's setup administrator (backups) and its Admin role (shop-wide settings) are separate.
+        setup_admin = bool(server and self.session.server_session is not None and self.session.server_session.is_admin)
+        admin_role = self.access.allows(ADMIN_PERMISSION)
+
+        def unless(allowed: bool, reason: str) -> str | None:
+            return reason if server and not allowed else None
+
+        self._workspace_action(menu, "Create Recovery Snapshot Now", self.create_recovery_snapshot,
+                               unavailable=unless(setup_admin, SETUP_ADMIN_ONLY))
         if self.session is not None:
-            self._workspace_action(
-                menu, "Browse and Restore Host Snapshots...", self.show_host_snapshots, local_only=True,
-            )
+            self._workspace_action(menu, "Browse and Restore Host Snapshots...", self.show_host_snapshots,
+                                   unavailable=RESTORE_ON_SERVER if server else None)
         else:
             # The layout preview lists the commands Tk shows for a database opened without the API.
             for text in ("Restore Database from JSON Exports...", "Open Backup Folder"):
                 self._workspace_action(menu, text, lambda: None)
         menu.addSeparator()
-        self._workspace_action(menu, "Document Folder...", self.show_document_folder, local_only=True)
-        self._workspace_action(menu, "Open Document Folder", self.open_document_folder, local_only=True)
-        self._workspace_action(menu, "Document Inbox...", self.show_document_inbox, local_only=True)
-        self._workspace_action(menu, "Folder Cleanup...", self.show_folder_cleanup, local_only=True)
+        self._workspace_action(menu, "Document Folder...", self.show_document_folder)
+        self._workspace_action(menu, "Open Document Folder", self.open_document_folder)
+        self._workspace_action(
+            menu, "Document Inbox...", self.show_document_inbox,
+            unavailable=unless(all(self.access.module_allowed(screen) for screen in INBOX_SCREENS), INBOX_NEEDS_SCREENS),
+        )
+        self._workspace_action(menu, "Folder Cleanup...", self.show_folder_cleanup,
+                               unavailable=unless(admin_role, ADMIN_ROLE_ONLY))
         menu.addSeparator()
         if self.access.module_allowed("master_schedule"):
             for text in ("Agent API...", "Start Assistant", "Assistant Program..."):
                 unavailable_action(menu, text)
             menu.addSeparator()
         self._workspace_action(menu, "Company Profile...", self.show_company_profile)
-        self._workspace_action(menu, "Session Timeout...", self.change_session_timeout, local_only=True)
-        self._workspace_action(menu, "Unsaved Drafts...", self.show_drafts, local_only=True)
-        if self.access.allows(ADMIN_PERMISSION):
+        self._workspace_action(menu, "Session Timeout...", self.change_session_timeout,
+                               unavailable=unless(admin_role, ADMIN_ROLE_ONLY))
+        self._workspace_action(menu, "Unsaved Drafts...", self.show_drafts)
+        if admin_role or setup_admin:
             menu.addSeparator()
-            self._workspace_action(menu, "Users & Permissions...", self.show_permissions, local_only=True)
-            self._workspace_action(menu, "Backup Settings...", self.show_backup_settings)
-            self._workspace_action(menu, "To Do Settings...", self.show_todo_settings, local_only=True)
-            self._workspace_action(menu, "Margin Colors...", self.show_margin_colors, local_only=True)
+            if admin_role:
+                self._workspace_action(menu, "Users & Permissions...", self.show_permissions,
+                                       unavailable=ACCOUNTS_ON_SERVER if server else None)
+            self._workspace_action(menu, "Backup Settings...", self.show_backup_settings,
+                                   unavailable=unless(setup_admin, SETUP_ADMIN_ONLY))
+            if admin_role:
+                self._workspace_action(menu, "To Do Settings...", self.show_todo_settings)
+                self._workspace_action(menu, "Margin Colors...", self.show_margin_colors)
         return menu
 
-    def _workspace_action(self, menu: QMenu, text: str, slot, *, local_only: bool = False) -> QAction:
+    def _workspace_action(self, menu: QMenu, text: str, slot, *, unavailable: str | None = None) -> QAction:
         """A command that needs the connected workspace; greyed out in the layout-only preview.
 
-        ``local_only`` commands use API routes that a private server does not offer yet.
+        ``unavailable`` greys it out for this workspace and says why.
         """
         menu.setToolTipsVisible(True)
         action = menu.addAction(text.replace("&", "&&"))
         if self.session is None:
             action.setEnabled(False)
             action.setToolTip(NEEDS_WORKSPACE)
-        elif local_only and self.session.local_server is None:
+        elif unavailable is not None:
             action.setEnabled(False)
-            action.setToolTip(LOCAL_ONLY)
+            action.setToolTip(unavailable)
         else:
             action.triggered.connect(lambda: slot())
         return action
@@ -532,6 +571,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
             def saved(_result) -> None:
                 if self.local_timeout is not None:
                     self.local_timeout.set_minutes(minutes)
+                else:
+                    self.server_timeout_minutes = minutes
                 QMessageBox.information(
                     self, "Session Timeout",
                     f"The idle timeout is now {minutes} minutes for every computer using this workspace.",
@@ -620,8 +661,10 @@ class MasterQtShell(RequestOwner, QMainWindow):
                     apply(limits)
 
     def show_document_folder(self) -> None:
+        server = self.session.local_server is None
         dialog = DocumentFolderDialog(
-            self, self.session.client, self._workspace_location() or "", Path(get_database_path()),
+            self, self.session.client, self._workspace_location() or "",
+            None if server else Path(get_database_path()), server=server,
         )
         dialog.exec()
         dialog.deleteLater()
@@ -680,8 +723,11 @@ class MasterQtShell(RequestOwner, QMainWindow):
         ))
 
     def start_cleanup_reminders(self) -> None:
-        """Check now and hourly whether this month's folder cleanup review is due (local workspaces)."""
-        if self.session is None or self.session.local_server is None:
+        """Check now and hourly whether this month's folder cleanup review is due.
+
+        On a server workspace only the Admin role cleans up folders, so only it is reminded.
+        """
+        if self.session is None or (self.session.local_server is None and not self.access.allows(ADMIN_PERMISSION)):
             return
         self.cleanup_timer.start(60 * 60 * 1000)
         QTimer.singleShot(1500, self.check_folder_cleanup)
@@ -840,7 +886,6 @@ class MasterQtShell(RequestOwner, QMainWindow):
                 self.session.client if self.session is not None else None, access=self.access,
                 open_employees=(lambda: self.open_module("employee_registry"))
                 if self.session and "employee_registry" in self.modules else None,
-                cpi_available=bool(self.session and self.session.local_server is not None),
             )
         elif module_id == "po_builder":
             from .po_builder import PurchaseOrderBuilderPage
@@ -893,10 +938,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
         elif module_id == "crystal_ball":
             from .crystal_ball import CrystalBallPage
 
-            return CrystalBallPage(
-                self.session.client if self.session is not None else None, access=self.access,
-                cpi_available=bool(self.session and self.session.local_server is not None),
-            )
+            return CrystalBallPage(self.session.client if self.session is not None else None, access=self.access)
         elif module_id == "inspection_front_end":
             from .quality_builder import QualityBuilderPage
 

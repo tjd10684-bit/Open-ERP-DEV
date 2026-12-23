@@ -23,6 +23,7 @@ from master_front_end.workspace_startup import start_local_api
 from qms_common import sync_guard
 from qms_common.database import DatabaseRegistry, configure_database, create_database_file
 from qms_common.database_picker import check_database
+from qms_common.session_core import server_draft_folder, use_draft_folder
 
 from .requests import RequestOwner
 from .widgets import forget_customer_filters
@@ -93,7 +94,10 @@ class WorkspaceSession:
                 sync_guard.end_session()
                 configure_database(None)
         else:
-            self.client.logout()
+            try:
+                self.client.logout()
+            finally:
+                use_draft_folder(None)
 
 
 def connect_local(
@@ -151,6 +155,13 @@ def connect_private_server(
             "This account has no business role. Use the Tk server setup screen to assign one; "
             "Qt setup/admin screens are not migrated yet."
         )
+    try:
+        drafts = server_draft_folder(session.workspace_id, session.account_id)
+    except ValueError:
+        session.client.logout()
+        raise
+    # Unsaved work is kept on this PC, separately for each server workspace and account.
+    use_draft_folder(drafts)
     return WorkspaceSession(session.client, access, f"{session.username} | {session.client.base_url}",
                             server_session=session)
 

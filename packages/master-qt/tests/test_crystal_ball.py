@@ -24,6 +24,7 @@ from master_qt import cpi, crystal_ball, crystal_ball_pricing
 from master_qt.connection import WorkspaceSession
 from master_qt.crystal_ball import CUSTOMER_COMPARISON, FORECASTING, PRICING, RANKINGS, CrystalBallPage
 from master_qt.generated_files import GeneratedFilesDialog
+from master_qt.requests import Request
 from master_qt.shell import MasterQtShell
 from master_qt.toggle_switch import ToggleSwitch
 from part_builder.operation_rates import OperationRate, OperationRates
@@ -486,13 +487,11 @@ def test_cpi_menu_permissions_manual_update_and_failure(app, shop, monkeypatch):
         page = open_page(app, server)
         restricted = CrystalBallPage(client, access=Access(permissions=frozenset({"crystal_ball"})))
         no_workspace = CrystalBallPage()
-        private = CrystalBallPage(client, cpi_available=False)
         try:
-            wait_for(app, lambda: not restricted.busy and not private.busy)
+            wait_for(app, lambda: not restricted.busy)
             assert page.ribbon_menu().actions()[1].isEnabled()
             assert not restricted.ribbon_menu().actions()[1].isEnabled()
             assert not no_workspace.ribbon_menu().actions()[1].isEnabled()
-            assert not private.ribbon_menu().actions()[1].isEnabled()
             with cpi._update_lock:
                 page.ribbon_menu().actions()[1].trigger()
                 wait_for(app, lambda: not page.busy)
@@ -515,7 +514,6 @@ def test_cpi_menu_permissions_manual_update_and_failure(app, shop, monkeypatch):
             page.close()
             restricted.close()
             no_workspace.close()
-            private.close()
 
 
 def test_cpi_startup_is_admin_only_throttled_and_stopped_on_close(app, shop, monkeypatch, tmp_path):
@@ -564,17 +562,21 @@ def test_cpi_startup_is_admin_only_throttled_and_stopped_on_close(app, shop, mon
 
         non_admin = WorkspaceSession(client, Access(permissions=frozenset({"crystal_ball"})),
                                      "Test API", local_server=server)
-        private = WorkspaceSession(client, admin, "Private API")
-        for candidate in (non_admin, private):
+        # On a server workspace the Admin role updates CPI for the shop, like on a local one.
+        server_admin = WorkspaceSession(client, admin, "Private API")
+        for candidate, allowed in ((non_admin, False), (server_admin, True)):
             other = MasterQtShell(session=candidate)
             try:
                 other.open_module("crystal_ball")
                 wait_for(app, lambda: not other.pages["crystal_ball"].busy)
                 other.cpi_startup.schedule_startup()
-                assert not other.cpi_startup.timer.isActive()
-                assert not other.module_menus["crystal_ball"].actions()[1].isEnabled()
+                assert other.cpi_startup.timer.isActive() is allowed
+                assert other.module_menus["crystal_ball"].actions()[1].isEnabled() is allowed
             finally:
+                # The shell refuses to close while a page is still loading.
+                wait_for(app, lambda: not any(request.running for request in other.findChildren(Request)))
                 other.close()
+            assert not other.cpi_startup.timer.isActive()
 
 
 def test_automatic_cpi_failure_is_logged_and_preserves_values(app, shop, monkeypatch, caplog):

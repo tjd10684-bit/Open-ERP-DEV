@@ -19,7 +19,7 @@ from qms_common.document_store import DocumentRootSetting, load_root_setting, re
 from quote_builder.history import list_history
 from quote_builder.margin import MarginLimits, save_margin_limits
 
-from . import audit
+from . import audit, server_routes
 
 logger = logging.getLogger(__name__)
 
@@ -151,17 +151,21 @@ def register(app: FastAPI) -> None:
             inflation.ensure_schema(connection)
             return inflation.read_cpi(connection)
 
+    # On a server, the signed-in person is recorded rather than the name the PC sends.
     @app.post("/v1/settings/cpi/check")
-    def check(payload: Check) -> bool:
+    def check(payload: Check, request: Request) -> bool:
         with _operation():
             return inflation.claim_cpi_check(
-                datetime.now(timezone.utc), manual=payload.manual, updated_by=payload.updated_by,
+                datetime.now(timezone.utc), manual=payload.manual,
+                updated_by=server_routes.signed_in_name(request) or payload.updated_by,
             )
 
     @app.put("/v1/settings/cpi")
-    def update(payload: AnnualUpdate) -> dict[int, float]:
+    def update(payload: AnnualUpdate, request: Request) -> dict[int, float]:
         with _operation():
-            inflation.save_cpi_update(payload.values, updated_by=payload.updated_by)
+            inflation.save_cpi_update(
+                payload.values, updated_by=server_routes.signed_in_name(request) or payload.updated_by,
+            )
             return cpi()
 
     @app.get("/v1/quote-history")

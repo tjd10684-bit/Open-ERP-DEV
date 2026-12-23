@@ -89,8 +89,11 @@ of shipped features. Mark items complete after their acceptance checks pass.
   the pricing report folder), Expenses, Finance, the General Ledger and Sales. Month close and
   reopen record the signed-in person; only the Admin role reopens. Bank files arrive as uploads
   the server copies. Shop Floor cannot open these screens.
-- [ ] Batch D, setup and files: settings (Session Timeout, Margin Colors, To Do Settings, Users &
-  Permissions), the CPI update, the Database menu's document commands and backups.
+- [x] Batch D, setup and files: Session Timeout, To Do Settings, Margin Colors, the CPI update and
+  Folder Cleanup (with its reminder) need the Admin role; recovery snapshots and Backup Settings
+  need a setup administrator. Restoring snapshots and Users & Permissions stay on the server PC.
+  Document Folder only finds the folder the server PC set up. Drafts stay on each PC, per
+  workspace and account. The idle lock uses the server's timeout, read at sign-in.
 
 Master Schedule follows the local roles; refine it later if needed:
 
@@ -114,7 +117,8 @@ behavior is unchanged.
   update available screens when the session is revoked or its role changes.
 - [x] Rebuild the server Master Schedule when switching users; verify the new view starts
   with clean filters/selections and only data and tabs permitted for the new role.
-- [ ] Keep any future drafts or other module state isolated by workspace and user.
+- [ ] Keep any future drafts or other module state isolated by workspace and user. Server
+  workspace drafts already are: each PC keeps them in a folder per workspace and account.
 - [x] Allow administrators to view active sessions and revoke another user's session.
   Account deactivation and password changes also revoke sessions; keep the current
   administrator session protected from revocation in this panel.
@@ -154,10 +158,11 @@ behavior is unchanged.
   is not sufficient.
 
 **Current stage:** Phase 2 is complete for the private setup pilot. Phase 3 serves every desktop
-screen (batches A to C) with the built-in Admin, Office, and Shop Floor roles. Phase 4 includes
-server-session locking, switching, revalidation, and administrator session revocation and
-account/business audit history for enabled server routes. Batch D, a live PostgreSQL run, custom
-roles, broader business permissions, and production rollout remain gated.
+screen and the Database menu's settings, document and backup commands (batches A to D) with the
+built-in Admin, Office, and Shop Floor roles. Phase 4 includes server-session locking, switching,
+revalidation, and administrator session revocation and account/business audit history for enabled
+server routes. A live PostgreSQL run, custom roles, broader business permissions, and production
+rollout remain gated.
 
 Related: [Application API ADR](./adr/0025-application-api-for-every-client.md) and
 [ERP API documentation](../packages/erp-api/README.md).

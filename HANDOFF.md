@@ -51,10 +51,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Upgrade clients sharing a workspace together. Only Qt shows the board column as the
   Schedule status; production and billing remain separate.
   The Help menu and every Database command except the Agent API now work in Qt (cutover
-  checklist items 1-14), with Tk's start-up tasks for local workspaces: update check, drafts,
-  To Do and the folder cleanup reminder. Commands whose API routes a private server lacks stay
-  greyed out there. Users & Permissions uses new local-only `/v1/access` routes; server accounts
-  keep getting their business role on the trusted host.
+  checklist items 1-14), with Tk's start-up tasks: update check, drafts, To Do and the folder
+  cleanup reminder. On a private server the Database menu follows the role (item 9 below).
+  Users & Permissions uses new local-only `/v1/access` routes; server accounts keep getting
+  their business role on the trusted host.
   Local Qt timeout now warns and keeps supported drafts before taking the configured automatic
   snapshot; unsupported dialogs and Tooling Library work may be discarded. Draft or snapshot
   failure keeps the window open. Qt PO and invoice edits, including recovered drafts, now use
@@ -63,7 +63,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Employee Registry groups its fields in boxes under a header and keeps an employee's files in a
   drawer that slides in from the right edge (`side_flyout.SideFlyout`, `document_panel.DocumentFlyout`);
   the owner is still reviewing that layout.
-- **Latest validation:** After server batches B and C (2026-12-23), the full parallel suite
+- **Latest validation:** After server batch D (2026-12-23), the full parallel suite passed
+  **4,072 of 4,073 tests in 24 groups** in 5 min 16 s. The one failure was a Job Builder PDF test
+  that is timing-sensitive under parallel load (see Earlier test-run flakiness); it passed alone six
+  times and with its file. After server batches B and C (2026-12-23), the full parallel suite
   passed **4,064 tests in 25 groups** with no failures in about 4 minutes. After server batch A
   and the server test grouping (2026-12-23), it passed 4,057 of 4,059 tests in 24 groups in 5 min 32 s. The two
   failures were known Tk focus tests (inspection visual-check button, Master Schedule calendar
@@ -89,7 +92,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   In `erp-api`, `test_local_api_only_reads_the_saw_certificate_link_for_quality_builder` fails
   about one run in five on Windows with "Could not reach the Open ERP API": its POSTs to routes
   the local API does not have are answered 404 before their bodies are read, and Windows resets
-  the connection. It passes on a rerun. Follow-up: send those requests without a body.
+  the connection. It passes on a rerun. Follow-up: send those requests without a body (batch D's
+  own unserved-route test does). In `master-qt`, Job Builder's
+  `test_pdf_rechecks_after_replacement_prompt_and_blocks_out_of_sync_output` once found no traveler
+  PDF under parallel load (2026-12-23); the click likely landed while Generate PDF was still
+  disabled. The `WinError 5` snapshot-publish failure also recurred once in `master-front-end`
+  (`test_recovery.py`). Both pass alone.
 - **Test isolation fixes (2026-12-21):** The self-test now clears its API routing and restores
   Metrology's database selection. The root `conftest.py` restores Metrology's selection after every test.
   Certificate saves and new POs now get strictly increasing timestamps
@@ -327,8 +335,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      server. Shop Floor answers blank prices, costs and contact details. Time Tracker needs the
      account linked to an employee (`auth_admin --employee`) and shows only that employee's time
      unless the role is Admin. Finance close/reopen record the signed-in person; reopen is Admin
-     only; bank files must be uploaded. Next: batch D (settings, the CPI update, Database menu
-     document commands, backups). None of this has run against a live PostgreSQL server yet. See the
+     only; bank files must be uploaded. Batch D (setup and files) is done too: Session Timeout,
+     To Do Settings, Margin Colors, the CPI update and Folder Cleanup need the Admin role;
+     snapshots and Backup Settings need a setup administrator; restore and accounts stay on the
+     server PC; drafts stay on each PC per workspace and account; the idle lock uses the
+     server's timeout (read at sign-in, so another PC's change applies at the next sign-in).
+     None of this has run against a live PostgreSQL server yet. See the
      [roadmap](./docs/workspace-and-access-roadmap.md#3-server-side-permissions).
 - [ ] **Retire Tk** ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)), in order:
   1. Tk-free core: `erp_api` and `master_qt` import without tkinter, and Qt stops importing

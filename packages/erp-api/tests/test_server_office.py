@@ -90,10 +90,10 @@ def test_office_screens_save_through_the_server_and_stay_closed_to_shop_floor(au
         ("POST /v1/finance/ledger/opening-balances", "office"),
     } <= saved
 
-    # Inflation figures are read on a server; updating them stays a desktop job.
+    # Office reads the inflation figures; only the Admin role updates them.
     assert raw_request(url, "GET", "/v1/settings/cpi", token=office._token)[0] == 200
-    assert raw_request(url, "PUT", "/v1/settings/cpi", token=office._token, body={})[0] == 405
-    assert raw_request(url, "POST", "/v1/settings/cpi/check", token=office._token, body={})[0] == 404
+    assert raw_request(url, "PUT", "/v1/settings/cpi", token=office._token, body={})[0] == 403
+    assert raw_request(url, "POST", "/v1/settings/cpi/check", token=office._token, body={})[0] == 403
 
 
 @pytest.mark.skipif(date.today() <= date(2026, 1, 31), reason="Requires a completed January 2026")

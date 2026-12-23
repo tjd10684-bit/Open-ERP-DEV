@@ -123,8 +123,8 @@ its Master Schedule.
 | Admin | The same, plus Time Tracker for every employee, Metrology's Asset Tag settings and reopening a closed Finance month. |
 | Shop Floor | Job Builder, Quality Builder, and the Master Schedule's Calendar and Board, as on the desktop. Time Tracker once the account is linked to an employee. |
 
-`GET /v1/auth/me` lists them in `modules`, and the desktop offers only those. Settings, the
-Database menu's document commands, backups and the CPI update are still desktop-only (see below).
+`GET /v1/auth/me` lists them in `modules`, and the desktop offers only those. The Database
+menu's settings, document and backup commands follow the role too (see below).
 
 - **Shop Floor sees no prices, costs or contact details.** PO line prices, part-build charges
   and costs, and contact addresses, phone numbers, emails, terms and people are sent blank.
@@ -151,11 +151,24 @@ Database menu's document commands, backups and the CPI update are still desktop-
 - **Company Profile** can be read by any account with a role, because printed quotes, invoices
   and travelers need it; only setup administrators can change it.
 - **Documents** use the shared folder registered with `--document-folder`; each PC opens the
-  files there directly. The Database menu's document commands (Document Folder, Inbox, Folder
-  Cleanup) are not available on a server workspace yet.
-- Desktop-only settings stay unavailable on a server: Session Timeout, Margin Colors, To Do
-  Settings, Users & Permissions and the CPI update. Crystal Ball and Quote Builder can still read
-  the CPI figures (`GET /v1/settings/cpi`).
+  files there directly. Document Folder on a PC only finds the folder the server PC set up
+  (including a share mapped straight to it, such as `Z:\`) and remembers where it is; it can't
+  set one up, rename it or mark another folder (`PUT /v1/settings/document-root` answers 405).
+  Document Inbox needs the four screens it files into (Contact Registry, Part Builder, PO
+  Builder and Job Builder), so Shop Floor doesn't get it.
+- **Shop-wide settings need the Admin role:** Session Timeout, To Do Settings, Margin Colors,
+  the CPI update (and its automatic quarterly check) and Folder Cleanup with its monthly
+  reminder. Other roles get 403. Every role reads the idle timeout (`GET /v1/settings/timeout`),
+  which the desktop reads at sign-in to lock an idle session; Schedule users read the To Do
+  settings, and Crystal Ball and Quote Builder read the CPI figures (`GET /v1/settings/cpi`).
+  The CPI update records the signed-in person, not a name typed on the PC.
+- **Backups belong to the server's setup administrators:** Create Recovery Snapshot Now and
+  Backup Settings use the setup routes (`POST /v1/backups/snapshots`, `/v1/backups/policy`).
+  Snapshots are restored on the server PC, and accounts and roles are managed there
+  (`python -m erp_api.auth_admin`), so Browse and Restore Host Snapshots and Users &
+  Permissions stay greyed out on a PC (`/v1/backups/restore` and `/v1/access` are not served).
+- **Unsaved drafts stay on each PC,** in a separate folder for each server workspace and
+  account (`Server drafts` in the Open ERP settings folder, `%APPDATA%\Open ERP`).
 - Routes the Qt screens do not use are not served: adding PO lines to a plan in one step
   (`POST /v1/material-plans/add-order-lines`), supplier credit status
   (`/v1/expenses/purchases/{id}/credit-status`), the accounts-payable report
@@ -246,19 +259,19 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/workspace` | Returns the stable workspace UUID, backend, and API version. |
 | GET | `/v1/setup/documents` | Server pilot administrator only. Reports whether the host can find the shared folder, without returning its full path. |
 | POST | `/v1/workspace/prepare` | Runs workspace schema preparation on the API host. The local desktop supplies its host callback; standalone API hosts must configure one. |
-| GET, PUT | `/v1/settings/{company,todo,timeout,document-root,cpi}` | Shared settings; document root changes compare the previous ID and name. In server mode only `GET /v1/settings/company` (any business role or setup administrator), `PUT /v1/settings/company` (setup administrator) and `GET /v1/settings/document-root` are served. |
-| PUT | `/v1/settings/margin-limits` | Save quote margin thresholds. |
-| POST | `/v1/settings/cpi/check` | Claim a CPI check before fetching data. |
+| GET, PUT | `/v1/settings/{company,todo,timeout,document-root,cpi}` | Shared settings; document root changes compare the previous ID and name. In server mode `GET /v1/settings/company` serves any business role or setup administrator and its `PUT` only setup administrators. Every role reads `timeout`, Schedule users read `todo`, the screens that use them read `document-root` and `cpi`, and only the Admin role changes `timeout`, `todo` and `cpi`. `PUT /v1/settings/document-root` is not served. |
+| PUT | `/v1/settings/margin-limits` | Save quote margin thresholds. Admin role only in server mode. |
+| POST | `/v1/settings/cpi/check` | Claim a CPI check before fetching data. Admin role only in server mode. |
 | GET, PUT | `/v1/access` | Local API only. Desktop employee-number sign-in: roles, each employee's role and personal changes. Saves use the desktop's rules, including keeping one administrator while sign-in is on. Server accounts get their business role on the trusted host instead. |
 | GET | `/v1/quote-history` | Price history by `part_number`. |
 | GET | `/v1/jobs/{job_id}/purchased-requirements` | Purchased components for traveler packets. |
 | GET, POST | `/v1/master-schedule/blankets/{po_id}/closeout` | Load or commit a reviewed closeout, including jobs and travelers. |
 | GET | `/v1/master-schedule/blankets/{po_id}/closeout/preview` | Prepare the closeout for review. |
 | GET | `/v1/master-schedule/blankets/temporary-traveler` | Temporary traveler data by `key`, without creating jobs. |
-| GET, PUT, POST | `/v1/documents/*` | Inbox, job and calibration lookups, folder links, moves, reminders and cleanup checks. |
-| GET, PUT | `/v1/backups/policy` | Host backup settings and retention. |
-| GET, POST | `/v1/backups/snapshots` | List or create host snapshots. |
-| POST | `/v1/backups/restore` | Restore a host JSON export to a new database (requires the desktop recovery package on the host). |
+| GET, PUT, POST | `/v1/documents/*` | Inbox, job and calibration lookups, folder links, moves, reminders and cleanup checks. In server mode the cleanup reminder and cleanup routes are Admin role only, and calibration lookups are not served. |
+| GET, PUT | `/v1/backups/policy` | Host backup settings and retention. Setup administrator only in server mode. |
+| GET, POST | `/v1/backups/snapshots` | List or create host snapshots. In server mode setup administrators can create one; listing is not served. |
+| POST | `/v1/backups/restore` | Restore a host JSON export to a new database (requires the desktop recovery package on the host). Not served in server mode; restore on the server PC. |
 | GET, POST | `/v1/agent/target`, `/v1/agent/read` | Verify the database and resolve permitted assistant queries and action targets. |
 | GET | `/v1/invoices/status` | Invoice payment status. Optional query: `as_of=YYYY-MM-DD`, `number=<invoice number>`, `open_only=true`. |
 | GET | `/v1/invoices` | Invoice summaries used by Invoicing. |

@@ -126,6 +126,26 @@ def test_draft_store_round_trip(tmp_path):
     assert store.list()[:1] == []
 
 
+def test_server_workspace_drafts_are_kept_on_this_pc_per_workspace_and_account(tmp_path, monkeypatch):
+    from qms_common.session_core import server_draft_folder, use_draft_folder
+
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
+    monkeypatch.setattr(database, "_database_path", tmp_path / "local" / "shop.sqlite3")
+    folder = server_draft_folder("c5525fbf-6977-43a8-8465-22dba79477da", "account_7")
+    assert folder == tmp_path / "settings" / "Open ERP" / "Server drafts" / "c5525fbf-6977-43a8-8465-22dba79477da" / "account_7"
+    for workspace_id, account_id in (("..", "account_7"), ("workspace", "a/b"), ("workspace", "")):
+        with pytest.raises(ValueError, match="drafts folder"):
+            server_draft_folder(workspace_id, account_id)
+
+    use_draft_folder(folder)
+    try:
+        assert DraftStore().folder == folder
+        assert DraftStore(tmp_path / "other.sqlite3").folder == tmp_path / "other_drafts"
+    finally:
+        use_draft_folder(None)
+    assert DraftStore().folder == tmp_path / "local" / "shop_drafts"
+
+
 def test_timeout_setting_is_stored_in_the_database(tmp_path, monkeypatch):
     path = database.create_database_file(tmp_path / "erp.sqlite3")
     monkeypatch.setattr(database, "_database_path", path)

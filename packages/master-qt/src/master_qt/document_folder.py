@@ -1,7 +1,8 @@
 """Database > Document Folder: set up, locate and open the workspace's document root through the API.
 
 The rules (marker file, standard folders, per-PC location registry) are `qms_common.document_store`'s,
-called inside `api_context` so the root belongs to the signed-in workspace.
+called inside `api_context` so the root belongs to the signed-in workspace. On a server workspace the
+server PC sets the folder up (``server_pilot --document-folder``); this PC only finds and opens it.
 """
 
 from __future__ import annotations
@@ -48,10 +49,11 @@ class DocumentFolderDialog(RequestOwner, QDialog):
 
     def __init__(
         self, parent: QWidget, client: ApiClient, database: str, database_path: Path | None = None,
-        registry: DocumentRootRegistry | None = None,
+        registry: DocumentRootRegistry | None = None, *, server: bool = False,
     ) -> None:
         super().__init__(parent)
         self.client = client
+        self.server = server
         self.registry = registry if registry is not None else DocumentRootRegistry()
         self.setting: DocumentRootSetting | None = None
         self.root_path: Path | None = None
@@ -111,7 +113,12 @@ class DocumentFolderDialog(RequestOwner, QDialog):
     def show_status(self, status: tuple[DocumentRootSetting | None, Path | None]) -> None:
         self.loaded = True
         self.setting, self.root_path = status
-        if self.setting is None:
+        if self.setting is None and self.server:
+            self.status.setText(
+                "Not set up. The document folder is set up on the server PC "
+                "(python -m erp_api.server_pilot --document-folder)."
+            )
+        elif self.setting is None:
             self.status.setText(
                 "Not set up. Choose where this database's documents should be kept. "
                 "Use a shared drive if Open ERP is used on more than one computer."
@@ -127,9 +134,10 @@ class DocumentFolderDialog(RequestOwner, QDialog):
 
     def _layout_buttons(self) -> None:
         configured = self.setting is not None
+        can_set_up = self.loaded and not configured and not self.server
         for control in (self.folder_label, self.folder, self.browse_button):
-            control.setVisible(self.loaded and not configured)
-        self.setup_button.setVisible(self.loaded and not configured)
+            control.setVisible(can_set_up)
+        self.setup_button.setVisible(can_set_up)
         self.open_button.setVisible(configured and self.root_path is not None)
         self.search_button.setVisible(configured and self.root_path is None)
         self.locate_button.setVisible(configured)
@@ -203,11 +211,11 @@ class DocumentFolderDialog(RequestOwner, QDialog):
             self._locate(Path(chosen), mark=False)
 
     def _locate(self, folder: Path, *, mark: bool) -> None:
-        client, registry = self.client, self.registry
+        client, registry, server = self.client, self.registry, self.server
 
         def run() -> None:
             with api_context(client):
-                locate_root_manually(folder, registry=registry, mark_if_unmarked=mark)
+                locate_root_manually(folder, registry=registry, mark_if_unmarked=mark, this_computer_only=server)
 
         def failed(error: Exception) -> None:
             if isinstance(error, DocumentRootUnmarked):

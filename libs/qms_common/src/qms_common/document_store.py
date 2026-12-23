@@ -371,6 +371,7 @@ def _candidate_locations(
                 yield ancestor / root_name
     if root_name:
         for drive in drives:
+            yield drive  # A share mapped straight to the root, e.g. "Z:\"
             yield drive / root_name
             # Cloud drives often add one level, e.g. "G:\My Drive\<root>".
             for child in _children(drive):
@@ -499,11 +500,14 @@ def locate_root_manually(
     database_path: str | Path | None = None,
     registry: DocumentRootRegistry | None = None,
     mark_if_unmarked: bool = False,
+    this_computer_only: bool = False,
 ) -> Path:
     """Point this computer at the database's root after it was moved or not found.
 
     An unmarked folder is only accepted with ``mark_if_unmarked`` (e.g. a restored copy of the
     root). A renamed root updates the stored name so other computers search for the new name.
+    With ``this_computer_only`` (a server workspace, whose folder the server PC sets up), only the
+    marked root is accepted and nothing shared changes: this computer just remembers where it is.
     """
     registry = registry if registry is not None else DocumentRootRegistry()
     target = Path(folder).expanduser().resolve()
@@ -516,10 +520,15 @@ def locate_root_manually(
         if marker is None:
             if not target.is_dir():
                 raise DocumentStoreError(f"The folder does not exist: {target}")
+            if this_computer_only:
+                raise DocumentStoreError(
+                    f"{target} is not this database's document folder. Choose the folder the server "
+                    f"PC set up; it holds a hidden {ROOT_MARKER_NAME} file."
+                )
             if not mark_if_unmarked:
                 raise DocumentRootUnmarked(f"{target} is not marked as an Open ERP document folder.")
             create_document_root(target, setting.root_id)
-        if target.name != setting.name:
+        if target.name != setting.name and not this_computer_only:
             save(DocumentRootSetting(setting.root_id, target.name))
     registry.remember(setting.root_id, target)
     return target

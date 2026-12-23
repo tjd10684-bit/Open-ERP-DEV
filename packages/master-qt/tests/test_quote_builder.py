@@ -642,20 +642,20 @@ def test_history_uses_selected_line_and_filters_the_table_and_cpi_plot(app, work
         page.close()
 
 
-def test_quote_cpi_command_requires_admin_and_local_workspace(app, workspace):
+def test_quote_cpi_command_requires_admin(app, workspace):
     client, _ = workspace
     no_workspace = QuoteBuilderPage()
     restricted = QuoteBuilderPage(client, access=Access(permissions=frozenset({"quote_builder"})))
-    private = QuoteBuilderPage(client, cpi_available=False)
+    admin = QuoteBuilderPage(client)
     try:
-        wait_for(app, lambda: not restricted.busy and not private.busy)
+        wait_for(app, lambda: not restricted.busy and not admin.busy)
         assert not no_workspace.ribbon_menu().actions()[1].isEnabled()
         assert not restricted.ribbon_menu().actions()[1].isEnabled()
-        assert not private.ribbon_menu().actions()[1].isEnabled()
+        assert admin.ribbon_menu().actions()[1].isEnabled()
     finally:
         no_workspace.close()
         restricted.close()
-        private.close()
+        admin.close()
 
 
 def test_unsaved_pdf_uses_workspace_records_and_waits_for_first_successful_save(app, workspace, tmp_path):
