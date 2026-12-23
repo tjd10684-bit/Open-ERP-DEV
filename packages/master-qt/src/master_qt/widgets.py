@@ -9,7 +9,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QFont, QPalette, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
+    QAbstractItemView, QButtonGroup, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
     QPushButton, QSizePolicy, QTableView, QTableWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
     QWidget,
 )
@@ -167,6 +167,17 @@ PART_COLUMNS = (
     ("Description", "description"), ("Status", "status"),
 )
 
+# The customer last chosen in each kind of chooser (None: All customers), kept until the workspace closes.
+_customer_memory: dict[str, str | None] = {}
+
+# RecordPicker options for windows that choose a purchase order or PO line: a Customer filter shared by all of them.
+PO_CUSTOMER_FILTER = {"customer_key": "customer", "remember": "purchase_orders"}
+
+
+def forget_customer_filters() -> None:
+    """Forget the customers choosers remembered, so the next workspace starts on All customers."""
+    _customer_memory.clear()
+
 
 class RecordPicker(QDialog):
     def __init__(
@@ -175,8 +186,14 @@ class RecordPicker(QDialog):
         columns: tuple[tuple[str, str], ...] = PART_COLUMNS,
         action: str = "Open", prompt: str = "", multiple: bool = False,
         filter_toggle: tuple[str, Callable[[dict[str, str]], bool]] | None = None,
+        customer_key: str = "", customer: str = "", remember: str = "",
     ) -> None:
-        """``filter_toggle`` is a (label, keep) pair; while it is checked only rows ``keep`` accepts are listed."""
+        """``filter_toggle`` is a (label, keep) pair; while it is checked only rows ``keep`` accepts are listed.
+
+        ``customer_key`` names the summaries' customer field and adds a Customer drop-down of the customers
+        listed; ``customer`` chooses one to start with. Choosers sharing a ``remember`` name otherwise start on
+        the customer last chosen in any of them, until `forget_customer_filters`.
+        """
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(820, 440)
@@ -185,6 +202,9 @@ class RecordPicker(QDialog):
         self.summaries = summaries
         self.columns = columns
         self.filter_toggle = filter_toggle
+        self.customer_key = customer_key
+        self.initial_customer = customer.strip()
+        self.remember = remember
         layout = QVBoxLayout(self)
         if prompt:
             layout.addWidget(hint(prompt))
@@ -228,7 +248,17 @@ class RecordPicker(QDialog):
         self.search.setPlaceholderText("Search saved records...")
         self.search.setAccessibleName("Search saved records")
         self.search.textChanged.connect(self.proxy.setFilterFixedString)
-        search_row.addWidget(self.search, 1)
+        self.customer_filter: QComboBox | None = None
+        if self.customer_key:
+            # Labelled like the part search window's Search / Customer row.
+            search_row.addWidget(QLabel("Search"))
+            search_row.addWidget(self.search, 1)
+            self.customer_filter = self._customer_combo()
+            self.customer_filter.currentIndexChanged.connect(self._populate)
+            search_row.addWidget(QLabel("Customer"))
+            search_row.addWidget(self.customer_filter)
+        else:
+            search_row.addWidget(self.search, 1)
         if self.filter_toggle is not None:
             self.filter_switch = ToggleSwitch(self.filter_toggle[0])
             self.filter_switch.setChecked(True)
@@ -236,10 +266,48 @@ class RecordPicker(QDialog):
             search_row.addWidget(self.filter_switch)
         layout.addLayout(search_row)
 
+    def _customer_combo(self) -> QComboBox:
+        """All customers, then each customer in the summaries once (ignoring case); blank is "(No customer)".
+
+        Each customer's data is its case-folded name, which `_customer_matches` compares.
+        """
+        combo = QComboBox()
+        combo.setAccessibleName("Filter by customer")
+        combo.setMinimumContentsLength(24)
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        combo.addItem("All customers")
+        names: dict[str, str] = {}
+        for summary in self.summaries:
+            name = str(summary.get(self.customer_key) or "").strip()
+            names.setdefault(name.casefold(), name)
+        if self.initial_customer:
+            names.setdefault(self.initial_customer.casefold(), self.initial_customer)
+        for key, name in sorted(names.items()):
+            combo.addItem(name or "(No customer)", key)
+        if self.initial_customer:
+            combo.setCurrentIndex(combo.findData(self.initial_customer.casefold()))
+        elif self.remember in _customer_memory:
+            # A remembered customer with nothing listed this time falls back to All customers.
+            remembered = _customer_memory[self.remember]
+            combo.setCurrentIndex(0 if remembered is None else max(0, combo.findData(remembered)))
+        if self.remember:
+            memory = self.remember
+
+            def remember_choice(_index: int) -> None:
+                _customer_memory[memory] = combo.currentData()
+
+            combo.currentIndexChanged.connect(remember_choice)
+        return combo
+
+    def _customer_matches(self, summary: dict[str, str]) -> bool:
+        chosen = self.customer_filter.currentData() if self.customer_filter is not None else None
+        return chosen is None or str(summary.get(self.customer_key) or "").strip().casefold() == chosen
+
     def _matching_summaries(self) -> Iterable[dict[str, str]]:
+        summaries = filter(self._customer_matches, self.summaries)
         if self.filter_toggle and self.filter_switch is not None and self.filter_switch.isChecked():
-            return filter(self.filter_toggle[1], self.summaries)
-        return self.summaries
+            return filter(self.filter_toggle[1], summaries)
+        return summaries
 
     def _populate(self) -> None:
         self.model.removeRows(0, self.model.rowCount())

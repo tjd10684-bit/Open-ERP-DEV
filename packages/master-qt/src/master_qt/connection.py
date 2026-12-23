@@ -25,6 +25,7 @@ from qms_common.database import DatabaseRegistry, configure_database, create_dat
 from qms_common.database_picker import check_database
 
 from .requests import RequestOwner
+from .widgets import forget_customer_filters
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,8 @@ class WorkspaceSession:
     server_session: ServerSession | None = None
 
     def close(self) -> None:
+        # Choosers remember customers per workspace; the next workspace starts on All customers.
+        forget_customer_filters()
         if self.local_server is not None:
             try:
                 self.local_server.stop()

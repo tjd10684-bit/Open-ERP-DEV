@@ -36,7 +36,7 @@ from .date_field import DateField
 from .opening import open_local_or_alert
 from .part_search import PartCompleter, load_active_part, pick_active_part
 from .requests import RequestOwner, api_context
-from .widgets import ElidedLabel, RecordPicker, hint, menu_button, table
+from .widgets import PO_CUSTOMER_FILTER, ElidedLabel, RecordPicker, hint, menu_button, table
 
 LINE_ACTIONS = (
     ("ph.trash-light", "Remove", "Remove the selected line from this PO."),
@@ -894,7 +894,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
             blankets = [row for row in rows if row["order_type"] == "Blanket"]
             picker = RecordPicker(self, blankets, title="Parent Blanket", columns=(
                 ("Blanket", "po_number"), ("Customer", "customer"), ("Received", "date_received"),
-            ))
+            ), **PO_CUSTOMER_FILTER)
             if picker.exec() and picker.selected_id:
                 parent = next(row for row in blankets if row["id"] == picker.selected_id)
                 self.show_purchase_order(PurchaseOrder(
@@ -1529,7 +1529,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
         self.picker = RecordPicker(self, summaries, title="Open Purchase Order", columns=(
             ("PO #", "display_number"), ("Customer", "customer"), ("Date Received", "date_received"),
             ("Order Type", "order_type"),
-        ))
+        ), **PO_CUSTOMER_FILTER)
         if self.picker.exec() == QDialog.DialogCode.Accepted and self.picker.selected_id is not None:
             self.load_purchase_order(self.picker.selected_id)
 

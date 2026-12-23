@@ -53,7 +53,7 @@ from .quality_plan import PlanPanel, show_stock_image_manager
 from .quality_results import ResultsPanel
 from .requests import RequestOwner, api_context
 from .phone_tag import PhoneTag
-from .widgets import ElidedLabel, PageLayout, RecordPicker, hint
+from .widgets import PO_CUSTOMER_FILTER, ElidedLabel, PageLayout, RecordPicker, hint
 
 logger = logging.getLogger(__name__)
 
@@ -679,6 +679,7 @@ class JobInfoPanel(RequestOwner, QWidget):
         picker = RecordPicker(
             self, records, title="Choose PO / Inspection", columns=PO_COLUMNS, action="Open / Prepare",
             prompt=PO_PROMPT, filter_toggle=("Hide closed lines", lambda record: record["status"] != "Closed"),
+            **PO_CUSTOMER_FILTER,
         )
         if picker.exec() != QDialog.DialogCode.Accepted or picker.selected_id is None:
             return

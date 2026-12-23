@@ -9,6 +9,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox  # noqa: E402
 
+from master_qt.widgets import forget_customer_filters  # noqa: E402
+
 # The cautious answer for each pop-up, as if the user pressed Escape.
 UNANSWERED = {
     (QMessageBox, "information"): QMessageBox.StandardButton.Ok,
@@ -32,6 +34,14 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "real_dialogs: let real Qt pop-ups appear; the test must close them itself",
     )
+
+
+@pytest.fixture(autouse=True)
+def choosers_start_on_all_customers():
+    """Choosers remember the last customer for the whole program, so each test starts from none."""
+    forget_customer_filters()
+    yield
+    forget_customer_filters()
 
 
 @pytest.fixture(autouse=True)

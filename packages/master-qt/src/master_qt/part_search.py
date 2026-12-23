@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QCompleter, QDialog, QLabel, QLineEdit, QVBoxLayou
 from part_builder.part_model import PartBuild
 from qms_common.record_search import ranked_search
 
-from .editing import BuilderPage, registry_combo, registry_search
+from .editing import BuilderPage, registry_search
 from .flow_layout import flow_row, labelled
 from .requests import RequestOwner
 from .toggle_switch import ToggleSwitch
@@ -36,27 +36,18 @@ class PartPicker(RecordPicker):
         title: str = "Open Part Build", action: str = "Open", active_only: bool = False,
         obsolete: QAction | None = None, columns: tuple[tuple[str, str], ...] = PART_COLUMNS,
     ) -> None:
-        self.initial_customer = customer.strip()
         self.active_only = active_only
-        super().__init__(parent, summaries, title=title, action=action, columns=columns)
+        super().__init__(
+            parent, summaries, title=title, action=action, columns=columns,
+            customer_key="customer", customer=customer, remember="part_builds",
+        )
         if obsolete is not None and self.include_obsolete is not None:
             self.include_obsolete.setChecked(obsolete.isChecked())
             self.include_obsolete.toggled.connect(obsolete.setChecked)
 
     def _add_filters(self, layout: QVBoxLayout) -> None:
         self.search = registry_search("Search all part fields")
-        self.customer_filter = registry_combo("Filter by customer", 24)
-        self.customer_filter.addItem("All customers")
-        names = {}
-        for part in self.summaries:
-            name = part.get("customer", "").strip()
-            names.setdefault(name.casefold(), name)
-        if self.initial_customer:
-            names.setdefault(self.initial_customer.casefold(), self.initial_customer)
-        for key, name in sorted(names.items()):
-            self.customer_filter.addItem(name or "(No customer)", key)
-        if self.initial_customer:
-            self.customer_filter.setCurrentIndex(self.customer_filter.findData(self.initial_customer.casefold()))
+        self.customer_filter = self._customer_combo()
         filters = [
             labelled(QLabel("Search"), self.search), labelled(QLabel("Customer"), self.customer_filter),
         ]

@@ -897,6 +897,47 @@ def test_choose_po_opens_picked_order(app, shop, monkeypatch):
             page.close()
 
 
+def test_choose_po_filters_by_customer_and_opens_picked_order(app, shop, monkeypatch):
+    for number, customer in (("PO-2", "EXAMPLE"), ("PO-3", "Other Co")):
+        order = PurchaseOrder(po_number=number, customer=customer)
+        order.add_line_item("P-1", "A", 3, "2026-12-01", shop.line_items[0].part_build_id)
+        PurchaseOrderStore.save(order)
+    listed, starts = [], []
+
+    def choose(picker):
+        def shown():
+            return {picker.proxy.index(row, 0).data() for row in range(picker.proxy.rowCount())}
+
+        customers = picker.customer_filter
+        starts.append(customers.currentData())
+        if len(starts) == 1:
+            # Example and EXAMPLE are one customer; the list starts on All customers.
+            assert customers.count() == 3 and customers.currentText() == "All customers"
+            listed.append(shown())
+            customers.setCurrentIndex(customers.findData("example"))
+        listed.append(shown())
+        picker.search.setText("PO-1")
+        picker.table.selectRow(0)
+        picker.open_selected()
+        return QDialog.DialogCode.Accepted if picker.selected_id else QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(job_builder.RecordPicker, "exec", choose)
+    with LocalApiServer() as server:
+        page = JobBuilderPage(ApiClient(server.base_url, server.token))
+        try:
+            wait_for(app, lambda: not page.busy and page.order is not None)
+            page.choose_po()
+            wait_for(app, lambda: not page.busy and page.order.entity_id == shop.entity_id)
+            assert listed == [{"PO-1", "PO-2", "PO-3"}, {"PO-1", "PO-2"}]
+            assert page.po_lines.rowCount() == 2
+            # The next chooser starts on the customer picked last time.
+            page.choose_po()
+            wait_for(app, lambda: not page.busy and len(starts) == 2)
+            assert starts == [None, "example"] and listed[2] == {"PO-1", "PO-2"}
+        finally:
+            page.close()
+
+
 def test_job_builder_layout_fits_minimum_shell_width(app, tmp_path):
     from PySide6.QtCore import QSettings
 

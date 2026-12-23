@@ -25,7 +25,7 @@ from .date_field import DateField, ISO_DATE_FORMAT
 from .flow_layout import flow_row, labelled
 from .invoice_data import InvoiceData, line_price, read_invoice, read_scan, save_invoice
 from .requests import RequestOwner, api_context
-from .widgets import PageLayout, RecordPicker, hint, table
+from .widgets import PO_CUSTOMER_FILTER, PageLayout, RecordPicker, hint, table
 
 
 def choose_price(parent: QWidget, basis: PricingBasis, increment: float, quantity: int) -> float | None:
@@ -326,7 +326,7 @@ class InvoiceBuilderPage(RequestOwner, QScrollArea):
         def pick(rows):
             picker = RecordPicker(self, rows, title="Select Purchase Order", columns=(
                 ("PO / Release", "display_number"), ("Customer", "customer"), ("Received", "date_received"),
-            ))
+            ), **PO_CUSTOMER_FILTER)
             if picker.exec() and picker.selected_id:
                 self.start_invoice(picker.selected_id)
 

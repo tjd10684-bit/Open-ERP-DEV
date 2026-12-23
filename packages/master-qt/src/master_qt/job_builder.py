@@ -43,7 +43,7 @@ from .generated_files import (
 from .pdf_packet import choose_packet
 from .part_search import PartPicker
 from .requests import RequestOwner, api_context
-from .widgets import RecordPicker, set_notice, set_style_property, table
+from .widgets import PO_CUSTOMER_FILTER, RecordPicker, set_notice, set_style_property, table
 
 COMPONENT_JOB_ROLE = Qt.ItemDataRole.UserRole + 1
 COMPONENT_BASE_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -389,7 +389,7 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         self.picker = RecordPicker(self, summaries, title="Choose PO for Traveler Review", columns=(
             ("PO / Release", "display_number"), ("Customer", "customer"), ("Received", "date_received"),
             ("Type", "order_type"),
-        ))
+        ), **PO_CUSTOMER_FILTER)
         if self.picker.exec() == QDialog.DialogCode.Accepted and self.picker.selected_id is not None:
             self.load_order(self.picker.selected_id)
 

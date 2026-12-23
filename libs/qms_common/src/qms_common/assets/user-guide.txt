@@ -531,7 +531,9 @@ number, type it without selecting a suggestion.
 Open... lists saved builds. In Open Part Build, type in Search to match any
 combination of part number, revision, customer, description and status. Choose
 a Customer to narrow the results, or All customers to remove that filter.
-In Qt, saved-part searches start with the customer already on the form.
+In Qt, saved-part searches start with the customer already on the form. With
+no customer on the form, they start with the customer you picked last in a
+part search, until you close Open ERP.
 For example, typing 1042 bracket can find BRK-1042 by number and description.
 Turn on Include obsolete to see retired builds too. If no text matches, Qt
 labels any close spelling suggestions. Click a heading to sort, then select
@@ -998,7 +1000,14 @@ the screen never asks to save. The Job Builder menu has no settings yet.
 Choosing a PO line
 Type a PO number in Find PO and pick it from the suggestions, or use Choose
 PO... to search and sort every Standard PO, Release and internal PO, plus
-Blanket lines billed on a closeout invoice. Unbilled Blanket commitments are
+Blanket lines billed on a closeout invoice. In the chooser, pick a Customer to
+list only that customer's POs (All customers lists them all); Search then
+narrows that list. PO Builder's Open... and Parent Blanket, Invoice Builder's
+Select Purchase Order, Material Planner's Add Parts from PO and Quality
+Builder's Choose PO / Inspection have the same Customer filter. They share the
+customer you picked last, so the next PO window starts on it until you close
+Open ERP; pick All customers to clear it.
+Unbilled Blanket commitments are
 not listed. Releases use their permanent reference such as 78051-R04; closeout
 jobs use only the final billed quantity, not the original blanket commitment.
 POs whose lines are all closed on the Master

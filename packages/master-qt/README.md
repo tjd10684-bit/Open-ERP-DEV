@@ -97,6 +97,15 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   PO Builder use the same ranking, including partial and multi-word matches and labelled close
   suggestions. Pick a revision explicitly. Quote, PO and relink offer active builds only;
   relink stays limited to the PO line's exact part and revision.
+  `widgets.RecordPicker(customer_key=...)` adds the same **Customer** drop-down (All customers,
+  then each listed customer once, ignoring case) to other choosers; every PO chooser passes
+  `widgets.PO_CUSTOMER_FILTER`: Job Builder (Choose PO), PO Builder (Open... and the Release's
+  Parent Blanket), Invoice Builder (Select Purchase Order), Material Planner (Add Parts from PO)
+  and Quality Builder (Choose PO / Inspection). The search box still filters within the chosen
+  customer. Choosers sharing a `remember` name start on the customer last chosen in any of them
+  (all PO choosers share one, all part-build searches another) until the workspace closes
+  (`forget_customer_filters`); a customer already on the form comes first, and a remembered
+  customer with nothing listed falls back to All customers.
 - **Workspace chooser:** create or open local SQLite files, restore backups into a new file, or
   sign in to a private HTTPS server. A first-run example is created or reused; replacing it
   requires confirmation. Reuses Tk's local preparation, workspace list and server profiles.

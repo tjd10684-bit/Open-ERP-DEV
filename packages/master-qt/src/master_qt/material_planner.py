@@ -31,7 +31,7 @@ from .editing import BuilderPage, ValidatedDialog, add_buttons, button, confirm_
 from .flow_layout import flow_row
 from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
 from .requests import RequestOwner, api_context
-from .widgets import PageLayout, RecordPicker, hint, tree
+from .widgets import PO_CUSTOMER_FILTER, PageLayout, RecordPicker, hint, tree
 
 ROLE = Qt.ItemDataRole.UserRole
 PLAN_COLUMNS = (
@@ -555,7 +555,7 @@ class MaterialPlannerPage(BuilderPage):
                                   prompt="Select one or more orders. Only open lines are added.", columns=(
                                       ("PO / Release", "display_number"), ("Customer", "customer"),
                                       ("Type", "order_type"), ("Received", "date_received"),
-                                  ))
+                                  ), **PO_CUSTOMER_FILTER)
             if picker.exec() and picker.selected_ids:
                 self.add_orders(picker.selected_ids)
 

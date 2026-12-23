@@ -62,8 +62,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Employee Registry groups its fields in boxes under a header and keeps an employee's files in a
   drawer that slides in from the right edge (`side_flyout.SideFlyout`, `document_panel.DocumentFlyout`);
   the owner is still reviewing that layout.
-- **Latest validation:** After the Qt Employee Registry rework (2026-12-22 evening), the full
-  parallel suite passed **4,038 tests in 25 groups** with no failures. The full parallel suite for
+- **Latest validation:** After the PO chooser customer filter (2026-12-23), the full parallel
+  suite passed **4,040 tests in 26 groups** with no failures; after the Qt Employee Registry
+  rework (2026-12-22 evening) it passed 4,038. The full parallel suite for
   0.4.3 passed **4,034 of 4,035
   tests in 25 groups**. The one failure was the known inspection visual-check Tk test (its
   No-Go dialog was not ready under parallel load); it passed alone, and the whole

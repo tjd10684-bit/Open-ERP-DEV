@@ -23,6 +23,7 @@ from master_qt.part_rates import OperationRateDialog, RatesDialog, load_rates
 from master_qt.part_search import PartPicker
 from master_qt.shell import MasterQtShell
 from master_qt.toggle_switch import ToggleSwitch
+from master_qt.widgets import PO_CUSTOMER_FILTER, RecordPicker, forget_customer_filters
 from qms_common.theme import LIGHT
 from erp_api.client import ApiClient
 from customer_registry.customer_model import Customer
@@ -501,6 +502,33 @@ def test_part_picker_combines_ranked_search_customer_and_obsolete_filters(app):
         assert picker.selected_id == "3"
     finally:
         picker.close()
+
+
+def test_part_picker_remembers_the_customer_until_the_workspace_closes(app):
+    rows = [
+        dict(id="1", part_number="A1", customer="Acme", revision="A", description="", status="Active"),
+        dict(id="2", part_number="B1", customer="Beta", revision="A", description="", status="Active"),
+    ]
+
+    def starts_on(picker):
+        picker.deleteLater()
+        return picker.customer_filter.currentData()
+
+    first = PartPicker(None, rows)
+    assert first.customer_filter.currentData() is None
+    first.customer_filter.setCurrentIndex(first.customer_filter.findData("beta"))
+    first.deleteLater()
+    assert starts_on(PartPicker(None, rows)) == "beta"
+    # A customer already on the form comes first; a remembered one with no builds listed falls back.
+    assert starts_on(PartPicker(None, rows, customer="Acme")) == "acme"
+    assert starts_on(PartPicker(None, rows[:1])) is None
+    assert starts_on(PartPicker(None, rows)) == "beta"
+    # PO choosers keep their own customer.
+    orders = [dict(id="9", display_number="PO-9", customer="Beta")]
+    columns = (("PO", "display_number"), ("Customer", "customer"))
+    assert starts_on(RecordPicker(None, orders, columns=columns, **PO_CUSTOMER_FILTER)) is None
+    forget_customer_filters()
+    assert starts_on(PartPicker(None, rows)) is None
 
 
 def book():
