@@ -45,7 +45,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   ran against a throwaway PostgreSQL 17; peer sign-in has not run on Linux yet. Still to write:
   systemd service and backup timer files and a Linux-first
   [postgresql-server.md](./docs/postgresql-server.md).
-- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.3)
+- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.4)
   to every tester; 0.3.0 (Tk) stays available for rollback. Tk stays frozen until removal.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
   publishing. The workspace chooser remains available, so select a training
@@ -127,15 +127,19 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Certificate saves and new POs now get strictly increasing timestamps
   (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
   sorting correct. The live dashboard retries while the open page is reading its snapshot.
-- Latest tester release: **0.4.3**, published as the standard release on 2026-12-22 and verified
+- Latest tester release: **0.4.4**, published as the standard release on 2026-12-23 and verified
   as the Downloads repository's stable Latest; the update-check endpoint and the app's own
-  checker return `v0.4.3`. It fixes Qt refusing Google Drive workspaces with "Not checked:
-  interrupted". Setup, source archive and `SHA256SUMS.txt` were uploaded, downloaded
-  anonymously and their hashes verified. The source is commit `785f2ba`, tagged `v0.4.3` in this
-  repository. The packaged legacy self-test passed all 18 modules, and the packaged Qt layout
-  passed an offscreen startup smoke test without opening a workspace. **0.4.2** and **0.4.1**
-  remain available; **0.4.0** stays a manual-download pre-release; **0.3.0** (2026-12-16, Tk)
-  is the rollback. The version lives in
+  checker return `v0.4.4` (installable, checksum found). It adds PO Change Quantity (PO Builder
+  schema 10, which 0.4.3 ignores, so every PC sharing a workspace must update together), the
+  reworked Choose Workspace window with its own taskbar button, and the server pilot's
+  peer sign-in, connection and workspace-move commands. Setup, source archive and
+  `SHA256SUMS.txt` were uploaded, downloaded anonymously and their hashes verified. The source is
+  commit `c43e452`, tagged `v0.4.4` in this repository. The packaged legacy self-test passed all
+  18 modules; the packaged Qt layout passed an offscreen startup smoke test, and a normal start
+  with isolated settings showed the Choose Open ERP Workspace window as an unowned window (its
+  own taskbar button); neither opened a workspace. **0.4.3**, **0.4.2** and **0.4.1** remain
+  available; **0.4.0** stays a manual-download pre-release; **0.3.0** (2026-12-16, Tk) is the
+  rollback. The version lives in
   `packages/master-front-end/src/master_front_end/__init__.py`.
   This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
