@@ -12,7 +12,7 @@ from employee_registry.persistence import Employee, EmployeeStore
 from erp_api.access_client import RemoteAccessStore
 from erp_api.client import ApiClient
 from erp_api.local import LocalApiServer
-from master_front_end.access import ADMIN_ROLE, OFFICE_ROLE, SHOP_FLOOR_ROLE, FULL_ACCESS, AccessStore, sign_in
+from erp_api.access import ADMIN_ROLE, OFFICE_ROLE, SHOP_FLOOR_ROLE, FULL_ACCESS, AccessStore, sign_in
 from master_qt import shell as shell_module
 from master_qt.connection import WorkspaceSession
 from master_qt.shell import ACCOUNTS_ON_SERVER, MasterQtShell

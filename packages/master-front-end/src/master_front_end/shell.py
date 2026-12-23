@@ -16,8 +16,9 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from erp_api.client import ApiClient
+from erp_api.access import ADMIN_PERMISSION, FULL_ACCESS, Access
+from erp_api.recovery import missing_known_module_exports, restore_database_from_exports
 from . import __version__
-from .access import ADMIN_PERMISSION, FULL_ACCESS, Access
 from .application_icon import apply_company_icon
 from .backup_dialog import show_backup_settings, show_host_snapshots
 from .company_profile_dialog import CompanyProfileDialog
@@ -31,7 +32,6 @@ from .module_registry import (
     set_schedule_rows_loader,
 )
 from .module_update_dialogs import TkModuleUpdates
-from .recovery import missing_known_module_exports, restore_database_from_exports
 from .session_timeout import DraftsDialog, SessionTimeout, change_timeout
 from .todo_window import TodoSettingsDialog, show_todo
 from .update_dialogs import UpdateChecker

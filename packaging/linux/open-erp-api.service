@@ -1,0 +1,33 @@
+# Runs the Open ERP API server (docs/linux-server-install.md).
+#
+#     sudo cp packaging/linux/open-erp-api.service /etc/systemd/system/
+#     sudo systemctl daemon-reload
+#     sudo systemctl enable --now open-erp-api
+#
+# Settings come from /etc/open-erp/api.env (see api.env.example).
+# Status: systemctl status open-erp-api      Logs: journalctl -u open-erp-api
+
+[Unit]
+Description=Open ERP API server
+Documentation=file:///opt/open-erp/code/docs/linux-server-install.md
+Wants=network-online.target postgresql.service
+After=network-online.target postgresql.service
+
+[Service]
+Type=exec
+User=openerp
+Group=openerp
+EnvironmentFile=/etc/open-erp/api.env
+WorkingDirectory=~
+ExecStart=/opt/open-erp/venv/bin/python -m uvicorn erp_api.server_pilot:create_pilot_app --factory --host ${OPEN_ERP_BIND_ADDRESS} --port ${OPEN_ERP_PORT} --ssl-certfile /etc/open-erp/tls/server.pem --ssl-keyfile /etc/open-erp/tls/server-key.pem --no-proxy-headers
+Restart=on-failure
+RestartSec=5
+# The server can change only its own home folder (/var/lib/open-erp) and the folders it is given
+# (documents and backups under /srv/open-erp), not the system or the code.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

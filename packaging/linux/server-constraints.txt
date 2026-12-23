@@ -1,0 +1,50 @@
+# Exact versions of everything the Open ERP server downloads from PyPI.
+#
+# These are the versions in the development environment the test suite runs with, so a server
+# runs the same software the tests checked. When that environment is upgraded, update this
+# file to match: tests/test_linux_server_kit.py fails until it does.
+# server-requirements.txt reads this file; it is not installed on its own.
+
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+charset-normalizer==3.5.2
+click==8.5.1
+et-xmlfile==2.0.0
+fastapi==0.168.0
+h11==0.16.0
+idna==3.22
+jaraco-classes==3.4.0
+jaraco-context==6.1.2
+jaraco-functools==4.6.0
+keyring==25.7.0
+more-itertools==11.2.1
+openpyxl==3.1.5
+opentelemetry-api==1.46.1
+pillow==13.0.0
+psycopg==3.3.9
+psycopg-binary==3.3.9
+pydantic==2.14.4
+pydantic-core==2.50.5
+pymupdf==1.26.5
+reportlab==4.4.4
+starlette==1.10.0
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+uvicorn==0.57.0
+
+# Builds Open ERP's own packages during the install. pip uses this copy only when it is
+# installed first and pip is told not to download its own (see server-requirements.txt).
+setuptools==84.2.1
+
+# Linux only: keyring's Linux credential store and what it needs. The development PC runs
+# Windows, so pip chose these versions for Ubuntu 24.04 with Python 3.12 (x86-64).
+cffi==2.1.1
+cryptography==51.0.1
+jeepney==0.9.0
+pycparser==3.12
+secretstorage==3.5.0
+
+# Windows only. They let the same two files install a Windows test copy.
+pywin32-ctypes==0.2.3
+tzdata==2026.6

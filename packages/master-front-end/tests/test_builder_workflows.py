@@ -23,7 +23,7 @@ from qms_common.database import create_database_file, create_recovery_snapshot
 from qms_common.theme import LIGHT, apply_theme
 from quote_builder.persistence import QuoteStore
 from quote_builder.quote_model import Quote, QuoteLineItem
-from master_front_end.recovery import restore_database_from_exports
+from erp_api.recovery import restore_database_from_exports
 
 
 @pytest.fixture

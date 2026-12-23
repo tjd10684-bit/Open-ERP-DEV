@@ -21,7 +21,7 @@ from erp_api.client import (
 )
 from erp_api.local import LocalApiServer
 from inspection_tools.models import InspectionTool
-from master_front_end.access import ADMIN_PERMISSION, FULL_ACCESS, Access
+from erp_api.access import ADMIN_PERMISSION, FULL_ACCESS, Access
 from master_qt import generated_files, material_certificates, metrology_library, tooling_library
 from master_qt.connection import WorkspaceSession
 from master_qt.material_certificates import MaterialCertificatesPage

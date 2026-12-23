@@ -5,7 +5,7 @@ from datetime import date
 
 import pytest
 
-from master_front_end.recovery import restore_database_from_exports
+from erp_api.recovery import restore_database_from_exports
 from master_schedule.board_model import STAGES, StationLoad
 from master_schedule.board_store import BoardStore
 from master_schedule.board_view import ShopBoard

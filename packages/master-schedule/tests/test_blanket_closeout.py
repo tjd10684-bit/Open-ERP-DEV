@@ -159,7 +159,7 @@ def test_a_blanket_is_closed_out_once_and_then_locked(blanket):
 
 
 def test_agent_blanket_query_reports_the_closeout(blanket):
-    from master_front_end.access import Access
+    from erp_api.access import Access
     from master_schedule.agent_api import query_blankets
 
     save_closeout(build_closeout_plan(blanket.order.entity_id, today=TODAY))

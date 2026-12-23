@@ -7,6 +7,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox
 
+from erp_api.access import FULL_ACCESS, Access, sign_in
 from inspection_tools import db as metrology_db
 from qms_common.database import (
     DatabaseRegistry, configure_database, create_database_file,
@@ -16,7 +17,6 @@ from qms_common.measurement_modules.host import start_measurement_modules, stop_
 from qms_common.theme import apply_saved_theme
 from qms_common import sync_guard
 from . import __version__
-from .access import FULL_ACCESS, Access, sign_in
 from .application_icon import set_window_icon as _set_window_icon
 from .diagnostics import log_exception, log_path, logger, setup_logging
 from .example_setup import create_example_database, example_database_path, register_example_on_first_run

@@ -11,7 +11,6 @@ from erp_api.local import LocalApiServer
 from job_traveler.document_gathering import collect_documents
 from job_traveler.job_model import Job
 from job_traveler.persistence import JobStore
-from master_front_end import document_inbox as inbox
 from part_builder import folder_cleanup, lifecycle
 from part_builder.folders import ensure_part_build_folder
 from part_builder.part_model import PartBuild
@@ -55,6 +54,7 @@ def shop(tmp_path, monkeypatch, client):
 
 
 def test_inbox_folder_moves_and_packets_use_api_records_and_local_files(shop, client):
+    inbox = pytest.importorskip("master_front_end.document_inbox", reason="the Tk document inbox is desktop-only")
     root, build = shop
     order = PurchaseOrder(customer="Example", po_number="123", date_received="2026-10-08")
     line = order.add_line_item("TEST", "A", 10, "2026-11-01", build.entity_id)

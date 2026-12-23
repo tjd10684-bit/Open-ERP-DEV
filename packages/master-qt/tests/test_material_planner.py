@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from erp_api.client import ApiClient
 from erp_api.local import LocalApiServer
-from master_front_end.access import Access, FULL_ACCESS
+from erp_api.access import Access, FULL_ACCESS
 from master_qt import generated_files
 from master_qt.connection import WorkspaceSession
 from master_qt.material_planner import LineDialog, MaterialPlannerPage

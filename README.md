@@ -64,6 +64,7 @@ Open_ERP/
 ├── docs/
 │   └── adr/                # short write-ups of significant structural/technical decisions
 ├── packaging/              # builds OpenERP.exe and the Setup installer for coworkers (see its README)
+│   └── linux/              # shop server install kit (see docs/linux-server-install.md)
 ├── HANDOFF.md              # running notes for the next working session
 └── .vscode/                 # shared editor settings; open Open_ERP_v001.code-workspace for all modules
 ```
@@ -102,10 +103,11 @@ Every module in the sidebar is now a working module.
 By default, the primary desktop workflows use the [ERP API](./packages/erp-api/README.md).
 All six Finance tabs switch together; reports and original bank files use the same API host,
 while exports are generated on the desktop. Without API mode, standalone behavior is unchanged.
-**Server Workspaces...** is a separate [private HTTPS setup pilot](./packages/erp-api/README.md#start-a-private-https-setup-pilot)
+The chooser's **Private Server** tab connects to a separate [private HTTPS setup pilot](./packages/erp-api/README.md#start-a-private-https-setup-pilot)
 for account sign-in, administrator setup and the business screens already checked for server
 use ([what the server workspace opens](./packages/erp-api/README.md#what-the-server-workspace-opens)).
-It never needs database credentials on the desktop.
+It never needs database credentials on the desktop. To set up the shop server itself, follow the
+[Linux server install guide](./docs/linux-server-install.md).
 **Example Workspace...** (the arrow beside **Open Existing...** in the startup chooser) offers
 linked sample records covering costing, quotes, blanket/releases, board progress, machine
 capacity, employees/time and planning.

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from master_front_end.access import ADMIN_PERMISSION, Access, FULL_ACCESS
+from erp_api.access import ADMIN_PERMISSION, Access, FULL_ACCESS
 from erp_api.access_client import RemoteAccessStore
 from erp_api.maintenance_client import RemoteBackups
 from master_front_end.diagnostics import about_text, log_dir

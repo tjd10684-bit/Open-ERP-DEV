@@ -20,8 +20,8 @@ from crystal_ball.projection_model import (
     AVERAGE_YEARS, QUANTITY, REVENUE, PartRecord, filter_parts, rank_parts, summarize,
 )
 from crystal_ball.stock_label import average_text, label_title, save_stock_label
+from erp_api.access import ADMIN_PERMISSION, FULL_ACCESS, Access
 from erp_api.client import ApiClient, RemoteCrystalBallStore
-from master_front_end.access import ADMIN_PERMISSION, FULL_ACCESS, Access
 from qms_common.inflation import UPDATE_LABEL, refresh_cpi
 
 from .charts import ChartView, pen, text

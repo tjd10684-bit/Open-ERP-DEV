@@ -1344,7 +1344,7 @@ def test_agent_api_opens_the_exact_saved_part_in_part_builder(tmp_path, monkeypa
     import time
     from urllib.request import Request, urlopen
 
-    from master_front_end.access import Access
+    from erp_api.access import Access
     from part_builder.part_model import OperationLine, PartBuild
     from part_builder.persistence import PartBuildStore
     from qms_common import database as suite_database
@@ -1696,7 +1696,7 @@ def test_agent_api_lists_and_opens_only_allowed_files_in_a_saved_po_folder(tmp_p
     from types import SimpleNamespace
 
     from master_front_end import module_registry
-    from master_front_end.access import Access
+    from erp_api.access import Access
     from po_builder.persistence import PurchaseOrderStore
     from po_builder.po_model import PurchaseOrder
     from qms_common import documents

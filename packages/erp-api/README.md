@@ -27,6 +27,11 @@ session every 30 seconds, and closes the workspace window when the session or ro
 
 ### Start a private HTTPS setup pilot
 
+**On the shop's Linux server**, follow the
+[Linux server install guide](../../docs/linux-server-install.md) instead. It does these steps
+with the install kit in [packaging/linux](../../packaging/linux). The steps below describe each
+piece in general terms, with Windows examples.
+
 1. Select the workspace on the **host**: run `python -m erp_api.server_database save` under the
    OS account that will run the API, or set `OPEN_ERP_DATABASE_PATH` to an existing disposable
    SQLite file for testing. The command signs in once, refuses a database Open ERP cannot use
@@ -61,10 +66,12 @@ session every 30 seconds, and closes the workspace window when the session or ro
    For a private workstation pilot, bind explicitly to the host's private address, limit
    access with the host firewall, and set `OPEN_ERP_PILOT_HOST` to the certificate's exact
    DNS name. Do not bind a public interface or turn off certificate verification.
-4. Open **Server Workspaces...** in the desktop workspace picker and sign in. The administrator
-   panel provides company settings, document-folder status, backup settings/test backup, and
-   account onboarding. Accounts assigned a business role on the host can open the screens
-   described in [What the server workspace opens](#what-the-server-workspace-opens).
+4. In the desktop's workspace chooser, open the **Private Server** tab and sign in. In the Qt
+   desktop, the Database menu has Company Profile, Document Folder and Backup Settings.
+   Creating more accounts needs the older Tk window's **Server Workspaces...** setup panel for
+   now (see [Server account setup and recovery](#server-account-setup-and-recovery)). Accounts
+   assigned a business role on the host can open the screens described in
+   [What the server workspace opens](#what-the-server-workspace-opens).
 5. To initialize or locate the shared folder, run this on the API host with its workspace
    configuration, then check **Shared Documents** in the desktop:
 
@@ -84,8 +91,11 @@ session every 30 seconds, and closes the workspace window when the session or ro
 - On the trusted server host, run `python -m erp_api.auth_admin` from an interactive terminal
   under the same workspace configuration as the API. Verify the displayed database before
   entering credentials. Bootstrap succeeds only while no accounts exist.
-- A signed-in administrator can list and create accounts, disable or re-enable them, and
-  reset passwords for accounts without a business role. Use the `is_admin` flag at creation to provision a second administrator.
+- Through the API, a signed-in setup administrator can list and create accounts, disable or
+  re-enable them, and reset passwords for accounts without a business role. Use the `is_admin`
+  flag at creation to provision a second administrator. The Qt desktop has no screen for this
+  yet (Users & Permissions is greyed out on a server workspace), and `auth_admin` creates only
+  the first administrator, so further accounts need the older Tk window's setup panel for now.
   The API refuses to disable the last active administrator. Disabling an account does not
   change Employee Registry records.
 - If no administrator can sign in, a trusted server operator can run
@@ -183,9 +193,11 @@ menu's settings, document and backup commands follow the role too (see below).
   The CPI update records the signed-in person, not a name typed on the PC.
 - **Backups belong to the server's setup administrators:** Create Recovery Snapshot Now and
   Backup Settings use the setup routes (`POST /v1/backups/snapshots`, `/v1/backups/policy`).
-  Snapshots are restored on the server PC, and accounts and roles are managed there
-  (`python -m erp_api.auth_admin`), so Browse and Restore Host Snapshots and Users &
+  Snapshots are restored on the server PC, and business roles are granted there
+  (`python -m erp_api.auth_admin --role`), so Browse and Restore Host Snapshots and Users &
   Permissions stay greyed out on a PC (`/v1/backups/restore` and `/v1/access` are not served).
+  Qt has no screen for adding accounts yet (see
+  [Server account setup and recovery](#server-account-setup-and-recovery)).
 - **Unsaved drafts stay on each PC,** in a separate folder for each server workspace and
   account (`Server drafts` in the Open ERP settings folder, `%APPDATA%\Open ERP`).
 - Routes the Qt screens do not use are not served: adding PO lines to a plan in one step
@@ -588,6 +600,10 @@ Closing it stops its API, not PostgreSQL. The normal desktop launcher still uses
 
 ## Install
 
-```powershell
-pip install -e .\packages\erp-api
-```
+The desktop installs this package with the rest of Open ERP (see the root
+[README's Getting started](../../README.md#getting-started)). A server installs it with the
+locked list in [packaging/linux/server-requirements.txt](../../packaging/linux/server-requirements.txt),
+following the [Linux server install guide](../../docs/linux-server-install.md#4-download-and-install-open-erp).
+Do not install only this folder (`pip install -e .\packages\erp-api`): its other Open ERP
+packages are listed by name, so pip would look for them on the public package index, where
+unrelated packages share some of those names.

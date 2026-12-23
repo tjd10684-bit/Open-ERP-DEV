@@ -20,7 +20,7 @@ from qms_common.record_folders import PART_BUILD, set_record_folder
 from quote_builder.persistence import QuoteStore
 from quote_builder.quote_model import Quote, QuantityTier
 
-from master_front_end.recovery import (
+from erp_api.recovery import (
     missing_known_module_exports, restore_database_from_exports, restore_database_from_sqlite,
 )
 
@@ -319,7 +319,7 @@ def test_invalid_suite_export_removes_failed_restore(tmp_path, damage):
 def test_complete_example_round_trip_preserves_every_table_value(tmp_path, monkeypatch):
     from collections import Counter
     from datetime import date
-    from master_front_end.access import ensure_schema as ensure_access_schema
+    from erp_api.access import ensure_schema as ensure_access_schema
     from master_front_end.example_data import build_example_database
     from qms_common.document_cleanup import ensure_schema as ensure_cleanup_schema
     from qms_common.inflation import ensure_schema as ensure_cpi_schema

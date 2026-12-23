@@ -1,11 +1,13 @@
-"""The API and the Qt client must not load Tk (ADR 0027).
+"""The API and the Qt client must not load Tk (ADR 0027), and the server must not need the desktop.
 
 The probe imports every API module (except the Tk schedule preview tool) and every Qt module in a
 fresh process and records each module that imports tkinter. The API must stay Tk-free. Qt's remaining Tk importers are listed in
 ``KNOWN_QT_TK_IMPORTERS`` and may only shrink: a new importer fails, and so does a listed module
 that no longer imports tkinter, so the list stays accurate until it is empty. Only imports run
-while loading are seen, not ones inside functions, so a second check also runs every server setup
-step on a new database with Tk unavailable.
+while loading are seen, not ones inside functions, so a second check sets up a new database as a
+server install does (packaging/linux/server-requirements.txt): with Tk and the desktop packages
+(master-front-end, the Qt client and PySide6) missing, it imports every API module and runs every
+server setup step.
 """
 
 import json
@@ -94,8 +96,14 @@ def test_qt_tk_importers_only_shrink(tk_importers):
 
 
 SERVER_SETUP = r"""
-import pathlib, sys, tempfile
-sys.modules["tkinter"] = None  # As on a Linux server without Tk: importing it fails.
+import importlib, pathlib, pkgutil, sys, tempfile
+# As on a server install, which has neither Tk nor the desktop packages: importing them fails.
+for name in ("tkinter", "master_front_end", "master_qt", "PySide6"):
+    sys.modules[name] = None
+import erp_api
+for module in pkgutil.walk_packages(erp_api.__path__, "erp_api."):
+    if module.name != "erp_api.schedule_preview":
+        importlib.import_module(module.name)
 from qms_common.database import configure_database, create_database_file, open_connection
 from erp_api.server_migration import schema_steps
 with tempfile.TemporaryDirectory() as folder:
@@ -106,7 +114,7 @@ with tempfile.TemporaryDirectory() as folder:
 """
 
 
-def test_server_setup_runs_without_tk():
+def test_server_setup_runs_without_tk_or_the_desktop():
     # Setting up a new database seeds starter data, which runs code the import probe never sees.
     result = subprocess.run([sys.executable, "-c", SERVER_SETUP], capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stderr[-3000:]

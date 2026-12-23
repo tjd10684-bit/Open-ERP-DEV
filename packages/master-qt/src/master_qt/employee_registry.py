@@ -11,10 +11,10 @@ from PySide6.QtWidgets import (
     QScrollArea, QSplitter, QTextEdit, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from erp_api.access import Access
 from erp_api.client import ApiClient, RemoteEmployeeRegistryStore
 from employee_registry.folders import ensure_employee_folder
 from employee_registry.persistence import EMPLOYMENT_TYPES, PAY_BASES, Employee
-from master_front_end.access import Access
 from qms_common.database import DatabaseError
 from qms_common.document_store import DocumentStoreError, current_document_root, list_documents
 from qms_common.record_folders import EMPLOYEE, locate_record_folder

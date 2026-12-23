@@ -20,7 +20,7 @@ from erp_api.client import ApiClient, RemoteCrystalBallStore
 from erp_api.local import LocalApiServer
 from job_traveler import po_review
 from job_traveler.persistence import JobStore
-from master_front_end.access import FULL_ACCESS
+from erp_api.access import FULL_ACCESS
 from master_qt import generated_files, job_builder
 from master_qt.connection import WorkspaceSession
 from master_qt.drafts import DraftsDialog

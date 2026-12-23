@@ -312,6 +312,8 @@ found" when the stored file is missing, and, given a `root_provider`, stores fil
 document root as root-relative links. `register_file_drop(widget, handler,
 include_children=True)` makes a whole area a drop target and leaves any FileField inside it
 alone. Drag and drop uses `tkinterdnd2`, loaded into the running Tk interpreter on first use.
+The desktop package (`master-front-end`) installs it, not `qms-common`, so a server install
+leaves it out.
 If the package is missing or fails to load, or `OPEN_ERP_DISABLE_DRAG_AND_DROP=1` is set,
 fields fall back to Browse only.
 

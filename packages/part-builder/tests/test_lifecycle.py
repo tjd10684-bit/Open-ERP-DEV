@@ -670,7 +670,7 @@ def test_inspection_part_choice_warns_and_can_cancel(screen, monkeypatch):
 
 
 def test_lifecycle_is_preserved_in_recovery_exports_and_drafts(screen, tmp_path):
-    from master_front_end.recovery import restore_database_from_exports
+    from erp_api.recovery import restore_database_from_exports
 
     frame, errors, _infos = screen
     entity_id = frame.current_build_id

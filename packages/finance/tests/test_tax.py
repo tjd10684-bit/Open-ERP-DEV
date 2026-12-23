@@ -9,7 +9,7 @@ import pytest
 from expense_tracker.expense_model import ExpenseLine
 from expense_tracker.persistence import ExpenseStore
 from finance.tax import DATE_WARNING, UNMAPPED, export_report, load_report, save_mapping
-from master_front_end.recovery import restore_database_from_exports
+from erp_api.recovery import restore_database_from_exports
 from qms_common import database
 
 

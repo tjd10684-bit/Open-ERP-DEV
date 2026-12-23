@@ -1,0 +1,42 @@
+# Everything the Open ERP API server installs, and nothing from the desktop app.
+#
+# Run it from the top folder of the Open ERP code (the folder that holds HANDOFF.md), with
+# the server's own Python environment:
+#
+#     cd /opt/open-erp/code
+#     sudo /opt/open-erp/venv/bin/pip install -c packaging/linux/server-constraints.txt setuptools
+#     sudo /opt/open-erp/venv/bin/pip install --no-build-isolation -r packaging/linux/server-requirements.txt
+#
+# The first command installs the locked version of setuptools, the tool that packages Open
+# ERP's own folders. --no-build-isolation makes pip use it instead of downloading the newest.
+#
+# Always install with this file. Several package names (finance, invoicing, crystal-ball,
+# expense-tracker, time-tracker) belong to unrelated projects on PyPI; pip uses the folders
+# below instead only because they are all listed here together.
+#
+# Each package is installed as a link (-e) to its folder, so keep the code folder in place and
+# stop the server before updating it. Versions of everything downloaded from PyPI are locked in
+# server-constraints.txt. tests/test_linux_server_kit.py checks both lists.
+
+-c server-constraints.txt
+
+-e ./libs/qms_common
+-e ./packages/crystal-ball
+-e ./packages/customer-registry
+-e ./packages/employee-registry
+-e ./packages/erp-api
+-e ./packages/expense-tracker
+-e ./packages/finance
+-e ./packages/inspection-front-end
+-e ./packages/invoicing
+-e ./packages/job-traveler
+-e ./packages/ledger
+-e ./packages/master-schedule
+-e ./packages/material-certificates
+-e ./packages/material-planner
+-e ./packages/metrology-library
+-e ./packages/part-builder
+-e ./packages/po-builder
+-e ./packages/quote-builder
+-e ./packages/time-tracker
+-e ./packages/tooling-library

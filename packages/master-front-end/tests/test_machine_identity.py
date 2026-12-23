@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from master_front_end.recovery import restore_database_from_exports, restore_database_from_sqlite
+from erp_api.recovery import restore_database_from_exports, restore_database_from_sqlite
 from master_schedule.capacity import CapacityStore, Machine, capacity_text
 from part_builder.operation_rates import work_center_choices
 from qms_common import database

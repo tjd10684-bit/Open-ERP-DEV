@@ -32,7 +32,7 @@ from inspection_front_end.traveler_jobs import sync_traveler_inspection
 from job_traveler import po_review
 from job_traveler.scanning import scan_payload
 from master_front_end import __version__, module_registry
-from master_front_end.access import FULL_ACCESS
+from erp_api.access import FULL_ACCESS
 from master_qt import quality_builder, quality_inspection, quality_plan, shell
 from master_qt.connection import WorkspaceSession
 from master_qt.date_field import DateField

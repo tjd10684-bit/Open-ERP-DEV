@@ -43,7 +43,7 @@ class QtHarvester:
 
         from erp_api.client import ApiClient
         from erp_api.local import LocalApiServer
-        from master_front_end.access import FULL_ACCESS
+        from erp_api.access import FULL_ACCESS
         from master_front_end.example_data import build_example_database, build_example_inspection
         from master_qt.connection import WorkspaceSession
         from master_qt.shell import MasterQtShell

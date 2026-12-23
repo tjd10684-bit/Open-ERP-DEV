@@ -13,7 +13,7 @@ from erp_api.client import ApiClient
 from erp_api.local import LocalApiServer
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
-from master_front_end.access import FULL_ACCESS
+from erp_api.access import FULL_ACCESS
 from master_qt import opening
 from master_qt.connection import WorkspaceSession
 from master_qt.document_folder import DocumentFolderDialog

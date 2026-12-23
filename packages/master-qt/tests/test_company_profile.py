@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QColorDialog, QDialog, QFileDialog, 
 
 from erp_api.client import ApiClient, ApiError
 from erp_api.local import LocalApiServer
-from master_front_end.access import FULL_ACCESS
+from erp_api.access import FULL_ACCESS
 from master_qt import company_profile, shell as shell_module
 from master_qt.company_profile import CompanyProfileDialog, IconCropDialog, apply_window_icon
 from master_qt.connection import WorkspaceSession

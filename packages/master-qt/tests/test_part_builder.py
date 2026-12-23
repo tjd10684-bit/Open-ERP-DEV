@@ -367,7 +367,7 @@ def test_unsupported_part_dialog_is_not_silently_omitted_from_draft(app, tmp_pat
 
 
 def test_part_line_draft_opens_from_workspace_drafts(app, tmp_path, monkeypatch):
-    from master_front_end.access import FULL_ACCESS
+    from erp_api.access import FULL_ACCESS
     from master_qt.connection import WorkspaceSession
     from master_qt.drafts import DraftsDialog
     from qms_common.session_core import DraftStore, SessionSaveResult

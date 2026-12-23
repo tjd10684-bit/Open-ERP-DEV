@@ -30,7 +30,7 @@ from invoicing.persistence import InvoiceStore
 from job_traveler.persistence import JobStore, save_job_tree
 from job_traveler.traveler_factory import build_job_tree
 from master_front_end import module_registry
-from master_front_end.access import FULL_ACCESS
+from erp_api.access import FULL_ACCESS
 from master_qt import kanban_board
 from master_qt.blanket_dialogs import BlanketCloseoutDialog, BlanketTravelerDialog
 from master_qt.connection import WorkspaceSession

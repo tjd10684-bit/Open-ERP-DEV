@@ -32,7 +32,6 @@ def schema_steps() -> list[SchemaStep]:
     from invoicing.persistence import ensure_schema as invoicing
     from job_traveler.persistence import ensure_schema as jobs
     from ledger.persistence import ensure_schema as ledger, ensure_source_mappings
-    from master_front_end.access import ensure_schema as access
     from master_schedule.board_schema import ensure_board_schema, ensure_capacity_schema
     from master_schedule.persistence import ensure_schema as schedule
     from material_certificates.persistence import ensure_schema as certificates
@@ -50,6 +49,7 @@ def schema_steps() -> list[SchemaStep]:
     from tooling_library.churn_schema import ensure_churn_schema
     from tooling_library.persistence import ensure_schema as tooling
 
+    from .access import ensure_schema as access
     from .accounts import ensure_auth_schema
 
     return [

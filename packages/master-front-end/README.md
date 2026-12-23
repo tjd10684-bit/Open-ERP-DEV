@@ -475,7 +475,7 @@ delivered the small sidecar files, and only PCs running 0.2.23 or later write st
 
 ## Sign-in and permissions
 
-[access.py](./src/master_front_end/access.py) adds an opt-in, per-database Employee # sign-in.
+[access.py](../erp-api/src/erp_api/access.py) adds an opt-in, per-database Employee # sign-in.
 The shared picker shows an **Employee #** box when given an `authorize(path, number)` callback;
 `main()` passes `access.sign_in`, which reads the chosen file without changing its schema,
 skips the example database, and raises `AccessDenied` (the picker stays open with the message)

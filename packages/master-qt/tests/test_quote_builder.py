@@ -19,7 +19,7 @@ from customer_registry.customer_model import Contact, Customer
 from employee_registry.persistence import Employee, EmployeeStore
 from erp_api.client import ApiClient, ApiError
 from erp_api.local import LocalApiServer
-from master_front_end.access import FULL_ACCESS, Access
+from erp_api.access import FULL_ACCESS, Access
 from master_qt import generated_files
 from master_qt.connection import WorkspaceSession
 from master_qt.date_field import DateField

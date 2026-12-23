@@ -213,7 +213,7 @@ def test_legacy_routing_minutes_seed_once_and_preserve_explicit_zero(selected_da
 
 @pytest.mark.parametrize("export_kind", ["current", "legacy", "invalid"])
 def test_routing_minutes_recovery(selected_database, tmp_path, monkeypatch, export_kind):
-    from master_front_end.recovery import restore_database_from_exports
+    from erp_api.recovery import restore_database_from_exports
     rates = OperationRates()
     rates.save(100, [OperationRate("Inspect", 1, work_center="Inspection", routing_minutes=2.5)])
     snapshot = database.create_recovery_snapshot()

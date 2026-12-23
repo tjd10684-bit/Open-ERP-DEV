@@ -107,7 +107,7 @@ def test_entry_groups_fit_shell_and_preview_line_total(app, workspace, tmp_path)
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QGroupBox
 
-    from master_front_end.access import FULL_ACCESS
+    from erp_api.access import FULL_ACCESS
     from master_qt.connection import WorkspaceSession
     from master_qt.shell import MasterQtShell
 

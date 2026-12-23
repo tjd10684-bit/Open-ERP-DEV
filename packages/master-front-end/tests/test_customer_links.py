@@ -14,7 +14,7 @@ from qms_common.database import create_database_file, create_recovery_snapshot
 from quote_builder.persistence import QuoteStore
 from quote_builder.quote_model import Quote
 
-from master_front_end.recovery import restore_database_from_exports
+from erp_api.recovery import restore_database_from_exports
 
 
 def _links(path):

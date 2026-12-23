@@ -13,7 +13,7 @@ from finance.persistence import load_data
 from finance.reporting import details, export_details
 from invoicing.invoice_model import Invoice
 from invoicing.persistence import InvoiceStore
-from master_front_end.recovery import restore_database_from_exports
+from erp_api.recovery import restore_database_from_exports
 from po_builder.persistence import PurchaseOrderStore, historical_unit_prices
 from po_builder.po_model import PurchaseOrder
 from qms_common import database

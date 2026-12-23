@@ -20,7 +20,7 @@ from erp_api.client import ApiClient, RemotePurchaseOrderStore
 from erp_api.local import LocalApiServer
 from invoicing.invoice_model import Invoice
 from invoicing.persistence import InvoiceStore
-from master_front_end.access import FULL_ACCESS
+from erp_api.access import FULL_ACCESS
 from master_qt.connection import WorkspaceSession
 from master_qt.document_panel import DocumentList, DocumentPanel, DocumentSource
 from master_qt.po_builder import (

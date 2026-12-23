@@ -27,7 +27,7 @@ from finance.reconciliation import parse_interim_statement
 from finance.tax import UNMAPPED, TaxReport
 from invoicing.invoice_model import Invoice
 from ledger.persistence import close_accounting_period, ensure_schema
-from master_front_end.access import FULL_ACCESS
+from erp_api.access import FULL_ACCESS
 from master_qt.connection import WorkspaceSession
 from master_qt.finance import (
     CashPostingDialog,

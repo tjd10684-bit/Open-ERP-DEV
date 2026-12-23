@@ -14,8 +14,8 @@ from functools import partial
 from tkinter import Menu, Widget, messagebox, ttk
 from typing import TYPE_CHECKING, Callable, Optional
 
-from . import module_catalog
-from .access import ADMIN_PERMISSION, FULL_ACCESS, Access
+from erp_api import module_catalog
+from erp_api.access import ADMIN_PERMISSION, FULL_ACCESS, Access
 
 if TYPE_CHECKING:
     from erp_api.client import ApiClient

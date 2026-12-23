@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
+from .access import AccessConfig, Role
 from .client import ApiClient, ApiError, _error_message
-
-if TYPE_CHECKING:
-    from master_front_end.access import AccessConfig
 
 
 class RemoteAccessStore:
@@ -15,8 +11,6 @@ class RemoteAccessStore:
         self.client = client
 
     def load(self) -> AccessConfig:
-        from master_front_end.access import AccessConfig, Role
-
         data = self.client._request("GET", "/v1/access")
         try:
             return AccessConfig(

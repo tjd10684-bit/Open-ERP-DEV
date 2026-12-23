@@ -1,0 +1,18 @@
+# Starts open-erp-backup.service every night at 02:30 (server time), or at the next start-up
+# if the server was off then.
+#
+#     sudo cp packaging/linux/open-erp-backup.service packaging/linux/open-erp-backup.timer /etc/systemd/system/
+#     sudo systemctl daemon-reload
+#     sudo systemctl enable --now open-erp-backup.timer
+#
+# Next run: systemctl list-timers open-erp-backup.timer
+
+[Unit]
+Description=Nightly Open ERP database backup
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -12,13 +12,13 @@ from PySide6.QtWidgets import (
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
+from erp_api.access import Access, FULL_ACCESS, sign_in
 from erp_api.client import ApiClient
 from erp_api.local import LocalApiServer
-from master_front_end.access import Access, FULL_ACCESS, sign_in
-from master_front_end.example_setup import create_example_database, example_database_path
-from master_front_end.recovery import (
+from erp_api.recovery import (
     missing_known_module_exports, restore_database_from_exports, restore_database_from_sqlite,
 )
+from master_front_end.example_setup import create_example_database, example_database_path
 from master_front_end.sync_guard_dialog import in_use_message, stale_message
 from master_front_end.workspace_connection import ServerProfiles, ServerSession, connect_server
 from master_front_end.workspace_startup import start_local_api

@@ -13,9 +13,9 @@ from PySide6.QtWidgets import (
     QPushButton, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 
+from erp_api.access import ADMIN_PERMISSION, Access
 from erp_api.client import ApiClient, RemoteMetrologyStore
 from inspection_tools.models import CalibrationEvent, InspectionTool
-from master_front_end.access import ADMIN_PERMISSION, Access
 from qms_common.document_store import current_document_root, to_absolute
 from qms_common.documents import open_file
 from qms_common.record_search import ranked_search

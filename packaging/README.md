@@ -4,6 +4,9 @@ This folder turns the source tree into a Windows installer that coworkers can ru
 Python or VS Code. The result is a per-user install (no administrator rights needed) of
 `OpenERP.exe` with a Start menu shortcut, an optional desktop icon and an uninstaller.
 
+The shop server is installed differently, from this source tree with the kit in
+[linux/](./linux). Follow the [Linux server install guide](../docs/linux-server-install.md).
+
 | File | Purpose |
 |---|---|
 | `build.ps1` | One command that builds everything |

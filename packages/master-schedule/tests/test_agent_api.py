@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 from master_front_end.__main__ import _prepare_database
-from master_front_end.access import Access
+from erp_api.access import Access
 from invoicing.invoice_model import Invoice
 from invoicing.persistence import InvoiceStore
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild

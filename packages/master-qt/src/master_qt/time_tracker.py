@@ -14,8 +14,8 @@ from PySide6.QtWidgets import (
 )
 
 from employee_registry.persistence import Employee
+from erp_api.access import Access
 from erp_api.client import ApiClient, RemoteEmployeeStore, RemoteSessionStore
-from master_front_end.access import Access
 from time_tracker.persistence import WorkSession, daily_minutes, hours_text, parse_timestamp, validate_session
 
 from .requests import RequestOwner

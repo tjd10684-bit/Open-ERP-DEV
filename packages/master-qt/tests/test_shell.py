@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QSignalSpy, QTest
 
 from master_front_end import __version__
-from master_front_end.access import FULL_ACCESS, Access
+from erp_api.access import FULL_ACCESS, Access
 from master_front_end.module_registry import MODULES
 from master_qt.connection import WorkspaceSession
 from master_qt.shell import MasterQtShell

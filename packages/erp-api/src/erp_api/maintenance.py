@@ -22,6 +22,7 @@ from qms_common.database_targets import PostgreSQLTarget
 from qms_common.postgresql_backup import PostgreSQLBackupError, create_postgresql_snapshot
 
 from . import audit
+from .recovery import missing_known_module_exports, restore_database_from_exports
 
 logger = logging.getLogger(__name__)
 _SNAPSHOT_ID = r"[0-9]{8}-[0-9]{6}-[0-9]{6}"
@@ -146,10 +147,6 @@ def register(app: FastAPI) -> None:
                 raise HTTPException(404, "Recovery snapshot not found.")
             if any(item.resolve() != item for item in source.iterdir()):
                 raise HTTPException(409, "Recovery snapshot contains linked files.")
-            try:
-                from master_front_end.recovery import missing_known_module_exports, restore_database_from_exports
-            except ImportError as error:
-                raise HTTPException(503, "Install the Open ERP desktop recovery tools on the API host.") from error
             missing = missing_known_module_exports(source)
             destination = target.with_name(f"restored-{source.name}-{uuid4().hex}.sqlite3")
             restored = restore_database_from_exports(destination, source)

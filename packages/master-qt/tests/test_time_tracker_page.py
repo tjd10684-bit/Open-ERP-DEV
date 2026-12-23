@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from employee_registry.persistence import Employee, EmployeeStore
 from erp_api.client import ApiClient
 from erp_api.local import LocalApiServer
-from master_front_end.access import Access
+from erp_api.access import Access
 from master_qt import time_tracker
 from master_qt.time_tracker import TimeTrackerPage
 from master_qt.time_widgets import TimePicker, week_text

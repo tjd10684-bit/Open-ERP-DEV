@@ -18,8 +18,8 @@ import qtawesome
 
 from customer_registry.customer_model import Customer
 from customer_registry.folders import ensure_quotes_folder
+from erp_api.access import ADMIN_PERMISSION, FULL_ACCESS, Access
 from erp_api.client import ApiClient, RemoteOperationRates
-from master_front_end.access import ADMIN_PERMISSION, FULL_ACCESS, Access
 from part_builder.part_model import ASSEMBLY_PRICING_POLICIES, PartBuild
 from qms_common.inflation import UPDATE_LABEL
 from qms_common.database import DatabaseError

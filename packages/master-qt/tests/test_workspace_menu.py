@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 from erp_api.client import ApiClient
 from erp_api.local import LocalApiServer
 from erp_api.maintenance_client import RemoteBackups
-from master_front_end.access import ADMIN_ROLE, FULL_ACCESS, OFFICE_ROLE, SHOP_FLOOR_ROLE, Access
+from erp_api.access import ADMIN_ROLE, FULL_ACCESS, OFFICE_ROLE, SHOP_FLOOR_ROLE, Access
 from master_front_end.workspace_connection import ServerSession
 from master_qt import shell as shell_module, todo
 from master_qt.backups import BackupSettingsDialog, HostSnapshotsDialog

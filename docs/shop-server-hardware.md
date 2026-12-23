@@ -35,7 +35,8 @@ These are order-confirmed models, not hardware detected on a running server. The
 - [ ] Verify the server stays stable and temperatures stay in range under a representative load.
   If a UPS is fitted, verify that it can trigger a clean shutdown before relying on it.
 - [ ] Follow the [PostgreSQL server setup draft](./postgresql-server.md) for network checks and
-  a database backup and restore test using training data.
+  a database backup and restore test using training data. The
+  [Linux server install guide](./linux-server-install.md) walks through the software install.
 
 ## Optional Edgar hardware
 

@@ -6,11 +6,10 @@ import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
 from employee_registry.persistence import EmployeeStore
+from erp_api.access import AccessConfig, AccessStore, Role, all_permissions
 from qms_common.database import DatabaseError
 from qms_common.gui_helpers import center_window
 from qms_common.save_shortcut import SaveButton
-
-from .access import AccessConfig, AccessStore, Role, all_permissions
 
 ROLE_DEFAULT = "Role default"
 ALLOW = "Allow"

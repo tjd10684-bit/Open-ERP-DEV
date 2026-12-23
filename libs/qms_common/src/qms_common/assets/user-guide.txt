@@ -61,7 +61,8 @@ workspace file; its arrow offers Create Local Workspace... and Example
 Workspace... to practice with sample records. The chooser has its own taskbar
 button while it waits for you.
 
-Server Workspaces... is a private HTTPS setup pilot. Sign in with the username
+The chooser's Private Server tab (Server Workspaces... in the older Tk window)
+opens a private HTTPS setup pilot. Sign in with the username
 and password issued for your account, not your employee number. Only the
 server URL and workspace ID are remembered on this PC. Administrators can set up
 the company profile, check shared documents, test backups and manage accounts.

@@ -51,6 +51,9 @@ of shipped features. Mark items complete after their acceptance checks pass.
   an active administrator or accidentally open access.
 - [x] Integrate desktop server sign-in and first-run administrator setup for company,
   host-managed shared documents and backups, and user onboarding.
+- [ ] Bring account onboarding to the Qt client: a Server Accounts window for setup
+  administrators on the same account routes. Today only the older Tk window adds accounts after
+  the first.
 - [x] Serve only business routes that have been checked for server use (`SERVER_ROUTES` in
   `erp_api/server_routes.py`); the rest answer 404. Preserve local and example workspaces.
 

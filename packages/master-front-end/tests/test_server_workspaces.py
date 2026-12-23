@@ -7,7 +7,7 @@ import pytest
 
 from erp_api.accounts import AccessRole
 from erp_api.client import ApiError, AuthAuditEntry, UserSessionSummary, server_origin
-from master_front_end.access import all_permissions, built_in_role_access
+from erp_api.access import all_permissions, built_in_role_access
 from master_front_end.server_workspace_dialog import ServerAccountsDialog, ServerSessionsDialog, ServerWorkspaceDialog
 from master_front_end.workspace_connection import ServerProfiles, connect_server
 from master_schedule.schedule_model import ScheduleRow

@@ -19,7 +19,7 @@ from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
 from erp_api.client import ApiClient
 from erp_api.local import LocalApiServer
-from master_front_end.access import ADMIN_PERMISSION, FULL_ACCESS, Access
+from erp_api.access import ADMIN_PERMISSION, FULL_ACCESS, Access
 from master_qt import cpi, crystal_ball, crystal_ball_pricing
 from master_qt.connection import WorkspaceSession
 from master_qt.crystal_ball import CUSTOMER_COMPARISON, FORECASTING, PRICING, RANKINGS, CrystalBallPage

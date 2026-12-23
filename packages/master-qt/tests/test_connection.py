@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
 
 from erp_api.client import ApiError
-from master_front_end.access import Access, FULL_ACCESS
+from erp_api.access import Access, FULL_ACCESS
 from master_front_end.workspace_connection import ServerProfiles
 from master_qt.connection import (
     StaleCopyDialog, WorkspaceDialog, WorkspaceSession, connect_local, connect_private_server,

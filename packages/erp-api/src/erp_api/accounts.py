@@ -19,6 +19,8 @@ from qms_common.database import (
 )
 from qms_common.database_adapter import HybridRow
 
+from .access import ADMIN_PERMISSION, SCHEDULE_FULL_PERMISSION, SHOP_FLOOR_PERMISSIONS
+
 PASSWORD_ITERATIONS = 600_000
 SESSION_HOURS = 8
 LOGIN_WINDOW_SECONDS = 60
@@ -29,11 +31,6 @@ _DUMMY_SALT = bytes.fromhex("31d6cfe0d16ae931b73c59d7e0c089c0")
 _DUMMY_DIGEST = hashlib.pbkdf2_hmac("sha256", b"not-a-real-password", _DUMMY_SALT, PASSWORD_ITERATIONS)
 _DUMMY_PASSWORD_HASH = f"{_HASH_NAME}${PASSWORD_ITERATIONS}${_DUMMY_SALT.hex()}${_DUMMY_DIGEST.hex()}"
 _ACCOUNT_COLUMNS = "id, username, employee_id, is_admin, active"
-
-# Desktop permission keys (master_front_end.access), restated here so the API stays independent of the desktop.
-ADMIN_PERMISSION = "access_admin"
-SCHEDULE_FULL_PERMISSION = "master_schedule_full"
-SHOP_FLOOR_PERMISSIONS = frozenset({"master_schedule", "inspection_front_end", "job_traveler", "time_tracker"})
 
 
 class AccountConflict(ValueError):

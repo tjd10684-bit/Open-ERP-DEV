@@ -6,8 +6,8 @@ from tkinter import messagebox
 import pytest
 
 from employee_registry.persistence import Employee, EmployeeStore
-from master_front_end import access as access_module
-from master_front_end.access import (
+from erp_api import access as access_module
+from erp_api.access import (
     ADMIN_PERMISSION,
     ADMIN_ROLE,
     FULL_ACCESS,
@@ -270,7 +270,7 @@ def test_picker_without_authorize_has_no_employee_field(root):
 
 
 def test_recovery_restores_permissions(isolated_database, tmp_path):
-    from master_front_end.recovery import restore_database_from_exports
+    from erp_api.recovery import restore_database_from_exports
 
     ids = _setup()
     snapshot = database.create_recovery_snapshot()

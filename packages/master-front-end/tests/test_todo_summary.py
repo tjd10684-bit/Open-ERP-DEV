@@ -4,7 +4,7 @@ from datetime import date, timedelta
 import pytest
 
 from master_front_end import todo_window
-from master_front_end.access import Access
+from erp_api.access import Access
 from master_front_end.shell import MasterShell
 from master_front_end.todo_summary import (
     INVOICE, PO, QUOTE, TodoSettings, build_summary, invoice_items, load_settings, load_summary, pick_message, po_items,

@@ -19,7 +19,7 @@ from finance.reconciliation import (
 from finance.reporting import details
 from invoicing.persistence import InvoiceStore
 from qms_common.database import create_recovery_snapshot
-from master_front_end.recovery import restore_database_from_exports
+from erp_api.recovery import restore_database_from_exports
 
 
 def statement(tmp_path, rows, name="bank.csv"):

@@ -8,8 +8,12 @@
 > guide with a disposable workspace and a real restore before production use.
 
 This is for the **server administrator** - the one-time setup of the machine that holds the
-shared database. Day-to-day users connect to the HTTPS API through **Server Workspaces...**;
-they do not need PostgreSQL credentials.
+shared database. Day-to-day users connect to the HTTPS API from the workspace chooser's
+**Private Server** tab; they do not need PostgreSQL credentials.
+
+**Installing on the shop's Linux server?** Follow the step-by-step
+[Linux server install guide](./linux-server-install.md). This page explains the pieces in
+general terms.
 
 ## What this gives you
 
@@ -22,8 +26,9 @@ they do not need PostgreSQL credentials.
 - A dedicated, always-on machine on the shop's network (a modest PC is plenty for a small
   team; PostgreSQL is not the bottleneck at this scale).
 - A supported 64-bit OS. The shop server will run Linux (Ubuntu Server 24.04 LTS with
-  PostgreSQL 17). This guide still uses Windows paths with notes where Linux differs; a
-  Linux-first rewrite (systemd service and backup timer) is pending.
+  PostgreSQL 17); the [Linux server install guide](./linux-server-install.md) covers it step
+  by step, including the systemd service and nightly backup timer. This page uses Windows
+  paths in places, with notes where Linux differs.
 - Administrator access to that machine.
 - A fixed IP address or a stable hostname for the server, so clients can always find it.
 
@@ -117,6 +122,10 @@ HTTPS; PostgreSQL stays on the server and is not exposed to workstations.
    not use this account day to day - it is only for setup and administration.
 4. Let the installer start the service and set it to start automatically on boot.
 
+On Ubuntu there is no installer to download: install PostgreSQL 17 from the PostgreSQL
+project's own package source, as in
+[step 2 of the Linux guide](./linux-server-install.md#2-install-postgresql-17).
+
 ## 2. Create the Open ERP database and a restricted login
 
 Do **not** let the application connect as the `postgres` superuser. Create a dedicated
@@ -147,8 +156,9 @@ sudo -u postgres createuser openerp
 sudo -u postgres createdb --owner openerp open_erp
 ```
 
-In `pg_hba.conf`, allow that login on the local socket only (above the general entries), then
-reload PostgreSQL:
+Ubuntu's default `pg_hba.conf` already allows peer sign-in on the local socket
+(`local all all peer`), so no edit is needed there. On other systems, allow that login on the
+local socket only (above the general entries), then reload PostgreSQL:
 
 ```text
 local   open_erp   openerp   peer
@@ -193,9 +203,12 @@ as the server.
    (section 3). Use the connection ID that `server_database save` printed (`show` lists it
    again). With a password login, the password stays in the account's credential vault and is
    not included in the command; with peer sign-in there is no password.
-3. Run this manually first. Then schedule the same command with Windows Task Scheduler (or
-   cron on Linux), under that account with the same environment variables. Use an absolute
-   path to the Python executable from the Open ERP environment in the scheduled task.
+3. Run this manually first. Then schedule the same command under that account with the same
+   environment variables. On the shop's Linux server, the install kit's
+   `open-erp-backup.timer` does this nightly (see
+   [step 14 of the Linux guide](./linux-server-install.md#14-check-the-backups)); on Windows,
+   use Task Scheduler. Use an absolute path to the Python executable from the Open ERP
+   environment in the scheduled task.
 
    ```powershell
    $env:OPEN_ERP_POSTGRES_BACKUP_DIR = 'D:\OpenERPBackups'
@@ -205,9 +218,11 @@ as the server.
 
    The command prints the completed archive path or exits nonzero with an error. Verify it
    runs unattended, monitor failures and available space, and configure retention and a
-   protected off-server copy of the finished `*.dump` files. The app does not register a
-   scheduled task, mirror archives, or prune PostgreSQL backups. Nightly is a starting point
-   if losing up to a day of changes is acceptable.
+   protected off-server copy of the finished `*.dump` files. The app itself does not register
+   a scheduled task, mirror archives, or prune PostgreSQL backups. The Linux kit's backup
+   service deletes archives in the backup folder that are 14 or more days old, including PO
+   deletion snapshots, but makes no off-server copy. Nightly is a starting point if losing up
+   to a day of changes is acceptable.
 
 Manual snapshots requested through the private API are staged on this host and published
 with an audit entry for the requesting administrator. If the API reports an audit failure,
@@ -237,7 +252,7 @@ rather than to a saved archive, set up and test base backups with WAL archiving 
 ## 5. Connecting a client
 
 1. On each workstation, trust the API certificate's issuer and open Open ERP's workspace
-   picker. Choose **Server Workspaces...**.
+   chooser. Choose the **Private Server** tab.
 2. Enter the API's HTTPS URL and the Open ERP account username and password. The URL must
    match the certificate; do not enter PostgreSQL credentials.
 3. Confirm the workspace identity. Use host-granted Shop Floor or Office roles to test the

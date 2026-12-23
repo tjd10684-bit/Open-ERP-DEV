@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from employee_registry.persistence import Employee
-from master_front_end.access import AccessConfig, Role, all_permissions
+from erp_api.access import AccessConfig, Role, all_permissions
 
 from .requests import RequestOwner
 from .toggle_switch import ToggleSwitch

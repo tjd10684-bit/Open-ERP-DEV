@@ -1,0 +1,28 @@
+# Backs up the Open ERP database. open-erp-backup.timer starts it every night; to run one now:
+#
+#     sudo systemctl start open-erp-backup
+#
+# After a successful backup it deletes backups older than 14 days from the backup folder
+# (OPEN_ERP_POSTGRES_BACKUP_DIR in /etc/open-erp/api.env). That includes the copies the server
+# makes before deleting a purchase order and test backups made from the desktop, so copy any
+# backup you want to keep longer somewhere else. Logs: journalctl -u open-erp-backup
+
+[Unit]
+Description=Open ERP database backup
+Documentation=file:///opt/open-erp/code/docs/linux-server-install.md
+Wants=postgresql.service
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=openerp
+Group=openerp
+EnvironmentFile=/etc/open-erp/api.env
+WorkingDirectory=~
+ExecStart=/opt/open-erp/venv/bin/python -m qms_common.postgresql_backup --connection ${OPEN_ERP_BACKUP_CONNECTION}
+# Runs only after the backup succeeded. -mtime +13 matches files at least 14 days old.
+ExecStartPost=/usr/bin/find ${OPEN_ERP_POSTGRES_BACKUP_DIR} -maxdepth 1 -type f -name open-erp-*.dump -mtime +13 -delete
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes

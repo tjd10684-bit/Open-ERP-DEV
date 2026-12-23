@@ -6,7 +6,7 @@ import pytest
 
 from finance.finance_model import Adjustment
 from finance.persistence import ScenarioStore
-from master_front_end.recovery import restore_database_from_exports
+from erp_api.recovery import restore_database_from_exports
 from qms_common import database
 from qms_common.database import DatabaseError, create_recovery_snapshot
 

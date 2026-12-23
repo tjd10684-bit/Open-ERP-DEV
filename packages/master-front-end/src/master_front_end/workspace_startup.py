@@ -5,6 +5,7 @@ from pathlib import Path
 
 from customer_registry.persistence import ensure_schema as ensure_customer_schema
 from employee_registry.persistence import ensure_schema as ensure_employee_schema
+from erp_api.access import ensure_schema as ensure_access_schema
 from expense_tracker.persistence import ensure_schema as ensure_expense_schema
 from inspection_tools import db as metrology_db
 from inspection_tools.asset_tags import ensure_schema as ensure_tag_schema
@@ -21,7 +22,6 @@ from quote_builder.persistence import ensure_schema as ensure_quote_schema
 from time_tracker.persistence import ensure_schema as ensure_time_schema
 from tooling_library.persistence import ensure_schema as ensure_tooling_schema
 
-from .access import ensure_schema as ensure_access_schema
 from .example_dates import refresh_example_dates
 
 logger = logging.getLogger("open_erp")

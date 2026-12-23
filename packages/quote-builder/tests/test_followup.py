@@ -106,7 +106,7 @@ def test_list_shows_parts_salesperson_and_orders_open_quotes_by_reminder(selecte
 
 
 def test_follow_ups_survive_a_recovery_round_trip(selected_database, tmp_path, monkeypatch):
-    from master_front_end.recovery import restore_database_from_exports
+    from erp_api.recovery import restore_database_from_exports
     from qms_common.database import create_recovery_snapshot
 
     quote = saved_quote()

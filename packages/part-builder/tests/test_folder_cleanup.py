@@ -282,7 +282,7 @@ def test_monthly_reminder_is_shared_persistent_and_root_specific(shop):
 
 
 def test_recovery_roundtrip_preserves_cleanup_provenance(shop, tmp_path):
-    from master_front_end.recovery import restore_database_from_exports
+    from erp_api.recovery import restore_database_from_exports
 
     root, _folder, _build, _db = shop
     candidate = deleted(shop)

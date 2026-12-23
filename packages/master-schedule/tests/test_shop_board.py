@@ -6,7 +6,7 @@ import pytest
 
 from job_traveler.persistence import JobStore, save_job_and_traveler, save_job_tree
 from job_traveler.traveler_factory import build_job_and_traveler, build_job_tree
-from master_front_end.recovery import restore_database_from_exports
+from erp_api.recovery import restore_database_from_exports
 from master_schedule.board_model import STAGES, estimated_minutes, station_loads
 from master_schedule.board_store import BoardStore
 from master_schedule.gui import MasterScheduleFrame

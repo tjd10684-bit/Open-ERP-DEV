@@ -26,13 +26,22 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Stopping point (2026-12-23):** Committed the Linux server install kit and its
+  [guide](./docs/linux-server-install.md), plus the move of the shared sign-in, module-list and
+  restore code into `erp_api`. Nothing has run on the real server yet, and no release contains
+  the kit. Next session: build the Qt Server Accounts window (Open work, server-move item 10;
+  first ask the owner whether it should also grant roles), then release 0.4.5 with the kit
+  before installing on the real server. Also pending: the snapshot-rename retry (see Earlier
+  test-run flakiness).
 - **Direction ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)):** Qt replaces Tk. Tk is
   frozen: bug fixes only, no new features. Current step: make `erp_api` and `master_qt` load
   without Tk by splitting mixed logic/Tk modules. The API loads without Tk: since 2026-12-23
   `tests/test_toolkit_boundaries.py` imports every `erp_api` module (that found and fixed a leak
-    through `erp_api.settings`), runs every server setup step with tkinter blocked (that found the
-    role seeding importing Tk's `module_registry`; toolkit-neutral code now uses
-    `master_front_end.module_catalog`) and lists Qt's remaining Tk importers. Then close the
+    through `erp_api.settings`), runs every server setup step with tkinter and the desktop
+    packages blocked (that found the role seeding importing Tk's `module_registry`) and lists
+    Qt's remaining Tk importers. The shared sign-in, permission, module-list and restore code
+    moved from the desktop package into `erp_api` (`access`, `module_catalog`, `recovery`), so a
+    server installs no desktop packages. Then close the
   remaining gaps, run a one-week Qt shop trial and remove Tk.
 - **Shop server (decided 2026-12-23, [ADR 0028](./docs/adr/0028-linux-server-peer-authentication.md)):**
   Linux (Ubuntu Server 24.04 LTS, PostgreSQL 17); desktops
@@ -42,9 +51,14 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   `python -m erp_api.server_database save` (and `show`) saves the server account's connection
   after checking it can create tables and that the database is empty or already Open ERP, and
   prints the connection ID for scheduled backups. Both are covered by tests and the save command
-  ran against a throwaway PostgreSQL 17; peer sign-in has not run on Linux yet. Still to write:
-  systemd service and backup timer files and a Linux-first
-  [postgresql-server.md](./docs/postgresql-server.md).
+  ran against a throwaway PostgreSQL 17; peer sign-in has not run on Linux yet. The install kit
+  ([packaging/linux](./packaging/linux): locked server package list, systemd service, nightly
+  backup timer keeping 14 days, settings example and certificate script) and the step-by-step
+  [Linux server install guide](./docs/linux-server-install.md) were written on 2026-12-23. A
+  clean install into a server-only environment on Windows pulled in no desktop packages and
+  passed the API tests; `tests/test_linux_server_kit.py` keeps the kit in step with the code.
+  None of it has run on the real server yet, and no release contains it (v0.4.4 predates it).
+  The guide's "Known limits" lists what it does not cover yet.
 - **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.4)
   to every tester; 0.3.0 (Tk) stays available for rollback. Tk stays frozen until removal.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
@@ -82,7 +96,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The startup workspace chooser (owner-requested, 2026-12-23) lists workspaces by file name with
   Employee # first; **Open Existing...** carries Create Local and Example under its arrow, and
   right-click removes a list entry. It has no parent window, so it gets its own taskbar button.
-- **Latest validation:** For 0.4.4, after the workspace mover, the Choose Workspace rework and its
+- **Latest validation:** After the Linux server install kit and the `erp_api` module move
+  (2026-12-23), the full parallel suite passed **4,101 of 4,103 tests in 24 groups** in 5 min 49 s.
+  Both failures were the recurring `WinError 5` snapshot-publish failure (see Earlier test-run
+  flakiness), in `finance` and `master-schedule`; both files passed on a rerun (50 passed).
+  For 0.4.4, after the workspace mover, the Choose Workspace rework and its
   taskbar button (2026-12-23), the full parallel suite passed **4,096 tests in 24 groups** with
   no failures in about 4 minutes. After PO quantity changes, peer sign-in and the server connection
   command (2026-12-23), the full parallel suite passed **4,083 of 4,084 tests in 25 groups** in
@@ -120,8 +138,13 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   own unserved-route test does). In `master-qt`, Job Builder's
   `test_pdf_rechecks_after_replacement_prompt_and_blocks_out_of_sync_output` once found no traveler
   PDF under parallel load (2026-12-23); the click likely landed while Generate PDF was still
-  disabled. The `WinError 5` snapshot-publish failure also recurred once in `master-front-end`
-  (`test_recovery.py`). Both pass alone.
+  disabled. It passes alone. The `WinError 5` snapshot-publish failure keeps recurring: in
+  `master-front-end` (`test_recovery.py`) and, on 2026-12-23, in `finance` (`test_recovery.py`) and
+  `master-schedule` (`test_capacity.py`), in 4 of the 18 runs kept on the development PC. Each
+  passed on a rerun. Windows refused to rename a new snapshot's `.staging-` folder, probably
+  because another program (such as antivirus) still had one of its new files open. Follow-up:
+  retry that rename briefly in `publish_snapshot` (`qms_common/database.py`) before failing; a
+  shop PC could hit it too, and the snapshot then stops with an error instead of saving.
 - **Test isolation fixes (2026-12-21):** The self-test now clears its API routing and restores
   Metrology's database selection. The root `conftest.py` restores Metrology's selection after every test.
   Certificate saves and new POs now get strictly increasing timestamps
@@ -328,7 +351,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      the tables with each module's `ensure_schema`, then copy every table in one transaction,
      keeping IDs, timestamps, version counters and the workspace ID (this is a move). Reset
      identity counters such as `shop_board_events.id`. Building blocks: the recovery JSON exports
-     and `master_front_end.recovery.restore_database_from_exports`, which only writes SQLite today.
+     and `erp_api.recovery.restore_database_from_exports`, which only writes SQLite today.
      **Decided (2026-12-23):** a toolkit-neutral engine plus a server command now
      (`check` = full copy, checks and report, then roll back; `move` = re-runs every check, then
      commits), a Qt wizard later; only into an empty database or a fresh setup with no sign-ins
@@ -368,7 +391,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      certificate PDFs match their stored hashes. The root ID travels with the database and the
      marker; register the folder with `python -m erp_api.server_pilot --document-folder <folder>`.
      All links are root-relative except imported quote history's `source_file`, which is shown
-     as text only; leave it.
+     as text only; leave it. The [Linux guide's step 8](./docs/linux-server-install.md#8-copy-the-document-folder)
+     copies and registers the folder on the server.
   5. **Retire the Drive copies.** Archive the SQLite file as the rollback copy. Disable the old
      folder's root marker and make the folder read-only: each PC remembers the old location for
      the root ID (`document_roots.json`), so a live old marker would split the documents the way
@@ -379,10 +403,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      document root. SQLite backups are archived with the old file; finish or discard drafts
      before cutover (PostgreSQL drafts are per user on each PC).
   7. **Back up together.** Schedule server backups of PostgreSQL and the documents together;
-     restore drills test both.
-  8. **Decide file security.** On a network share, anyone with share access can open every file,
-     including employee files and pay. Either restrict the share with Windows permissions for the
-     first cutover, or serve files through the API (needed later for phones and remote access).
+     restore drills test both. The kit's nightly timer backs up the database only.
+  8. **Decide file security.** On a network share (Samba on the Linux server), anyone with share
+     access can open every file, including employee files and pay. Either restrict the share's
+     permissions for the first cutover, or serve files through the API (needed later for phones
+     and remote access). Until then the PCs keep using their Drive copy, even during a trial.
   9. **Longest pole.** Every module needs role-checked, audited server routes before production
      can move. Shared routes are written once; server mode adds the role check and the audit
      entry (`erp_api/server_routes.py`). Done: batch A (order to ship), batch B (Quality
@@ -398,6 +423,18 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      server's timeout (read at sign-in, so another PC's change applies at the next sign-in).
      None of this has run against a live PostgreSQL server yet. See the
      [roadmap](./docs/workspace-and-access-roadmap.md#3-server-side-permissions).
+  10. **Next: server accounts (decided 2026-12-23: a Qt window).** `auth_admin` creates only the
+      first administrator; Qt greys out Users & Permissions on a server, and its tooltip
+      (`ACCOUNTS_ON_SERVER` in `master_qt/shell.py`) wrongly points to `auth_admin`. Only Tk's
+      Server Workspaces panel can add accounts. Build a Qt "Server Accounts" window for setup
+      administrators on the existing `/v1/auth/accounts` routes (`ApiClient.user_accounts`,
+      `create_user_account`, `set_user_active`, `reset_user_password`), so any client can do the
+      same. Business roles are granted on the host by design (`auth_admin --role`, with a fresh
+      password, so a setup administrator cannot take over a role holder's account); decide with
+      the owner whether the window should grant roles too. Needed before a second person can use
+      the server. Then rewrite the in-app guide's account sentences (Manage Accounts, sessions,
+      audit history under "Choose a workspace" in `qms_common/assets/user-guide.txt`), which
+      still describe Tk's panel.
 - [ ] **Retire Tk** ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)), in order:
   1. Tk-free core: `erp_api` and `master_qt` import without tkinter, and Qt stops importing
      `master_front_end`. The API is done (`qms_common.session_core`); Qt's remaining importers
@@ -483,7 +520,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - **Dialogs** are centred with `qms_common.gui_helpers.center_window`. The main window's menu is a
   themed in-window ribbon; don't go back to a native menu bar (it ignores dark mode).
 - **New module tables** must be added to `qms_common/database.py`'s `_export_module_tables()` and
-  `master_front_end/recovery.py`'s `_MODULE_FILES`, or they won't survive a restore.
+  `erp_api/recovery.py`'s `_MODULE_FILES`, or they won't survive a restore.
 - **Reconciliation** periods with blank opening and closing balances are interim (unknown, not
   zero); use `is_interim` and `balance_summary`.
 - **Workflow:** during a session, keep a list of changes and run targeted tests. Before committing

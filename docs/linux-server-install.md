@@ -1,0 +1,637 @@
+# Installing the Open ERP server on Linux
+
+> **Status: written, not yet tried on a real server.** The files in
+> [`packaging/linux`](../packaging/linux) are checked by automated tests on Windows and against a
+> simulated Ubuntu 24.04 install, but nobody has followed this guide on a real Linux server yet.
+> Expect corrections after the first install. Try it first with a **copy** of the shop's
+> workspace while the shop keeps working as usual ([Trying it out first](#trying-it-out-first)),
+> and read the [known limits](#known-limits) before switching the shop over.
+
+This guide sets up the shop server: Ubuntu Server 24.04 LTS, PostgreSQL 17 and the Open ERP API
+that the desktop app connects to. It assumes no Linux experience; every command is given in full.
+
+Background: the [PostgreSQL server setup](./postgresql-server.md) (network plans and how the
+move works), [ADR 0023](./adr/0023-postgresql-multi-user-backend.md) (why PostgreSQL) and
+[ADR 0028](./adr/0028-linux-server-peer-authentication.md) (why there is no database password).
+
+## What gets installed
+
+The server runs the same Open ERP code as the desktops, from the same GitHub repository. It is
+not a separate program, and you don't use the Windows installer. You download the code with
+`git` and install only the server parts: the API (the part the desktops talk to) and the
+business logic behind it. They are listed in
+[`packaging/linux/server-requirements.txt`](../packaging/linux/server-requirements.txt). No
+windows, screens or desktop libraries are installed.
+
+```text
+Shop PCs: the Open ERP desktop app
+    |   HTTPS on port 8443, checked against the shop's own certificate
+    v
+Linux server: the Open ERP API (the open-erp-api service, running as the "openerp" account)
+    |   PostgreSQL's local connection; Linux vouches for the account, so there is no password
+    v
+PostgreSQL 17: the open_erp database
+    nightly backup (open-erp-backup.timer) -> /srv/open-erp/backups, kept 14 days
+```
+
+| What | Where on the server |
+| --- | --- |
+| Open ERP code, downloaded with git | `/opt/open-erp/code` |
+| The server's own Python | `/opt/open-erp/venv` |
+| Server settings | `/etc/open-erp/api.env` |
+| HTTPS certificate and key | `/etc/open-erp/tls` |
+| The shop's certificate authority (keep private) | `/etc/open-erp/ca` |
+| Home of the `openerp` account (its saved database connection) | `/var/lib/open-erp` |
+| Document folder | `/srv/open-erp/documents` |
+| Database backups | `/srv/open-erp/backups` |
+
+## Before you start
+
+- The server is assembled and passed the
+  [first power-on checks](./shop-server-hardware.md#first-power-on-checks).
+- A USB stick of 4 GB or more for the Ubuntu installer, and a Windows PC on the shop network.
+- **The same Open ERP version as the desktops.** Install the same version on the server and
+  the PCs, and update them together: they don't check each other's version yet, so a mismatch
+  can fail in confusing ways. Version 0.4.4 and older don't include the server files.
+- About two hours.
+
+**Reading the commands.** Type or paste each command on its own line. Replace:
+
+- `192.168.1.50` with your server's address (step 1 shows how to find it). It is only an
+  example.
+- `you` with the Linux login you create in step 1.
+
+Commands that start with `sudo` run as the administrator. The first one asks for your
+password; nothing shows while you type it. The "you should see" blocks are examples: dates,
+IDs and numbers will differ.
+
+## 1. Install Ubuntu Server
+
+1. On the PC, download **Ubuntu Server 24.04 LTS** from <https://ubuntu.com/download/server>
+   and write it to the USB stick with [Rufus](https://rufus.ie). Use 24.04 even if a newer
+   version is offered: Open ERP's server files are checked against the Python version that
+   comes with it.
+2. In the server's firmware (BIOS) settings, make it switch back on after a power cut. On ASUS
+   boards: **Advanced > APM Configuration > Restore AC Power Loss > Power On**.
+3. Start the server from the USB stick (on ASUS boards, press F8 while it starts for the boot
+   menu) and follow the installer:
+   - **Ubuntu Server**, not the minimized version.
+   - **Network:** leave the wired connection on automatic (DHCP). You fix its address below.
+   - **Storage:** use the entire 1 TB SSD. Untick **Set up this disk as an LVM group**: this
+     server doesn't need LVM, and its guided layout leaves much of the disk unused.
+   - **Profile:** your name, the server's name (for example `open-erp`), your login (`you` in
+     this guide) and a strong password. This is your administrator login; Open ERP gets its own
+     account in step 3.
+   - **Ubuntu Pro:** skip.
+   - **SSH:** tick **Install OpenSSH server**, so you can work on the server from a PC.
+   - **Featured server snaps:** none.
+4. When it finishes, choose **Reboot Now**, remove the USB stick and sign in on the server's
+   screen.
+5. Give the server a fixed address. Run `hostname -I` to see its current address. In the Deco
+   app, open **More > Advanced > Address Reservation**, add the server and reserve an address.
+   Restart with `sudo reboot`, sign in again and check that `hostname -I` shows the reserved
+   address.
+6. From now on you can work from the PC. In PowerShell:
+
+   ```powershell
+   ssh you@192.168.1.50
+   ```
+
+   Type `yes` the first time, then your password. Right-click pastes into the window.
+7. Set the time zone (the nightly backup runs at 02:30 server time) and install the updates:
+
+   ```bash
+   timedatectl list-timezones | grep America
+   sudo timedatectl set-timezone America/Chicago
+   sudo apt update
+   sudo apt full-upgrade -y
+   sudo reboot
+   ```
+
+   Use your own time zone from the list. The restart closes the connection; wait a minute and
+   connect again with `ssh`.
+
+## 2. Install PostgreSQL 17
+
+Ubuntu 24.04 comes with PostgreSQL 16. The server uses 17, from the PostgreSQL project's own
+package source, which also keeps it updated:
+
+```bash
+sudo apt install -y postgresql-common
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh
+sudo apt install -y postgresql-17 python3-venv git
+pg_lsclusters
+```
+
+The second command asks you to press Enter. `python3-venv` and `git` are for step 4. You should
+see:
+
+```text
+Ver Cluster Port Status Owner    Data directory              Log file
+17  main    5432 online postgres /var/lib/postgresql/17/main /var/log/postgresql/postgresql-17-main.log
+```
+
+PostgreSQL accepts connections only from the server itself. That is all Open ERP needs: the
+desktops never talk to it directly. Leave its settings as they are.
+
+## 3. Create Open ERP's account, database and folders
+
+Open ERP runs as its own Linux account, `openerp`, which has no password and can't sign in.
+PostgreSQL gets a login with the same name and lets that account in because Linux vouches for
+it ("peer" sign-in), so no database password is stored anywhere.
+
+```bash
+cd /tmp
+sudo adduser --system --group --home /var/lib/open-erp openerp
+sudo chmod 750 /var/lib/open-erp
+sudo -u postgres createuser openerp
+sudo -u postgres createdb --owner openerp open_erp
+sudo -u openerp psql -d open_erp -c 'SELECT current_user'
+```
+
+`cd /tmp` avoids a harmless "could not change directory" warning. The last command checks the
+sign-in; you should see:
+
+```text
+ current_user
+--------------
+ openerp
+(1 row)
+```
+
+Then create the folders, and let your own login read the backups and documents (this applies
+the next time you sign in):
+
+```bash
+sudo mkdir -p /srv/open-erp/documents /srv/open-erp/backups /etc/open-erp
+sudo chown openerp:openerp /srv/open-erp/documents /srv/open-erp/backups
+sudo chmod 750 /srv/open-erp/documents /srv/open-erp/backups
+sudo adduser "$USER" openerp
+```
+
+## 4. Download and install Open ERP
+
+```bash
+sudo git clone https://github.com/tjd10684-bit/Open-ERP-DEV.git /opt/open-erp/code
+cd /opt/open-erp/code
+sudo git tag --sort=-version:refname | head -5
+```
+
+The repository is public, so no GitHub login is needed. The last command lists the newest
+versions, newest first. Switch to the desktops' version, for example:
+
+```bash
+sudo git checkout v0.4.5
+ls packaging/linux
+```
+
+Git says you are in a "detached HEAD" state. That is normal: it means "exactly this version".
+`ls` must list the server files (`server-requirements.txt` and others); "No such file or
+directory" means that version is too old for this guide. Use `sudo` for every `git` command
+here: the code belongs to the administrator, and git refuses to work on it otherwise
+("dubious ownership").
+
+Now create the server's own Python and install the server parts, still in `/opt/open-erp/code`:
+
+```bash
+sudo python3 -m venv /opt/open-erp/venv
+sudo /opt/open-erp/venv/bin/pip install -c packaging/linux/server-constraints.txt setuptools
+sudo /opt/open-erp/venv/bin/pip install --no-build-isolation -r packaging/linux/server-requirements.txt
+/opt/open-erp/venv/bin/pip check
+```
+
+The first `pip` command installs the exact version of the tool that packages Open ERP's own
+folders. The second installs the server parts and the exact versions of everything they use
+(locked in `server-constraints.txt`), all as ready-made packages, so nothing needs compiling.
+`pip check` should say `No broken requirements found.`
+
+Always install with these two commands. Installing a single folder (for example
+`pip install -e packages/erp-api`) can download unrelated projects that happen to share names
+with Open ERP's parts, such as `finance` and `invoicing`.
+
+## 5. Connect Open ERP to its database
+
+Every Open ERP command on the server runs as the `openerp` account (`sudo -u openerp -H`), from
+the code folder. This one checks the sign-in and saves the database connection in that
+account's settings:
+
+```bash
+cd /opt/open-erp/code
+sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.server_database save --peer --database open_erp --username openerp
+```
+
+You should see:
+
+```text
+The database is empty. Open ERP starts a new workspace in it when the server first runs.
+Saved. Open ERP commands run by openerp now use open_erp on /var/run/postgresql:5432.
+Connection ID for scheduled backups: postgresql:6f1c...
+```
+
+Copy the whole connection ID, starting with `postgresql:`; step 10 needs it. Despite the first
+line, don't start the server yet: step 6 moves the shop's workspace in first. To list the
+saved connection again:
+
+```bash
+sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.server_database show
+```
+
+## 6. Move the shop's workspace onto the server
+
+The move copies every record from the desktop workspace file (SQLite) into PostgreSQL and
+compares every copied value. It keeps record numbers and the workspace's identity, so the
+document folder still matches. It only reads the file, and it refuses a database that already
+holds records, so it never overwrites work. Details are in
+[PostgreSQL server setup, section 6](./postgresql-server.md#6-migrating-an-existing-sqlite-database).
+
+Always start the server this way: a server started on an empty database doesn't create every
+table yet. A new shop with no workspace can create one on a PC (**Open Existing... > Create
+Local Workspace...** in the workspace chooser) and move that.
+
+**On the PC:**
+
+1. Close Open ERP on every PC, and wait until Google Drive shows that everything is up to date.
+   Work saved after the copy stays in the desktop copy only.
+2. Find the workspace file (the workspace chooser shows where it is), for example
+   `Shop.sqlite3`. Next to it:
+   - `Shop.open-erp-stamp.json` records the last save. Copy it too: the move uses it to refuse a
+     copy that is older than the newest work. Older workspaces may not have one.
+   - If `Shop.open-erp-in-use.json` is there, Open ERP is still open on a PC, or was not closed
+     properly. Close it there first; the file disappears when Open ERP closes.
+3. Open PowerShell in that folder (use `cd` and the folder's path) and copy both files to your
+   home folder on the server. Put quotes around names with spaces:
+
+   ```powershell
+   scp Shop.sqlite3 Shop.open-erp-stamp.json you@192.168.1.50:
+   ```
+
+**On the server**, hand both files to the `openerp` account. Give them the same short name,
+keeping their endings, so the move finds the stamp. Quote names with spaces here too, as in
+`~/"My Shop.sqlite3"`, and skip the second line if there is no stamp file:
+
+```bash
+sudo install -o openerp -g openerp -m 600 ~/Shop.sqlite3 /var/lib/open-erp/shop.sqlite3
+sudo install -o openerp -g openerp -m 600 ~/Shop.open-erp-stamp.json /var/lib/open-erp/shop.open-erp-stamp.json
+```
+
+Rehearse the move, then move:
+
+```bash
+cd /opt/open-erp/code
+sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.server_migration check /var/lib/open-erp/shop.sqlite3
+sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.server_migration move /var/lib/open-erp/shop.sqlite3
+```
+
+`check` does the whole move, checks it and undoes it; it ends with "Rehearsal passed. Nothing
+was kept; the PostgreSQL database is as it was." `move` repeats every check and keeps the
+result. It ends like this:
+
+```text
+Moved. The server now holds this workspace.
+  From: /var/lib/open-erp/shop.sqlite3
+  ...
+Next: keep the SQLite file as a backup, start the API, create the first server account,
+then check the records on the server before the shop stops using the desktop copy.
+```
+
+Keep `/var/lib/open-erp/shop.sqlite3` until you are sure the server's copy is good.
+
+## 7. Create the first administrator
+
+Server accounts are separate from the desktop sign-ins. Create the first one:
+
+```bash
+cd /opt/open-erp/code
+sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.auth_admin
+```
+
+It shows the database it works on, then asks for a username and a password of 12 or more
+characters, twice:
+
+```text
+Workspace database: open_erp on /var/run/postgresql:5432
+Administrator username: ...
+Created the initial administrator account '...'.
+```
+
+This account is the server's **setup administrator**: it can make backups and change server
+settings. To use the business screens too, give it the business **Admin** role. The command
+asks for the username and a new password (you can type the same one again):
+
+```bash
+sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.auth_admin --role admin
+```
+
+The same command changes an existing account's role (`--role shop_floor`, `--role office` or
+`--role none`), links an account to an employee number (`--employee`) or resets a forgotten
+administrator password (`--recover`).
+
+> **Not built yet: accounts for everyone else.** Only this first account can be created today.
+> **Users & Permissions** is greyed out on a server workspace, and `auth_admin` changes existing
+> accounts but can't create new ones.
+
+## 8. Copy the document folder
+
+The server keeps its own copy of the shop's document folder (drawings, certificates, PDFs).
+Open ERP recognizes the folder by a hidden `.open-erp-root` file inside it, so copy the whole
+folder, hidden file included.
+
+On the PC, **Database > Document Folder...** in Open ERP shows where the folder is. If Google
+Drive streams it, mark the folder **Available offline** first, so the copy doesn't wait for
+downloads. In PowerShell, go to the folder that contains it and copy it (this can take a
+while):
+
+```powershell
+scp -r "Shop documents" you@192.168.1.50:documents-copy
+```
+
+On the server, check that the hidden file arrived, put everything in place and register the
+folder:
+
+```bash
+ls -a ~/documents-copy
+sudo cp -a ~/documents-copy/. /srv/open-erp/documents/
+sudo chown -R openerp:openerp /srv/open-erp/documents
+cd /opt/open-erp/code
+sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.server_pilot --document-folder /srv/open-erp/documents
+```
+
+`ls -a` must list `.open-erp-root`, and the last command should print
+`Server document folder: /srv/open-erp/documents`. If the workspace file sits inside the
+document folder, the copy brings it along; that does no harm. If the shop never set up a
+document folder, skip the copy: the last command sets up the empty folder instead. Delete your
+copy afterwards with `rm -r ~/documents-copy`.
+
+> **Not decided yet: how the PCs reach this folder.** The desktops open documents straight from
+> a folder, so they will need a network share of `/srv/open-erp/documents`, or the server will
+> have to serve the files itself. That choice is still open ("Decide file security" in
+> [HANDOFF](../HANDOFF.md)). Until then, each PC keeps using its own copy, such as the Google
+> Drive one, which Open ERP finds by the same hidden file. That is also true while you try the
+> server out: anything a PC saves to documents goes into the shop's real folder.
+
+## 9. Make the HTTPS certificate
+
+The desktops talk to the server over HTTPS, so nobody on the network can read or change what
+is sent. This script creates the shop's own certificate authority (the first time only) and the
+server's certificate for its address:
+
+```bash
+cd /opt/open-erp/code
+sudo bash packaging/linux/make-certificates.sh 192.168.1.50
+```
+
+You should see:
+
+```text
+Created the shop certificate authority in /etc/open-erp/ca (valid for 10 years).
+Server certificate for 192.168.1.50, valid until Mar 31 14:02:11 2029 GMT:
+    /etc/open-erp/tls/server.pem and /etc/open-erp/tls/server-key.pem
+Install /etc/open-erp/tls/shop-ca.crt on every PC once, if not done already. "certutil -dump shop-ca.crt"
+on a PC must show this fingerprint:
+    Cert Hash(sha256): 3c5e...
+Then restart the API: sudo systemctl restart open-erp-api
+```
+
+Keep the fingerprint line handy. Ignore the last line for now; the API starts in step 12.
+
+Then, on **each PC** that will use Open ERP, in PowerShell:
+
+```powershell
+scp you@192.168.1.50:/etc/open-erp/tls/shop-ca.crt .
+certutil -dump shop-ca.crt
+```
+
+Check that its `Cert Hash(sha256)` line matches the one the script printed; that proves the
+file wasn't swapped on the way. Then trust it, from a PowerShell window opened with **Run as
+administrator**, in the same folder:
+
+```powershell
+certutil -addstore -f Root shop-ca.crt
+```
+
+Or double-click the file and choose **Install Certificate > Local Machine > Place all
+certificates in the following store > Trusted Root Certification Authorities**.
+
+The server certificate lasts 825 days. Before it runs out, or if the server's address changes,
+run the script again and restart the API; the PCs need nothing new. The shop's certificate
+authority can vouch only for private network addresses, never for websites, so trusting it
+doesn't put the PCs' web browsing at risk.
+
+## 10. Fill in the server settings
+
+```bash
+cd /opt/open-erp/code
+sudo install -m 640 -g openerp packaging/linux/api.env.example /etc/open-erp/api.env
+sudo nano /etc/open-erp/api.env
+```
+
+Change the three values marked `CHANGE`:
+
+- `OPEN_ERP_BIND_ADDRESS` and `OPEN_ERP_PILOT_HOST`: the server's address.
+- `OPEN_ERP_BACKUP_CONNECTION`: the connection ID from step 5.
+
+Keep each line as `NAME=value`, with no spaces or quotes. Save with **Ctrl+O** and **Enter**,
+then leave with **Ctrl+X**.
+
+## 11. Turn on the firewall
+
+Find the shop network's address range:
+
+```bash
+ip -4 route | grep 'proto kernel'
+```
+
+The range is the first thing on the line, for example `192.168.1.0/24` in
+`192.168.1.0/24 dev enp5s0 proto kernel scope link src 192.168.1.50`. Deco networks often use
+`192.168.68.0/22`. Allow SSH, and the API only from that range:
+
+```bash
+sudo ufw allow OpenSSH
+sudo ufw allow from 192.168.1.0/24 to any port 8443 proto tcp
+sudo ufw enable
+sudo ufw status
+```
+
+Answer `y` when `ufw enable` warns about SSH connections: the first rule keeps yours open.
+PostgreSQL stays closed to the network.
+
+## 12. Start the server
+
+```bash
+cd /opt/open-erp/code
+sudo cp packaging/linux/open-erp-api.service packaging/linux/open-erp-backup.service packaging/linux/open-erp-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now open-erp-api open-erp-backup.timer
+systemctl status open-erp-api --no-pager
+```
+
+These are system services: they start whenever the server starts, and the API restarts by
+itself if it stops unexpectedly. The status should say `active (running)`. The API's log has
+the details:
+
+```bash
+journalctl -u open-erp-api -n 50 --no-pager
+```
+
+It should include `Uvicorn running on https://192.168.1.50:8443 (Press CTRL+C to quit)`. Then
+check the whole chain (certificate, address and API) from the server:
+
+```bash
+curl --cacert /etc/open-erp/tls/shop-ca.crt https://192.168.1.50:8443/health
+```
+
+The answer `{"detail":"Missing or invalid API credential."}` means it works: the API answered
+over checked HTTPS and refused only because `curl` didn't sign in.
+
+## 13. Connect the PCs
+
+On a PC that trusts the certificate (step 9), start Open ERP. In the workspace chooser, open the
+**Private Server** tab and enter:
+
+- **Server URL (HTTPS):** `https://192.168.1.50:8443`
+- **Username** and **Password:** the account from step 7.
+
+Choose **Open Workspace**. Check that customers, jobs, the schedule and invoices look right
+before anyone relies on the server.
+
+## 14. Check the backups
+
+The database is backed up every night at 02:30, or as soon as the server is switched on if it
+was off then. Run one now and check it:
+
+```bash
+sudo systemctl start open-erp-backup
+sudo ls -lh /srv/open-erp/backups
+systemctl list-timers open-erp-backup.timer --no-pager
+```
+
+`ls` should list a file such as `open-erp-20270104-083012-<letters>.dump` (the time in the
+name is UTC), and `list-timers` shows the next run. If it failed,
+`journalctl -u open-erp-backup -n 50 --no-pager` says why.
+
+- **Backups older than 14 days are deleted**, including the ones the server makes before
+  deleting a purchase order and test backups made from the desktop. Copy any you want to keep
+  longer somewhere else.
+- **Documents aren't in the nightly backup.** Back up `/srv/open-erp/documents` separately.
+- **Copy backups off the server regularly**: a backup on the same machine is lost with it. For
+  example, from a PC:
+
+  ```powershell
+  scp "you@192.168.1.50:/srv/open-erp/backups/open-erp-*.dump" .
+  ```
+
+**Restore drill.** A backup only counts once it has been restored. Every few months, restore
+the newest one into a scratch database and look at it. `sudo ls -t /srv/open-erp/backups | head -1`
+shows the newest file's name:
+
+```bash
+cd /tmp
+sudo -u postgres createdb --owner openerp open_erp_restore_test
+sudo -u openerp pg_restore --exit-on-error --no-owner --no-acl --dbname open_erp_restore_test /srv/open-erp/backups/<newest file>
+sudo -u openerp psql -d open_erp_restore_test -c '\dt'
+sudo -u postgres dropdb open_erp_restore_test
+```
+
+`\dt` lists the restored tables; the last command deletes the scratch database. Never restore
+over `open_erp` itself
+([why](./postgresql-server.md#4-set-up-server-side-backups)).
+
+## 15. Restart test
+
+Check that everything comes back by itself after a restart:
+
+```bash
+sudo reboot
+```
+
+After a minute or two, connect from a PC again (step 13). On the server,
+`systemctl status open-erp-api --no-pager` should say `active (running)`.
+
+## Trying it out first
+
+For a first try, use a copy of the workspace while the shop keeps working in the desktop copy as
+usual, and use the server for testing only. When you are ready to switch for real, or want to
+try again with fresher data, start over with the newest file:
+
+```bash
+sudo systemctl stop open-erp-api
+cd /tmp
+sudo -u postgres dropdb open_erp
+sudo -u postgres createdb --owner openerp open_erp
+```
+
+`dropdb` deletes the server's database, including everything entered on it during the trial.
+Then repeat steps 6 and 7 with the newest file. If the documents changed, set the trial copy
+aside and repeat step 8 into a new, empty folder:
+
+```bash
+sudo mv /srv/open-erp/documents /srv/open-erp/documents-trial
+sudo mkdir /srv/open-erp/documents
+sudo chown openerp:openerp /srv/open-erp/documents
+sudo chmod 750 /srv/open-erp/documents
+```
+
+Start the API again with `sudo systemctl start open-erp-api`. The saved connection, the
+certificates, the settings and the services stay as they are.
+
+## Updating Open ERP
+
+Update the server and the desktops together, to the same version. On the server:
+
+```bash
+sudo systemctl start open-erp-backup
+sudo systemctl stop open-erp-api
+cd /opt/open-erp/code
+sudo git fetch --tags
+sudo git checkout v0.4.6
+sudo /opt/open-erp/venv/bin/pip install -c packaging/linux/server-constraints.txt setuptools
+sudo /opt/open-erp/venv/bin/pip install --no-build-isolation -r packaging/linux/server-requirements.txt
+sudo cp packaging/linux/open-erp-api.service packaging/linux/open-erp-backup.service packaging/linux/open-erp-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start open-erp-api
+```
+
+The first line makes a backup before anything changes; use the new version's name in
+`checkout`. Then check whether the new version added settings:
+`sudo diff packaging/linux/api.env.example /etc/open-erp/api.env` shows the differences. Your
+three changed values are expected; add anything else to your `api.env` and restart the API
+(`sudo systemctl restart open-erp-api`).
+
+For Ubuntu and PostgreSQL updates, run `sudo apt update` and `sudo apt full-upgrade -y` about
+once a month, outside working hours. Ubuntu installs its own security updates by itself, but
+not PostgreSQL's.
+
+## Troubleshooting
+
+| What you see | What it means |
+| --- | --- |
+| `systemctl status open-erp-api` says `failed` or `activating (auto-restart)` | Read `journalctl -u open-erp-api -n 100 --no-pager`; the rows below cover the usual causes. |
+| `cannot assign requested address` in the API log | The server's address isn't the one in `/etc/open-erp/api.env`. Check `hostname -I` and the Deco reservation. |
+| `address already in use` in the API log | Another program uses port 8443. |
+| A missing file in `/etc/open-erp/tls` in the API log | Run the certificate script (step 9). |
+| On a PC: "The server's HTTPS certificate could not be verified." | The PC doesn't trust the shop's certificate (step 9), or the URL's address isn't the certificate's. |
+| On a PC: "... did not answer within ... seconds" | The address is wrong, or the firewall's range doesn't include the PC (step 11). |
+| On a PC: "... is not running or refused the connection" | The API is stopped: `sudo systemctl start open-erp-api`. |
+| On a PC: "The Open ERP API returned an error (400)."; `curl` says `Invalid host header` | The URL's address isn't `OPEN_ERP_PILOT_HOST` in `api.env`. |
+| "Peer sign-in needs a PostgreSQL login named after this Linux account" | The command ran as your own login. Put `sudo -u openerp -H` in front of it. |
+| "This copy of shop.sqlite3 is older than work saved on ..." | Google Drive hadn't finished syncing. Let it finish, then copy both files again (step 6). |
+| "The PostgreSQL database already holds Open ERP records or server accounts" | The database isn't empty. To start over, see [Trying it out first](#trying-it-out-first). |
+| "An account already exists; first-administrator setup is no longer available." | There is an administrator already. Use `auth_admin --recover` to set its password. |
+| `fatal: detected dubious ownership in repository` | Use `sudo git`. |
+| "The specified PostgreSQL connection is not saved for this OS account." in the backup log | `OPEN_ERP_BACKUP_CONNECTION` in `api.env` doesn't match what `server_database show` lists (step 5). |
+
+## Known limits
+
+- **Not tried on a real server yet.** See the top of this guide.
+- **Only the first account can be created** (step 7). Accounts for everyone else need a new
+  feature.
+- **The PCs can't reach the server's document folder yet** (step 8).
+- **Always start with a move** (step 6): a server started on an empty database doesn't create
+  every table yet.
+- **One address only.** The API answers on one address, so there is no access from outside the
+  shop (Tailscale) and no server name yet.
+- **The desktop copy isn't locked after the switch.** Nothing stops a PC from opening the old
+  Google Drive workspace; work entered there never reaches the server. Remove it from each PC's
+  workspace list (right-click it in the workspace chooser) once the shop uses the server.
+- **Nightly backups cover the database only**, not the documents (step 14).
+- **No version check between the server and the desktops** (see [Before you start](#before-you-start)).

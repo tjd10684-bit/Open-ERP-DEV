@@ -94,9 +94,11 @@ def test_local_api_prepares_workspace_on_host_and_keeps_stable_identity(tmp_path
     import threading
 
     from erp_api.local import LocalApiServer
-    from master_front_end.__main__ import _prepare_database
     from qms_common import database
 
+    _prepare_database = pytest.importorskip(
+        "master_front_end.__main__", reason="desktop workspace start-up is desktop-only",
+    )._prepare_database
     path = create_database_file(tmp_path / "workspace.sqlite3")
     with database.open_connection(path) as connection:
         connection.execute("DELETE FROM suite_metadata WHERE key='workspace_id'")
@@ -199,7 +201,7 @@ def test_shared_settings_and_document_identity_use_host_database(server, sample_
 
 def test_users_and_permissions_round_trip_through_the_local_api(server, tmp_path, monkeypatch):
     from erp_api.access_client import RemoteAccessStore
-    from master_front_end.access import ADMIN_ROLE, OFFICE_ROLE, SHOP_FLOOR_ROLE, AccessStore, Role
+    from erp_api.access import ADMIN_ROLE, OFFICE_ROLE, SHOP_FLOOR_ROLE, AccessStore, Role
 
     monkeypatch.setattr(suite_database, "_database_path", create_database_file(tmp_path / "access.sqlite3"))
     admin = EmployeeStore.save(Employee(name="Avery Admin", employee_number="100"))
@@ -1408,9 +1410,8 @@ def test_api_errors_are_reported_like_database_errors(server):
 
 
 def test_sales_screen_lists_and_opens_customers_through_the_api(server, sample_invoice, monkeypatch):
+    sales = pytest.importorskip("master_front_end.sales", reason="the Tk Sales screen is desktop-only")
     import tkinter as tk
-
-    from master_front_end import sales
 
     CustomerStore.save(Customer(name="Example", customer_code="EX"), as_new=True)
     CustomerStore.save(Customer(name="Former", inactive=True), as_new=True)

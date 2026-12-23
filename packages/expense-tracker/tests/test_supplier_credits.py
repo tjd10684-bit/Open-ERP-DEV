@@ -11,7 +11,7 @@ from expense_tracker.persistence import ExpenseStore, ensure_schema
 from expense_tracker.reporting import breakdown, expense_rows, export_csv
 from finance.persistence import load_data
 from finance.tax import load_report
-from master_front_end.recovery import restore_database_from_exports
+from erp_api.recovery import restore_database_from_exports
 from qms_common import database
 
 
