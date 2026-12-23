@@ -28,9 +28,21 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 - **Direction ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)):** Qt replaces Tk. Tk is
   frozen: bug fixes only, no new features. Current step: make `erp_api` and `master_qt` load
-  without Tk by splitting mixed logic/Tk modules. The API already loads without Tk;
-  `tests/test_toolkit_boundaries.py` lists Qt's remaining Tk importers. Then close the
+  without Tk by splitting mixed logic/Tk modules. The API loads without Tk: since 2026-12-24
+  `tests/test_toolkit_boundaries.py` imports every `erp_api` module (that found and fixed a leak
+  through `erp_api.settings`) and lists Qt's remaining Tk importers. Then close the
   remaining gaps, run a one-week Qt shop trial and remove Tk.
+- **Shop server (decided 2026-12-23, [ADR 0028](./docs/adr/0028-linux-server-peer-authentication.md)):**
+  Linux (Ubuntu Server 24.04 LTS, PostgreSQL 17); desktops
+  stay Windows Qt. On Linux the server signs in to PostgreSQL by **peer authentication** (Linux
+  account = PostgreSQL login over the local socket, no stored password), because a headless
+  server has no unlocked credential vault after a restart; password logins still use the vault.
+  `python -m erp_api.server_database save` (and `show`) saves the server account's connection
+  after checking it can create tables and that the database is empty or already Open ERP, and
+  prints the connection ID for scheduled backups. Both are covered by tests and the save command
+  ran against a throwaway PostgreSQL 17; peer sign-in has not run on Linux yet. Still to write:
+  systemd service and backup timer files and a Linux-first
+  [postgresql-server.md](./docs/postgresql-server.md).
 - **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.3)
   to every tester; 0.3.0 (Tk) stays available for rollback. Tk stays frozen until removal.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
@@ -44,7 +56,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   See [master-qt/README.md](./packages/master-qt/README.md) for launch commands, tests and
   remaining gaps. Validate hardware capture, session handling and packaging before cutover;
   bundle QtAwesome's font data and licences when packaging the Qt client.
-  PO Builder now supports line cancellations and rescheduling with evidence. Job Builder
+  PO Builder now supports line cancellations, rescheduling and quantity changes with evidence
+  (**Change Quantity...**, Qt only: several lines at once, all or none, prices kept, never below
+  shipped or invoiced). Job Builder
   adds component drafts, job documents and traveler PDF packets. **Planning & Reports >
   Shop Board** opens separately from Master Schedule in Qt. A full-access refresh of either
   closes lines after 60 days in Paid. See [ADR 0026](./docs/adr/0026-invoiced-board-column.md).
@@ -63,7 +77,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Employee Registry groups its fields in boxes under a header and keeps an employee's files in a
   drawer that slides in from the right edge (`side_flyout.SideFlyout`, `document_panel.DocumentFlyout`);
   the owner is still reviewing that layout.
-- **Latest validation:** After server batch D (2026-12-23), the full parallel suite passed
+- **Latest validation:** After PO quantity changes, peer sign-in and the server connection
+  command (2026-12-24), the full parallel suite passed **4,083 of 4,084 tests in 25 groups** in
+  about 4 minutes. The one failure was the Tk keyboard-focus test
+  `test_alt_keyboard_shortcuts_navigate`; its file passed alone (8 passed). After server batch D (2026-12-23), the full parallel suite passed
   **4,072 of 4,073 tests in 24 groups** in 5 min 16 s. The one failure was a Job Builder PDF test
   that is timing-sensitive under parallel load (see Earlier test-run flakiness); it passed alone six
   times and with its file. After server batches B and C (2026-12-23), the full parallel suite
@@ -301,6 +318,23 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      keeping IDs, timestamps, version counters and the workspace ID (this is a move). Reset
      identity counters such as `shop_board_events.id`. Building blocks: the recovery JSON exports
      and `master_front_end.recovery.restore_database_from_exports`, which only writes SQLite today.
+     **Decided (2026-12-24):** a toolkit-neutral engine plus a server command now
+     (`check` = full copy, checks and report, then roll back; `move` = re-runs every check, then
+     commits), a Qt wizard later; only into an empty database or a fresh setup with no sign-ins
+     and no records, so migrate before creating server accounts; database first, documents as a
+     later step; a desktop command then marks the Drive database retired (read-only).
+     **Probe (2026-12-24, copy of the 2026-12-21 snapshot on a throwaway PostgreSQL 17):** all
+     22,909 rows in 103 tables copied in 3 s with no rejected or changed values and no broken
+     links, as the ordinary database owner. Findings for the tool: `material_planner`,
+     `tooling_library` and `tooling_library.churn_schema` pick their SQL with
+     `database_backend()` (the saved default) instead of the connection, so they fail on
+     PostgreSQL while SQLite is the default; fix them first. Re-create the legacy
+     `historical_import_batches` table and `material_plans.customer_id` column as recovery does.
+     Setup seeds a new workspace ID and default lists, so empty every table before copying.
+     The ledger guards refuse lines added to a posted entry; the snapshot's ledger is empty, but a
+     run showed the table owner can pause user triggers (`ALTER TABLE ... DISABLE TRIGGER USER`,
+     link checks stay on) inside the copy transaction and re-enable them. Copy parents before
+     children, including within `gl_accounts`, `gl_journal_entries` and `purchase_orders`.
   3. **Verify the data.** Compare row counts and content per table and check foreign keys. Compare
      totals the app shows (open PO value, invoice totals, trial balance, board positions), then
      open the workspace in the app.

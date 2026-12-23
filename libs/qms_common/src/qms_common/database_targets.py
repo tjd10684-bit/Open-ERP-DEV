@@ -8,7 +8,11 @@ from uuid import uuid4
 
 @dataclass(frozen=True)
 class PostgreSQLTarget:
-    """A PostgreSQL connection description; the password is stored separately."""
+    """A PostgreSQL connection description; the password is stored separately.
+
+    ``authentication="peer"`` signs in as the operating-system account running Open ERP, through
+    PostgreSQL's local socket on the same server, so there is no password to store or unlock.
+    """
 
     host: str
     database: str
@@ -16,6 +20,7 @@ class PostgreSQLTarget:
     port: int = 5432
     sslmode: str = "prefer"
     credential_id: str = field(default_factory=lambda: f"postgresql:{uuid4()}")
+    authentication: str = "password"
 
     def __post_init__(self) -> None:
         if not self.host.strip():
@@ -28,10 +33,27 @@ class PostgreSQLTarget:
             raise ValueError("The PostgreSQL port must be between 1 and 65535.")
         if self.sslmode not in {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}:
             raise ValueError("Select a supported PostgreSQL SSL mode.")
+        if self.authentication not in {"password", "peer"}:
+            raise ValueError("Select password or peer authentication for PostgreSQL.")
+        if self.authentication == "peer":
+            if not self.host.startswith("/"):
+                raise ValueError(
+                    "Peer authentication connects through PostgreSQL's local socket; use its folder "
+                    "(for example /var/run/postgresql) as the host."
+                )
+            if self.sslmode not in {"disable", "allow", "prefer"}:
+                raise ValueError(
+                    "A local-socket connection never leaves this server and cannot use SSL; "
+                    "use the disable, allow or prefer SSL mode."
+                )
 
     @property
     def id(self) -> str:
         return self.credential_id
+
+    @property
+    def uses_password(self) -> bool:
+        return self.authentication == "password"
 
     def to_dict(self) -> dict[str, object]:
         """Return JSON-safe settings with no password or secret-bearing DSN."""
@@ -48,6 +70,7 @@ class PostgreSQLTarget:
             port=int(values.get("port", 5432)),
             sslmode=str(values.get("sslmode", "prefer")),
             credential_id=str(values.get("credential_id") or f"postgresql:{uuid4()}"),
+            authentication=str(values.get("authentication", "password")),
         )
 
 

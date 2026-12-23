@@ -300,20 +300,24 @@ class PostgreSQLConnection:
         return False
 
 
-def connect_postgresql(target, password: str) -> PostgreSQLConnection:
-    """Connect to a PostgreSQL target without ever embedding its password in a DSN."""
+def connect_postgresql(target, password: str | None) -> PostgreSQLConnection:
+    """Connect to a PostgreSQL target without ever embedding its password in a DSN.
+
+    Peer targets pass ``None``: PostgreSQL identifies the operating-system account instead.
+    """
     try:
         import psycopg
     except ImportError as error:
         raise RuntimeError("PostgreSQL support is not installed.") from error
 
+    credentials = {} if password is None else {"password": password}
     try:
         connection = psycopg.connect(
             host=target.host,
             port=target.port,
             dbname=target.database,
             user=target.username,
-            password=password,
+            **credentials,
             sslmode=target.sslmode,
             row_factory=hybrid_row_factory,
         )

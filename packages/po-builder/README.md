@@ -111,7 +111,8 @@ module's schema follows.
   added more than once at different quantities/due dates - each PO Line is independent and never
   recalculated after it's added, even if the source part build later changes.
 - **PO Lines** - the frozen list of everything ordered on this PO. Select a row and **Remove**
-  to delete it before saving. Ctrl/Shift-click selects several rows for **Change Due Date...**;
+  to delete it before saving. Ctrl/Shift-click selects several rows for **Change Quantity...** or
+  **Change Due Date...**;
   Remove, Edit Unit Price and Cancel / Review Line work on one row at a time.
   **Edit Unit Price...** changes or clears only the selected line's price, retaining its UUID
   and all traveler/invoice links. Save persists the change; Cancel leaves it unchanged.
@@ -122,6 +123,12 @@ module's schema follows.
   then an exact quote match. PO estimates are not actual revenue or receivables.
   Invoice Builder and Schedule Deliver default to the PO price before looking for a quote.
   Existing invoice amounts never change when a PO price is edited.
+- **Change Quantity...** (Qt) records the old and new quantities, the signed-in employee, and any
+  supporting files on saved lines (schema v10, `purchase_order_quantity_changes`). Several selected
+  lines change together or not at all, and unit prices stay as they are. A line cannot go below its
+  shipped or invoiced quantity, blanket/release limits apply as on Save, and closed, cancelled or
+  on-hold lines are refused. Existing jobs, travelers and material plans keep their quantities
+  until reviewed. Save refuses to overwrite a line with recorded quantity changes.
 - **Change Due Date...** records the old and new dates, the signed-in employee, and any
   supporting files on a saved line. Master Schedule shows the new date; existing jobs and
   travelers keep their reviewed dates until updated in Job Builder. With several lines selected

@@ -4,7 +4,7 @@ from copy import deepcopy
 from datetime import date, datetime
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QPoint, QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QAction, QPalette
 from PySide6.QtWidgets import (
     QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
@@ -16,7 +16,9 @@ import qtawesome  # after PySide6, so QtAwesome's qtpy layer binds to the same Q
 from erp_api.client import ApiClient, RemotePurchaseOrderStore
 from part_builder.part_model import PartBuild
 from po_builder.folders import customer_documents, ensure_purchase_order_folder_by_id, purchase_order_target
-from po_builder.persistence import DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry
+from po_builder.persistence import (
+    DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry, QuantityChange, QuantityHistoryEntry,
+)
 from po_builder.po_model import (
     ORDER_TYPES, PurchaseOrder, PurchaseOrderLineItem, optional_unit_price, without_typed_release_suffix,
 )
@@ -41,6 +43,8 @@ from .widgets import PO_CUSTOMER_FILTER, ElidedLabel, RecordPicker, hint, menu_b
 LINE_ACTIONS = (
     ("ph.trash-light", "Remove", "Remove the selected line from this PO."),
     ("ph.currency-dollar-light", "Edit Unit Price...", "Change the unit price of the selected line."),
+    ("ph.hash-light", "Change Quantity...",
+     "Change the ordered quantity of the selected line(s); saved to the PO at once."),
     ("ph.calendar-blank-light", "Change Due Date...", "Reschedule the selected line(s); saved to the PO at once."),
     ("ph.prohibit-light", "Cancel / Review Line...", "Place or finalize a cancellation hold on the selected line."),
 )
@@ -68,15 +72,92 @@ def lookup_entry_unit_price(
     return float(match["price_each"]) if match is not None else None
 
 
-class DueDateDialog(QDialog):
+class LineChangeDialog(QDialog):
+    """Shared parts of the audited PO line changes: supporting files, history and Save button."""
+
+    def __init__(self, parent: QWidget, title: str) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.supporting_files: list[Path] = []
+
+    def add_files_group(self, layout: QVBoxLayout) -> None:
+        files_group = QGroupBox("Supporting files (optional)")
+        files_layout = QVBoxLayout(files_group)
+        self.file_list = QListWidget()
+        self.file_list.setMaximumHeight(96)
+        files_layout.addWidget(self.file_list)
+        file_buttons = QHBoxLayout()
+        browse = QPushButton("Browse...")
+        browse.clicked.connect(self.browse_files)
+        remove = QPushButton("Remove Selected")
+        remove.clicked.connect(self.remove_files)
+        file_buttons.addWidget(browse)
+        file_buttons.addWidget(remove)
+        file_buttons.addStretch(1)
+        files_layout.addLayout(file_buttons)
+        layout.addWidget(files_group)
+
+    def add_history_and_buttons(
+        self, layout: QVBoxLayout, history: str, note: str, save_text: str, employee_id: str,
+    ) -> None:
+        layout.addWidget(QLabel("Change history (newest first)"))
+        self.history = QPlainTextEdit()
+        self.history.setReadOnly(True)
+        self.history.setMaximumHeight(150)
+        self.history.setPlainText(history)
+        layout.addWidget(self.history)
+        layout.addWidget(QLabel(note))
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel,
+        )
+        self.save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
+        self.save_button.setText(save_text)
+        self.save_button.setEnabled(bool(employee_id))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.setMinimumWidth(600)
+
+    @staticmethod
+    def history_lines(lines: list[PurchaseOrderLineItem], history: list, describe) -> list[str]:
+        entries = []
+        multiple = len(lines) > 1
+        for line, item in history:
+            when = datetime.fromisoformat(item.changed_at).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+            part = f"{line.part_number} Rev {line.revision}  |  " if multiple else ""
+            entries.append(f"{when}  |  {part}{item.employee_name or item.employee_id}  |  {describe(item)}")
+            if item.documents:
+                entries.append(f"    Files: {', '.join(item.documents)}")
+        return entries
+
+    def browse_files(self) -> None:
+        chosen, _filter = QFileDialog.getOpenFileNames(self, "Add Supporting Files")
+        self.add_files([Path(path) for path in chosen])
+
+    def add_files(self, paths: list[Path]) -> None:
+        known = {path.resolve() for path in self.supporting_files}
+        for path in paths:
+            if not path.is_file():
+                QMessageBox.warning(self, "Supporting Files", f"Select an existing file:\n{path}")
+            elif path.resolve() not in known:
+                self.supporting_files.append(path.resolve())
+                known.add(path.resolve())
+                self.file_list.addItem(path.name)
+
+    def remove_files(self) -> None:
+        rows = sorted((self.file_list.row(item) for item in self.file_list.selectedItems()), reverse=True)
+        for row in rows:
+            self.supporting_files.pop(row)
+            self.file_list.takeItem(row)
+
+
+class DueDateDialog(LineChangeDialog):
     def __init__(
         self, parent: QWidget, order: PurchaseOrder, lines: list[PurchaseOrderLineItem],
         history: list[tuple[PurchaseOrderLineItem, DueDateHistoryEntry]], employee_id: str, employee_name: str,
     ) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Change Due Date")
+        super().__init__(parent, "Change Due Date")
         self.new_due_date = ""
-        self.supporting_files: list[Path] = []
         layout = QVBoxLayout(self)
         if len(lines) == 1:
             line = lines[0]
@@ -103,41 +184,12 @@ class DueDateDialog(QDialog):
         self.date_field = DateField("", parent=self)
         form.addRow("New due date (YYYY-MM-DD)", self.date_field)
         layout.addLayout(form)
-
-        files_group = QGroupBox("Supporting files (optional)")
-        files_layout = QVBoxLayout(files_group)
-        self.file_list = QListWidget()
-        self.file_list.setMaximumHeight(96)
-        files_layout.addWidget(self.file_list)
-        file_buttons = QHBoxLayout()
-        browse = QPushButton("Browse...")
-        browse.clicked.connect(self.browse_files)
-        remove = QPushButton("Remove Selected")
-        remove.clicked.connect(self.remove_files)
-        file_buttons.addWidget(browse)
-        file_buttons.addWidget(remove)
-        file_buttons.addStretch(1)
-        files_layout.addLayout(file_buttons)
-        layout.addWidget(files_group)
-
-        layout.addWidget(QLabel("Change history (newest first)"))
-        self.history = QPlainTextEdit()
-        self.history.setReadOnly(True)
-        self.history.setMaximumHeight(150)
-        self.history.setPlainText(self.format_history(lines, history))
-        layout.addWidget(self.history)
-        layout.addWidget(QLabel("Saving changes the PO only. Review affected travelers in Job Builder."))
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel,
+        self.add_files_group(layout)
+        self.add_history_and_buttons(
+            layout, self.format_history(lines, history),
+            "Saving changes the PO only. Review affected travelers in Job Builder.",
+            "Save Date Change", employee_id,
         )
-        self.save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
-        self.save_button.setText("Save Date Change")
-        self.save_button.setEnabled(bool(employee_id))
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        self.setMinimumWidth(600)
 
     @staticmethod
     def format_history(
@@ -145,38 +197,9 @@ class DueDateDialog(QDialog):
     ) -> str:
         if not history:
             return "No date changes recorded."
-        entries = []
-        multiple = len(lines) > 1
-        for line, item in history:
-            when = datetime.fromisoformat(item.changed_at).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
-            part = f"{line.part_number} Rev {line.revision}  |  " if multiple else ""
-            entries.append(
-                f"{when}  |  {part}{item.employee_name or item.employee_id}  |  "
-                f"{item.old_date} -> {item.new_date}"
-            )
-            if item.documents:
-                entries.append(f"    Files: {', '.join(item.documents)}")
-        return "\n".join(entries)
-
-    def browse_files(self) -> None:
-        chosen, _filter = QFileDialog.getOpenFileNames(self, "Add Supporting Files")
-        self.add_files([Path(path) for path in chosen])
-
-    def add_files(self, paths: list[Path]) -> None:
-        known = {path.resolve() for path in self.supporting_files}
-        for path in paths:
-            if not path.is_file():
-                QMessageBox.warning(self, "Supporting Files", f"Select an existing file:\n{path}")
-            elif path.resolve() not in known:
-                self.supporting_files.append(path.resolve())
-                known.add(path.resolve())
-                self.file_list.addItem(path.name)
-
-    def remove_files(self) -> None:
-        rows = sorted((self.file_list.row(item) for item in self.file_list.selectedItems()), reverse=True)
-        for row in rows:
-            self.supporting_files.pop(row)
-            self.file_list.takeItem(row)
+        return "\n".join(LineChangeDialog.history_lines(
+            lines, history, lambda item: f"{item.old_date} -> {item.new_date}",
+        ))
 
     def accept(self) -> None:
         value = self.date_field.text().strip()
@@ -192,6 +215,86 @@ class DueDateDialog(QDialog):
             return
         self.new_due_date = parsed.isoformat()
         super().accept()
+
+
+class QuantityDialog(LineChangeDialog):
+    """One new-quantity box per selected line; unit prices stay as they are."""
+
+    def __init__(
+        self, parent: QWidget, order: PurchaseOrder, lines: list[PurchaseOrderLineItem],
+        history: list[tuple[PurchaseOrderLineItem, QuantityHistoryEntry]], employee_id: str, employee_name: str,
+    ) -> None:
+        super().__init__(parent, "Change Quantity")
+        self.lines = lines
+        self.new_quantities: dict[str, int] = {}
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(
+            f"PO {order.display_number}  |  "
+            + ("1 line selected" if len(lines) == 1 else f"{len(lines)} lines selected")
+        ))
+        actor = employee_name or employee_id
+        layout.addWidget(QLabel(
+            f"Employee: {actor}" if employee_id else "Sign in as an employee to change the quantity."
+        ))
+        form = QFormLayout()
+        self.quantity_fields: dict[str, QLineEdit] = {}
+        for line in lines:
+            field = QLineEdit(str(line.quantity))
+            field.setAccessibleName(f"New quantity for {line.part_number} Rev {line.revision}")
+            form.addRow(f"{line.part_number} Rev {line.revision}  (now {line.quantity})", field)
+            self.quantity_fields[line.entity_id] = field
+        layout.addLayout(form)
+        self.add_files_group(layout)
+        self.add_history_and_buttons(
+            layout, self.format_history(lines, history),
+            "Saving changes the PO only and keeps each line's unit price.\n"
+            "Review affected travelers in Job Builder and material plans in Material Planner.",
+            "Save Quantity Change", employee_id,
+        )
+
+    @staticmethod
+    def format_history(
+        lines: list[PurchaseOrderLineItem], history: list[tuple[PurchaseOrderLineItem, QuantityHistoryEntry]],
+    ) -> str:
+        if not history:
+            return "No quantity changes recorded."
+        return "\n".join(LineChangeDialog.history_lines(
+            lines, history, lambda item: f"Qty {item.old_quantity} -> {item.new_quantity}",
+        ))
+
+    def accept(self) -> None:
+        quantities = {}
+        for line in self.lines:
+            field = self.quantity_fields[line.entity_id]
+            try:
+                quantity = positive_whole_number(field.text(), f"Quantity for {line.part_number} Rev {line.revision}")
+            except ValueError as error:
+                QMessageBox.warning(self, "Change Quantity", str(error))
+                field.setFocus()
+                return
+            if quantity != line.quantity:
+                quantities[line.entity_id] = quantity
+        if not quantities:
+            QMessageBox.warning(self, "Change Quantity", "Enter a different quantity for at least one line.")
+            return
+        if not self.save_button.isEnabled():
+            return
+        self.new_quantities = quantities
+        super().accept()
+
+
+def file_supporting_files(client: ApiClient, order_id: str, paths: list[Path], filed: list[str], what: str) -> None:
+    """Copy supporting files into the PO folder, adding the stored names to ``filed``."""
+    if not paths:
+        return
+    try:
+        folder = purchase_order_folder(client, order_id)
+        results = add_documents(folder, paths, folder)
+    except (DatabaseError, DocumentStoreError, OSError, ValueError) as error:
+        raise ValueError(f"{what} not changed. Check the supporting files:\n{error}") from error
+    filed.extend(item.result.path.name for item in results if item.result)
+    if any(item.result is None for item in results):
+        raise ValueError(f"{what} not changed. Check the supporting files:\n" + describe_added(results, folder))
 
 
 def list_customer_documents(client: ApiClient, po_id: str) -> DocumentList:
@@ -534,6 +637,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
                 "Save": self.save, "Add to PO": self.add_line,
                 "Load Part Build...": lambda: pick_active_part(self, self.customer.currentText(), self.stage),
                 "Remove": self.remove, "Edit Unit Price...": self.edit_price,
+                "Change Quantity...": self.change_quantity,
                 "Change Due Date...": self.reschedule, "Cancel / Review Line...": self.cancel_line,
                 "Clear Entry": self.clear_entry,
             }
@@ -562,6 +666,16 @@ class PurchaseOrderBuilderPage(BuilderPage):
                 and not self.busy
             )
         self.update_entry_actions()
+
+    def select_lines(self, line_ids: set[str]) -> None:
+        selection = QItemSelection()
+        model = self.lines.model()
+        for row, line in enumerate(self.purchase_order.line_items):
+            if line.entity_id in line_ids:
+                selection.select(model.index(row, 0), model.index(row, model.columnCount() - 1))
+        self.lines.selectionModel().select(
+            selection, QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows,
+        )
 
     def update_entry_actions(self) -> None:
         action = self.actions.get("Add to PO")
@@ -1425,32 +1539,14 @@ class PurchaseOrderBuilderPage(BuilderPage):
             filed_documents: list[str] = []
 
             def update_dates() -> list[str]:
-                if dialog.supporting_files:
-                    try:
-                        folder = purchase_order_folder(client, order_id)
-                        results = add_documents(folder, dialog.supporting_files, folder)
-                    except (DatabaseError, DocumentStoreError, OSError, ValueError) as error:
-                        raise ValueError(f"Date not changed. Check the supporting files:\n{error}") from error
-                    filed_documents.extend(item.result.path.name for item in results if item.result)
-                    if any(item.result is None for item in results):
-                        raise ValueError(
-                            "Date not changed. Check the supporting files:\n"
-                            + describe_added(results, folder)
-                        )
+                file_supporting_files(client, order_id, dialog.supporting_files, filed_documents, "Date")
                 changes = [
                     (line.entity_id, DueDateChange(
                         line.due_date, due, self.employee_id, self.employee_name, filed_documents,
                     ))
                     for line in changed_lines
                 ]
-                try:
-                    return client.change_purchase_order_dates(order_id, changes)
-                except (DatabaseError, OSError, ValueError) as error:
-                    if filed_documents:
-                        raise ValueError(
-                            f"{error}\nSupporting files already filed remain in PO Documents."
-                        ) from error
-                    raise
+                return client.change_purchase_order_dates(order_id, changes)
 
             def updated(skipped_line_ids: list[str]) -> None:
                 skipped = set(skipped_line_ids)
@@ -1466,9 +1562,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
                         line.due_date = due
                 self.baseline = deepcopy(self.purchase_order)
                 self.render_lines()
-                for row, line in enumerate(self.purchase_order.line_items):
-                    if line.entity_id in selected_ids:
-                        self.lines.selectRow(row)
+                self.select_lines(selected_ids)
                 self.documents.refresh()
                 self.changed.emit()
                 message = f"Changed {len(changed)} of {len(lines)} lines to {due}."
@@ -1481,22 +1575,105 @@ class PurchaseOrderBuilderPage(BuilderPage):
                 self.update_delete_action()
                 self.update_line_actions()
 
-            def failed(error: Exception) -> None:
-                message = str(error)
-                if filed_documents:
-                    message += "\nSupporting files already filed remain in PO Documents."
-                    self.documents.refresh()
-                self.notice.setText(f"PO Builder: {message}")
-                QMessageBox.critical(self, "Change Due Date", message)
-                self.update_delete_action()
-                self.update_line_actions()
-
             self.notice.setText("Updating PO due dates...")
             if self.delete_action is not None:
                 self.delete_action.setEnabled(False)
-            self.launch(update_dates, updated, failed, freeze=True)
+            self.launch(update_dates, updated, lambda error: self.line_change_failed(
+                "Change Due Date", error, filed_documents), freeze=True)
 
         self.notice.setText("Loading due date history...")
+        self.run(load_history, open_dialog)
+
+    def line_change_failed(self, title: str, error: Exception, filed_documents: list[str]) -> None:
+        message = str(error)
+        if filed_documents:
+            message += "\nSupporting files already filed remain in PO Documents."
+            self.documents.refresh()
+        self.notice.setText(f"PO Builder: {message}")
+        QMessageBox.critical(self, title, message)
+        self.update_delete_action()
+        self.update_line_actions()
+
+    def change_quantity(self) -> None:
+        baseline = self.baseline
+        current_order = self.purchase_order
+        if (
+            self.client is None or self.po_store is None or baseline is None or current_order is None
+            or self.dirty or self.is_new or self.entry_pending() or self.documents.pending
+        ):
+            self.notice.setText("Save the PO and pending edits first.")
+            return
+        rows = self.lines.selectionModel().selectedRows()
+        if not rows:
+            self.notice.setText("Select one or more lines to change.")
+            return
+        order = deepcopy(current_order)
+        selected_ids = {order.line_items[row.row()].entity_id for row in rows}
+        lines = [line for line in order.line_items if line.entity_id in selected_ids]
+        order_id, baseline, client, store = order.entity_id, deepcopy(baseline), self.client, self.po_store
+
+        def load_history() -> list[tuple[PurchaseOrderLineItem, QuantityHistoryEntry]]:
+            current = client.purchase_order(order_id)
+            if current is None or current != baseline:
+                raise ValueError("The PO changed. Reopen it before changing quantities.")
+            history = [
+                (line, entry)
+                for line in lines
+                for entry in store.quantity_history(order_id, line.entity_id)
+            ]
+            return sorted(history, key=lambda item: item[1].changed_at, reverse=True)
+
+        def open_dialog(history: list[tuple[PurchaseOrderLineItem, QuantityHistoryEntry]]) -> None:
+            dialog = QuantityDialog(self, order, lines, history, self.employee_id, self.employee_name)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            quantities = dialog.new_quantities
+            changed_lines = [line for line in lines if line.entity_id in quantities]
+
+            def change(line: PurchaseOrderLineItem, documents: list[str]) -> QuantityChange:
+                return QuantityChange(
+                    line.quantity, quantities[line.entity_id], self.employee_id, self.employee_name, documents,
+                )
+
+            try:
+                for line in changed_lines:
+                    change(line, []).validate()
+            except ValueError as error:
+                QMessageBox.warning(self, "Change Quantity", str(error))
+                return
+
+            filed_documents: list[str] = []
+
+            def update_quantities() -> None:
+                file_supporting_files(client, order_id, dialog.supporting_files, filed_documents, "Quantity")
+                client.change_purchase_order_quantities(
+                    order_id, [(line.entity_id, change(line, filed_documents)) for line in changed_lines],
+                )
+
+            def updated(_result: None) -> None:
+                for line in self.purchase_order.line_items:
+                    if line.entity_id in quantities:
+                        line.quantity = quantities[line.entity_id]
+                self.baseline = deepcopy(self.purchase_order)
+                self.render_lines()
+                self.select_lines(selected_ids)
+                self.documents.refresh()
+                self.changed.emit()
+                self.notice.setText(
+                    ("Changed the quantity of 1 line." if len(changed_lines) == 1
+                     else f"Changed the quantity of {len(changed_lines)} lines.")
+                    + " Review affected travelers in Job Builder."
+                )
+                self.update_delete_action()
+                self.update_line_actions()
+
+            self.notice.setText("Updating PO quantities...")
+            if self.delete_action is not None:
+                self.delete_action.setEnabled(False)
+            self.launch(update_quantities, updated, lambda error: self.line_change_failed(
+                "Change Quantity", error, filed_documents), freeze=True)
+
+        self.notice.setText("Loading quantity history...")
         self.run(load_history, open_dialog)
 
     def load_newest(self) -> None:

@@ -32,7 +32,9 @@ from qms_common.database_adapter import HybridRow
 
 from .po_model import PurchaseOrder, PurchaseOrderLineItem, optional_unit_price, order_display_number
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
+# PostgreSQL INTEGER columns stop here.
+MAX_LINE_QUANTITY = 2_147_483_647
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,29 @@ class DueDateChange:
 
 @dataclass(frozen=True)
 class DueDateHistoryEntry(DueDateChange):
+    changed_at: str
+
+
+@dataclass(frozen=True)
+class QuantityChange:
+    old_quantity: int
+    new_quantity: int
+    employee_id: str
+    employee_name: str
+    documents: list[str]
+
+    def validate(self) -> None:
+        if not self.employee_id.strip():
+            raise ValueError("Sign in as an employee before changing a quantity.")
+        if (isinstance(self.new_quantity, bool) or not isinstance(self.new_quantity, int)
+                or not 0 < self.new_quantity <= MAX_LINE_QUANTITY):
+            raise ValueError("Enter a whole-number quantity greater than zero.")
+        if self.new_quantity == self.old_quantity:
+            raise ValueError("The new quantity must differ from the current quantity.")
+
+
+@dataclass(frozen=True)
+class QuantityHistoryEntry(QuantityChange):
     changed_at: str
 
 
@@ -158,6 +183,19 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS purchase_order_date_changes_idx
             ON purchase_order_date_changes (purchase_order_id, purchase_order_line_item_id, changed_at);
+        CREATE TABLE IF NOT EXISTS purchase_order_quantity_changes (
+            id TEXT PRIMARY KEY,
+            purchase_order_id TEXT NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+            purchase_order_line_item_id TEXT NOT NULL,
+            old_quantity INTEGER NOT NULL,
+            new_quantity INTEGER NOT NULL CHECK (new_quantity > 0),
+            employee_id TEXT NOT NULL,
+            employee_name TEXT NOT NULL,
+            documents TEXT NOT NULL,
+            changed_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS purchase_order_quantity_changes_idx
+            ON purchase_order_quantity_changes (purchase_order_id, purchase_order_line_item_id, changed_at);
         -- No FK: deletion audit entries must outlive their PO.
         CREATE TABLE IF NOT EXISTS purchase_order_actions (
             id TEXT PRIMARY KEY,
@@ -557,6 +595,76 @@ class PurchaseOrderStore:
         return skipped
 
     @staticmethod
+    def quantity_history(order_id: str, line_id: str) -> list[QuantityHistoryEntry]:
+        with open_connection() as connection:
+            ensure_schema(connection)
+            rows = connection.execute(
+                """SELECT * FROM purchase_order_quantity_changes
+                WHERE purchase_order_id=? AND purchase_order_line_item_id=? ORDER BY changed_at DESC, id DESC""",
+                (order_id, line_id),
+            )
+            return [
+                QuantityHistoryEntry(row["old_quantity"], row["new_quantity"], row["employee_id"],
+                                     row["employee_name"], json.loads(row["documents"]), row["changed_at"])
+                for row in rows
+            ]
+
+    @staticmethod
+    def change_quantities(order_id: str, changes: list[tuple[str, QuantityChange]]) -> None:
+        """Change the ordered quantity of several lines of one PO together; all of them change or none do.
+
+        The price stays as it is. A line can't drop below what has shipped or been invoiced, and
+        blanket/release limits apply as on Save. Jobs and travelers keep their quantities for review.
+        """
+        if not changes:
+            raise ValueError("Select at least one PO line.")
+        if len({line_id for line_id, _ in changes}) != len(changes):
+            raise ValueError("Each PO line can only be listed once.")
+        for _, change in changes:
+            change.validate()
+        with open_connection() as connection:
+            ensure_schema(connection)
+            connection.commit()
+            begin_write(connection)
+            record = connection.execute("SELECT * FROM purchase_orders WHERE id=?", (order_id,)).fetchone()
+            if record is None:
+                raise ValueError("This PO no longer exists. It may have been deleted on another computer.")
+            order = PurchaseOrderStore._from_row(connection, record)
+            lines = {line.entity_id: line for line in order.line_items}
+            for line_id, change in changes:
+                line = lines.get(line_id)
+                if line is None or line.quantity != change.old_quantity:
+                    raise ValueError("The PO line changed or was removed. Reopen the PO before changing its quantity.")
+                label = f"{line.part_number} Rev {line.revision}"
+                if connection.execute(
+                    "SELECT 1 FROM purchase_order_line_closures WHERE purchase_order_line_item_id=?", (line_id,),
+                ).fetchone():
+                    raise ValueError(f"{label} is closed, so its quantity can't be changed.")
+                if cancellation_states(connection, line_id):
+                    raise ValueError(f"{label} is on cancellation hold or has been cancelled.")
+                committed = _committed_quantity(connection, line_id)
+                if change.new_quantity < committed:
+                    raise ValueError(f"{label} has {committed} already shipped or invoiced, "
+                                     f"so its quantity can't go below {committed}.")
+                line.quantity = change.new_quantity
+            _validate_blanket_relationship(connection, order, order_id)
+            now = datetime.now(timezone.utc).isoformat()
+            for line_id, change in changes:
+                connection.execute(
+                    "UPDATE purchase_order_line_items SET quantity=? WHERE purchase_order_id=? AND id=?",
+                    (change.new_quantity, order_id, line_id),
+                )
+                connection.execute(
+                    """INSERT INTO purchase_order_quantity_changes
+                    (id, purchase_order_id, purchase_order_line_item_id, old_quantity, new_quantity,
+                     employee_id, employee_name, documents, changed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (str(uuid4()), order_id, line_id, change.old_quantity, change.new_quantity,
+                     change.employee_id, change.employee_name, json.dumps(change.documents), now),
+                )
+            connection.execute("UPDATE purchase_orders SET updated_at=? WHERE id=?", (now, order_id))
+
+    @staticmethod
     def save(
         purchase_order: PurchaseOrder, as_new: bool = False, *, baseline: PurchaseOrder | None = None,
     ) -> str:
@@ -611,6 +719,17 @@ class PurchaseOrderStore:
                     if any(row["id"] in dates and dates[row["id"]] != row["due_date"] for row in recorded):
                         raise ValueError("A rescheduled line cannot be overwritten. "
                                          "Reopen the PO and use Change Due Date.")
+                    recorded = connection.execute(
+                        """SELECT l.id, l.quantity FROM purchase_order_line_items l
+                        WHERE l.purchase_order_id=? AND EXISTS (
+                            SELECT 1 FROM purchase_order_quantity_changes c
+                            WHERE c.purchase_order_id=l.purchase_order_id AND c.purchase_order_line_item_id=l.id
+                        )""", (entity_id,),
+                    )
+                    quantities = {line.entity_id: line.quantity for line in purchase_order.line_items}
+                    if any(row["id"] in quantities and quantities[row["id"]] != row["quantity"] for row in recorded):
+                        raise ValueError("A line with a recorded quantity change cannot be overwritten. "
+                                         "Reopen the PO and use Change Quantity.")
                 if previous and previous["release_number"]:
                     if (purchase_order.order_type != "Release"
                             or purchase_order.blanket_order_id != previous["blanket_order_id"]):
@@ -712,7 +831,8 @@ class PurchaseOrderStore:
 
 
 _LINE_USERS = (("jobs", "a Job"), ("invoice_line_items", "an Invoice"),
-               ("purchase_order_date_changes", "due date history"))
+               ("purchase_order_date_changes", "due date history"),
+               ("purchase_order_quantity_changes", "quantity history"))
 
 
 def cancellation_states(connection: sqlite3.Connection, line_id: str | None = None) -> dict[str, str]:
@@ -774,16 +894,21 @@ def _cancellation_review(connection: sqlite3.Connection, line_id: str) -> tuple[
             f"SELECT 1 FROM {table} WHERE {field}=? LIMIT 1", (line_id,),
         ).fetchone():
             reasons.append(reason)
-    committed = 0
-    if "invoice_line_items" in tables:
-        totals = connection.execute(
-            """SELECT COALESCE(SUM(quantity_invoiced), 0), COALESCE(SUM(quantity_shipped), 0)
-               FROM invoice_line_items WHERE purchase_order_line_item_id=?""", (line_id,),
-        ).fetchone()
-        committed = max(totals[0], totals[1])
-        if committed:
-            reasons.append("Existing billing or shipments")
+    committed = _committed_quantity(connection, line_id)
+    if committed:
+        reasons.append("Existing billing or shipments")
     return reasons, committed
+
+
+def _committed_quantity(connection: sqlite3.Connection, line_id: str) -> int:
+    """The larger of the quantity invoiced and the quantity shipped on this line."""
+    if not table_exists(connection, "invoice_line_items"):
+        return 0
+    totals = connection.execute(
+        """SELECT COALESCE(SUM(quantity_invoiced), 0), COALESCE(SUM(quantity_shipped), 0)
+           FROM invoice_line_items WHERE purchase_order_line_item_id=?""", (line_id,),
+    ).fetchone()
+    return max(totals[0], totals[1])
 
 
 def line_usage(connection: sqlite3.Connection, line_ids) -> dict[str, str]:

@@ -29,7 +29,7 @@ _LINE_DEPENDENTS = (
     ("purchase_order_line_closures", "purchase_order_line_item_id"),
 )
 _SNAPSHOT_TABLES = {
-    "purchase_order_date_changes",
+    "purchase_order_date_changes", "purchase_order_quantity_changes",
     "purchase_orders", "purchase_order_line_items", "historical_order_line_prices", "record_folders",
     "invoices", "invoice_line_items", "jobs", "job_purchased_component_requirements",
     "job_travelers", "job_traveler_operation_steps",
@@ -148,6 +148,7 @@ def delete_order(entity_id: str, expected_updated_at: str, action: OrderAction) 
         ).fetchone() if "record_folders" in tables else None
         delete("record_folders", "record_type=? AND record_id=?", [PURCHASE_ORDER, entity_id])
         delete("purchase_order_date_changes", "purchase_order_id=?", [entity_id])
+        delete("purchase_order_quantity_changes", "purchase_order_id=?", [entity_id])
         delete("historical_order_line_prices", "purchase_order_id=?", [entity_id])
         delete("purchase_order_line_items", "purchase_order_id=?", [entity_id])
         delete("purchase_orders", "id=?", [entity_id])

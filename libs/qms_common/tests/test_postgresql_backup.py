@@ -66,6 +66,32 @@ def test_dump_uses_selected_target_and_only_keeps_committed_archive(configured_b
     assert os.environ["PGPASSWORD"] == "parent-value"
 
 
+def test_peer_dump_signs_in_as_this_account_without_any_password(configured_backup, monkeypatch):
+    _, destination = configured_backup
+    monkeypatch.setattr(
+        backup.PostgreSQLCredentialStore, "load",
+        lambda *_args: pytest.fail("Peer backups must not use the credential vault"),
+    )
+    target = PostgreSQLTarget("/var/run/postgresql", "open_erp", "openerp", authentication="peer")
+    exit_codes = [1, 0]
+
+    def run(args, *, env, **kwargs):
+        assert "PGPASSWORD" not in env
+        options = dict(arg[2:].split("=", 1) for arg in args[1:] if "=" in arg)
+        assert conninfo_to_dict(options["dbname"])["host"] == "/var/run/postgresql"
+        Path(options["file"]).write_bytes(b"PGDMP custom archive")
+        exit_code = exit_codes.pop(0)
+        return subprocess.CompletedProcess(args, exit_code, stderr="Peer authentication failed" if exit_code else "")
+
+    monkeypatch.setattr(backup.subprocess, "run", run)
+
+    with pytest.raises(backup.PostgreSQLBackupError, match="Peer authentication failed"):
+        backup.create_postgresql_snapshot(target)
+    archive = backup.create_postgresql_snapshot(target)
+    assert list(destination.iterdir()) == [archive]
+    assert os.environ["PGPASSWORD"] == "parent-value"
+
+
 @pytest.mark.parametrize(
     ("failure", "message"),
     [("exit", "exit 1"), ("timeout", "did not finish"), ("invalid", "valid custom archive")],

@@ -140,6 +140,64 @@ def test_postgresql_target_rejects_invalid_port_and_ssl_mode():
         PostgreSQLTarget("db.example.test", "open_erp", "open_erp_app", sslmode="unknown")
 
 
+def test_peer_target_requires_the_local_socket_and_older_entries_stay_password():
+    with pytest.raises(ValueError, match="local socket"):
+        PostgreSQLTarget("db.example.test", "open_erp", "openerp", authentication="peer")
+    with pytest.raises(ValueError, match="cannot use SSL"):
+        PostgreSQLTarget("/var/run/postgresql", "open_erp", "openerp", sslmode="require", authentication="peer")
+    with pytest.raises(ValueError, match="password or peer"):
+        PostgreSQLTarget("db.example.test", "open_erp", "openerp", authentication="trust")
+    older_entry = PostgreSQLTarget("db.example.test", "open_erp", "open_erp_app").to_dict()
+    del older_entry["authentication"]
+    assert PostgreSQLTarget.from_dict(older_entry).uses_password
+
+
+def test_peer_target_connects_and_is_forgotten_without_the_credential_vault(monkeypatch, tmp_path):
+    import psycopg
+
+    def vault(*_args):
+        pytest.fail("Peer connections must not use the credential vault")
+
+    for name in ("get_password", "set_password", "delete_password"):
+        monkeypatch.setattr(keyring, name, vault)
+    target = PostgreSQLTarget("/var/run/postgresql", "open_erp", "openerp", authentication="peer")
+    registry = database.DatabaseRegistry(tmp_path / "databases.json")
+    registry.remember_server(target)
+    monkeypatch.setattr(database, "DatabaseRegistry", lambda: registry)
+    monkeypatch.setattr(database, "_database_path", None)
+    monkeypatch.delenv("OPEN_ERP_DATABASE_PATH", raising=False)
+    assert database.get_database_target() == target
+
+    calls = {}
+
+    class DriverConnection:
+        autocommit = False
+        info = SimpleNamespace(transaction_status=0)
+
+    monkeypatch.setattr(psycopg, "connect", lambda **kwargs: calls.update(kwargs) or DriverConnection())
+    connect_postgresql(target, None)
+    assert calls["host"] == "/var/run/postgresql" and "password" not in calls
+
+    passwords = []
+
+    class Connection:
+        def commit(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        database, "connect_postgresql", lambda _target, password: passwords.append(password) or Connection(),
+    )
+    with database.open_connection():
+        pass
+    assert passwords == [None]
+
+    registry.forget_server(target)
+    assert registry.load()["servers"] == []
+
+
 def test_credential_store_saves_and_loads_password_only_through_keyring(monkeypatch):
     values = {}
     monkeypatch.setattr(keyring, "set_password", lambda service, account, password:

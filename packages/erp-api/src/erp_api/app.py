@@ -68,7 +68,10 @@ from invoicing.persistence import (
 from invoicing.deletion import InvoiceDeletionSnapshotError
 from invoicing.status import InvoiceStatus, invoice_statuses
 from po_builder import deletion as po_deletion
-from po_builder.persistence import DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry, PurchaseOrderStore
+from po_builder.persistence import (
+    DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry, PurchaseOrderStore, QuantityChange,
+    QuantityHistoryEntry,
+)
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import (
     DatabaseError, StaleRecordError, begin_write, create_recovery_snapshot, database_backend, ensure_workspace_id,
@@ -1107,6 +1110,15 @@ class PurchaseOrderDateChangesIn(BaseModel):
 
 class PurchaseOrderDateChangesOut(BaseModel):
     skipped_line_ids: list[str]
+
+
+class PurchaseOrderLineQuantityChange(BaseModel):
+    line_id: str = Field(min_length=1, max_length=128)
+    change: QuantityChange
+
+
+class PurchaseOrderQuantityChangesIn(BaseModel):
+    lines: list[PurchaseOrderLineQuantityChange] = Field(min_length=1, max_length=1000)
 
 
 class PurchaseOrderDeletionCheck(BaseModel):
@@ -2246,6 +2258,21 @@ def create_app(
         except ValueError as error:
             raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
         return PurchaseOrderDateChangesOut(skipped_line_ids=skipped)
+
+    @app.get("/v1/purchase-orders/{entity_id}/lines/{line_id}/quantity-changes")
+    def purchase_order_quantity_history(
+        entity_id: customer_id, line_id: customer_id,
+    ) -> list[QuantityHistoryEntry]:
+        return PurchaseOrderStore.quantity_history(entity_id, line_id)
+
+    @app.post("/v1/purchase-orders/{entity_id}/quantity-changes")
+    def change_purchase_order_quantities(entity_id: customer_id, payload: PurchaseOrderQuantityChangesIn) -> None:
+        try:
+            PurchaseOrderStore.change_quantities(
+                entity_id, [(item.line_id, item.change) for item in payload.lines],
+            )
+        except ValueError as error:
+            raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
 
     @app.get("/v1/purchase-orders/{entity_id}/deletion-check")
     def purchase_order_deletion_check(entity_id: customer_id) -> PurchaseOrderDeletionCheck:

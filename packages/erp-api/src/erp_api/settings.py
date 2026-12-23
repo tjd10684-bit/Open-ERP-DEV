@@ -12,7 +12,7 @@ import sqlite3
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field, StrictFloat
 
-from qms_common import inflation, session, todo_settings
+from qms_common import inflation, session_core, todo_settings
 from qms_common.company_profile import CompanyProfile, MAX_LOGO_BYTES, load_company_profile, save_company_profile
 from qms_common.database import DatabaseError, begin_write, open_connection
 from qms_common.document_store import DocumentRootSetting, load_root_setting, read_root_setting, write_root_setting
@@ -114,12 +114,12 @@ def register(app: FastAPI) -> None:
     @app.get("/v1/settings/timeout")
     def timeout() -> Timeout:
         with _operation():
-            return Timeout(minutes=session.get_timeout_minutes(strict=True))
+            return Timeout(minutes=session_core.get_timeout_minutes(strict=True))
 
     @app.put("/v1/settings/timeout", status_code=204)
     def save_timeout(payload: Timeout) -> None:
         with _operation():
-            session.set_timeout_minutes(payload.minutes)
+            session_core.set_timeout_minutes(payload.minutes)
 
     @app.put("/v1/settings/margin-limits", status_code=204)
     def save_margins(payload: Margins) -> None:

@@ -976,6 +976,17 @@ skipped and listed. Remove, Edit Unit Price and Cancel / Review Line work on one
 line at a time. Existing jobs and travelers keep their dates until reviewed in
 Job Builder.
 
+Changing quantities
+When a customer changes how many parts they want on a saved PO, select the line
+and use Change Quantity... while signed in. Enter the new quantity for each
+selected line; Ctrl-click or Shift-click to change several lines in one step.
+Either every line changes or none do, and each line keeps its unit price. Open
+ERP records the old and new quantities, your name and any supporting files, such
+as the customer's email. A quantity can't go below what has already shipped or
+been invoiced, and blanket and release limits still apply. Closed, cancelled and
+on-hold lines can't be changed. Existing jobs, travelers and material plans keep
+their quantities until reviewed in Job Builder and Material Planner.
+
 Customer documents before saving
 Drop the customer's emailed/faxed PO onto Customer Documents, or use Add
 Documents..., before entering the order. Open or double-click the file to read

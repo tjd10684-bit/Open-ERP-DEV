@@ -200,7 +200,8 @@ class DatabaseRegistry:
             )
         settings["default"] = default
         settings["servers"] = servers
-        PostgreSQLCredentialStore().delete(target.credential_id)
+        if target.uses_password:
+            PostgreSQLCredentialStore().delete(target.credential_id)
         self._save(settings)
 
     def _save(self, settings: dict[str, object]) -> None:
@@ -354,12 +355,14 @@ def open_connection(
         Path(path).expanduser().resolve() if path is not None else get_database_target()
     )
     if isinstance(target, PostgreSQLTarget):
-        password = PostgreSQLCredentialStore().load(target.credential_id)
-        if password is None:
-            raise DatabaseError(
-                "The PostgreSQL password is not available in the operating-system credential vault. "
-                "Reconnect and enter the password again."
-            )
+        password = None
+        if target.uses_password:
+            password = PostgreSQLCredentialStore().load(target.credential_id)
+            if password is None:
+                raise DatabaseError(
+                    "The PostgreSQL password is not available in the operating-system credential vault. "
+                    "Reconnect and enter the password again."
+                )
         connection = connect_postgresql(target, password)
         try:
             yield connection
@@ -848,7 +851,8 @@ def _export_module_tables(connection: sqlite3.Connection, destination: Path) -> 
                           "quote_line_items", "quote_builder_settings", "historical_quote_lines",
                           "quote_follow_ups"),
         "po_builder": ("purchase_orders", "purchase_order_line_items", "purchase_order_line_closures",
-                       "historical_order_line_prices", "purchase_order_date_changes", "purchase_order_actions"),
+                       "historical_order_line_prices", "purchase_order_date_changes",
+                       "purchase_order_quantity_changes", "purchase_order_actions"),
         "job_traveler": ("jobs", "job_travelers", "job_traveler_operation_steps",
                          "job_purchased_component_requirements"),
         "customer_registry": ("customers", "customer_contacts"),

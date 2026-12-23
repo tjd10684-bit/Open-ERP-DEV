@@ -27,9 +27,23 @@ session every 30 seconds, and closes the workspace window when the session or ro
 
 ### Start a private HTTPS setup pilot
 
-1. Select the workspace on the **host** using its saved PostgreSQL connection and OS credential
-   vault, or set `OPEN_ERP_DATABASE_PATH` to an existing disposable SQLite file for testing.
-   The desktop does not need those settings or any database credentials.
+1. Select the workspace on the **host**: run `python -m erp_api.server_database save` under the
+   OS account that will run the API, or set `OPEN_ERP_DATABASE_PATH` to an existing disposable
+   SQLite file for testing. The command signs in once, refuses a database Open ERP cannot use
+   (no right to create tables, or tables from another program), and saves the connection as
+   that account's default. On a Linux host, `--peer` signs in as the Linux account through
+   PostgreSQL's local socket, so no password is stored; otherwise it asks for the password and
+   keeps it in the OS credential vault. It prints the connection ID used by scheduled backups.
+
+   ```bash
+   python -m erp_api.server_database save --peer --database open_erp --username openerp
+   python -m erp_api.server_database save --host 127.0.0.1 --database open_erp --username open_erp_app
+   python -m erp_api.server_database show
+   ```
+
+   Saving again with the same host, port, database and login keeps the connection ID (for
+   example after a password change). The desktop does not need these settings or any database
+   credentials.
 2. Bootstrap the administrator as described below. Run the server as the same host OS account
    so it uses the intended workspace, credential vault, and document-folder settings.
 3. Use a certificate whose name matches the server URL and whose issuer the desktop trusts.
@@ -341,6 +355,8 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/purchase-orders/{id}/lines/{line_id}/date-changes` | Returns the PO line's due-date history. |
 | POST | `/v1/purchase-orders/{id}/lines/{line_id}/date-changes` | Records a new due date with the expected `old_date`, employee attribution, and supporting filenames. The job and traveler keep their existing dates for review. |
 | POST | `/v1/purchase-orders/{id}/date-changes` | Reschedules several lines of one PO together: `lines` is a list of `{line_id, change}` using the single-line body. All eligible lines change or none do; cancelled or on-hold lines are skipped and returned as `skipped_line_ids` (400 if every line is). |
+| GET | `/v1/purchase-orders/{id}/lines/{line_id}/quantity-changes` | Returns the PO line's quantity-change history, newest first. |
+| POST | `/v1/purchase-orders/{id}/quantity-changes` | Changes the ordered quantity of several lines of one PO together: `lines` is a list of `{line_id, change}` with `old_quantity`, `new_quantity`, employee attribution and supporting filenames. All lines change or none do (400 `invalid`); unit prices are kept, and quantities cannot drop below shipped or invoiced amounts or break blanket/release limits. |
 | POST | `/v1/purchase-orders/{id}/lines/{line_id}/cancellation` | Requires `expected_updated_at` and a JSON body containing `action` with `confirmation: "CANCEL"`, plus an optional `documents` list of filenames already filed with the PO. A linked job, shop activity, material plan, or invoice puts the line on hold. Send `finalize=true` with the current version and a new action after reviewing those records. |
 | GET | `/v1/purchase-orders/{id}/actions` | Audit history, newest first. Available even after a PO is deleted. |
 | GET | `/v1/job-review/orders` | Lists open production POs, including billed blanket closeouts. |
@@ -466,8 +482,8 @@ Screens moved to the API so far:
 - **Sales:** the customer list and the customer lookup before opening a folder use
   `RemoteCustomerStore`. Contact-notes Word documents stay in the `Sales` folder beside the
   SQLite database on this PC; with a PostgreSQL database there is no such folder yet.
-- **PO Builder:** list, open, create, edit, check line usage, record due-date changes and
-  cancellations, and delete (including blocker and recovery-snapshot checks) use the API.
+- **PO Builder:** list, open, create, edit, check line usage, record quantity changes, due-date
+  changes and cancellations, and delete (including blocker and recovery-snapshot checks) use the API.
   Part Builder lookups and exact historical Quote line-price lookups also use the API.
   Document folders remain local. PostgreSQL deletion requires
   [backup configuration on the API host](../../docs/postgresql-server.md#4-set-up-server-side-backups).

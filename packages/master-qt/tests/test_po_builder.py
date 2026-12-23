@@ -30,7 +30,7 @@ from master_qt.shell import MasterQtShell
 from master_qt.widgets import RecordPicker
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
-from po_builder.persistence import DueDateChange, OrderAction, PurchaseOrderStore
+from po_builder.persistence import DueDateChange, OrderAction, PurchaseOrderStore, QuantityChange
 from po_builder.po_model import PurchaseOrder
 from qms_common import database, document_store
 from qms_common.database import create_database_file
@@ -720,7 +720,7 @@ def test_line_actions_menu_and_right_click_act_on_the_line(app, tmp_path, monkey
         try:
             wait_for(app, lambda: not page.busy and page.lines.rowCount() == 2)
             assert [action.text() for action in page.line_menu.actions()] == [
-                "Remove", "Edit Unit Price...", "Change Due Date...", "Cancel / Review Line...",
+                "Remove", "Edit Unit Price...", "Change Quantity...", "Change Due Date...", "Cancel / Review Line...",
             ]
             assert not page.actions["Cancel / Review Line..."].isEnabled()
             popped = []
@@ -882,8 +882,90 @@ def test_due_date_dialog_shows_history_attaches_files_and_reports_skips(app, tmp
             history = store.date_history(order.entity_id, first.entity_id)
             assert history[0].documents == ["reschedule-notice.pdf"]
             assert history[0].old_date == "2027-02-10" and history[0].new_date == "2027-03-01"
-            assert not page.dirty
+            assert not page.dirty and len(selection.selectedRows()) == 3
             wait_for(app, lambda: not page.documents.busy and page.documents.list.rowCount() == 1)
             assert page.documents.paths[0].name == "reschedule-notice.pdf"
+        finally:
+            page.close()
+
+
+def test_quantity_dialog_changes_several_lines_with_history_and_keeps_prices(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "purchase-orders.sqlite3"))
+    document_store.setup_document_root(tmp_path / "Documents")
+    CustomerStore.save(Customer(name="PO Customer", customer_code="PC"))
+    order = PurchaseOrder(po_number="PO-907", customer="PO Customer", date_received="2027-01-10")
+    billed = order.add_line_item("PART-907A", "A", 10, "2027-02-10", unit_price=3.0)
+    second = order.add_line_item("PART-907B", "B", 5, "2027-02-11", unit_price=4.0)
+    untouched = order.add_line_item("PART-907C", "C", 7, "2027-02-12")
+    PurchaseOrderStore.save(order)
+    PurchaseOrderStore.change_quantities(order.entity_id, [(
+        untouched.entity_id, QuantityChange(7, 8, "employee-1", "Employee One", ["earlier.pdf"]),
+    )])
+    invoice = Invoice(
+        invoice_number="INV-907", customer=order.customer, customer_po_number=order.po_number,
+        purchase_order_id=order.entity_id,
+    )
+    invoice.add_line_item(billed.entity_id, billed.part_number, billed.revision, 4, 3.0)
+    InvoiceStore.save(invoice)
+    first_file, revised_file = tmp_path / "first-notice.pdf", tmp_path / "revised-po.pdf"
+    first_file.write_bytes(b"%PDF-1.4 first")
+    revised_file.write_bytes(b"%PDF-1.4 revised")
+    attempts = iter([(first_file, "3"), (revised_file, "12")])
+    dialogs = []
+
+    def accept_dialog(dialog):
+        dialogs.append(dialog)
+        assert dialog.save_button.text() == "Save Quantity Change" and dialog.save_button.isEnabled()
+        assert "Qty 7 -> 8" in dialog.history.toPlainText() and "earlier.pdf" in dialog.history.toPlainText()
+        supporting_file, billed_quantity = next(attempts)
+        dialog.quantity_fields[billed.entity_id].setText(billed_quantity)
+        dialog.quantity_fields[second.entity_id].setText("6")
+        dialog.add_files([supporting_file])
+        dialog.accept()
+        return QDialog.DialogCode.Accepted
+
+    from master_qt import po_builder
+
+    no_employee = po_builder.QuantityDialog(None, order, [billed], [], "", "")
+    assert not no_employee.save_button.isEnabled()
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
+    no_employee.accept()
+    assert warnings == ["Enter a different quantity for at least one line."] and not no_employee.new_quantities
+    no_employee.deleteLater()
+    monkeypatch.setattr(po_builder.QuantityDialog, "exec", accept_dialog)
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args[2]))
+
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        page = PurchaseOrderBuilderPage(client, "employee-1", "Employee One")
+        page.show()
+        try:
+            wait_for(app, lambda: not page.busy and not page.documents.busy and page.baseline is not None)
+            selection = page.lines.selectionModel()
+            for row in range(3):
+                selection.select(
+                    page.lines.model().index(row, 0),
+                    QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+                )
+            page.actions["Change Quantity..."].trigger()
+            wait_for(app, lambda: not page.busy and bool(errors))
+            assert "can't go below 4" in errors[0]
+            assert errors[0].count("Supporting files already filed remain in PO Documents.") == 1
+            assert [line.quantity for line in PurchaseOrderStore.load(order.entity_id).line_items] == [10, 5, 8]
+
+            page.change_quantity()
+            wait_for(app, lambda: not page.busy and page.purchase_order.line_items[0].quantity == 12)
+            assert len(dialogs) == 2 and len(errors) == 1
+            saved = PurchaseOrderStore.load(order.entity_id)
+            assert [(line.quantity, line.unit_price) for line in saved.line_items] == [(12, 3.0), (6, 4.0), (8, None)]
+            assert page.notice.text() == "Changed the quantity of 2 lines. Review affected travelers in Job Builder."
+            assert not page.dirty and len(selection.selectedRows()) == 3
+            history = PurchaseOrderStore.quantity_history(order.entity_id, billed.entity_id)
+            assert [(item.old_quantity, item.new_quantity, item.documents) for item in history] == [
+                (10, 12, ["revised-po.pdf"])]
+            wait_for(app, lambda: not page.documents.busy and page.documents.list.rowCount() == 2)
+            assert sorted(path.name for path in page.documents.paths) == ["first-notice.pdf", "revised-po.pdf"]
         finally:
             page.close()

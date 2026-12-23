@@ -9,7 +9,7 @@ import pytest
 
 from qms_common import database as suite_database
 from qms_common.database import create_database_file
-from po_builder.persistence import DueDateChange, OrderAction, PurchaseOrderStore
+from po_builder.persistence import DueDateChange, OrderAction, PurchaseOrderStore, QuantityChange
 from po_builder.po_model import PurchaseOrder
 from invoicing.invoice_model import Invoice
 from invoicing.persistence import (
@@ -858,6 +858,28 @@ def test_remote_multi_line_date_change_is_all_or_nothing_and_skips_cancelled(ser
         "2027-03-01", "2027-03-01", "2026-12-31"]
     assert [[(item.new_date, item.documents) for item in store.date_history(order.entity_id, line.entity_id)]
             for line in order.line_items] == [[("2027-03-01", ["ext.pdf"])]] * 2 + [[]]
+
+
+def test_remote_quantity_change_keeps_history_and_refuses_going_below_invoiced(server, sample_invoice):
+    store = RemotePurchaseOrderStore(ApiClient(server.base_url, server.token))
+    order = store.load(InvoiceStore.load(sample_invoice).purchase_order_id)
+    line = order.line_items[0]
+    keys = order.entity_id, line.entity_id
+
+    def change(old, new):
+        return [(line.entity_id, QuantityChange(old, new, "E1", "Employee One", ["revised.pdf"]))]
+
+    with pytest.raises(ValueError, match="has 8 already shipped or invoiced"):
+        store.change_quantities(order.entity_id, change(8, 7))
+    store.change_quantities(order.entity_id, change(8, 12))
+    with pytest.raises(ValueError, match="Reopen"):
+        store.change_quantities(order.entity_id, change(8, 12))
+    with pytest.raises(ValueError, match="recorded quantity change"):
+        store.save(order)
+    assert store.load(order.entity_id).line_items[0].quantity == 12
+    history = store.quantity_history(*keys)
+    assert history == PurchaseOrderStore.quantity_history(*keys)
+    assert [(item.old_quantity, item.new_quantity, item.documents) for item in history] == [(8, 12, ["revised.pdf"])]
 
 
 def test_job_builder_screen_reviews_rescheduled_traveler_and_saves_through_api(server, sample_invoice, monkeypatch):

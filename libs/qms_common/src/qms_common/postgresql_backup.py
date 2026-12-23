@@ -44,12 +44,17 @@ def create_postgresql_snapshot(
             "Set OPEN_ERP_POSTGRES_BACKUP_DIR to an existing absolute backup folder on this host."
         )
     executable = _pg_dump()
-    try:
-        password = PostgreSQLCredentialStore().load(target.credential_id)
-    except CredentialStoreError as error:
-        raise PostgreSQLBackupError(str(error)) from error
-    if not password:
-        raise PostgreSQLBackupError("The PostgreSQL password is not available in this account's credential vault.")
+    password = None
+    if target.uses_password:
+        try:
+            password = PostgreSQLCredentialStore().load(target.credential_id)
+        except CredentialStoreError as error:
+            raise PostgreSQLBackupError(str(error)) from error
+        if not password:
+            raise PostgreSQLBackupError("The PostgreSQL password is not available in this account's credential vault.")
+    environment = {name: value for name, value in os.environ.items() if name.upper() != "PGPASSWORD"}
+    if password:
+        environment["PGPASSWORD"] = password
 
     from psycopg.conninfo import make_conninfo
 
@@ -65,12 +70,14 @@ def create_postgresql_snapshot(
             result = subprocess.run(
                 [executable, "--format=custom", "--no-password", "--lock-wait-timeout=5s",
                  f"--dbname={conninfo}", f"--file={partial}"],
-                env={**os.environ, "PGPASSWORD": password},
+                env=environment,
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
                 timeout=timeout,
             )
             if result.returncode:
-                details = result.stderr.strip().replace(password, "[redacted]")
+                details = result.stderr.strip()
+                if password:
+                    details = details.replace(password, "[redacted]")
                 raise PostgreSQLBackupError(f"pg_dump failed (exit {result.returncode}): {details}")
             with partial.open("r+b") as output:
                 if output.read(5) != b"PGDMP" or output.seek(0, os.SEEK_END) <= 5:

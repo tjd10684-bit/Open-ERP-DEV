@@ -55,7 +55,9 @@ from material_certificates.persistence import (
 from part_builder.operation_rates import OperationRate, OperationRates
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import StaleRecordError
-from po_builder.persistence import DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry
+from po_builder.persistence import (
+    DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry, QuantityChange, QuantityHistoryEntry,
+)
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import DatabaseError
 from qms_common.company_profile import CompanyProfile
@@ -1479,6 +1481,23 @@ class ApiClient:
         except (KeyError, TypeError) as error:
             raise ApiError("The Open ERP API returned invalid PO date change results.") from error
 
+    def purchase_order_quantity_history(self, order_id: str, line_id: str) -> list[QuantityHistoryEntry]:
+        path = f"/v1/purchase-orders/{quote(order_id, safe='')}/lines/{quote(line_id, safe='')}/quantity-changes"
+        try:
+            return [QuantityHistoryEntry(**item) for item in self._request("GET", path)]
+        except TypeError as error:
+            raise ApiError("The Open ERP API returned invalid PO quantity history.") from error
+
+    def change_purchase_order_quantities(self, order_id: str, changes: list[tuple[str, QuantityChange]]) -> None:
+        path = f"/v1/purchase-orders/{quote(order_id, safe='')}/quantity-changes"
+        payload = {"lines": [{"line_id": line_id, "change": asdict(change)} for line_id, change in changes]}
+        try:
+            self._request("POST", path, payload=payload)
+        except ApiError as error:
+            if error.status == 400 and _error_kind(error) == "invalid":
+                raise ValueError(error.detail["message"]) from error
+            raise
+
     def purchase_order_deletion_references(self, entity_id: str) -> tuple[list[str], str]:
         try:
             result = self._get(
@@ -2677,6 +2696,12 @@ class RemotePurchaseOrderStore:
 
     def change_due_dates(self, order_id: str, changes: list[tuple[str, DueDateChange]]) -> list[str]:
         return self._client.change_purchase_order_dates(order_id, changes)
+
+    def quantity_history(self, order_id: str, line_id: str) -> list[QuantityHistoryEntry]:
+        return self._client.purchase_order_quantity_history(order_id, line_id)
+
+    def change_quantities(self, order_id: str, changes: list[tuple[str, QuantityChange]]) -> None:
+        self._client.change_purchase_order_quantities(order_id, changes)
 
     def action_history(self, order_id: str) -> list[OrderActionEntry]:
         try:

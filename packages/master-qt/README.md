@@ -169,7 +169,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   reason, typed confirmation and optional supporting files; if work, material or billing needs
   review, Qt records a hold before a second confirmation finalizes the remaining quantity.
   Change due dates for selected lines with employee attribution, supporting files and change
-  history; cancelled or held lines are reported as skipped.
+  history; cancelled or held lines are reported as skipped. **Change Quantity...** (Line Actions
+  or right-click) works the same way with one new-quantity box per selected line, keeps unit
+  prices, and changes all selected lines or none.
   Saving checks release-number suffixes, warns for unregistered customers and obsolete parts,
   prevents direct due-date edits, and offers to move an existing document folder when PO details change.
   Permanently delete a PO from the module menu after checking references; deletion requires an

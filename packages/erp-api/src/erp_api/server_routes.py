@@ -158,6 +158,8 @@ SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     ("POST", _PO + "/date-changes"): _on(ORDERS),
     ("GET", _PO + "/lines/{line_id}/date-changes"): _on(ORDERS),
     ("POST", _PO + "/lines/{line_id}/date-changes"): _on(ORDERS),
+    ("POST", _PO + "/quantity-changes"): _on(ORDERS),
+    ("GET", _PO + "/lines/{line_id}/quantity-changes"): _on(ORDERS),
     ("POST", _PO + "/lines/{line_id}/cancellation"): _on(ORDERS),
     # Invoices
     ("GET", "/v1/invoices"): _on(INVOICES),

@@ -1,7 +1,7 @@
 """The API and the Qt client must not load Tk (ADR 0027).
 
-The probe imports the API and every Qt module in a fresh process and records each module that
-imports tkinter. The API must stay Tk-free. Qt's remaining Tk importers are listed in
+The probe imports every API module (except the Tk schedule preview tool) and every Qt module in a
+fresh process and records each module that imports tkinter. The API must stay Tk-free. Qt's remaining Tk importers are listed in
 ``KNOWN_QT_TK_IMPORTERS`` and may only shrink: a new importer fails, and so does a listed module
 that no longer imports tkinter, so the list stays accurate until it is empty. Only imports run
 while loading are seen, not ones inside functions.
@@ -30,8 +30,11 @@ def recording_import(name, globals=None, locals=None, fromlist=(), level=0):
 
 
 builtins.__import__ = recording_import
-for name in ("erp_api.app", "erp_api.client"):
-    importlib.import_module(name)
+import erp_api
+# The server runs on Linux hosts without Tk. The schedule preview is a Tk desktop tool, not the server.
+for module in pkgutil.walk_packages(erp_api.__path__, "erp_api."):
+    if module.name != "erp_api.schedule_preview":
+        importlib.import_module(module.name)
 api = sorted(importers)
 import master_qt
 for module in pkgutil.walk_packages(master_qt.__path__, "master_qt."):

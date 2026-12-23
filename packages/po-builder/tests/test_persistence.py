@@ -320,3 +320,66 @@ def test_saving_a_po_without_a_line_a_job_uses_is_refused(selected_database):
     unused_removed.line_items = [line for line in unused_removed.line_items if line.entity_id != spare.entity_id]
     PurchaseOrderStore.save(unused_removed)
     assert [line.entity_id for line in PurchaseOrderStore.load(po.entity_id).line_items] == [used.entity_id]
+
+
+def test_quantity_changes_are_all_or_nothing_and_respect_billing_and_cancellations(selected_database):
+    from qms_common.database import open_connection
+
+    from po_builder import deletion
+    from po_builder.persistence import OrderAction, QuantityChange
+
+    po = PurchaseOrder(po_number="400", customer="Acme")
+    billed = po.add_line_item("P1", "A", 10, "2026-10-01", unit_price=2.5)
+    other = po.add_line_item("P2", "A", 20, "2026-10-01")
+    held = po.add_line_item("P3", "A", 5, "2026-10-01")
+    PurchaseOrderStore.save(po)
+    stale = PurchaseOrderStore.load(po.entity_id)
+    with open_connection() as connection:
+        connection.execute("CREATE TABLE invoice_line_items "
+                           "(purchase_order_line_item_id TEXT, quantity_invoiced INTEGER, quantity_shipped INTEGER)")
+        connection.execute("INSERT INTO invoice_line_items VALUES (?, 4, 6)", (billed.entity_id,))
+    _, version = deletion.references(po.entity_id)
+    PurchaseOrderStore.cancel_line(po.entity_id, held.entity_id, version,
+                                   OrderAction("E1", "Employee One", "Withdrawn", "CANCEL"))
+
+    def change(line, old, new):
+        return line.entity_id, QuantityChange(old, new, "E1", "Employee One", ["revised-po.pdf"])
+
+    with pytest.raises(ValueError, match="P1 Rev A has 6 already shipped or invoiced, so its quantity can't go below 6"):
+        PurchaseOrderStore.change_quantities(po.entity_id, [change(other, 20, 25), change(billed, 10, 5)])
+    with pytest.raises(ValueError, match="Reopen the PO"):
+        PurchaseOrderStore.change_quantities(po.entity_id, [change(other, 20, 25), change(billed, 9, 12)])
+    with pytest.raises(ValueError, match="P3 Rev A is on cancellation hold or has been cancelled"):
+        PurchaseOrderStore.change_quantities(po.entity_id, [change(held, 5, 3)])
+    assert [line.quantity for line in PurchaseOrderStore.load(po.entity_id).line_items] == [10, 20, 5]
+
+    PurchaseOrderStore.change_quantities(po.entity_id, [change(billed, 10, 6), change(other, 20, 25)])
+    saved = PurchaseOrderStore.load(po.entity_id)
+    assert [(line.quantity, line.unit_price) for line in saved.line_items] == [(6, 2.5), (25, None), (5, None)]
+    entry, = PurchaseOrderStore.quantity_history(po.entity_id, billed.entity_id)
+    assert (entry.old_quantity, entry.new_quantity, entry.employee_name, entry.documents) == (
+        10, 6, "Employee One", ["revised-po.pdf"])
+    assert PurchaseOrderStore.line_usage([other.entity_id]) == {other.entity_id: "quantity history"}
+    with pytest.raises(ValueError, match="recorded quantity change"):
+        PurchaseOrderStore.save(stale)
+    PurchaseOrderStore.save(saved)
+    assert [line.quantity for line in PurchaseOrderStore.load(po.entity_id).line_items] == [6, 25, 5]
+
+
+def test_quantity_changes_keep_blanket_and_release_limits(selected_database):
+    from po_builder.persistence import QuantityChange
+
+    parent = blanket_order()
+    release = release_order(parent)
+
+    def change(order, old, new):
+        return [(order.line_items[0].entity_id, QuantityChange(old, new, "E1", "", []))]
+
+    with pytest.raises(ValueError, match="exceeds the remaining Blanket quantity"):
+        PurchaseOrderStore.change_quantities(release.entity_id, change(release, 10, 101))
+    with pytest.raises(ValueError, match="cannot fall below linked releases"):
+        PurchaseOrderStore.change_quantities(parent.entity_id, change(parent, 100, 9))
+    PurchaseOrderStore.change_quantities(release.entity_id, change(release, 10, 100))
+    PurchaseOrderStore.change_quantities(parent.entity_id, change(parent, 100, 120))
+    assert [PurchaseOrderStore.load(order.entity_id).line_items[0].quantity for order in (parent, release)] == [
+        120, 100]

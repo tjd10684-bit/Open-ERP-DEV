@@ -423,7 +423,8 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
                 (
                     "po_builder",
                     ("purchase_orders", "purchase_order_line_items", "purchase_order_line_closures",
-                     "historical_order_line_prices", "purchase_order_date_changes", "purchase_order_actions"),
+                     "historical_order_line_prices", "purchase_order_date_changes",
+                     "purchase_order_quantity_changes", "purchase_order_actions"),
                 ),
                 (
                     "job_traveler",

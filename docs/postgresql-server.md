@@ -20,8 +20,9 @@ they do not need PostgreSQL credentials.
 
 - A dedicated, always-on machine on the shop's network (a modest PC is plenty for a small
   team; PostgreSQL is not the bottleneck at this scale).
-- A supported 64-bit OS (Windows Server / Windows 10+ / Linux). This guide uses Windows paths
-  with notes where Linux differs.
+- A supported 64-bit OS. The shop server will run Linux (Ubuntu Server 24.04 LTS with
+  PostgreSQL 17). This guide still uses Windows paths with notes where Linux differs; a
+  Linux-first rewrite (systemd service and backup timer) is pending.
 - Administrator access to that machine.
 - A fixed IP address or a stable hostname for the server, so clients can always find it.
 
@@ -134,13 +135,43 @@ CREATE DATABASE open_erp OWNER open_erp_app;
 password manager. The application stores it in the operating-system credential vault, not in
 its JSON connection registry.
 
+**Linux: sign in without a password (peer authentication).** A headless Linux server has no
+unlocked credential vault after a restart, so use a Linux account whose name matches a
+PostgreSQL login. PostgreSQL then trusts the operating system's account check on its local
+socket, and no password is stored anywhere:
+
+```bash
+sudo adduser --system --group --home /var/lib/open-erp openerp
+sudo -u postgres createuser openerp
+sudo -u postgres createdb --owner openerp open_erp
+```
+
+In `pg_hba.conf`, allow that login on the local socket only (above the general entries), then
+reload PostgreSQL:
+
+```text
+local   open_erp   openerp   peer
+```
+
+Run the API, `auth_admin` and backups as the `openerp` Linux account. Peer sign-in has been
+checked with automated tests only; confirm it on the server before relying on it.
+
 ## 3. Restrict database access and prepare the API
 
 1. Keep PostgreSQL listening only on the server (`listen_addresses = 'localhost'`) and
    configure `pg_hba.conf` for the host's local connection using appropriate authentication.
    Do not open port 5432 to workstations or the internet.
-2. Save the PostgreSQL connection and credential in the host OS account that will run the
-   API. Use a disposable workspace for the pilot, not the live shop database.
+2. Save the PostgreSQL connection in the host OS account that will run the API. Use a
+   disposable workspace for the pilot, not the live shop database:
+
+   ```bash
+   python -m erp_api.server_database save --peer --database open_erp --username openerp
+   ```
+
+   Without `--peer`, give `--host` and the command asks for the password. It signs in once
+   first and saves nothing if the login cannot create tables or the database already holds
+   tables from another program. `python -m erp_api.server_database show` lists the saved
+   connections and marks the one in use.
 3. Follow the [private HTTPS pilot instructions](../packages/erp-api/README.md#start-a-private-https-setup-pilot)
    to provision the initial administrator, configure a certificate trusted by clients, and
    bind the API only to the intended private interface. Restrict the API port with the
@@ -157,9 +188,10 @@ as the server.
    running Open ERP. Set `OPEN_ERP_POSTGRES_BACKUP_DIR` to its absolute path and make `pg_dump`
    available on that account's `PATH`, or set `OPEN_ERP_PG_DUMP` to the executable's full path.
    The configured PostgreSQL role must be able to read all tables in the database.
-2. Save the PostgreSQL connection in Open ERP under the OS account that will run the backup.
-   Use the connection's `credential_id` from that account's `databases.json`; the password
-   stays in the account's credential vault and is not included in the command.
+2. Save the PostgreSQL connection in Open ERP under the OS account that will run the backup
+   (section 3). Use the connection ID that `server_database save` printed (`show` lists it
+   again). With a password login, the password stays in the account's credential vault and is
+   not included in the command; with peer sign-in there is no password.
 3. Run this manually first. Then schedule the same command with Windows Task Scheduler (or
    cron on Linux), under that account with the same environment variables. Use an absolute
    path to the Python executable from the Open ERP environment in the scheduled task.
@@ -230,7 +262,10 @@ step, not something the app does silently:
 
 1. Back up the SQLite database and its documents first.
 2. Migrate the data into the PostgreSQL database (the app will provide a guided migration;
-   details to be written with the feature).
+   details to be written with the feature). Migrate **before** creating server accounts or
+   entering records on the server: the migration will only copy into an empty database or a
+   fresh Open ERP setup with no sign-ins and no records, and it keeps the SQLite workspace's
+   identity.
 3. Verify records, relationships and workflows on the server before switching production
    work over.
 4. Keep the SQLite backup until the migration is confirmed good.
