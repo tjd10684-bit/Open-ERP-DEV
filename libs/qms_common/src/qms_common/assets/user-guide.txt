@@ -2299,28 +2299,35 @@ BUSINESS OPERATIONS
 
 EMPLOYEE REGISTRY
 Open Employee Registry under Business Operations. Use New Employee, Save,
-Documents... and Refresh; search/sort the list and double-click (or Open Selected)
+Open Selected and Refresh; search/sort the list and double-click (or Open Selected)
 to edit. The list shows employee number, name, title, department, work email and status.
 Names need not be unique: quotes identify employees by their permanent record ID.
 Optional employee numbers must be unique (case-insensitive).
 
-Employee tab: name, number, job title, department, employment type and Active.
-Contacts tab: personal cell/email, mailing address, work phone, work cell and work
-email. Only work cell/email print on quotes; company main phone is unchanged.
-Employment / Pay tab: hire/end dates in YYYY-MM-DD format, optional pay amount
-and Hourly / Annual salary basis in your company's currency. End cannot precede
-hire. Use nonnegative amounts with at most two decimal places, up to 999,999,999.99.
-Blank means not recorded, not zero. This does not calculate payroll.
-Emergency / Notes tab: emergency contact name, relationship, phone and general notes.
-Tabs scroll at smaller sizes; the divider adjusts list/profile space.
+The top of the profile names the employee, shows Active or Inactive, their number,
+job title and department, and holds the Active switch. The profile is grouped in boxes:
+Employee: name, number, employment type, job title, department, hire and end dates.
+Contact: Work (phone, cell, email) beside Personal (cell, email, mailing address).
+Only work cell/email print on quotes; company main phone is unchanged.
+Emergency Contact: name, relationship and phone.
+Pay (optional): amount and Hourly / Annual salary basis in your company's currency.
+Notes: general notes.
+Dates use YYYY-MM-DD; end cannot precede hire. Use nonnegative pay amounts with at
+most two decimal places, up to 999,999,999.99. Blank means not recorded, not zero.
+This does not calculate payroll. The profile scrolls at smaller window sizes and the
+divider adjusts list/profile space.
 
-Save the employee before opening Documents.... Add Files or drag/drop into the
-shared Documents window to copy contracts and other files; open them or show
-them in Explorer. Files stay in one employee folder under 500 EMPLOYEES in the
-configured document root. Employee name changes do not break the folder link.
+Files: the Files tab on the right edge shows how many files the employee has.
+Click it to slide the files drawer over the profile; click it again, press Esc or
+click X to close it. Save a new employee before adding files. Use Add Files..., or
+drop files on the drawer, the tab or anywhere on the profile, to copy contracts and
+other files in; originals stay where they are. Open, Show in Explorer and
+Remove Selected... work on the selected files. Files stay in one employee folder
+under 500 EMPLOYEES in the configured document root. Employee name changes do not
+break the folder link.
 Profile/folder links are recoverable, but document files need their own backup.
 
-Uncheck Active instead of deleting a former employee. Show inactive lets you find
+Switch Active off instead of deleting a former employee. Show inactive lets you find
 and reactivate them without breaking existing quote references. Unsaved edits are
 guarded and participate in session timeout saving/draft recovery. This registry
 does not yet provide attendance, payroll, user logins or access permissions.

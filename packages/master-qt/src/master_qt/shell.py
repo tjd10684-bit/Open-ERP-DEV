@@ -148,6 +148,12 @@ QLabel#cardDue[late="true"] { color: @warning; font-weight: 700; }
 QLabel#cardWarning { color: @warning; }
 QLabel#cardComment { color: @note; font-style: italic; }
 QLabel#sectionTitle { color: @hint; font-weight: 700; margin-top: 6px; }
+QLabel#recordTitle { font-size: 20px; font-weight: 700; }
+QLabel#statusBadge { color: @hint; border: 1px solid @border; border-radius: 9px; padding: 1px 8px; }
+QLabel#statusBadge[active="true"] { color: @success; border-color: @success; }
+QFrame#sideFlyout { background: @readonly_field; border: none; border-left: 2px solid @select_bg; }
+QWidget#sideFlyoutBody { background: @readonly_field; }
+QLabel#dropHint { color: @hint; border: 1px dashed @border; border-radius: 6px; padding: 10px; }
 QProgressBar#capacityBar { background: @border; border: none; border-radius: 2px; }
 QProgressBar#capacityBar::chunk { background: @success; border-radius: 2px; }
 QProgressBar#capacityBar[status="near"]::chunk { background: @calendar_due_soon; }

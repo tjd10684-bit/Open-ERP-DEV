@@ -290,8 +290,12 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   measurements, Generate Report (report and summary PDFs) and Asset List. Settings > Measurement
   Devices... shows installed measurement modules and their setup windows. Settings > Stock
   Inspection Images... manages the shared stock-image library.
-- **Employee Registry:** search and edit employee profiles and associated documents through the
- API, with stale-edit protection and the existing access rules.
+- **Employee Registry:** search and edit employee profiles through the API, with stale-edit
+  protection and the existing access rules. A header names the employee; fields are grouped
+  into Employee, Contact (Work beside Personal), Emergency Contact, Pay and Notes boxes. The
+  **Files** tab on the right edge slides a drawer of the employee's files over the profile
+  (`document_panel.DocumentFlyout` on `side_flyout.SideFlyout`); files dropped on the profile
+  are added. It finds the employee's tagged folder, so files stay linked after a rename.
 - **Time Tracker:** record and review manual time sessions through the API. Its Sunday-first month
   grid shows worked hours and Sunday-Saturday weekly totals, including adjacent-month and overnight
   hours. The session editor uses a 12-hour clock picker, independent Set Current Time buttons and

@@ -59,7 +59,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   failure keeps the window open. Qt PO and invoice edits, including recovered drafts, now use
   atomic checked saves through the local API. Tooling draft stale checks, Qt agent screen hooks
   and the PostgreSQL chooser remain open.
-- **Latest validation:** The 2026-12-22 full parallel suite for 0.4.3 passed **4,034 of 4,035
+  Employee Registry groups its fields in boxes under a header and keeps an employee's files in a
+  drawer that slides in from the right edge (`side_flyout.SideFlyout`, `document_panel.DocumentFlyout`);
+  the owner is still reviewing that layout.
+- **Latest validation:** After the Qt Employee Registry rework (2026-12-22 evening), the full
+  parallel suite passed **4,038 tests in 25 groups** with no failures. The full parallel suite for
+  0.4.3 passed **4,034 of 4,035
   tests in 25 groups**. The one failure was the known inspection visual-check Tk test (its
   No-Go dialog was not ready under parallel load); it passed alone, and the whole
   `inspection-front-end` area then passed (355). The phone certificate-at-saw tests (15) also

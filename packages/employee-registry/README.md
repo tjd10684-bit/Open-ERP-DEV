@@ -6,7 +6,10 @@ Open **Employee Registry** under **Business Operations**. The toolbar is **New E
 (or Open Selected) to edit. The list shows employee number, name, title, department,
 work email and active status, not pay or personal contacts.
 
-Profiles are grouped into four scrollable tabs:
+Profiles are grouped into four scrollable tabs in the legacy Tk screen. The Qt client shows one
+scrolling profile under a header (name, Active/Inactive, number, title, department and the Active
+switch) with Employee, Contact (Work beside Personal), Emergency Contact, Pay and Notes boxes. The
+same fields and rules apply:
 
 - **Employee:** required name, optional employee number, title, department, employment
   type and Active flag. Nonblank employee numbers are unique, ignoring case.
@@ -29,8 +32,10 @@ employees must have work contacts entered to print them on newly generated quote
 Work phone is stored for internal reference; the company main phone still prints.
 Existing PDFs are not modified.
 
-Save an employee before opening **Documents...**. This uses the shared document-root
-setting and Documents window (Add Files, drag/drop, open and Show in Explorer). Originals
+Save an employee before adding documents. This uses the shared document-root setting.
+In the Qt client, the **Files** tab on the profile's right edge slides a files drawer over the
+profile (Add Files..., drag/drop onto the profile, Open, Show in Explorer and Remove Selected...);
+the legacy Tk screen uses **Documents...** and the shared Documents window. Originals
 are copied, not moved. One employee folder lives under `500 EMPLOYEES`, with a UUID in
 its name so duplicate names stay separate. Tagged folder links survive employee name
 changes, deactivation, and folder moves/renames inside the document root. Employee files

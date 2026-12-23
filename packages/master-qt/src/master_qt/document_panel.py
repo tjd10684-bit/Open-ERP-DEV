@@ -2,7 +2,8 @@
 
 Part Builder shows a build's manufacturing drawings and PO Builder a PO's customer documents. Each
 page supplies a `DocumentSource` that says where the files live and how to talk about them, and places
-a `DocumentStrip`: one boxed line that slides open to the file list.
+a `DocumentStrip`: one boxed line that slides open to the file list, or a `DocumentFlyout`: a drawer
+that slides in over the page from its right edge (Employee Registry).
 """
 
 from __future__ import annotations
@@ -12,10 +13,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtWidgets import (
-    QAbstractButton, QFileDialog, QGroupBox, QHBoxLayout, QHeaderView, QMessageBox, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QAbstractButton, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
+    QPushButton, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from erp_api.client import ApiClient
@@ -23,6 +24,7 @@ from qms_common.documents import add_documents, describe_added, show_in_file_man
 
 from .opening import open_document
 from .requests import RequestOwner
+from .side_flyout import SideFlyout
 from .widgets import DisclosureButton, ElidedLabel, IconButton, SlideDrawer, set_notice, table
 
 ROW_HEIGHT = 26
@@ -95,6 +97,8 @@ class DocumentPanel(RequestOwner, QWidget):
     """
 
     pending_added = Signal()
+    # The number of files shown, after every render.
+    listed = Signal(int)
 
     def __init__(self, client: ApiClient | None, source: DocumentSource) -> None:
         super().__init__()
@@ -107,45 +111,57 @@ class DocumentPanel(RequestOwner, QWidget):
         self.buttons: dict[str, QAbstractButton] = {}
         self._expanded = False
         self.setAcceptDrops(True)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        head = QHBoxLayout()
-        head.setSpacing(6)
-        self.toggle = DisclosureButton(source.title)
-        self.toggle.setToolTip(f"Show or hide the {source.noun} list.")
-        self.toggle.clicked.connect(lambda: self.set_expanded(not self._expanded))
-        head.addWidget(self.toggle)
         self.status = ElidedLabel()
-        head.addWidget(self.status, 1)
-        actions = (
-            ("ph.file-plus-light", source.add_label, self.browse, "Copy files in. You can also drop files here."),
-            ("ph.arrow-square-out-light", "Open", self.open_selected, f"Open the selected {source.noun}(s)."),
-            ("ph.folder-open-light", "Show in Explorer", self.show_selected,
-             "Show the selected file, or the folder, in File Explorer."),
-            ("ph.trash-light", "Remove Selected...", self.remove_selected,
-             "Delete the selected stored copies from the shared folder."),
-        )
-        for glyph, text, action, detail in actions:
-            control = IconButton(glyph, text, detail if client is not None else "Requires a connected workspace.")
-            control.clicked.connect(lambda checked=False, fn=action: fn())
-            control.setEnabled(client is not None)
-            self.buttons[text] = control
-            head.addWidget(control)
-        layout.addLayout(head)
         self.list = table(["File", "Modified"], multiple=True)
         self.list.doubleClicked.connect(lambda _index: self.open_selected())
         self.list.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
         self.list.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.list.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.list.setMinimumHeight(0)
+        self._build()
+        if client is not None:
+            self.listing = source.listing(client, "")
+            self.render()
+
+    def _actions(self) -> tuple[tuple[str, str, Callable[[], None], str], ...]:
+        """(glyph, name, action, tooltip) for each file action, in button order."""
+        noun = self.source.noun
+        return (
+            ("ph.file-plus-light", self.source.add_label, self.browse, "Copy files in. You can also drop files here."),
+            ("ph.arrow-square-out-light", "Open", self.open_selected, f"Open the selected {noun}(s)."),
+            ("ph.folder-open-light", "Show in Explorer", self.show_selected,
+             "Show the selected file, or the folder, in File Explorer."),
+            ("ph.trash-light", "Remove Selected...", self.remove_selected,
+             "Delete the selected stored copies from the shared folder."),
+        )
+
+    def _add_action(self, control: QAbstractButton, text: str, action: Callable[[], None], detail: str) -> None:
+        control.setToolTip(f"{text}: {detail}" if self.client is not None else f"{text}: Requires a connected workspace.")
+        control.clicked.connect(lambda checked=False, fn=action: fn())
+        control.setEnabled(self.client is not None)
+        self.buttons[text] = control
+
+    def _build(self) -> None:
+        """One line: the caret and title, the status and icon buttons; the list slides open below."""
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        self.toggle = DisclosureButton(self.source.title)
+        self.toggle.setToolTip(f"Show or hide the {self.source.noun} list.")
+        self.toggle.clicked.connect(lambda: self.set_expanded(not self._expanded))
+        head.addWidget(self.toggle)
+        head.addWidget(self.status, 1)
+        for glyph, text, action, detail in self._actions():
+            control = IconButton(glyph, text)
+            self._add_action(control, text, action, detail)
+            head.addWidget(control)
+        layout.addLayout(head)
         # The gap rides inside the drawer so the list slides in from under the header without a jump.
         self.drawer = SlideDrawer(self.list, gap=6)
         self.drawer.animation.valueChanged.connect(self.toggle.set_progress)
         layout.addWidget(self.drawer)
-        if client is not None:
-            self.listing = source.listing(client, "")
-            self.render()
 
     @property
     def expanded(self) -> bool:
@@ -205,6 +221,7 @@ class DocumentPanel(RequestOwner, QWidget):
                 count += f" ({len(self.pending)} to file on Save)"
             message = f"{count} - " + ", ".join(path.name for path in self.paths)
         self.say(message, warn)
+        self.listed.emit(len(self.paths))
 
     def set_record(self, key: str) -> None:
         """Show another record's files; files held for the previous record are dropped."""
@@ -396,6 +413,108 @@ class DocumentStrip(QGroupBox):
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() in (QEvent.Type.DragEnter, QEvent.Type.Drop):
+            (self.dragEnterEvent if event.type() == QEvent.Type.DragEnter else self.dropEvent)(event)
+            if event.isAccepted():
+                return True
+        return super().eventFilter(watched, event)
+
+
+class DocumentListPanel(DocumentPanel):
+    """The same files and actions laid out to stay open: the status, the list, then labelled buttons.
+
+    For a `DocumentFlyout`, which does the sliding itself.
+    """
+
+    def _build(self) -> None:
+        self._expanded = True
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(self.status)
+        layout.addWidget(self.list, 1)
+        # Two per row, so the buttons fit a narrow drawer.
+        buttons = QGridLayout()
+        buttons.setSpacing(6)
+        for index, (_glyph, text, action, detail) in enumerate(self._actions()):
+            control = QPushButton(text)
+            if index == 0:
+                control.setObjectName("primaryAction")
+            self._add_action(control, text, action, detail)
+            buttons.addWidget(control, index // 2, index % 2)
+        layout.addLayout(buttons)
+
+    def set_expanded(self, expanded: bool) -> None:
+        """Always open; the drawer around it opens and closes."""
+
+
+class DocumentFlyout(SideFlyout):
+    """A record's files in a drawer that slides in over the page from its right edge (see `SideFlyout`).
+
+    The edge tab counts the files on file. Files dropped on the tab, the drawer or `drop_area` are added
+    and the drawer opens to show them; fields inside `drop_area` must refuse drops
+    (`setAcceptDrops(False)`) to let them through. `panel` is the `DocumentListPanel` doing the work.
+    """
+
+    _drop_targets: list[QWidget] = []
+
+    def __init__(
+        self, host: QWidget, client: ApiClient | None, source: DocumentSource, *,
+        drop_area: QWidget | None = None, width: int = 380,
+    ) -> None:
+        panel = DocumentListPanel(client, source)
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        head = QHBoxLayout()
+        title = QLabel(source.title)
+        title.setObjectName("panelTitle")
+        head.addWidget(title)
+        subtitle = ElidedLabel()
+        head.addWidget(subtitle, 1)
+        close = IconButton("ph.x-light", "Close", f"Hide the {source.noun} drawer (Esc).")
+        head.addWidget(close)
+        layout.addLayout(head)
+        drop = QLabel(
+            f"Drop files here, or choose {source.add_label}\nCopies are stored; your originals stay where they are."
+        )
+        drop.setObjectName("dropHint")
+        drop.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        drop.setWordWrap(True)
+        layout.addWidget(drop)
+        layout.addWidget(panel, 1)
+        super().__init__(host, body, source.title, "ph.paperclip-light", width=width)
+        self.panel = panel
+        self.subtitle = subtitle
+        close.clicked.connect(lambda: self.set_expanded(False))
+        self.panel.listed.connect(self.tab.set_count)
+        self.tab.set_count(len(self.panel.paths))
+        self.tab.setEnabled(client is not None)
+        self._drop_targets: list[QWidget] = []
+        if client is not None:
+            self._drop_targets = [self, self.tab] + ([drop_area] if drop_area is not None else [])
+            for target in self._drop_targets:
+                target.setAcceptDrops(True)
+                if target is not self:
+                    target.installEventFilter(self)
+
+    def set_record(self, key: str, name: str = "") -> None:
+        """Show another record's files; `name` labels the drawer."""
+        self.subtitle.setText(name)
+        self.panel.set_record(key)
+
+    def dragEnterEvent(self, event) -> None:
+        self.panel.dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:
+        files = dropped_files(event)
+        if files and self.panel.client is not None:
+            event.acceptProposedAction()
+            self.set_expanded(True)
+            self.panel.add(files)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched in self._drop_targets and event.type() in (QEvent.Type.DragEnter, QEvent.Type.Drop):
             (self.dragEnterEvent if event.type() == QEvent.Type.DragEnter else self.dropEvent)(event)
             if event.isAccepted():
                 return True

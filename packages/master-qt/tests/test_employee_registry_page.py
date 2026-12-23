@@ -5,13 +5,16 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtWidgets import QApplication, QMessageBox, QScrollArea
 
+from employee_registry.folders import ensure_employee_folder
 from employee_registry.persistence import Employee, EmployeeStore
 from erp_api.client import ApiClient
 from erp_api.local import LocalApiServer
 from master_qt.employee_registry import EmployeeRegistryPage
-from qms_common import database
+from qms_common import database, document_store
 
 
 @pytest.fixture(scope="module")
@@ -36,6 +39,88 @@ def wait_for(app, page):
             pytest.fail("Employee Registry API request did not finish")
         time.sleep(0.01)
     app.processEvents()
+
+
+def wait_until(app, condition):
+    deadline = time.monotonic() + 10
+    while not condition():
+        app.processEvents()
+        if time.monotonic() > deadline and not condition():
+            pytest.fail("Employee Registry did not reach the expected state")
+        time.sleep(0.01)
+    app.processEvents()
+
+
+def open_first(app, page):
+    wait_for(app, page)
+    page.records.setCurrentItem(page.records.topLevelItem(0))
+    page.open_selected()
+    wait_for(app, page)
+
+
+def test_toolbar_is_usable_again_after_opening_an_employee(app, workspace):
+    client, _employee = workspace
+    page = EmployeeRegistryPage(client)
+    try:
+        open_first(app, page)
+        assert page.save_button.isEnabled() and page.new_button.isEnabled()
+    finally:
+        page.close()
+
+
+def test_files_drawer_lists_the_employees_files_and_keeps_them_after_a_rename(app, workspace, tmp_path):
+    client, employee = workspace
+    root = document_store.setup_document_root(tmp_path / "Documents")
+    (ensure_employee_folder(root, employee) / "Offer letter.pdf").write_bytes(b"%PDF-1.4")
+    page = EmployeeRegistryPage(client)
+    try:
+        assert page.files.panel.key == "" and page.files.tab.count is None
+        open_first(app, page)
+        wait_until(app, lambda: not page.files.panel.busy and page.files.tab.count == 1)
+        assert [path.name for path in page.files.panel.paths] == ["Offer letter.pdf"]
+        page.fields["name"].setText("Morgan Renamed")
+        page.save()
+        wait_until(app, lambda: not page.busy and not page.files.panel.busy and page.employee.name == "Morgan Renamed")
+        wait_until(app, lambda: not page.files.panel.busy and page.files.tab.count == 1)
+        assert [path.name for path in page.files.panel.paths] == ["Offer letter.pdf"]
+    finally:
+        page.close()
+
+
+def test_files_drawer_slides_over_the_page_and_takes_files_dropped_on_the_form(app, workspace, tmp_path):
+    client, employee = workspace
+    document_store.setup_document_root(tmp_path / "Documents")
+    source = tmp_path / "W-4.pdf"
+    source.write_bytes(b"%PDF-1.4")
+    page = EmployeeRegistryPage(client)
+    page.resize(1100, 650)
+    page.show()
+    try:
+        open_first(app, page)
+        drawer, tab, host = page.files, page.files.tab, page.files.parentWidget()
+        assert not drawer.isVisible() and tab.geometry().right() == host.width() - 1
+        drawer.set_expanded(True, animate=False)
+        app.processEvents()
+        assert drawer.isVisible() and tab.isChecked()
+        assert drawer.geometry().right() == host.width() - 1 and tab.geometry().right() == drawer.x() - 1
+        drawer.set_expanded(False, animate=False)
+        app.processEvents()
+        assert not drawer.isVisible() and not tab.isChecked()
+
+        form = page.findChild(QScrollArea).widget()
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(str(source))])
+        copy, left, none = Qt.DropAction.CopyAction, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+        for event in (QDragEnterEvent(QPointF(5, 5), copy, data, left, none), QDropEvent(QPointF(5, 5), copy, data, left, none)):
+            QApplication.sendEvent(form, event)
+            assert event.isAccepted()
+        assert drawer.expanded
+        wait_until(app, lambda: not drawer.panel.busy and drawer.tab.count == 1)
+        assert [path.name for path in drawer.panel.paths] == ["W-4.pdf"]
+        assert drawer.panel.paths[0].parent.name.endswith(employee.entity_id)
+        assert source.is_file()
+    finally:
+        page.close()
 
 
 def test_employee_registry_reads_and_saves_full_profile_through_api(app, workspace):
