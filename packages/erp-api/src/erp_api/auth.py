@@ -130,10 +130,13 @@ def register(app: FastAPI) -> None:
         from .server_routes import modules_for
 
         session = _session(request)
+        with account_errors():
+            employee_name = accounts.employee_name(session.account.employee_id)
         return {
             **_identity(session.account), "session_id": session.session_id,
             "role": session.role.value if session.role is not None else None,
-            "modules": modules_for(session.role),
+            "employee_name": employee_name,
+            "modules": modules_for(session.role, session.account.employee_id),
         }
 
     @app.post("/v1/auth/logout", status_code=204)

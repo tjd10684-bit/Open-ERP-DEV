@@ -27,7 +27,9 @@ from erp_api_testkit import OWNER_PASSWORD, raw_request, role_client, serving, s
 
 CONTACTS_SCREEN = frozenset({"customer_registry"})
 JOBS_SCREEN = frozenset({"job_traveler"})
-SHOP_MODULES = ["job_traveler", "master_schedule"]
+# Accounts without a linked employee get no Time Tracker (see test_server_shop_floor.py).
+SHOP_MODULES = ["inspection_front_end", "job_traveler", "master_schedule"]
+OFFICE_MODULES = sorted(server_routes.SERVER_MODULES - {server_routes.TIME})
 
 
 @pytest.fixture
@@ -49,8 +51,8 @@ def test_server_serves_only_the_shared_routes_on_its_list(auth_api_url):
     owner.login("owner", OWNER_PASSWORD)
     office, _ = role_client(auth_api_url, owner, "office", accounts.AccessRole.OFFICE)
 
-    assert raw_request(auth_api_url, "GET", "/v1/material-plans", token=office._token)[0] == 404
-    assert office.current_user()["modules"] == sorted(server_routes.SERVER_MODULES)
+    assert raw_request(auth_api_url, "GET", "/v1/finance/accounts-payable", token=office._token)[0] == 404
+    assert office.current_user()["modules"] == OFFICE_MODULES
     assert owner.current_user()["modules"] == []
 
 
@@ -69,7 +71,7 @@ def test_listed_server_routes_need_the_screen_and_audit_each_saved_change(contac
         assert error.value.status == status
     assert error.value.detail == "Your business role cannot use this screen on the server."
     assert shop.current_user()["modules"] == SHOP_MODULES
-    assert office.current_user()["modules"] == sorted(server_routes.SERVER_MODULES)
+    assert office.current_user()["modules"] == OFFICE_MODULES
 
     contacts = RemoteCustomerStore(office)
     history = owner.auth_audit_history()

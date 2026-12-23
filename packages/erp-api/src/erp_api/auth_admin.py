@@ -1,4 +1,4 @@
-"""Trusted server-local bootstrap, administrator recovery, and pilot access grants."""
+"""Trusted server-local bootstrap, administrator recovery, business roles and employee links."""
 
 from __future__ import annotations
 
@@ -9,7 +9,9 @@ from warnings import catch_warnings, simplefilter
 from qms_common.database import DatabaseError, configure_database, get_database_target
 from qms_common.database_targets import PostgreSQLTarget
 
-from .accounts import AccessRole, AccountNotFound, create_first_admin, recover_admin, set_account_role
+from .accounts import (
+    AccessRole, AccountNotFound, create_first_admin, recover_admin, set_account_employee, set_account_role,
+)
 
 
 def _read_password(prompt: str) -> str:
@@ -31,6 +33,11 @@ def main() -> None:
         help="Set the business role (same as desktop sign-in roles) for an existing account. "
              "Grants require a new password.",
     )
+    actions.add_argument(
+        "--employee", action="store_true",
+        help="Link an existing account to an employee by employee number, or leave it blank to unlink. "
+             "Time Tracker then opens that employee's time, and records show the employee's name.",
+    )
     args = parser.parse_args()
     try:
         target = get_database_target()
@@ -43,6 +50,13 @@ def main() -> None:
             password = _read_password("New account password (12+ characters): ") if role is not None else None
             username = set_account_role(username, role, password=password)
             print(f"Set the business role for '{username}' to {args.role}.")
+            return
+        if args.employee:
+            username = input("Account username: ")
+            number = input("Employee number (blank to unlink): ")
+            username, name = set_account_employee(username, number)
+            print(f"Linked '{username}' to employee {name}." if name else f"Unlinked '{username}' from its employee.")
+            print("The account was signed out everywhere; the change applies when it signs in again.")
             return
         username = input("Administrator username: ")
         password = _read_password("Administrator password (12+ characters): ")

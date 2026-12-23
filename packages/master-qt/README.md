@@ -422,8 +422,8 @@ session check. Sign Out closes the client and revokes the remote session.
 
 A private server serves the screens in
 [what the server workspace opens](../erp-api/README.md#what-the-server-workspace-opens). Qt
-offers only the screens the server reports in `modules`, so a screen that is not served yet
-never opens there. Evaluate the other screens using the local loopback API for now.
+offers only the screens the server reports in `modules` for the account's role; every screen is
+served now. Settings and Database menu commands the server does not offer yet stay greyed out.
 
 ## Tests
 
@@ -540,7 +540,8 @@ workspace they stay greyed out with a tooltip saying so.
 
 16. [x] Crystal Ball menu: **Update CPI Data...** (administrators), plus Tk's automatic quarterly
     CPI refresh at start-up. Quote Builder and Crystal Ball share the update logic. These commands
-    and the automatic check are unavailable on private server workspaces until CPI routes are exposed there.
+    and the automatic check stay desktop-only on private server workspaces, which serve the CPI
+    figures for reading only.
 17. [x] Crystal Ball part right-click menu: **Print Stock Label...**
 18. [x] Crystal Ball Pricing: **Save PDF + JSON** in the part revision's ERP document folder.
 19. [x] Master Schedule, Blankets tab: **Show on Schedule**

@@ -1968,17 +1968,25 @@ def create_app(
             raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
         return payload
 
+    def require_own_time(request: Request, *employee_ids: str) -> None:
+        """On a server, accounts without the Admin role reach only their own employee's time."""
+        owner = server_routes.own_employee(request)
+        if owner is not None and any(employee_id != owner for employee_id in employee_ids):
+            raise HTTPException(403, "You can only see and change your own time.")
+
     @app.get("/v1/time-sessions")
     def list_time_sessions(
-        employee_id: Annotated[str, Query(max_length=128)], first: date, last: date,
+        request: Request, employee_id: Annotated[str, Query(max_length=128)], first: date, last: date,
     ) -> WorkSessionList:
+        require_own_time(request, employee_id)
         return WorkSessionList(sessions=SessionStore.list_sessions(employee_id, first, last))
 
     @app.get("/v1/time-sessions/{entity_id}")
-    def get_time_session(entity_id: stored_id) -> WorkSession:
+    def get_time_session(request: Request, entity_id: stored_id) -> WorkSession:
         session = SessionStore.load(entity_id)
         if session is None:
             raise HTTPException(404, {"error": "not_found", "message": "Work session not found."})
+        require_own_time(request, session.employee_id)
         return session
 
     @app.put("/v1/time-sessions/{entity_id}")
@@ -1995,9 +2003,16 @@ def create_app(
         return payload
 
     @app.post("/v1/time-sessions/{entity_id}/checked")
-    def save_checked_time_session(payload: CheckedWorkSession, entity_id: stored_id) -> WorkSession:
+    def save_checked_time_session(
+        request: Request, payload: CheckedWorkSession, entity_id: stored_id,
+    ) -> WorkSession:
         if payload.session.entity_id != entity_id:
             raise HTTPException(400, {"error": "invalid", "message": "Work session ID does not match the URL."})
+        # The update only replaces a row that still matches the baseline, so checking both employees
+        # keeps every changed row the account's own; a new session cannot replace an existing one.
+        require_own_time(request, payload.session.employee_id, *(
+            [payload.baseline.employee_id] if payload.baseline is not None else []
+        ))
         try:
             SessionStore.save_checked(payload.session, payload.baseline)
         except StaleRecordError as error:
@@ -2009,9 +2024,12 @@ def create_app(
         return payload.session
 
     @app.delete("/v1/time-sessions/{entity_id}", status_code=204)
-    def delete_time_session(entity_id: stored_id) -> None:
+    def delete_time_session(request: Request, entity_id: stored_id) -> None:
+        owner = server_routes.own_employee(request)
+        if owner is not None and (session := SessionStore.load(entity_id)) is not None:
+            require_own_time(request, session.employee_id)
         try:
-            SessionStore.delete(entity_id)
+            SessionStore.delete(entity_id, employee_id=owner)
         except ValueError as error:
             raise HTTPException(404, {"error": "not_found", "message": str(error)}) from error
 
@@ -2723,21 +2741,30 @@ def create_app(
             return LocalLedgerStore.period_close_readiness(year, month)
 
     @app.post("/v1/finance/ledger/periods/{year}/{month}/close")
-    def finance_period_close(year: int, month: int, payload: FinancePeriodCloseIn) -> dict:
+    def finance_period_close(year: int, month: int, payload: FinancePeriodCloseIn, request: Request) -> dict:
         with _finance_operation():
             return LocalLedgerStore.close_period(
-                year, month, payload.actor, expected_snapshot=payload.expected_snapshot,
+                year, month, server_routes.signed_in_name(request) or payload.actor,
+                expected_snapshot=payload.expected_snapshot,
             )
 
     @app.post("/v1/finance/ledger/periods/{starts}/reopen")
-    def finance_period_reopen(starts: date, payload: FinancePeriodReopenIn) -> dict:
+    def finance_period_reopen(starts: date, payload: FinancePeriodReopenIn, request: Request) -> dict:
         with _finance_operation():
             return LocalLedgerStore.reopen_period(
-                starts.isoformat(), payload.actor, payload.reason, payload.expected,
+                starts.isoformat(), server_routes.signed_in_name(request) or payload.actor, payload.reason,
+                payload.expected,
             )
 
     @app.post("/v1/finance/reconciliation/action")
-    def finance_reconciliation_action(payload: FinanceReconciliationActionIn) -> object:
+    def finance_reconciliation_action(payload: FinanceReconciliationActionIn, request: Request) -> object:
+        if (payload.action in ("import_csv", "attach_import_files")
+                and getattr(request.state, "user_session", None) is not None):
+            # These record links to files the PC already copied; a server copies uploads itself.
+            raise HTTPException(400, {
+                "error": "invalid",
+                "message": "On a server, add bank files through the bank file upload so the server keeps the copies.",
+            })
         from finance.reconciliation import (
             ReconciliationStore,
             allocation_effect, connection as reconciliation_connection, source_record, transaction,

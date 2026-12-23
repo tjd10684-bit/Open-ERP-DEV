@@ -232,8 +232,12 @@ class SessionStore:
         return session.entity_id
 
     @staticmethod
-    def delete(entity_id: str) -> None:
+    def delete(entity_id: str, *, employee_id: str | None = None) -> None:
+        """Delete a session; with ``employee_id``, only while it still belongs to that employee."""
+        query, params = "DELETE FROM work_sessions WHERE id=?", (entity_id,)
+        if employee_id is not None:
+            query, params = query + " AND employee_id=?", (*params, employee_id)
         with open_connection() as connection:
             ensure_schema(connection)
-            if connection.execute("DELETE FROM work_sessions WHERE id=?", (entity_id,)).rowcount != 1:
+            if connection.execute(query, params).rowcount != 1:
                 raise ValueError("This session no longer exists. Refresh the calendar.")

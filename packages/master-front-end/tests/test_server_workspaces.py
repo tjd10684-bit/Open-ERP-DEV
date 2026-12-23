@@ -99,6 +99,27 @@ def test_server_session_offers_only_the_screens_the_server_serves(tmp_path, clie
     assert connect_server(profiles, URL, "operator", "an in-memory password").access.module_allowed("finance")
 
 
+def test_linked_server_account_shows_its_employee_and_keeps_time_tracker_to_it(tmp_path, client):
+    profiles = ServerProfiles(tmp_path / "servers.json")
+    client.current_user.return_value.update(
+        role="shop_floor", modules=["master_schedule", "time_tracker"], employee_id="emp-1", employee_name="Alice",
+    )
+    access = connect_server(profiles, URL, "operator", "an in-memory password").access
+    assert (access.employee_name, access.employee_id, access.own_time_only) == ("Alice", "emp-1", "emp-1")
+    assert access.module_allowed("time_tracker")
+
+    client.current_user.return_value.update(role="admin", modules=None)
+    access = connect_server(profiles, URL, "operator", "an in-memory password").access
+    assert access.own_time_only == ""  # the Admin role sees everyone's time
+    client.current_user.return_value.update(role="office", employee_id=None, employee_name=None)
+    access = connect_server(profiles, URL, "operator", "an in-memory password").access
+    assert (access.employee_name, access.employee_id) == ("operator", "")
+
+    client.current_user.return_value["employee_name"] = 7
+    with pytest.raises(ApiError, match="invalid account identity"):
+        connect_server(profiles, URL, "operator", "an in-memory password")
+
+
 @pytest.mark.parametrize(("role", "expected_tabs"), [
     ("shop_floor", ["Calendar", "Board"]),
     ("office", ["Schedule", "Calendar", "Board"]),

@@ -79,21 +79,24 @@ class ServerSession:
     role: str | None = None
     # Screens the server serves for this account; None from servers that predate the list.
     modules: frozenset[str] | None = None
+    # The employee the account is linked to on the server (``auth_admin --employee``), if any.
+    employee_id: str | None = None
+    employee_name: str | None = None
 
     @property
     def access(self) -> Access | None:
         """The built-in role's desktop access, or None when the account has no business role.
 
-        Screens the server does not serve yet are left out, so the sidebar only offers working ones."""
+        Screens the server does not serve yet are left out, so the sidebar only offers working ones.
+        A linked account shows the employee's name and keeps Time Tracker to that employee's time."""
         if self.role is None:
             return None
-        access = built_in_role_access(self.role, self.username)
-        if self.modules is None:
-            return access
-        return Access(access.employee_name, frozenset(
+        access = built_in_role_access(self.role, self.employee_name or self.username)
+        permissions = access.permissions if self.modules is None else frozenset(
             permission for permission in access.permissions
             if permission in self.modules or permission in (SCHEDULE_FULL_PERMISSION, ADMIN_PERMISSION)
-        ), access.employee_id)
+        )
+        return Access(access.employee_name, permissions, self.employee_id or "")
 
 
 def connect_server(profiles: ServerProfiles, url: str, username: str, password: str) -> ServerSession:
@@ -111,15 +114,18 @@ def connect_server(profiles: ServerProfiles, url: str, username: str, password: 
         identity = client.current_user()
         role = identity.get("role")
         modules = identity.get("modules")
+        employee_id, employee_name = identity.get("employee_id"), identity.get("employee_name")
         if (not isinstance(identity.get("username"), str) or not isinstance(identity.get("is_admin"), bool)
                 or (role is not None and role not in BUILT_IN_ROLE_IDS)
                 or (modules is not None and (
-                    not isinstance(modules, list) or not all(isinstance(module, str) for module in modules)))):
+                    not isinstance(modules, list) or not all(isinstance(module, str) for module in modules)))
+                or not all(value is None or isinstance(value, str) for value in (employee_id, employee_name))):
             raise ApiError("The server returned an invalid account identity.")
         workspace_id = str(UUID(workspace["workspace_id"]))
         profiles.remember(client.base_url, workspace_id)
         return ServerSession(client, workspace_id, workspace["backend"], identity["id"], identity["username"],
-                             identity["is_admin"], role, frozenset(modules) if modules is not None else None)
+                             identity["is_admin"], role, frozenset(modules) if modules is not None else None,
+                             employee_id or None, employee_name or None)
     except (DatabaseError, OSError, ValueError):
         try:
             client.logout()

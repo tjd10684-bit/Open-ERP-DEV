@@ -64,13 +64,17 @@ server URL and workspace ID are remembered on this PC. Administrators can set up
 the company profile, check shared documents, test backups and manage accounts.
 If the server operator gives your account a role (Shop Floor, Office or Admin,
 the same roles as local sign-in), Open ERP opens the screens the server offers
-for that role. Office and Admin get Contact Registry, Part Builder, Quote
-Builder, PO Builder, Job Builder, Invoice Builder and the full Master Schedule,
-including Blankets, Quotes and payments. Shop Floor gets Job Builder and the
-Master Schedule's Calendar and Board, with prices, costs, contact details,
-invoice details and comments left blank. The server checks every request and
-records every saved change. Other screens are not on the server yet. The older
-Tk window opens only the Master Schedule.
+for that role. Office and Admin get every screen, including the full Master
+Schedule with Blankets, Quotes and payments. Shop Floor gets Job Builder,
+Quality Builder and the Master Schedule's Calendar and Board, with prices,
+costs, contact details, invoice details and comments left blank. Time Tracker
+needs your account linked to your employee record on the server PC; you then
+see only your own time (the Admin role sees everyone's). Closing or reopening a
+Finance month records the person signed in, and only the Admin role can reopen
+one. Bank statement files are copied to the server when you import them. The
+server checks every request and records every saved change. Some settings and
+Database menu commands are not on the server yet. The older Tk window opens
+only the Master Schedule.
 Open ERP locks the server session after the configured idle timeout and checks the
 server session periodically. Use Lock / Switch User to sign out sooner or change
 users; an expired, revoked or role-changed session closes the open screens.

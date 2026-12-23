@@ -99,6 +99,19 @@ setup administrator cannot take over a role holder's account. To remove access, 
 the API checks the current role on each request. Reopen or sign back into the desktop pilot to
 refresh the link and preview.
 
+### Link an account to an employee
+
+Time Tracker on a server needs the account linked to its employee record. On the trusted API
+host, enter the account's username and the employee's number (leave the number blank to remove
+the link):
+
+```powershell
+python -m erp_api.auth_admin --employee
+```
+
+The employee must be active. Linking or unlinking signs the account out everywhere and is
+recorded in the audit history as a host action.
+
 ### What the server workspace opens
 
 The Qt desktop opens these screens on a server workspace. The older Tk window still opens only
@@ -106,17 +119,28 @@ its Master Schedule.
 
 | Role | Screens |
 | --- | --- |
-| Office, Admin | Contact Registry, Part Builder, Quote Builder, PO Builder, Job Builder, Invoice Builder and the full Master Schedule: Schedule, Blankets, Quotes, Calendar and Board, with payments, blanket closeout and links to jobs, invoices and quotes. |
-| Shop Floor | Job Builder, and the Master Schedule's Calendar and Board, as on the desktop. |
+| Office | Every screen: Contact Registry, Part Builder, Quote Builder, PO Builder, Job Builder, Invoice Builder, the full Master Schedule (Schedule, Blankets, Quotes, Calendar and Board, with payments, blanket closeout and links to jobs, invoices and quotes), Quality Builder, Material Library, Metrology Library, Employee Registry, Material Planner, Tooling Library, Crystal Ball, Expense Tracker, Finance and Sales. Time Tracker once the account is linked to an employee. |
+| Admin | The same, plus Time Tracker for every employee, Metrology's Asset Tag settings and reopening a closed Finance month. |
+| Shop Floor | Job Builder, Quality Builder, and the Master Schedule's Calendar and Board, as on the desktop. Time Tracker once the account is linked to an employee. |
 
-`GET /v1/auth/me` lists them in `modules`, and the desktop offers only those. Other screens
-(Quality Builder, Material Certs, Metrology, Time Tracker, Employee Registry, Material Planner,
-Tooling Library, Crystal Ball, Expenses and Finance) are not served yet.
+`GET /v1/auth/me` lists them in `modules`, and the desktop offers only those. Settings, the
+Database menu's document commands, backups and the CPI update are still desktop-only (see below).
 
 - **Shop Floor sees no prices, costs or contact details.** PO line prices, part-build charges
   and costs, and contact addresses, phone numbers, emails, terms and people are sent blank.
   Schedule and board answers also omit invoice details and comments. Shop Floor can still save
   jobs and travelers and update board progress, routing and machines.
+- **Time Tracker shows only the account's own time.** The server refuses to list, open, save or
+  delete another employee's work sessions, and an account without a linked employee gets 403
+  ("Link this account to an employee on the server PC before using Time Tracker."). The Admin
+  role sees everyone's time. Saves use the checked save (`/v1/time-sessions/{id}/checked`).
+- **Finance records who closed or reopened a month** as the signed-in person: the linked
+  employee's name, otherwise the username, not a name typed on the PC. Only the Admin role can
+  reopen a month. Opening balances keep the typed "Confirmed by" name, the person who checked
+  the figures. Bank statement files must arrive through the upload routes
+  (`/v1/finance/reconciliation/import` and `/attach-files`) so the server keeps its own copy; the
+  `import_csv` and `attach_import_files` reconciliation actions, which only record a link to a
+  file the PC copied, answer 400.
 - **Every request is checked** against the account's current role: a route answers only roles
   that open one of its screens (403 otherwise). Routes the server does not offer answer 404, and
   a method a route does not offer answers 405.
@@ -130,7 +154,14 @@ Tooling Library, Crystal Ball, Expenses and Finance) are not served yet.
   files there directly. The Database menu's document commands (Document Folder, Inbox, Folder
   Cleanup) are not available on a server workspace yet.
 - Desktop-only settings stay unavailable on a server: Session Timeout, Margin Colors, To Do
-  Settings, Users & Permissions and the CPI update.
+  Settings, Users & Permissions and the CPI update. Crystal Ball and Quote Builder can still read
+  the CPI figures (`GET /v1/settings/cpi`).
+- Routes the Qt screens do not use are not served: adding PO lines to a plan in one step
+  (`POST /v1/material-plans/add-order-lines`), supplier credit status
+  (`/v1/expenses/purchases/{id}/credit-status`), the accounts-payable report
+  (`GET /v1/finance/accounts-payable`), changing the Metrology lookup lists
+  (`PUT /v1/metrology/lookup-lists`) and the unchecked time-session save
+  (`PUT /v1/time-sessions/{id}`).
 
 The client uses `erp_api.client.ApiClient`. In server mode, the sign-in, setup, schedule, board
 and job-certificate routes below make their own checks. The other business routes are served only
@@ -192,7 +223,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | POST | `/v1/auth/login` | In server mode, exchanges a username/password for an eight-hour bearer session. |
-| GET | `/v1/auth/me` | Returns the account and session identity, including `role` (`shop_floor`, `office`, `admin`, or `null`). |
+| GET | `/v1/auth/me` | Returns the account and session identity, including `role` (`shop_floor`, `office`, `admin`, or `null`), the linked `employee_id` and `employee_name` (or `null`), and the screens served for the role in `modules`. |
 | GET | `/v1/pilot/schedule` | Returns `show_prices` and `rows`; only registered in server mode. A host-granted role is required. Shop Floor responses omit `quoted_price` and `po_unit_price` entirely. |
 | GET | `/v1/master-schedule/rows` | Role-protected schedule data. Shop Floor receives no prices, invoice details, or comments. |
 | GET, POST, PUT, DELETE | `/v1/shop-board/*` | Role-protected Board reads, progress, routing, station, and machine operations. Shop Floor responses omit prices, invoice details, and comments. |
@@ -485,9 +516,11 @@ Screens moved to the API so far:
   The desktop still handles receipt files and CSV exports.
 
 - **Finance:** All six tabs share the API data source in API mode. Staff still need the desktop
-  administrator permission to reopen a period. Like other privileged writes, direct API access
-  trusts the application token rather than authenticating the individual employee; keep that
-  token restricted to trusted clients. Bank-original uploads run on the API host; desktop
+  administrator permission to reopen a period. Like other privileged writes, direct local API
+  access trusts the application token rather than authenticating the individual employee; keep
+  that token restricted to trusted clients. On a server workspace the API checks the role itself
+  and records the signed-in person (see
+  [what the server workspace opens](#what-the-server-workspace-opens)). Bank-original uploads run on the API host; desktop
   exports and report packets with supporting files use the shared Document Folder.
 
 - **Metrology:** inventory, asset-tag settings, shared lookup lists and calibration history use

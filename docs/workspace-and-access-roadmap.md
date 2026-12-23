@@ -61,7 +61,9 @@ of shipped features. Mark items complete after their acceptance checks pass.
   fields from Shop Floor data.
 - [x] Grant server accounts the built-in Admin, Office, and Shop Floor roles from the trusted host.
   The desktop builds its usual access from the role; setup administration stays separate.
-- [ ] Carry forward custom roles and individual overrides.
+- [ ] Carry forward custom roles and individual overrides: one permission matrix (per role, with
+  per-user toggles) that the server and the desktop both enforce. Accounts linked to an employee
+  already follow the desktop's own-quotes and own-time rules on the server.
 - [x] Make the API the authority for the enabled schedule and board reads and writes. Derive identity and effective
   permissions from the session, not desktop-supplied flags. Keep the desktop's menus
   and controls in sync with what the user can do.
@@ -79,12 +81,16 @@ of shipped features. Mark items complete after their acceptance checks pass.
   answers blank prices, costs and contact details, and the server will not start if a route Shop
   Floor can reach has no view. Any role can read Company Profile; only setup administrators
   change it. Still to do: a live PostgreSQL run through the Qt desktop.
-- [ ] Batch B, shop floor: Quality Builder lookups, Material Certs, Metrology, Time Tracker (own
-  time needs the account's linked employee) and Employee Registry.
-- [ ] Batch C, office: Material Planner, Tooling Library, Crystal Ball, Expenses, Finance and the
-  General Ledger.
-- [ ] Batch D, setup and files: settings, document commands, backups, and commands that send a
-  file from the PC (pricing folder, Fusion import, bank files).
+- [x] Batch B, shop floor: Quality Builder lookups (Shop Floor gets no prices), Material Certs,
+  Metrology (Asset Tag settings need the Admin role), Time Tracker and Employee Registry. The
+  trusted host links an account to an employee (`auth_admin --employee`); Time Tracker then
+  shows only that employee's time, except for the Admin role.
+- [x] Batch C, office: Material Planner, Tooling Library (with Fusion import), Crystal Ball (with
+  the pricing report folder), Expenses, Finance, the General Ledger and Sales. Month close and
+  reopen record the signed-in person; only the Admin role reopens. Bank files arrive as uploads
+  the server copies. Shop Floor cannot open these screens.
+- [ ] Batch D, setup and files: settings (Session Timeout, Margin Colors, To Do Settings, Users &
+  Permissions), the CPI update, the Database menu's document commands and backups.
 
 Master Schedule follows the local roles; refine it later if needed:
 
@@ -125,7 +131,8 @@ behavior is unchanged.
 - [ ] Audit additional sensitive business changes as their server routes become available:
   stock changes, PO due-date edits, invoice deletion, journal posting, and other permissioned writes.
   Every change saved through a served shared route is now audited automatically (person, time,
-  route and record path), which covers batch A's PO due-date edits and invoice deletions. Not yet
+  route and record path), which covers PO due-date edits, invoice deletions, stock changes,
+  journal posting and period close. Not yet
   covered: writes from background threads a route starts, and direct `sqlite3.connect` writes.
 
 ## 5. Granular permissions and migration
@@ -146,11 +153,11 @@ behavior is unchanged.
   API authorization, and session handling are verified. A working login screen
   is not sufficient.
 
-**Current stage:** Phase 2 is complete for the private setup pilot. Phase 3 serves batch A
-(order to ship) with the built-in Admin, Office, and Shop Floor roles. Phase 4 includes
+**Current stage:** Phase 2 is complete for the private setup pilot. Phase 3 serves every desktop
+screen (batches A to C) with the built-in Admin, Office, and Shop Floor roles. Phase 4 includes
 server-session locking, switching, revalidation, and administrator session revocation and
-account/business audit history for enabled server routes. Batches B to D, custom roles, broader
-business permissions, and production rollout remain gated.
+account/business audit history for enabled server routes. Batch D, a live PostgreSQL run, custom
+roles, broader business permissions, and production rollout remain gated.
 
 Related: [Application API ADR](./adr/0025-application-api-for-every-client.md) and
 [ERP API documentation](../packages/erp-api/README.md).

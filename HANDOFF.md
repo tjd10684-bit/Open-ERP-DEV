@@ -39,7 +39,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The PySide6 shell now has a folding QtAwesome sidebar, a temporary Tk-style ribbon and
   View > Dark Mode. The builders, schedule, inspection, planning, finance and registry screens
   use the existing workspace services. Test writes and document generation on a disposable
-  local workspace. On a private server Qt opens the batch A screens (item 9 below).
+  local workspace. On a private server Qt opens every screen the account's role allows (item 9
+  below).
   See [master-qt/README.md](./packages/master-qt/README.md) for launch commands, tests and
   remaining gaps. Validate hardware capture, session handling and packaging before cutover;
   bundle QtAwesome's font data and licences when packaging the Qt client.
@@ -62,8 +63,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Employee Registry groups its fields in boxes under a header and keeps an employee's files in a
   drawer that slides in from the right edge (`side_flyout.SideFlyout`, `document_panel.DocumentFlyout`);
   the owner is still reviewing that layout.
-- **Latest validation:** After server batch A and the server test grouping (2026-12-23), the
-  full parallel suite passed **4,057 of 4,059 tests in 24 groups** in 5 min 32 s. The two
+- **Latest validation:** After server batches B and C (2026-12-23), the full parallel suite
+  passed **4,064 tests in 25 groups** with no failures in about 4 minutes. After server batch A
+  and the server test grouping (2026-12-23), it passed 4,057 of 4,059 tests in 24 groups in 5 min 32 s. The two
   failures were known Tk focus tests (inspection visual-check button, Master Schedule calendar
   switch keys); both passed alone. After the PO chooser customer filter (2026-12-23), the full
   parallel suite passed **4,040 tests in 26 groups** with no failures; after the Qt Employee Registry
@@ -319,12 +321,14 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      first cutover, or serve files through the API (needed later for phones and remote access).
   9. **Longest pole.** Every module needs role-checked, audited server routes before production
      can move. Shared routes are written once; server mode adds the role check and the audit
-     entry (`erp_api/server_routes.py`). Done: batch A (Contact Registry, Part Builder, Quote
-     Builder, PO Builder, Job Builder, Invoice Builder, full Master Schedule), with Shop Floor
-     answers blanking prices, costs and contact details. Next: batch B (Quality Builder lookups,
-     Material Certs, Metrology, Time Tracker, Employees), C (Material Planner, Tooling, Crystal
-     Ball, Expenses, Finance/Ledger) and D (settings, documents, backups, file uploads). Batch A
-     has not run against a live PostgreSQL server yet. See the
+     entry (`erp_api/server_routes.py`). Done: batch A (order to ship), batch B (Quality
+     Builder, Material Certs, Metrology, Time Tracker, Employees) and batch C (Material Planner,
+     Tooling, Crystal Ball, Expenses, Finance/Ledger, Sales), so every desktop screen opens on a
+     server. Shop Floor answers blank prices, costs and contact details. Time Tracker needs the
+     account linked to an employee (`auth_admin --employee`) and shows only that employee's time
+     unless the role is Admin. Finance close/reopen record the signed-in person; reopen is Admin
+     only; bank files must be uploaded. Next: batch D (settings, the CPI update, Database menu
+     document commands, backups). None of this has run against a live PostgreSQL server yet. See the
      [roadmap](./docs/workspace-and-access-roadmap.md#3-server-side-permissions).
 - [ ] **Retire Tk** ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)), in order:
   1. Tk-free core: `erp_api` and `master_qt` import without tkinter, and Qt stops importing

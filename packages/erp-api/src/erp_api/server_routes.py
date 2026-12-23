@@ -13,6 +13,14 @@ screen has been checked on the server. Every kept route:
   the server will not start if a new route is forgotten. An answer that cannot be blanked is
   replaced by an error instead of being sent whole.
 
+Time Tracker routes also call ``own_employee``: an account sees and changes only the time of the
+employee linked to it, unless it has the Admin role.
+
+Finance records who closed or reopened a month as the signed-in person (``signed_in_name``), not the
+name the PC sends, and only the Admin role may reopen one, as on the desktop. Bank statement files
+reach the server as uploads that it copies into its own document folder; the reconciliation actions
+that only record a link to a file already copied there are refused on a server.
+
 Routes registered before the shared ones (sign-in, setup, schedule and board, phone material tags)
 make their own role checks and audit records, so they are not listed here.
 """
@@ -42,28 +50,50 @@ CUSTOMERS, PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, SCHEDULE = (
     "customer_registry", "part_builder", "quote_builder", "po_builder", "job_traveler", "invoicing",
     "master_schedule",
 )
+QUALITY, CERTS, METROLOGY, TIME, EMPLOYEES = (
+    "inspection_front_end", "material_certificates", "metrology_library", "time_tracker", "employee_registry",
+)
+CRYSTAL_BALL, PLANNER, EXPENSES, FINANCE, TOOLING, SALES = (
+    "crystal_ball", "material_planner", "expense_tracker", "finance", "tooling_library", "sales",
+)
 # The Schedule's Office parts (blankets, quote follow-ups, stock); Shop Floor sees the Schedule without them.
 SCHEDULE_FULL = accounts.SCHEDULE_FULL_PERMISSION
+# Admin-only parts of a screen, such as Metrology's Asset Tag settings.
+ADMIN = accounts.ADMIN_PERMISSION
 
 # Screens (desktop module ids) a server workspace opens. Add a screen once every route it calls is listed below.
-SERVER_MODULES: frozenset[str] = frozenset({CUSTOMERS, PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, SCHEDULE})
+SERVER_MODULES: frozenset[str] = frozenset({
+    CUSTOMERS, PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, SCHEDULE, QUALITY, CERTS, METROLOGY, TIME, EMPLOYEES,
+    CRYSTAL_BALL, PLANNER, EXPENSES, FINANCE, TOOLING, SALES,
+})
 
 
 def _on(*screens: str) -> frozenset[str]:
     return frozenset(screens)
 
 
-_DOCUMENTS = _on(PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, SCHEDULE)
+_FOLDER_SCREENS = (PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, SCHEDULE)
+_DOCUMENTS = _on(*_FOLDER_SCREENS)
 _PO = "/v1/purchase-orders/{entity_id}"
 _INVOICE = "/v1/invoices/{entity_id}"
 _JOB = "/v1/jobs/{job_id}"
 _JOB_LINE = "/v1/job-review/orders/{po_id}/lines/{line_id}"
 _BLANKET = "/v1/master-schedule/blankets"
+_CERT = "/v1/material-certificates"
+_TOOL = "/v1/metrology/tools/{tool_id}"
+_CALIBRATION = "/v1/metrology/calibrations/{event_id}"
+_TAGS = "/v1/metrology/tag-settings"
+_TIME = "/v1/time-sessions"
+_PLAN = "/v1/material-plans"
+_EXPENSE = "/v1/expenses"
+_LEDGER = "/v1/finance/ledger"
+_BANK = "/v1/finance/reconciliation"
+_TOOLING = "/v1/tooling"
 
 # (method, path template) -> screens whose users may call it. A route shared by screens lists each one.
 SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
-    # Contacts
-    ("GET", "/v1/customers"): _on(CUSTOMERS, PART_BUILDER, QUOTES, ORDERS, INVOICES),
+    # Contacts (TOOLING: supplier suggestions)
+    ("GET", "/v1/customers"): _on(CUSTOMERS, PART_BUILDER, QUOTES, ORDERS, INVOICES, CERTS, TOOLING, SALES),
     ("POST", "/v1/customers"): _on(CUSTOMERS, QUOTES),
     ("GET", "/v1/customers/{entity_id}"): _on(CUSTOMERS),
     ("PUT", "/v1/customers/{entity_id}"): _on(CUSTOMERS, QUOTES),
@@ -71,8 +101,10 @@ SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     ("GET", "/v1/customers/lookup"): _on(PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, SCHEDULE),
     ("GET", "/v1/customers/for-record"): _on(QUOTES, INVOICES),
     # Part builds and their rates and tooling
-    ("GET", "/v1/part-builds"): _on(PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES),
-    ("GET", "/v1/part-builds/{entity_id}"): _on(PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, SCHEDULE),
+    ("GET", "/v1/part-builds"): _on(PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, QUALITY, PLANNER),
+    ("GET", "/v1/part-builds/{entity_id}"): _on(
+        PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, SCHEDULE, QUALITY, PLANNER,
+    ),
     ("POST", "/v1/part-builds"): _on(PART_BUILDER, QUOTES, INVOICES),
     ("PUT", "/v1/part-builds/{entity_id}"): _on(PART_BUILDER, INVOICES),
     ("PUT", "/v1/part-builds/{entity_id}/status"): _on(PART_BUILDER, QUOTES),
@@ -81,9 +113,9 @@ SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     ("GET", "/v1/part-builder/operation-rates"): _on(PART_BUILDER, QUOTES, INVOICES),
     ("PUT", "/v1/part-builder/operation-rates"): _on(PART_BUILDER, QUOTES),
     ("GET", "/v1/part-builder/work-centers"): _on(PART_BUILDER),
-    ("GET", "/v1/tooling/churn-profiles"): _on(PART_BUILDER),
-    ("GET", "/v1/tooling/items"): _on(PART_BUILDER),
-    ("GET", "/v1/tooling/types"): _on(PART_BUILDER),
+    ("GET", "/v1/tooling/churn-profiles"): _on(PART_BUILDER, TOOLING),
+    ("GET", "/v1/tooling/items"): _on(PART_BUILDER, TOOLING),
+    ("GET", "/v1/tooling/types"): _on(PART_BUILDER, TOOLING),
     # Quotes
     ("GET", "/v1/quotes"): _on(QUOTES, JOBS, INVOICES, SCHEDULE),
     ("POST", "/v1/quotes"): _on(QUOTES, INVOICES),
@@ -100,15 +132,18 @@ SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     ("GET", "/v1/quotes/latest-for-part"): _on(INVOICES),
     ("GET", "/v1/quote-history"): _on(QUOTES),
     ("GET", "/v1/crystal-ball/margin-limits"): _on(QUOTES),
-    ("GET", "/v1/employees/choices"): _on(QUOTES),
-    ("GET", "/v1/employees/{entity_id}"): _on(QUOTES),
+    # Employees (QUOTES: the salesperson list)
+    ("GET", "/v1/employees/choices"): _on(QUOTES, TIME),
+    ("GET", "/v1/employees"): _on(EMPLOYEES),
+    ("GET", "/v1/employees/{entity_id}"): _on(QUOTES, EMPLOYEES),
+    ("PUT", "/v1/employees/{entity_id}"): _on(EMPLOYEES),
     # Purchase orders
-    ("GET", "/v1/purchase-orders"): _on(ORDERS, INVOICES),
+    ("GET", "/v1/purchase-orders"): _on(ORDERS, INVOICES, PLANNER),
     ("POST", "/v1/purchase-orders"): _on(ORDERS),
     ("GET", "/v1/purchase-orders/newest"): _on(ORDERS, JOBS),
     ("POST", "/v1/purchase-orders/line-usage"): _on(ORDERS),
-    ("GET", "/v1/purchase-orders/closed-line-ids"): _on(ORDERS, INVOICES),
-    ("GET", _PO): _on(ORDERS, JOBS, INVOICES, SCHEDULE),
+    ("GET", "/v1/purchase-orders/closed-line-ids"): _on(ORDERS, INVOICES, QUALITY),
+    ("GET", _PO): _on(ORDERS, JOBS, INVOICES, SCHEDULE, QUALITY),
     ("PUT", _PO): _on(ORDERS),
     ("DELETE", _PO): _on(ORDERS),
     ("GET", _PO + "/actions"): _on(ORDERS),
@@ -134,28 +169,144 @@ SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     # Job Builder
     ("GET", "/v1/job-review/orders"): _on(JOBS),
     ("GET", "/v1/job-review/orders/{po_id}"): _on(JOBS),
-    ("POST", _JOB_LINE + "/preview"): _on(JOBS),
+    ("POST", _JOB_LINE + "/preview"): _on(JOBS, QUALITY),
     ("POST", _JOB_LINE + "/save"): _on(JOBS),
     ("PUT", _JOB_LINE + "/build-link"): _on(JOBS),
-    ("GET", _JOB): _on(JOBS, SCHEDULE),
-    ("GET", _JOB + "/top-level"): _on(JOBS, INVOICES),
+    ("GET", _JOB): _on(JOBS, SCHEDULE, QUALITY),
+    ("GET", _JOB + "/top-level"): _on(JOBS, INVOICES, QUALITY),
     ("GET", _JOB + "/children"): _on(JOBS),
     ("GET", _JOB + "/travelers"): _on(JOBS),
     ("GET", _JOB + "/purchased-requirements"): _on(JOBS),
-    ("GET", "/v1/quality/orders/{po_id}/lines/{line_id}/version"): _on(JOBS),
-    ("GET", "/v1/quality/travelers/{traveler_id}/current"): _on(JOBS, INVOICES),
-    ("GET", "/v1/quality/po-lines"): _on(SCHEDULE),
+    ("GET", "/v1/quality/orders/{po_id}/lines/{line_id}/version"): _on(JOBS, QUALITY),
+    ("GET", "/v1/quality/travelers/{traveler_id}/current"): _on(JOBS, INVOICES, QUALITY),
+    ("GET", "/v1/quality/po-lines"): _on(SCHEDULE, QUALITY),
+    # Quality Builder. Inspection workbooks stay on the user's PC; these are its record lookups.
+    ("GET", "/v1/quality/orders/{po_id}/lines/{line_id}"): _on(QUALITY),
+    ("GET", "/v1/metrology/asset-options"): _on(QUALITY),
+    ("GET", "/v1/metrology/inspection-methods"): _on(QUALITY),
+    ("POST", "/v1/metrology/asset-evidence"): _on(QUALITY),
+    ("GET", "/v1/metrology/same-asset"): _on(QUALITY),
+    # Material Certs (Quality Builder picks a certificate for a job; Material Planner one for a plan line)
+    ("GET", _CERT): _on(CERTS, QUALITY, PLANNER),
+    ("GET", _CERT + "/{entity_id}"): _on(CERTS, QUALITY, PLANNER),
+    ("PUT", _CERT + "/{entity_id}"): _on(CERTS),
+    ("POST", _CERT + "/register"): _on(CERTS),
+    ("GET", "/v1/material-classes"): _on(CERTS, QUALITY),
+    ("POST", "/v1/material-classes"): _on(CERTS),
+    # Metrology. Asset Tag settings are for the Admin role only, as on the desktop.
+    ("GET", "/v1/metrology/lookup-lists"): _on(METROLOGY),
+    ("GET", "/v1/metrology/tools"): _on(METROLOGY),
+    ("POST", "/v1/metrology/tools"): _on(METROLOGY),
+    ("GET", "/v1/metrology/tools/by-tag"): _on(METROLOGY),
+    ("GET", _TOOL): _on(METROLOGY),
+    ("PUT", _TOOL): _on(METROLOGY),
+    ("GET", _TOOL + "/calibrations"): _on(METROLOGY),
+    ("POST", _TOOL + "/calibrations"): _on(METROLOGY),
+    ("GET", _CALIBRATION): _on(METROLOGY),
+    ("PUT", _CALIBRATION + "/certificate"): _on(METROLOGY),
+    ("GET", _TAGS): _on(ADMIN),
+    ("GET", _TAGS + "/preview"): _on(ADMIN),
+    ("PUT", _TAGS + "/prefix"): _on(ADMIN),
+    ("GET", "/v1/metrology/type-codes"): _on(ADMIN),
+    ("PUT", "/v1/metrology/type-codes"): _on(ADMIN),
+    ("POST", "/v1/metrology/retag-legacy"): _on(ADMIN),
+    # Time Tracker: each route also limits the account to its own time (own_employee). The plain PUT,
+    # an unchecked overwrite, is left out; the screen saves through /checked.
+    ("GET", _TIME): _on(TIME),
+    ("GET", _TIME + "/{entity_id}"): _on(TIME),
+    ("POST", _TIME + "/{entity_id}/checked"): _on(TIME),
+    ("DELETE", _TIME + "/{entity_id}"): _on(TIME),
     # The Schedule's Office parts
     ("GET", _BLANKET + "/{po_id}/closeout"): _on(SCHEDULE_FULL),
     ("GET", _BLANKET + "/{po_id}/closeout/preview"): _on(SCHEDULE_FULL),
     ("POST", _BLANKET + "/{po_id}/closeout"): _on(SCHEDULE_FULL),
     ("GET", _BLANKET + "/temporary-traveler"): _on(SCHEDULE_FULL),
-    ("GET", "/v1/crystal-ball/stock"): _on(SCHEDULE_FULL),
-    # Document folders
-    ("GET", "/v1/settings/document-root"): _DOCUMENTS,
+    # Quality Builder reads stock counts for its production counts, as on the desktop.
+    ("GET", "/v1/crystal-ball/stock"): _on(SCHEDULE_FULL, QUALITY),
+    # Crystal Ball. The server makes the pricing report folder; the PC writes the report into it.
+    ("GET", "/v1/crystal-ball/parts"): _on(CRYSTAL_BALL),
+    ("PUT", "/v1/crystal-ball/part-info"): _on(CRYSTAL_BALL),
+    ("PUT", "/v1/crystal-ball/stock"): _on(CRYSTAL_BALL),  # Job Builder offers Update Stock with Crystal Ball.
+    ("PUT", "/v1/crystal-ball/history"): _on(CRYSTAL_BALL),
+    ("DELETE", "/v1/crystal-ball/history"): _on(CRYSTAL_BALL),
+    ("GET", "/v1/crystal-ball/revision-usage"): _on(CRYSTAL_BALL),
+    ("POST", "/v1/crystal-ball/revisions/combine"): _on(CRYSTAL_BALL),
+    ("GET", "/v1/crystal-ball/pricing-analysis"): _on(CRYSTAL_BALL),
+    ("GET", "/v1/crystal-ball/stock-label-settings"): _on(CRYSTAL_BALL),
+    ("POST", "/v1/crystal-ball/pricing-folder"): _on(CRYSTAL_BALL),
+    # Inflation figures for Crystal Ball and Quote history. Updating them stays on the desktop.
+    ("GET", "/v1/settings/cpi"): _on(CRYSTAL_BALL, QUOTES),
+    # Material Planner
+    ("GET", _PLAN): _on(PLANNER),
+    ("GET", _PLAN + "/material-suggestions"): _on(PLANNER),
+    ("GET", _PLAN + "/remembered-material"): _on(PLANNER),
+    ("GET", _PLAN + "/purchase-orders/{order_id}/lines"): _on(PLANNER),
+    ("GET", _PLAN + "/{entity_id}"): _on(PLANNER),
+    ("PUT", _PLAN + "/{entity_id}"): _on(PLANNER),
+    ("DELETE", _PLAN + "/{entity_id}"): _on(PLANNER),
+    # Expense Tracker; Finance also opens and adds purchases. The PC copies receipts into the shared
+    # document folder that /v1/finance/document-root names.
+    ("GET", _EXPENSE + "/purchases"): _on(EXPENSES, FINANCE),
+    ("PUT", _EXPENSE + "/purchases"): _on(EXPENSES, FINANCE),
+    ("POST", _EXPENSE + "/purchases/duplicate-references"): _on(EXPENSES, FINANCE),
+    ("GET", _EXPENSE + "/purchases/{entity_id}"): _on(EXPENSES, FINANCE),
+    ("GET", _EXPENSE + "/supplier-choices"): _on(EXPENSES, FINANCE),
+    ("POST", _EXPENSE + "/supplier-choices/resolve"): _on(EXPENSES, FINANCE),
+    ("GET", _EXPENSE + "/references/{kind}"): _on(EXPENSES, FINANCE),
+    ("PUT", _EXPENSE + "/references/{kind}"): _on(EXPENSES, FINANCE),
+    ("GET", "/v1/finance/document-root"): _on(EXPENSES, FINANCE),
+    # Finance
+    ("GET", "/v1/finance/data"): _on(FINANCE),
+    ("GET", "/v1/finance/tax-report"): _on(FINANCE),
+    ("PUT", "/v1/finance/tax-mapping"): _on(FINANCE),
+    ("GET", "/v1/finance/scenarios"): _on(FINANCE),
+    ("GET", "/v1/finance/scenarios/{entity_id}"): _on(FINANCE),
+    ("PUT", "/v1/finance/scenarios"): _on(FINANCE),
+    ("GET", _LEDGER + "/report-accounts"): _on(FINANCE),
+    ("GET", _LEDGER + "/report"): _on(FINANCE),
+    ("GET", _LEDGER + "/accounts"): _on(FINANCE),
+    ("POST", _LEDGER + "/journals"): _on(FINANCE),
+    ("POST", _LEDGER + "/journals/{entry_id}/reverse"): _on(FINANCE),
+    ("GET", _LEDGER + "/cash-postings"): _on(FINANCE),
+    ("POST", _LEDGER + "/cash-postings"): _on(FINANCE),
+    ("GET", _LEDGER + "/opening-accounts"): _on(FINANCE),
+    ("POST", _LEDGER + "/opening-accounts"): _on(FINANCE),
+    ("GET", _LEDGER + "/opening-balances"): _on(FINANCE),
+    ("POST", _LEDGER + "/opening-balances/preview"): _on(FINANCE),
+    ("POST", _LEDGER + "/opening-balances"): _on(FINANCE),
+    ("GET", _LEDGER + "/periods/{year}/{month}"): _on(FINANCE),
+    ("POST", _LEDGER + "/periods/{year}/{month}/close"): _on(FINANCE),
+    ("POST", _LEDGER + "/periods/{starts}/reopen"): _on(ADMIN),
+    ("POST", _BANK + "/action"): _on(FINANCE),
+    ("POST", _BANK + "/import"): _on(FINANCE),
+    ("POST", _BANK + "/attach-files"): _on(FINANCE),
+    # Tooling Library. The PC reads a Fusion library file and sends its tools as data.
+    ("GET", _TOOLING + "/assemblies"): _on(TOOLING),
+    ("PUT", _TOOLING + "/assemblies/{entity_id}"): _on(TOOLING),
+    ("DELETE", _TOOLING + "/assemblies/{entity_id}"): _on(TOOLING),
+    ("PUT", _TOOLING + "/items/{entity_id}"): _on(TOOLING),
+    ("DELETE", _TOOLING + "/items/{entity_id}"): _on(TOOLING),
+    ("GET", _TOOLING + "/usage"): _on(TOOLING),
+    ("GET", _TOOLING + "/machines"): _on(TOOLING),
+    ("GET", _TOOLING + "/machines/by-name"): _on(TOOLING),
+    ("POST", _TOOLING + "/types"): _on(TOOLING),
+    ("PUT", _TOOLING + "/types/{old_name:path}"): _on(TOOLING),
+    ("DELETE", _TOOLING + "/types/{name:path}"): _on(TOOLING),
+    ("GET", _TOOLING + "/series"): _on(TOOLING),
+    ("POST", _TOOLING + "/series"): _on(TOOLING),
+    ("PUT", _TOOLING + "/series"): _on(TOOLING),
+    ("DELETE", _TOOLING + "/series"): _on(TOOLING),
+    ("PUT", _TOOLING + "/churn-profiles/{entity_id}"): _on(TOOLING),
+    ("DELETE", _TOOLING + "/churn-profiles/{entity_id}"): _on(TOOLING),
+    ("POST", _TOOLING + "/fusion-import/preview"): _on(TOOLING),
+    ("POST", _TOOLING + "/fusion-import/apply"): _on(TOOLING),
+    # Document folders (Crystal Ball, Material Planner and Tooling Library write their reports into it)
+    ("GET", "/v1/settings/document-root"): _on(
+        *_FOLDER_SCREENS, QUALITY, CERTS, EMPLOYEES, CRYSTAL_BALL, PLANNER, TOOLING,
+    ),
     ("GET", "/v1/documents/jobs"): _DOCUMENTS,
-    ("GET", "/v1/documents/folder"): _DOCUMENTS,
-    ("PUT", "/v1/documents/folder"): _DOCUMENTS,
+    ("GET", "/v1/documents/folder"): _on(*_FOLDER_SCREENS, QUALITY, EMPLOYEES),
+    ("PUT", "/v1/documents/folder"): _on(*_FOLDER_SCREENS, EMPLOYEES),
     ("PUT", "/v1/documents/move"): _DOCUMENTS,
 }
 
@@ -185,6 +336,7 @@ SHOP_FLOOR_VIEWS: dict[tuple[str, str], dict[str, object]] = {
     ("GET", _PO): _ORDER_PRICES,
     ("GET", "/v1/job-review/orders/{po_id}"): _under("order", _ORDER_PRICES),
     ("POST", _JOB_LINE + "/preview"): {**_under("order", _ORDER_PRICES), **_under("build", _BUILD_COSTS)},
+    ("GET", "/v1/quality/orders/{po_id}/lines/{line_id}"): _ORDER_PRICES,
     # Checked: nothing to hide.
     **{key: {} for key in (
         ("GET", "/v1/part-builds"),
@@ -201,6 +353,20 @@ SHOP_FLOOR_VIEWS: dict[tuple[str, str], dict[str, object]] = {
         ("GET", "/v1/quality/orders/{po_id}/lines/{line_id}/version"),
         ("GET", "/v1/quality/travelers/{traveler_id}/current"),
         ("GET", "/v1/quality/po-lines"),
+        ("GET", "/v1/purchase-orders/closed-line-ids"),
+        ("GET", "/v1/crystal-ball/stock"),
+        ("GET", "/v1/metrology/asset-options"),
+        ("GET", "/v1/metrology/inspection-methods"),
+        ("POST", "/v1/metrology/asset-evidence"),
+        ("GET", "/v1/metrology/same-asset"),
+        ("GET", _CERT),
+        ("GET", _CERT + "/{entity_id}"),
+        ("GET", "/v1/material-classes"),
+        ("GET", "/v1/employees/choices"),
+        ("GET", _TIME),
+        ("GET", _TIME + "/{entity_id}"),
+        ("POST", _TIME + "/{entity_id}/checked"),
+        ("DELETE", _TIME + "/{entity_id}"),
         ("GET", "/v1/settings/document-root"),
         ("GET", "/v1/documents/jobs"),
         ("GET", "/v1/documents/folder"),
@@ -212,11 +378,44 @@ SHOP_FLOOR_VIEWS: dict[tuple[str, str], dict[str, object]] = {
 _VIEW_STATE = "server_route_view"
 
 
-def modules_for(role: accounts.AccessRole | None) -> list[str]:
-    """The screens this account can open on the server, for the client's sidebar."""
+def modules_for(role: accounts.AccessRole | None, employee_id: str | None) -> list[str]:
+    """The screens this account can open on the server, for the client's sidebar.
+
+    Time Tracker also needs a linked employee, except for the Admin role, which sees everyone's time."""
     if role is None:
         return []
-    return sorted(module for module in SERVER_MODULES if role.allows(module))
+    return sorted(
+        module for module in SERVER_MODULES
+        if role.allows(module) and (module != TIME or employee_id or role.allows(ADMIN))
+    )
+
+
+def own_employee(request: Request) -> str | None:
+    """The employee whose time this request may read and change, or None for everyone's.
+
+    Desktop mode and the Admin role see everyone's time. Any other server account sees only the
+    employee linked to it on the server PC (``auth_admin --employee``), as the desktop locks Time
+    Tracker to the signed-in employee.
+    """
+    session = getattr(request.state, "user_session", None)
+    if session is None or (session.role is not None and session.role.allows(ADMIN)):
+        return None
+    if not session.account.employee_id:
+        raise HTTPException(
+            403, "Link this account to an employee on the server PC before using Time Tracker.",
+        )
+    return session.account.employee_id
+
+
+def signed_in_name(request: Request) -> str | None:
+    """Who a server request comes from: the linked employee's name, else the username; None on the desktop.
+
+    Records that name a person, such as a closed Finance month, use this instead of a name the PC sends.
+    """
+    session = getattr(request.state, "user_session", None)
+    if session is None:
+        return None
+    return accounts.employee_name(session.account.employee_id) or session.account.username
 
 
 def _limited(role: accounts.AccessRole) -> bool:

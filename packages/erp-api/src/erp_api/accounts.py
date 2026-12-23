@@ -14,7 +14,8 @@ from time import time
 from uuid import uuid4
 
 from qms_common.database import (
-    Connection, begin_write, initialize_database, open_connection, record_schema_version, schema_setup, table_exists,
+    Connection, begin_write, initialize_database, open_connection, record_schema_version, schema_setup,
+    table_columns, table_exists,
 )
 from qms_common.database_adapter import HybridRow
 
@@ -436,6 +437,57 @@ def set_account_role(username: str, role: AccessRole | None, *, password: str | 
             _replace_password(connection, account_id, password_hash)
         _record_audit(connection, None, "account.role." + (role.value if role is not None else "none"), account_id)
     return username
+
+
+def set_account_employee(username: str, employee_number: str) -> tuple[str, str | None]:
+    """Link an account to the active employee with ``employee_number``, from the trusted host.
+
+    A blank number removes the link. The account's sessions are signed out, so its next sign-in
+    picks up the change. Returns the username and the linked employee's name (None when unlinked).
+    """
+    username = _normalize_username(username)
+    number = employee_number.strip()
+    if len(number) > 128 or "\0" in number:
+        raise ValueError("Employee numbers have at most 128 characters, without null characters.")
+    _utf8(number, "Employee number")
+    with open_connection() as connection:
+        ensure_auth_schema(connection)
+        begin_write(connection)
+        target = connection.execute("SELECT id FROM erp_user_accounts WHERE username=?", (username,)).fetchone()
+        if target is None:
+            raise AccountNotFound("Account not found.")
+        employee = None
+        if number:
+            if table_exists(connection, "employees") and "employee_number" in table_columns(connection, "employees"):
+                employee = connection.execute(
+                    "SELECT id, name, active FROM employees "
+                    "WHERE employee_number<>'' AND LOWER(employee_number)=LOWER(?)",
+                    (number,),
+                ).fetchone()
+            if employee is None:
+                raise ValueError("No employee has that employee number. Set it in Employee Registry first.")
+            if not employee[2]:
+                raise ValueError(f"{employee[1]} is inactive in Employee Registry. Reactivate them first.")
+        connection.execute(
+            "UPDATE erp_user_accounts SET employee_id=? WHERE id=?",
+            (employee[0] if employee is not None else None, target[0]),
+        )
+        _revoke_account_sessions(connection, target[0])
+        _record_audit(
+            connection, None, "account.employee." + ("link" if employee is not None else "unlink"), target[0],
+        )
+    return username, employee[1] if employee is not None else None
+
+
+def employee_name(employee_id: str | None) -> str | None:
+    """The name of an account's linked employee, or None when it has none."""
+    if not employee_id:
+        return None
+    with open_connection() as connection:
+        if not table_exists(connection, "employees"):
+            return None
+        row = connection.execute("SELECT name FROM employees WHERE id=?", (employee_id,)).fetchone()
+    return row[0] if row is not None else None
 
 
 def recover_admin(username: str, password: str) -> None:
