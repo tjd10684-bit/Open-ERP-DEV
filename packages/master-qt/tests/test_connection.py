@@ -240,6 +240,7 @@ def test_chooser_failed_sign_in_clears_password_and_keeps_dialog_open(app, monke
                         Mock(side_effect=ApiError("Sign-in refused")))
     try:
         dialog.tabs.setCurrentIndex(1)
+        assert dialog.recover_button.isHidden() and dialog.open_existing.isHidden()
         dialog.password.setText("test-password")
         dialog.connect()
         assert not dialog.password.text()
@@ -268,7 +269,10 @@ def test_chooser_creates_local_workspace_without_overwriting(app, monkeypatch, c
     parent = QWidget()
     dialog = WorkspaceDialog(parent)
     try:
-        dialog.create_local()
+        create = dialog.open_existing.menu().actions()[0]
+        assert create.text() == "Create Local Workspace..."
+        create.trigger()
+        assert not dialog.recover_button.isEnabled() and not dialog.open_existing.isEnabled()
         wait_for_request(app, dialog)
         assert path.is_file()
         assert registry.load()["default"] == str(path.resolve())
@@ -278,6 +282,38 @@ def test_chooser_creates_local_workspace_without_overwriting(app, monkeypatch, c
         dialog.create_local()
         assert "already exists" in dialog.status.text()
         assert connect.call_count == 1
+    finally:
+        dialog.close()
+        parent.close()
+
+
+def test_chooser_lists_short_names_and_removes_a_workspace_without_deleting_it(
+    app, monkeypatch, chooser_settings, tmp_path,
+):
+    registry, _example = chooser_settings
+    drive = create_database_file(tmp_path / "drive" / "TD MANUFACTURING.sqlite3")
+    backup = create_database_file(tmp_path / "backup" / "TD MANUFACTURING.sqlite3")
+    training = create_database_file(tmp_path / "Shop Training.sqlite3")
+    for path in (training, backup, drive):
+        registry.remember(path)
+    found = tmp_path / "found.sqlite3"
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (found.as_posix(), ""))
+    parent = QWidget()
+    dialog = WorkspaceDialog(parent)
+
+    def names():
+        return [dialog.workspaces.item(row).text() for row in range(dialog.workspaces.count())]
+
+    try:
+        assert names() == ["TD MANUFACTURING (drive)", "TD MANUFACTURING (backup)", "Shop Training"]
+        assert dialog.selected_path() == drive and dialog.location.text() == str(drive)
+        assert dialog.workspaces.item(2).toolTip() == str(training)
+        dialog.remove_workspace(dialog.workspaces.item(1))
+        assert backup.is_file() and str(backup) not in registry.load()["databases"]
+        assert names() == ["TD MANUFACTURING", "Shop Training"]
+        assert "file itself was not changed" in dialog.status.text()
+        dialog.open_existing.click()
+        assert names()[0] == "found" and dialog.selected_path() == found.resolve()
     finally:
         dialog.close()
         parent.close()
@@ -332,7 +368,7 @@ def test_first_run_and_example_replacement_require_confirmation(app, monkeypatch
     try:
         wait_for_request(app, dialog)
         assert example.is_file() and registry.load()["default"] == str(example.resolve())
-        assert dialog.path.currentText() == str(example)
+        assert dialog.selected_path() == example.resolve()
         with closing(sqlite3.connect(example)) as connection:
             connection.execute("CREATE TABLE user_changes (value TEXT)")
             connection.execute("INSERT INTO user_changes VALUES ('keep')")
@@ -510,6 +546,21 @@ def test_main_starts_measurements_after_connect_and_reports_startup_failure(monk
     assert qt_main.main() == 1
     assert log.call_count == 1
     reporter.show_error.assert_called_once_with("Cannot create window")
+
+
+def test_startup_chooser_is_its_own_window_with_the_shell_theme(app, chooser_settings, tmp_path):
+    chooser_settings[0].remember(tmp_path / "existing.sqlite3")
+    preview = MasterQtShell()
+    chooser = qt_main.workspace_chooser(preview)
+    try:
+        chooser.show()
+        app.processEvents()
+        # Windows gives no taskbar button to a window owned by another, even a hidden one.
+        assert chooser.windowHandle().transientParent() is None
+        assert chooser.styleSheet() == preview.styleSheet() and "#splitButton" in chooser.styleSheet()
+    finally:
+        chooser.close()
+        preview.close()
 
 
 def test_expired_server_session_closes_shell(app, monkeypatch):

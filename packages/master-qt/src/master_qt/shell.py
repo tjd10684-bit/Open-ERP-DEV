@@ -88,6 +88,9 @@ QToolButton#reconciliationToggle { background: @button; border: 1px solid @borde
     border-radius: 4px; padding: 2px 8px; }
 QToolButton#reconciliationToggle:hover { background: @button_active; }
 QToolButton#reconciliationToggle:checked { background: @select_bg; color: @select_fg; }
+QToolButton#splitButton { background: @button; border: 1px solid @border; border-radius: 5px;
+    padding: 6px 10px; padding-right: 28px; }
+QToolButton#splitButton::menu-button { border: none; border-left: 1px solid @border; width: 22px; }
 QScrollArea#reconciliationDrawer { border: none; border-top: 2px solid @select_bg; }
 QWidget#reconciliationDetails { background: @readonly_field; }
 QToolBar#menuRibbon { background: @heading; border: none; border-bottom: 1px solid @border;
@@ -139,6 +142,7 @@ QTabBar::tab { background: @button; color: @fg; border: 1px solid @border; paddi
 QTabBar::tab:selected { background: @select_bg; color: @select_fg; }
 QFrame#calendarDay { background: @field; border: 1px solid @border; }
 QListWidget#calendarList { border: none; }
+QListWidget#workspaceList::item { padding: 4px 6px; }
 QLabel#calendarToday { background: @select_bg; color: @select_fg; font-weight: 700; padding: 0 3px; }
 QFrame#boardColumn { background: @readonly_field; border: 1px solid @border; border-radius: 6px; }
 QFrame#boardColumn[drop="next"] { border: 2px dashed @success; }

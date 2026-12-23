@@ -6,15 +6,28 @@ import pytest
 from material_certificates.persistence import Certificate, CertificateStore
 from material_planner.model import MaterialPlan, PlanLine, material_totals
 from material_planner.persistence import (
-    MaterialPlanStore, add_order_lines_to_plan, check_order_can_be_added, lines_from_purchase_order,
+    MaterialPlanStore, add_order_lines_to_plan, check_order_can_be_added, ensure_schema, lines_from_purchase_order,
     part_builder_stock, refresh_from_part_builder, weekly_plan_name,
 )
 from po_builder.persistence import PurchaseOrderStore
 from qms_common import database
+from qms_common.database_targets import PostgreSQLTarget
 
 
 def summary(order):
     return next(row for row in PurchaseOrderStore.list_summaries() if row["id"] == order.entity_id)
+
+
+def test_setup_uses_the_sql_of_the_database_it_is_given(tmp_path, monkeypatch):
+    # The server move tool holds a SQLite copy while a PostgreSQL database is this account's default.
+    monkeypatch.setattr(database, "_database_path", PostgreSQLTarget("db.example.test", "open_erp", "open_erp_app"))
+    path = database.create_database_file(tmp_path / "copy.sqlite3")
+    with database.open_connection(path) as connection:
+        ensure_schema(connection)
+        key = [row["name"] for row in connection.execute("PRAGMA table_info(material_planner_part_materials)")
+               if row["pk"]]
+
+    assert key == ["part_number", "revision"]
 
 
 def test_import_reads_part_builder_bar_stock_and_skips_closed_lines(orders):

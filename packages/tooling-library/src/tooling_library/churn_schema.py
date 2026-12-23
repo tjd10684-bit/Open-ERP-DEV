@@ -1,12 +1,13 @@
 """Tooling-wear tables shared by catalog and churn persistence."""
 
 import sqlite3
-from qms_common.database import database_backend, run_script, schema_setup
+from qms_common.database import run_script, schema_setup
+from qms_common.database_adapter import PostgreSQLConnection
 
 
 @schema_setup
 def ensure_churn_schema(connection: sqlite3.Connection) -> None:
-    real_type = "DOUBLE PRECISION" if database_backend() == "postgresql" else "REAL"
+    real_type = "DOUBLE PRECISION" if isinstance(connection, PostgreSQLConnection) else "REAL"
     run_script(connection, f"""
         CREATE TABLE IF NOT EXISTS tooling_churn_profiles (
             id TEXT PRIMARY KEY,

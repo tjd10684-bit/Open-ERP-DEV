@@ -25,6 +25,8 @@ from qms_common.database import (
 )
 from qms_common.database_adapter import PostgreSQLConnection
 
+from .module_catalog import MODULES
+
 logger = logging.getLogger(__name__)
 
 ADMIN_PERMISSION = "access_admin"
@@ -118,8 +120,6 @@ class AccessConfig:
 
 def all_permissions() -> list[tuple[str, str]]:
     """Every permission key with its label, in sidebar order."""
-    from .module_registry import MODULES
-
     result: list[tuple[str, str]] = []
     for entry in MODULES:
         label = "Master Schedule - Calendar and Board tabs" if entry.module_id == "master_schedule" else entry.label

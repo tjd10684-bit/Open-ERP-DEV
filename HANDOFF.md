@@ -28,9 +28,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 - **Direction ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)):** Qt replaces Tk. Tk is
   frozen: bug fixes only, no new features. Current step: make `erp_api` and `master_qt` load
-  without Tk by splitting mixed logic/Tk modules. The API loads without Tk: since 2026-12-24
+  without Tk by splitting mixed logic/Tk modules. The API loads without Tk: since 2026-12-23
   `tests/test_toolkit_boundaries.py` imports every `erp_api` module (that found and fixed a leak
-  through `erp_api.settings`) and lists Qt's remaining Tk importers. Then close the
+    through `erp_api.settings`), runs every server setup step with tkinter blocked (that found the
+    role seeding importing Tk's `module_registry`; toolkit-neutral code now uses
+    `master_front_end.module_catalog`) and lists Qt's remaining Tk importers. Then close the
   remaining gaps, run a one-week Qt shop trial and remove Tk.
 - **Shop server (decided 2026-12-23, [ADR 0028](./docs/adr/0028-linux-server-peer-authentication.md)):**
   Linux (Ubuntu Server 24.04 LTS, PostgreSQL 17); desktops
@@ -77,8 +79,13 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Employee Registry groups its fields in boxes under a header and keeps an employee's files in a
   drawer that slides in from the right edge (`side_flyout.SideFlyout`, `document_panel.DocumentFlyout`);
   the owner is still reviewing that layout.
-- **Latest validation:** After PO quantity changes, peer sign-in and the server connection
-  command (2026-12-24), the full parallel suite passed **4,083 of 4,084 tests in 25 groups** in
+  The startup workspace chooser (owner-requested, 2026-12-23) lists workspaces by file name with
+  Employee # first; **Open Existing...** carries Create Local and Example under its arrow, and
+  right-click removes a list entry. It has no parent window, so it gets its own taskbar button.
+- **Latest validation:** For 0.4.4, after the workspace mover, the Choose Workspace rework and its
+  taskbar button (2026-12-23), the full parallel suite passed **4,096 tests in 24 groups** with
+  no failures in about 4 minutes. After PO quantity changes, peer sign-in and the server connection
+  command (2026-12-23), the full parallel suite passed **4,083 of 4,084 tests in 25 groups** in
   about 4 minutes. The one failure was the Tk keyboard-focus test
   `test_alt_keyboard_shortcuts_navigate`; its file passed alone (8 passed). After server batch D (2026-12-23), the full parallel suite passed
   **4,072 of 4,073 tests in 24 groups** in 5 min 16 s. The one failure was a Job Builder PDF test
@@ -318,12 +325,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      keeping IDs, timestamps, version counters and the workspace ID (this is a move). Reset
      identity counters such as `shop_board_events.id`. Building blocks: the recovery JSON exports
      and `master_front_end.recovery.restore_database_from_exports`, which only writes SQLite today.
-     **Decided (2026-12-24):** a toolkit-neutral engine plus a server command now
+     **Decided (2026-12-23):** a toolkit-neutral engine plus a server command now
      (`check` = full copy, checks and report, then roll back; `move` = re-runs every check, then
      commits), a Qt wizard later; only into an empty database or a fresh setup with no sign-ins
      and no records, so migrate before creating server accounts; database first, documents as a
      later step; a desktop command then marks the Drive database retired (read-only).
-     **Probe (2026-12-24, copy of the 2026-12-21 snapshot on a throwaway PostgreSQL 17):** all
+     **Probe (2026-12-23, copy of the 2026-12-21 snapshot on a throwaway PostgreSQL 17):** all
      22,909 rows in 103 tables copied in 3 s with no rejected or changed values and no broken
      links, as the ordinary database owner. Findings for the tool: `material_planner`,
      `tooling_library` and `tooling_library.churn_schema` pick their SQL with
@@ -335,6 +342,17 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      run showed the table owner can pause user triggers (`ALTER TABLE ... DISABLE TRIGGER USER`,
      link checks stay on) inside the copy transaction and re-enable them. Copy parents before
      children, including within `gl_accounts`, `gl_journal_entries` and `purchase_orders`.
+     **Built (2026-12-23):** the engine `qms_common.workspace_move.move_workspace` and the server
+     command `python -m erp_api.server_migration check|move <file>` (uses the saved server
+     connection; see [postgresql-server.md section 6](./docs/postgresql-server.md#6-migrating-an-existing-sqlite-database)).
+     It refuses a damaged, out-of-date or still-open source and any target holding records or
+     accounts, brings a private copy up to this version, copies parents first, compares every
+     value, resets counters and re-runs setup. The three `database_backend()` modules now ask the
+     connection. A live run on PostgreSQL 17.12 with the 2026-12-21 snapshot moved 22,965
+     records in 104 tables in 2.8 s; a second move was refused. Found live: the deferred
+     `purchase_orders.blanket_order_id` link needs `SET CONSTRAINTS ALL IMMEDIATE` before the
+     guards are paused, and seeding roles imported Tk (fixed with `module_catalog`). Not yet
+     done: documents (step 4), the retired marker (step 5), Sales notes (step 6) and a Qt wizard.
   3. **Verify the data.** Compare row counts and content per table and check foreign keys. Compare
      totals the app shows (open PO value, invoice totals, trial balance, board positions), then
      open the workspace in the app.

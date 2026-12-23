@@ -8,7 +8,7 @@ Results tabs).
 Includes a **View -> Dark Mode** toggle. The choice is saved per workstation (in the local user
 config folder), so each location can keep its preferred light/dark setting independently.
 
-The 0.4.3 standard release opens the Qt client. Back up the database and document folder before
+The 0.4.4 standard release opens the Qt client. Back up the database and document folder before
 updating, and upgrade all PCs sharing inspection workbooks together. Tk is frozen for new
 features and remains available for rollback until the cutover is complete.
 
@@ -243,15 +243,15 @@ Metrology use that selected file.
 creates `Documents\Open ERP Example\Example.sqlite3` and selects it in the database window. It is
 filled with a made-up shop ("Example Precision Machining"), linked business records, and an
 owner-approved snapshot of the live collet/drill/reamer reference catalog, but no documents.
-Testers can change it freely. **Example Workspace...** in the startup workspace picker opens it
-again later, or replaces it with a fresh copy. Computers that already list a database are left
+Testers can change it freely. **Example Workspace...**, under the arrow beside **Open Existing...**
+in the startup workspace chooser, opens it again later, or replaces it with a fresh copy. Computers that already list a database are left
 alone. `example_data.build_example_database` builds it, and
 `python -m master_front_end.example_data <path>` makes one by hand.
 
 ### Example coverage
 
 Existing example copies are not silently upgraded or overwritten. Choose **Example Workspace...**
-at startup and request a fresh copy to get updated seed records (this discards edits to the
+(beside **Open Existing...**) at startup and request a fresh copy to get updated seed records (this discards edits to the
 example database only). The live database and its files are not read when building examples.
 
 New examples carry an explicit example-timeline marker and date anchor. Whenever the main

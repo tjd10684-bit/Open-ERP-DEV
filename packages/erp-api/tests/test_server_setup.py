@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import keyring
 import pytest
 
-from erp_api import accounts, audit, server_database, server_pilot
+from erp_api import accounts, audit, server_database, server_migration, server_pilot
 from erp_api.access_client import RemoteAccessStore
 from erp_api.client import ApiClient, ApiError
 from erp_api.maintenance_client import RemoteBackups
@@ -235,3 +235,12 @@ def test_server_database_saves_nothing_for_a_database_it_cannot_use(host_account
     with pytest.raises(SystemExit, match=message):
         server_database.main()
     assert database.DatabaseRegistry().load()["default"] is None
+
+
+def test_server_migration_refuses_when_this_account_still_uses_a_sqlite_file(host_account, tmp_path, monkeypatch):
+    shop = database.create_database_file(tmp_path / "Shop.sqlite3")
+    monkeypatch.setenv("OPEN_ERP_DATABASE_PATH", str(shop))
+    monkeypatch.setattr("sys.argv", ["server_migration", "check", str(shop)])
+
+    with pytest.raises(SystemExit, match=r"(?s)Nothing was moved\..*server_database save --peer"):
+        server_migration.main()

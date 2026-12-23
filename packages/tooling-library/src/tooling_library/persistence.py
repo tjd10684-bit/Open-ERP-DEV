@@ -15,8 +15,8 @@ from qms_common.database import (
     schema_setup,
     table_columns,
     begin_write,
-    database_backend,
 )
+from qms_common.database_adapter import PostgreSQLConnection
 from qms_common.machines import (
     MachineStore, ensure_schema as ensure_machine_schema, resolve_machine,
 )
@@ -44,7 +44,7 @@ ASSEMBLY_FIELDS = (
 @schema_setup
 def ensure_schema(connection: sqlite3.Connection) -> None:
     initialize_database(connection)
-    is_postgresql = database_backend() == "postgresql"
+    is_postgresql = isinstance(connection, PostgreSQLConnection)
     collation = "" if is_postgresql else " COLLATE NOCASE"
     real_type = "DOUBLE PRECISION" if is_postgresql else "REAL"
     run_script(

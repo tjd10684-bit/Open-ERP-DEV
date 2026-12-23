@@ -1,6 +1,6 @@
 # Open ERP Qt desktop client
 
-PySide6/Qt Widgets desktop client for Open ERP 0.4.3. Keep the database and document folder
+PySide6/Qt Widgets desktop client for Open ERP 0.4.4. Keep the database and document folder
 backed up before installing updates, and upgrade all PCs that share inspection workbooks
 together. The remaining Qt cutover and recovery work is tracked in the checklist below;
 Tk is frozen for new features ([ADR 0027](../../docs/adr/0027-qt-only-desktop-client.md)).
@@ -108,9 +108,16 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   (all PO choosers share one, all part-build searches another) until the workspace closes
   (`forget_customer_filters`); a customer already on the form comes first, and a remembered
   customer with nothing listed falls back to All customers.
-- **Workspace chooser:** create or open local SQLite files, restore backups into a new file, or
-  sign in to a private HTTPS server. A first-run example is created or reused; replacing it
-  requires confirmation. Reuses Tk's local preparation, workspace list and server profiles.
+- **Workspace chooser:** Employee # first, then the remembered workspaces as a list of file
+  names (the folder is added only when two names match) with the selected one's full path
+  below. Double-click opens; right-click **Remove from List** forgets an entry without touching
+  the file. The bottom row has **Open Workspace**, **Recover Database...** (restore a backup
+  into a new file) and **Open Existing...**, whose arrow holds **Create Local Workspace...** and
+  **Example Workspace...**. The **Private Server** tab signs in to a private HTTPS server. The
+  chooser has no parent window, so Windows gives it a taskbar button
+  (`__main__.workspace_chooser` copies the shell's theme onto it). A first-run example is
+  created or reused; replacing it requires confirmation. Reuses Tk's local preparation,
+  workspace list and server profiles.
 - **Part Builder:** create, edit, save, **Save As** (new part # and revision, optionally copying
   manufacturing drawings) or delete builds, and mark them obsolete or reactivate them with a
   reason. Obsolete parts are hidden from searches unless included. Type in **Customer** to

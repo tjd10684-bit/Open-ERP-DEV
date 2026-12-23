@@ -1,7 +1,7 @@
 # ADR 0028: The shop server runs Linux and signs in to PostgreSQL by peer authentication
 
 **Status:** Accepted
-**Date:** 2026-12-24
+**Date:** 2026-12-23
 **Builds on:** ADR 0023 (PostgreSQL for multi-user workspaces), ADR 0025 (one API for every client)
 
 ## Context

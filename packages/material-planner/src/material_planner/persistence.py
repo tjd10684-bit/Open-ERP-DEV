@@ -12,7 +12,7 @@ from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore, cancellation_states, ensure_schema as ensure_po_schema
 from qms_common.customer_links import ensure_customer_link
 from qms_common.database import (
-    begin_write, database_backend,
+    begin_write,
     initialize_database,
     open_connection,
     record_schema_version,
@@ -20,6 +20,7 @@ from qms_common.database import (
     schema_setup,
     table_columns,
 )
+from qms_common.database_adapter import PostgreSQLConnection
 
 from .model import MaterialPlan, PlanLine, normalize_material
 
@@ -83,7 +84,7 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         );
         """
     )
-    if database_backend() == "postgresql":
+    if isinstance(connection, PostgreSQLConnection):
         connection.execute("""
             CREATE TABLE IF NOT EXISTS material_planner_part_materials (
                 part_number TEXT NOT NULL,

@@ -39,6 +39,18 @@ class ErrorReporter(QObject):
         )
 
 
+def workspace_chooser(preview: MasterQtShell) -> WorkspaceDialog:
+    """The startup chooser as a window of its own, so Windows gives it a taskbar button.
+
+    A window owned by another (even a hidden one) gets no taskbar button, so the chooser has no
+    parent and takes the shell's theme directly instead of inheriting it.
+    """
+    chooser = WorkspaceDialog(None)
+    chooser.setPalette(preview.palette())
+    chooser.setStyleSheet(preview.styleSheet())
+    return chooser
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Open ERP Qt desktop client")
     parser.add_argument("--layout", action="store_true", help="preview the shell without connecting a workspace")
@@ -57,7 +69,7 @@ def main() -> int:
         if args.layout:
             window = preview
         else:
-            chooser = WorkspaceDialog(preview)
+            chooser = workspace_chooser(preview)
             if chooser.exec() != QDialog.DialogCode.Accepted:
                 return 0
             session = chooser.session

@@ -5,7 +5,7 @@ title = "Orientation"
 section = "Getting Started"
 prepare = "part"
 intro = """
-Open ERP 0.4.3 opens in the Qt desktop client. The sidebar groups the workflow screens, and the
+Open ERP 0.4.4 opens in the Qt desktop client. The sidebar groups the workflow screens, and the
 ribbon holds workspace, appearance, module and help commands. The Job Pipeline pages below follow
 a part build from quoting and ordering through traveler review and inspection. This first tour
 refresh covers that pipeline and Quality Builder; pages still being refreshed are marked Legacy Tk.

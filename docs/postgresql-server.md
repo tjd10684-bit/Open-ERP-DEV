@@ -1,8 +1,9 @@
 # PostgreSQL server setup for Open ERP (multi-user)
 
-> **Status: private pilot only; not available for production.** The server-workspace picker
-> and a restricted HTTPS API pilot exist, but business coverage, migration, multi-client
-> validation and deployment recovery are incomplete. SQLite remains supported for local
+> **Status: private pilot only; not available for production.** The server-workspace picker,
+> a restricted HTTPS API pilot and a database move command (section 6) exist, but live testing
+> of the business screens, document migration, multi-client validation and deployment recovery
+> are incomplete. SQLite remains supported for local
 > workspaces (see [ADR 0023](./adr/0023-postgresql-multi-user-backend.md)). Validate this
 > guide with a disposable workspace and a real restore before production use.
 
@@ -258,17 +259,35 @@ rather than to a saved archive, set up and test base backups with WAL archiving 
 ## 6. Migrating an existing SQLite database
 
 Moving an existing single-user SQLite database onto the server is a deliberate, verified
-step, not something the app does silently:
+step, not something the app does silently. The command below moves the **database** only;
+copying the document folder and retiring the Google Drive copy are separate steps that are
+not built yet.
 
-1. Back up the SQLite database and its documents first.
-2. Migrate the data into the PostgreSQL database (the app will provide a guided migration;
-   details to be written with the feature). Migrate **before** creating server accounts or
-   entering records on the server: the migration will only copy into an empty database or a
-   fresh Open ERP setup with no sign-ins and no records, and it keeps the SQLite workspace's
-   identity.
-3. Verify records, relationships and workflows on the server before switching production
+1. Back up the SQLite database and its documents first. Close Open ERP on every PC, let
+   Google Drive (or other sync) finish, and copy the newest `.sqlite3` file to the server.
+2. On the server, save the connection with `python -m erp_api.server_database save` (see the
+   [API guide](../packages/erp-api/README.md#start-a-private-https-setup-pilot)) and keep the
+   API stopped. Move **before** creating server accounts or entering records on the server:
+   the move only goes into an empty database or a fresh Open ERP setup with no sign-ins and no
+   records, so it never overwrites work.
+3. Rehearse, then move, as the account that runs the API:
+
+   ```bash
+   python -m erp_api.server_migration check /srv/open-erp/Shop.sqlite3
+   python -m erp_api.server_migration move /srv/open-erp/Shop.sqlite3
+   ```
+
+   `check` does the whole move, checks it, then undoes it, so nothing is kept. `move` repeats
+   every check and keeps the result in one transaction. Both refuse a file that is not an
+   Open ERP database, fails SQLite's integrity check, has broken record links, is older than
+   work saved on another PC, or is marked open on another PC. The SQLite file is only read.
+   The move keeps every record's ID and timestamps and the workspace ID (so the document
+   folders still match), compares every copied value, sets number counters past the highest
+   copied ID and re-runs setup. Leftovers from older versions (`historical_import_batches`,
+   `material_plans.customer_id`) are kept.
+4. Verify records, relationships and workflows on the server before switching production
    work over.
-4. Keep the SQLite backup until the migration is confirmed good.
+5. Keep the SQLite backup until the move is confirmed good.
 
 ## 7. Administration notes
 

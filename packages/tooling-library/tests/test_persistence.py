@@ -1,7 +1,21 @@
 import pytest
 
+from qms_common import database
+from qms_common.database_targets import PostgreSQLTarget
 from tooling_library.model import Component, SupplierPrice, ToolAssembly, ToolItem
-from tooling_library.persistence import ToolingStore
+from tooling_library.persistence import ToolingStore, ensure_schema
+
+
+def test_setup_uses_the_sql_of_the_database_it_is_given(tmp_path, monkeypatch):
+    # The server move tool holds a SQLite copy while a PostgreSQL database is this account's default.
+    monkeypatch.setattr(database, "_database_path", PostgreSQLTarget("db.example.test", "open_erp", "open_erp_app"))
+    path = database.create_database_file(tmp_path / "copy.sqlite3")
+    with database.open_connection(path) as connection:
+        ensure_schema(connection)
+        tables = dict(connection.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'").fetchall())
+
+    assert "COLLATE NOCASE" in tables["tooling_types"]
+    assert "DOUBLE PRECISION" not in tables["tooling_items"] + tables["tooling_churn_lines"]
 
 
 def _items():

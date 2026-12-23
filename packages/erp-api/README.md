@@ -44,6 +44,11 @@ session every 30 seconds, and closes the workspace window when the session or ro
    Saving again with the same host, port, database and login keeps the connection ID (for
    example after a password change). The desktop does not need these settings or any database
    credentials.
+
+   To start from the shop's existing desktop workspace, move its SQLite file in now, before
+   any account exists: `python -m erp_api.server_migration check <file>` rehearses and undoes
+   the move, then `python -m erp_api.server_migration move <file>` keeps it. See
+   [postgresql-server.md section 6](../../docs/postgresql-server.md#6-migrating-an-existing-sqlite-database).
 2. Bootstrap the administrator as described below. Run the server as the same host OS account
    so it uses the intended workspace, credential vault, and document-folder settings.
 3. Use a certificate whose name matches the server URL and whose issuer the desktop trusts.

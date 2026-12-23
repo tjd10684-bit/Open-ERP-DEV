@@ -4,7 +4,8 @@ The probe imports every API module (except the Tk schedule preview tool) and eve
 fresh process and records each module that imports tkinter. The API must stay Tk-free. Qt's remaining Tk importers are listed in
 ``KNOWN_QT_TK_IMPORTERS`` and may only shrink: a new importer fails, and so does a listed module
 that no longer imports tkinter, so the list stays accurate until it is empty. Only imports run
-while loading are seen, not ones inside functions.
+while loading are seen, not ones inside functions, so a second check also runs every server setup
+step on a new database with Tk unavailable.
 """
 
 import json
@@ -90,3 +91,22 @@ def test_qt_tk_importers_only_shrink(tk_importers):
     )
     removed = sorted(KNOWN_QT_TK_IMPORTERS - found)
     assert not removed, f"These no longer load Tk into Qt; remove them from KNOWN_QT_TK_IMPORTERS: {removed}"
+
+
+SERVER_SETUP = r"""
+import pathlib, sys, tempfile
+sys.modules["tkinter"] = None  # As on a Linux server without Tk: importing it fails.
+from qms_common.database import configure_database, create_database_file, open_connection
+from erp_api.server_migration import schema_steps
+with tempfile.TemporaryDirectory() as folder:
+    path = configure_database(create_database_file(pathlib.Path(folder) / "new.sqlite3"))
+    with open_connection(path) as connection:
+        for step in schema_steps():
+            step(connection)
+"""
+
+
+def test_server_setup_runs_without_tk():
+    # Setting up a new database seeds starter data, which runs code the import probe never sees.
+    result = subprocess.run([sys.executable, "-c", SERVER_SETUP], capture_output=True, text=True, timeout=180)
+    assert result.returncode == 0, result.stderr[-3000:]

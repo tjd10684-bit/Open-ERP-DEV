@@ -14,6 +14,7 @@ from functools import partial
 from tkinter import Menu, Widget, messagebox, ttk
 from typing import TYPE_CHECKING, Callable, Optional
 
+from . import module_catalog
 from .access import ADMIN_PERMISSION, FULL_ACCESS, Access
 
 if TYPE_CHECKING:
@@ -36,12 +37,7 @@ class ModuleEntry:
 
 
 # Sidebar section headers, in display order. Each module's ``group`` must be one of these.
-GROUPS: list[str] = [
-    "Job Pipeline",
-    "Planning & Reports",
-    "Business Operations",
-    "Quality & Tooling",
-]
+GROUPS = module_catalog.GROUPS
 
 # Cross-module navigation (e.g. Master Schedule -> Invoice Builder). The shell registers how
 # to switch to a module; builders record the content frames other modules need to drive.
@@ -863,79 +859,29 @@ def _build_metrology(parent: Widget) -> Optional[MenuBuilder]:
     return app.build_menu
 
 
-# MODULES is grouped and ordered for sidebar display: within a group, entries appear in the
-# order below. The shell renders a header for each group in GROUPS order, then its modules.
+_BUILDERS: dict[str, Callable[[Widget], Optional[MenuBuilder]]] = {
+    "part_builder": _build_part_builder,
+    "quote_builder": _build_quote_builder,
+    "po_builder": _build_po_builder,
+    "job_traveler": _build_job_traveler,
+    "inspection_front_end": _build_inspection_front_end,
+    "invoicing": _build_invoicing,
+    "master_schedule": _build_master_schedule,
+    "crystal_ball": _build_crystal_ball,
+    "material_planner": _build_material_planner,
+    "employee_registry": _build_employee_registry,
+    "time_tracker": _build_time_tracker,
+    "customer_registry": _build_customer_registry,
+    "sales": _build_sales,
+    "expense_tracker": _build_expense_tracker,
+    "finance": _build_finance,
+    "metrology_library": _build_metrology,
+    "material_certificates": _build_material_certificates,
+    "tooling_library": _build_tooling_library,
+}
+
+# The catalog's modules, in its sidebar order, each with the Tk screen that builds it.
 MODULES: list[ModuleEntry] = [
-    # --- Job Pipeline: the steps that touch every job, in process order ---
-    ModuleEntry(
-        "part_builder",
-        "Part Builder",
-        "Job Pipeline",
-        _build_part_builder,
-    ),
-    ModuleEntry(
-        "quote_builder",
-        "Quote Builder",
-        "Job Pipeline",
-        _build_quote_builder,
-    ),
-    ModuleEntry(
-        "po_builder",
-        "PO Builder",
-        "Job Pipeline",
-        _build_po_builder,
-    ),
-    ModuleEntry(
-        "job_traveler",
-        "Job Builder",
-        "Job Pipeline",
-        _build_job_traveler,
-    ),
-    ModuleEntry("inspection_front_end", "Quality Builder", "Job Pipeline", _build_inspection_front_end),
-    ModuleEntry(
-        "invoicing",
-        "Invoice Builder",
-        "Job Pipeline",
-        _build_invoicing,
-    ),
-    # --- Planning & Reports: interactive views over jobs already in the pipeline ---
-    ModuleEntry(
-        "master_schedule",
-        "Master Schedule",
-        "Planning & Reports",
-        _build_master_schedule,
-    ),
-    ModuleEntry(
-        "crystal_ball",
-        "Crystal Ball",
-        "Planning & Reports",
-        _build_crystal_ball,
-    ),
-    ModuleEntry("material_planner", "Material Planner", "Planning & Reports", _build_material_planner),
-    # --- Business Operations: shared reference data and money, cutting across every job ---
-    ModuleEntry("employee_registry", "Employee Registry", "Business Operations", _build_employee_registry),
-    ModuleEntry("time_tracker", "Time Tracker", "Business Operations", _build_time_tracker),
-    ModuleEntry(
-        "customer_registry",
-        "Contact Registry",
-        "Business Operations",
-        _build_customer_registry,
-    ),
-    ModuleEntry("sales", "Sales", "Business Operations", _build_sales),
-    ModuleEntry(
-        "expense_tracker",
-        "Expense Tracker",
-        "Business Operations",
-        _build_expense_tracker,
-    ),
-    ModuleEntry(
-        "finance",
-        "Finance",
-        "Business Operations",
-        _build_finance,
-    ),
-    # --- Quality & Tooling: standalone compliance/reference systems ---
-    ModuleEntry("metrology_library", "Metrology Library", "Quality & Tooling", _build_metrology),
-    ModuleEntry("material_certificates", "Material Library", "Quality & Tooling", _build_material_certificates),
-    ModuleEntry("tooling_library", "Tooling Library", "Quality & Tooling", _build_tooling_library),
+    ModuleEntry(info.module_id, info.label, info.group, _BUILDERS[info.module_id])
+    for info in module_catalog.MODULES
 ]

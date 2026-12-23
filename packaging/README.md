@@ -27,7 +27,7 @@ selection. Validate each packaged build separately.
 ## Building a release
 
 1. Bump the version in `packages/master-front-end/src/master_front_end/__init__.py`
-   (for example, `__version__ = "0.4.3"`). That one value feeds the window title, Help >
+   (for example, `__version__ = "0.4.4"`). That one value feeds the window title, Help >
    About, the exe's file properties and the installer name.
 2. Run the full test suite, then **commit** (the source zip below is made from the last commit,
    so it must be the commit you are releasing).
@@ -68,6 +68,37 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 `collect_submodules("reportlab.graphics.barcode")`) and rebuild.
 
 ## Giving it to a coworker
+
+### Version 0.4.4
+
+PO quantity changes, a reworked workspace chooser and groundwork for the shop server.
+**Back up the database and document folder before installing.** Update every PC sharing a
+workspace together: Change Quantity adds a history table (PO Builder schema 10) that 0.4.3
+ignores, so a PC still on 0.4.3 could overwrite a recorded quantity change.
+
+- **Change Quantity on PO lines.** PO Builder's line actions and right-click menu offer
+  **Change Quantity...** for one or several lines at once (all or none). Prices are kept, a
+  line never goes below what has shipped or been invoiced, and each change is recorded with
+  its evidence.
+- **PO windows filter by customer.** Every window that chooses a PO or PO line has a Customer
+  drop-down beside Search and remembers the customer last picked until the workspace closes.
+- **Employee Registry layout.** The profile is grouped into boxes under a header, and the
+  employee's files are in a **Files** drawer that slides in from the right edge.
+- **Choose Workspace window.** Employee # comes first, then a list of workspaces by file name
+  with the full location underneath; double-click opens one, and right-click **Remove from
+  List** drops it from the list without touching the file. **Open Existing...** finds a file,
+  and its arrow holds **Create Local Workspace...** and **Example Workspace...**. The window
+  now has its own taskbar button, so it is easy to find while it waits.
+- **Private server pilot (not for production).** On a private server every desktop screen and
+  the Database menu's settings, document and backup commands open according to the account's
+  role; Shop Floor does not see prices, costs or contact details, and every save is audited.
+  For the planned Linux server, the server can sign in to PostgreSQL through its Linux
+  account without a stored password, `python -m erp_api.server_database save` saves the
+  server's connection, and `python -m erp_api.server_migration check|move <file>` moves a
+  desktop workspace's database into an empty server database. None of this has run on the
+  shop's server yet; documents are not moved.
+- The 0.4.3 and 0.4.2 notes below still apply, including the known limitations and the 0.3.0
+  rollback.
 
 ### Version 0.4.3
 

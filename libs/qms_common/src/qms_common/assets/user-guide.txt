@@ -52,11 +52,14 @@ GETTING STARTED AND SHARED SETTINGS
 
 Choose a workspace
 ------------------
-Select a local SQLite workspace, open an existing file, create a local workspace,
-or open Example Workspace... to practice with sample records. For an independent
-copy of a local workspace, use Copy as New Workspace...; it leaves the original
-file untouched. Keep using the employee number prompt if your local workspace
-requires it.
+Type your Employee # if the workspace asks for one, pick a workspace from the list
+and select Open Workspace (or double-click it). The list shows each workspace's
+file name, adding the folder only when two names match; the full location shows
+below the list. Right-click a workspace and choose Remove from List to drop it
+from this PC's list; the file itself is not changed. Open Existing... finds a
+workspace file; its arrow offers Create Local Workspace... and Example
+Workspace... to practice with sample records. The chooser has its own taskbar
+button while it waits for you.
 
 Server Workspaces... is a private HTTPS setup pilot. Sign in with the username
 and password issued for your account, not your employee number. Only the
@@ -281,10 +284,11 @@ database file can read or change it.
 
 DATABASE RECOVERY
 -----------------
-The startup database chooser checks recent files without changing them. Statuses
-update while the chooser stays usable: Checking, Ready, Corrupt, Unavailable or
-Not checked. Missing/offline files are not labeled corrupt. Ready means a SQLite
-quick check passed, not a full data audit. Recheck refreshes these results.
+Open Workspace checks the file without changing it before opening it. A damaged
+file is refused as Corrupt; a missing or offline file is refused as Unavailable or
+Not checked, never labeled corrupt. Ready means a SQLite quick check passed, not a
+full data audit. A Google Drive file that is still downloading can take a few
+minutes to check.
 
 Recover Database... is available on the chooser without opening a database:
 choose Yes for an intact SQLite backup (preferred), or No for JSON snapshot exports.
@@ -339,9 +343,10 @@ Verify the restored records before switching production work to the recovered fi
 
 EXAMPLE DATABASE
 ---------------
-At startup choose Example Workspace... to open the sample shop. If an older example
-exists, you may open it or replace it with fresh sample records. Replacement discards
-edits to the example database; it does not replace your production database.
+At startup use the arrow beside Open Existing... and choose Example Workspace... to
+open the sample shop. If an older example exists, you may open it or replace it with
+fresh sample records. Replacement discards edits to the example database; it does not
+replace your production database.
 
 New examples move their fictional business dates forward when opened, once per date.
 Unfinished seeded production remains due today or later, including component jobs.

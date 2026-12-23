@@ -1,13 +1,15 @@
 """Qt workspace selection using the same connection and access helpers as Tk."""
 
+from collections import Counter
 from dataclasses import dataclass
 import logging
 import sqlite3
 from pathlib import Path
 
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget,
+    QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMenu, QMessageBox, QPushButton, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from erp_api.client import ApiClient
@@ -29,6 +31,17 @@ from .requests import RequestOwner
 from .widgets import forget_customer_filters
 
 logger = logging.getLogger(__name__)
+PATH_ROLE = Qt.ItemDataRole.UserRole
+
+
+def workspace_names(paths: list[str]) -> list[str]:
+    """Short list names: the file name without its extension, plus its folder when two names match."""
+    stems = [Path(path).stem for path in paths]
+    counts = Counter(stem.casefold() for stem in stems)
+    return [
+        f"{stem} ({Path(path).parent.name or Path(path).parent})" if counts[stem.casefold()] > 1 else stem
+        for stem, path in zip(stems, paths)
+    ]
 
 
 class SyncConfirmationRequired(ValueError):
@@ -167,10 +180,10 @@ def connect_private_server(
 
 
 class WorkspaceDialog(RequestOwner, QDialog):
-    def __init__(self, parent: QWidget) -> None:
+    def __init__(self, parent: QWidget | None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Choose Open ERP Workspace")
-        self.resize(650, 360)
+        self.resize(650, 460)
         self.session: WorkspaceSession | None = None
         self.registry = DatabaseRegistry()
         self.profiles = ServerProfiles()
@@ -181,27 +194,22 @@ class WorkspaceDialog(RequestOwner, QDialog):
         self.tabs = QTabWidget()
         local = QWidget()
         form = QFormLayout(local)
-        self.path = QComboBox()
-        self.path.setEditable(True)
-        self.path.setAccessibleName("Local workspace file")
         self.employee = QLineEdit()
         self.employee.setAccessibleName("Employee number")
-        form.addRow("Workspace", self.path)
-        browse = QPushButton("Open Existing File...")
-        browse.clicked.connect(self.browse)
-        form.addRow("", browse)
-        create = QPushButton("Create Local Workspace...")
-        create.clicked.connect(self.create_local)
-        example = QPushButton("Example Workspace...")
-        example.clicked.connect(self.open_example)
-        choices = QHBoxLayout()
-        choices.addWidget(create)
-        choices.addWidget(example)
-        form.addRow("", choices)
-        recover = QPushButton("Recover Database...")
-        recover.clicked.connect(self.recover)
-        form.addRow("", recover)
         form.addRow("Employee #", self.employee)
+        self.workspaces = QListWidget()
+        self.workspaces.setObjectName("workspaceList")
+        self.workspaces.setAccessibleName("Local workspaces")
+        self.workspaces.currentItemChanged.connect(self._show_location)
+        self.workspaces.itemDoubleClicked.connect(lambda _item: self.connect())
+        self.workspaces.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.workspaces.customContextMenuRequested.connect(self._workspace_menu)
+        form.addRow("Workspace", self.workspaces)
+        self.location = QLabel()
+        self.location.setObjectName("hint")
+        self.location.setWordWrap(True)
+        self.location.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        form.addRow("", self.location)
         hint = QLabel("Use one active copy at a time. Recovery creates a new file and preserves the original.")
         hint.setWordWrap(True)
         form.addRow(hint)
@@ -227,50 +235,124 @@ class WorkspaceDialog(RequestOwner, QDialog):
         layout.addWidget(self.status)
         buttons = QHBoxLayout()
         self.open_button = QPushButton("Open Workspace")
+        self.open_button.setDefault(True)
         self.open_button.clicked.connect(self.connect)
         buttons.addWidget(self.open_button)
+        self.recover_button = QPushButton("Recover Database...")
+        self.recover_button.clicked.connect(self.recover)
+        buttons.addWidget(self.recover_button)
+        # Every way to reach a workspace that is not in the list shares one button.
+        self.open_existing = QToolButton()
+        self.open_existing.setObjectName("splitButton")
+        self.open_existing.setText("Open Existing...")
+        self.open_existing.setAccessibleName("Open existing workspace file")
+        self.open_existing.setToolTip("Find a workspace file. Use the arrow to create a local workspace "
+                                      "or open the example workspace.")
+        self.open_existing.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.open_existing.clicked.connect(self.browse)
+        choices = QMenu(self.open_existing)
+        choices.addAction("Create Local Workspace...", self.create_local)
+        choices.addAction("Example Workspace...", self.open_example)
+        self.open_existing.setMenu(choices)
+        buttons.addWidget(self.open_existing)
         buttons.addStretch()
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
         buttons.addWidget(cancel)
         layout.addLayout(buttons)
+        self.tabs.currentChanged.connect(self._tab_changed)
         for field in (self.employee, self.username, self.password):
             field.returnPressed.connect(self.connect)
         try:
             saved = self.registry.load()
             paths = saved["databases"]
+            default = saved["default"]
             if isinstance(paths, list):
-                self.path.addItems(paths)
-            if isinstance(saved["default"], str) and not saved["default"].startswith("postgresql:"):
-                self.path.setCurrentText(saved["default"])
+                self._show_workspaces(paths, default if isinstance(default, str) else None)
             self.url.addItems(list(self.profiles.load()))
             if not paths:
                 self._create_example(first_run=True)
         except (RuntimeError, OSError, ValueError) as error:
             logger.exception("Could not load Qt workspace profiles")
             self.status.setText(str(error))
+        self.employee.setFocus()
+
+    def _set_busy(self, busy: bool) -> None:
+        for widget in (self.tabs, self.open_button, self.recover_button, self.open_existing):
+            widget.setEnabled(not busy)
+
+    def _tab_changed(self, index: int) -> None:
+        self.recover_button.setVisible(index == 0)
+        self.open_existing.setVisible(index == 0)
+
+    def _show_workspaces(self, paths: list[str], selected: str | None = None) -> None:
+        self.workspaces.clear()
+        for path, name in zip(paths, workspace_names(paths)):
+            item = QListWidgetItem(name)
+            item.setData(PATH_ROLE, path)
+            item.setToolTip(path)
+            self.workspaces.addItem(item)
+            if selected is not None and Path(path) == Path(selected):
+                self.workspaces.setCurrentItem(item)
+        if self.workspaces.currentItem() is None and self.workspaces.count():
+            self.workspaces.setCurrentRow(0)
+        self._show_location()
+
+    def _listed_paths(self) -> list[str]:
+        return [self.workspaces.item(row).data(PATH_ROLE) for row in range(self.workspaces.count())]
+
+    def _add_workspace(self, path: str | Path) -> None:
+        value = str(Path(path).expanduser().resolve())
+        others = [listed for listed in self._listed_paths() if Path(listed) != Path(value)]
+        self._show_workspaces([value, *others], value)
+
+    def _show_location(self, *_args) -> None:
+        path = self.selected_path()
+        self.location.setText(str(path) if path is not None else "")
+
+    def selected_path(self) -> Path | None:
+        item = self.workspaces.currentItem()
+        return None if item is None else Path(item.data(PATH_ROLE))
+
+    def _workspace_menu(self, position: QPoint) -> None:
+        item = self.workspaces.itemAt(position)
+        if item is None or self.busy:
+            return
+        menu = QMenu(self)
+        menu.addAction("Remove from List", lambda: self.remove_workspace(item))
+        menu.exec(self.workspaces.viewport().mapToGlobal(position))
+
+    def remove_workspace(self, item: QListWidgetItem) -> None:
+        if self.busy:
+            return
+        path, name = item.data(PATH_ROLE), item.text()
+        try:
+            self.registry.forget(path)
+        except (RuntimeError, OSError, ValueError) as error:
+            self.status.setText(f"Could not update the workspace list: {error}")
+            return
+        self._show_workspaces([listed for listed in self._listed_paths() if listed != path])
+        self.status.setText(f"Removed {name} from the list. The file itself was not changed.")
 
     def browse(self) -> None:
+        if self.busy:
+            return
         path, _ = QFileDialog.getOpenFileName(self, "Open Existing Workspace", "",
                                              "SQLite workspace (*.db *.sqlite *.sqlite3)")
         if path:
-            self.path.setCurrentText(path)
+            self._add_workspace(path)
+            self.status.setText("Workspace added to the list. Select Open Workspace to continue.")
 
     def _workspace_created(self, path: Path, *, open_after: bool) -> None:
-        self.tabs.setEnabled(True)
-        self.open_button.setEnabled(True)
-        value = str(path)
-        if self.path.findText(value) < 0:
-            self.path.insertItem(0, value)
-        self.path.setCurrentText(value)
+        self._set_busy(False)
+        self._add_workspace(path)
         self.status.setText("Workspace ready. Select Open Workspace to continue.")
         if open_after:
             self.connect()
 
     def _create(self, action, *, open_after: bool, message: str) -> None:
         self.status.setText(message)
-        self.tabs.setEnabled(False)
-        self.open_button.setEnabled(False)
+        self._set_busy(True)
         registry = self.registry
 
         def create_and_remember():
@@ -351,8 +433,7 @@ class WorkspaceDialog(RequestOwner, QDialog):
         source, target = Path(selected), Path(filename)
         registry = self.registry
         self.status.setText("Recovering database...")
-        self.tabs.setEnabled(False)
-        self.open_button.setEnabled(False)
+        self._set_busy(True)
 
         def restore():
             missing = [] if choice == QMessageBox.StandardButton.Yes else missing_known_module_exports(source)
@@ -381,20 +462,18 @@ class WorkspaceDialog(RequestOwner, QDialog):
         if self.busy:
             return
         if self.tabs.currentIndex() == 0:
-            path = self.path.currentText().strip()
-            employee = self.employee.text()
-            if not path:
-                self.status.setText("Select a local workspace file.")
+            path = self.selected_path()
+            if path is None:
+                self.status.setText("Select a workspace from the list, or use Open Existing... to find one.")
                 return
-            self._connect_local(Path(path).expanduser().resolve(), employee)
+            self._connect_local(path.expanduser().resolve(), self.employee.text())
             return
         else:
             url, username, password = self.url.currentText(), self.username.text(), self.password.text()
             self.password.clear()
             action = lambda: connect_private_server(self.profiles, url, username, password)
         self.status.setText("Connecting and checking workspace access...")
-        self.tabs.setEnabled(False)
-        self.open_button.setEnabled(False)
+        self._set_busy(True)
         self.launch(action, self.connected, self.failed)
 
     def _connect_local(self, path: Path, employee: str, *, stale=None, marker=None) -> None:
@@ -402,8 +481,7 @@ class WorkspaceDialog(RequestOwner, QDialog):
             "Checking the workspace file and access... A file on Google Drive or another synced "
             "folder can take a few minutes while it downloads."
         )
-        self.tabs.setEnabled(False)
-        self.open_button.setEnabled(False)
+        self._set_busy(True)
         registry = self.registry
         options = {}
         if stale is not None:
@@ -452,8 +530,7 @@ class WorkspaceDialog(RequestOwner, QDialog):
 
     def failed(self, error: Exception) -> None:
         self.status.setText(str(error))
-        self.tabs.setEnabled(True)
-        self.open_button.setEnabled(True)
+        self._set_busy(False)
 
     def reject(self) -> None:
         if self.busy:

@@ -145,7 +145,9 @@ behavior is unchanged.
   visibility, reconciliation, journal posting, period close, and financial exports.
 - [ ] Document and test moving a local workspace to the server, including identity,
   employee links, roles, document links, backups, and recovery. Do not treat legacy
-  employee numbers as credentials.
+  employee numbers as credentials. The database move is built and tested
+  (`python -m erp_api.server_migration`, [postgresql-server.md section 6](./postgresql-server.md#6-migrating-an-existing-sqlite-database));
+  documents, the retired Drive copy and a Qt wizard remain.
 
 ## 6. Server rollout
 
