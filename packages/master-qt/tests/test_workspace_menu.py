@@ -24,7 +24,7 @@ from master_qt.drafts import DraftsDialog
 from master_qt.margin_colors import MarginColorsDialog
 from master_qt.requests import Request
 from master_qt.shell import (
-    ACCOUNTS_ON_SERVER, ADMIN_ROLE_ONLY, INBOX_NEEDS_SCREENS, RESTORE_ON_SERVER, SETUP_ADMIN_ONLY, MasterQtShell,
+    ADMIN_ROLE_ONLY, INBOX_NEEDS_SCREENS, RESTORE_ON_SERVER, SETUP_ADMIN_ONLY, MasterQtShell,
 )
 from master_qt.todo import TodoSettingsDialog
 from master_qt.widgets import colors_for
@@ -352,7 +352,8 @@ def test_local_timeout_report_is_visible_and_respects_disabled_backups(app, work
 SERVER_COMMANDS = (
     "Create Recovery Snapshot Now", "Browse and Restore Host Snapshots...", "Document Folder...",
     "Open Document Folder", "Document Inbox...", "Folder Cleanup...", "Company Profile...", "Session Timeout...",
-    "Unsaved Drafts...", "Users & Permissions...", "Backup Settings...", "To Do Settings...", "Margin Colors...",
+    "Unsaved Drafts...", "Users & Permissions...", "Server Accounts...", "Backup Settings...", "To Do Settings...",
+    "Margin Colors...",
 )
 
 
@@ -373,14 +374,14 @@ def test_server_database_menu_follows_the_role_and_the_setup_administrator(app, 
             "Create Recovery Snapshot Now": SETUP_ADMIN_ONLY, "Document Inbox...": INBOX_NEEDS_SCREENS,
             "Folder Cleanup...": ADMIN_ROLE_ONLY, "Session Timeout...": ADMIN_ROLE_ONLY,
         },
-        # The setup administrator runs backups; shop-wide settings still need the Admin role.
+        # The setup administrator runs backups and manages accounts; shop-wide settings still need the Admin role.
         (OFFICE_ROLE, True): everyone | {
             "Create Recovery Snapshot Now": "", "Document Inbox...": "", "Folder Cleanup...": ADMIN_ROLE_ONLY,
-            "Session Timeout...": ADMIN_ROLE_ONLY, "Backup Settings...": "",
+            "Session Timeout...": ADMIN_ROLE_ONLY, "Server Accounts...": "", "Backup Settings...": "",
         },
         (ADMIN_ROLE, False): everyone | {
             "Create Recovery Snapshot Now": SETUP_ADMIN_ONLY, "Document Inbox...": "", "Folder Cleanup...": "",
-            "Session Timeout...": "", "Users & Permissions...": ACCOUNTS_ON_SERVER,
+            "Session Timeout...": "", "Server Accounts...": SETUP_ADMIN_ONLY,
             "Backup Settings...": SETUP_ADMIN_ONLY, "To Do Settings...": "", "Margin Colors...": "",
         },
     }

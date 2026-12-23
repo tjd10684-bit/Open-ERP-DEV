@@ -93,13 +93,114 @@ def test_admin_account_lifecycle_and_permissions(auth_api_url):
     assert raw_request(auth_api_url, "POST", sign_in, body={**create, "password": NEW_PASSWORD})[0] == 401
     status, listed, _ = raw_request(auth_api_url, "GET", users, token=admin_token)
     assert status == 200
-    assert listed == [{**operator, "active": False}, {
+    assert listed == [{
+        **operator, "active": False, "role": None, "employee_name": "Operator", "employee_number": "415",
+    }, {
         "id": admin.account_id, "username": "owner", "active": True, "employee_id": None, "is_admin": True,
+        "role": None, "employee_name": None, "employee_number": None,
     }]
     assert EmployeeStore.load(employee.entity_id).employee_number == "415"
     assert raw_request(auth_api_url, "PUT", f"{operator_url}/active", token=admin_token, body={"active": True})[0] == 204
     assert raw_request(auth_api_url, "GET", "/v1/auth/me", token=session["access_token"])[0] == 401
     assert raw_request(auth_api_url, "POST", sign_in, body={**create, "password": NEW_PASSWORD})[0] == 200
+
+
+def test_owner_level_admin_grants_roles_links_employees_and_resets_role_holders_from_a_desktop(auth_api_url):
+    accounts.create_first_admin("owner", OWNER_PASSWORD)
+    accounts.set_account_role("owner", accounts.AccessRole.ADMIN, password=OWNER_PASSWORD)
+    owner = ApiClient(auth_api_url)
+    owner.login("owner", OWNER_PASSWORD)
+    helper = owner.create_user_account("helper", OPERATOR_PASSWORD, is_admin=True)
+    operator = owner.create_user_account("operator", OPERATOR_PASSWORD, is_admin=False)
+    worker = Employee(name="Operator", employee_number="415")
+    retired = Employee(name="Retired", employee_number="9", active=False)
+    EmployeeStore.save(worker)
+    EmployeeStore.save(retired)
+
+    def refused(call, status, text):
+        with pytest.raises(ApiError) as error:
+            call()
+        assert error.value.status == status and text in str(error.value.detail), error.value.detail
+
+    # A setup administrator without the Admin role cannot hand out access, even with its own password.
+    setup_only = ApiClient(auth_api_url)
+    setup_only.login("helper", OPERATOR_PASSWORD)
+    refused(lambda: setup_only.set_user_role(operator.account_id, "admin", confirm_password=OPERATOR_PASSWORD,
+                                             password=NEW_PASSWORD), 403, "Admin role")
+    refused(lambda: owner.set_user_role(operator.account_id, "office", confirm_password="not my password at all",
+                                        password=NEW_PASSWORD), 403, "not your password")
+    refused(lambda: owner.set_user_role(operator.account_id, "office", confirm_password=OWNER_PASSWORD), 400,
+            "new password")
+    refused(lambda: owner.set_user_role(owner.current_user()["id"], "office", confirm_password=OWNER_PASSWORD,
+                                        password=NEW_PASSWORD), 409, "server PC")
+    assert next(a for a in owner.user_accounts() if a.username == "operator").role is None
+
+    old_session = ApiClient(auth_api_url)
+    old_session.login("operator", OPERATOR_PASSWORD)
+    owner.set_user_role(operator.account_id, "office", confirm_password=OWNER_PASSWORD, password=NEW_PASSWORD)
+    refused(old_session.current_user, 401, "")
+    refused(lambda: ApiClient(auth_api_url).login("operator", OPERATOR_PASSWORD), 401, "")
+    office = ApiClient(auth_api_url)
+    office.login("operator", NEW_PASSWORD)
+    assert office.current_user()["role"] == "office"
+
+    # A role holder's password: setup-only administrators are refused; the owner confirms with its own.
+    refused(lambda: setup_only.reset_user_password(operator.account_id, OPERATOR_PASSWORD), 409, "business role")
+    refused(lambda: setup_only.reset_user_password(operator.account_id, OPERATOR_PASSWORD,
+                                                   confirm_password=OPERATOR_PASSWORD), 403, "Admin role")
+    owner.reset_user_password(operator.account_id, OPERATOR_PASSWORD, confirm_password=OWNER_PASSWORD)
+    refused(office.current_user, 401, "")
+
+    refused(lambda: owner.set_user_employee(operator.account_id, retired.entity_id, confirm_password=OWNER_PASSWORD),
+            400, "inactive")
+    assert owner.set_user_employee(operator.account_id, worker.entity_id, confirm_password=OWNER_PASSWORD) == "Operator"
+    # Linking your own account keeps you signed in on this PC.
+    assert owner.set_user_employee(owner.current_user()["id"], worker.entity_id,
+                                   confirm_password=OWNER_PASSWORD) == "Operator"
+    listed = {account.username: account for account in owner.user_accounts()}
+    assert (listed["operator"].role, listed["operator"].employee_name, listed["operator"].employee_number) == (
+        "office", "Operator", "415",
+    )
+    assert listed["helper"].role is None and listed["helper"].is_admin
+    owner.set_user_role(operator.account_id, None, confirm_password=OWNER_PASSWORD)
+    assert next(a for a in owner.user_accounts() if a.username == "operator").role is None
+
+    actions = [event.action for event in owner.auth_audit_history()]
+    assert actions[:5] == [
+        "account.role.none", "account.employee.link", "account.employee.link", "account.reset_password",
+        "account.role.office",
+    ]
+    assert all(event.actor_name == "owner" for event in owner.auth_audit_history()[:5])
+    assert helper.account_id not in {event.target_id for event in owner.auth_audit_history()[:5]}
+
+
+def test_wrong_confirmation_passwords_count_against_the_sign_in_limit(auth_api_url):
+    accounts.create_first_admin("owner", OWNER_PASSWORD)
+    accounts.set_account_role("owner", accounts.AccessRole.ADMIN, password=OWNER_PASSWORD)
+    owner = ApiClient(auth_api_url)
+    owner.login("owner", OWNER_PASSWORD)
+    operator = owner.create_user_account("operator", OPERATOR_PASSWORD, is_admin=False)
+    statuses = []
+    for _ in range(accounts.LOGIN_ACCOUNT_LIMIT - 1):
+        try:
+            owner.set_user_role(operator.account_id, None, confirm_password="a wrong guess, again")
+        except ApiError as error:
+            statuses.append(error.status)
+    # Signing in used one try and each wrong password one more: the right one is now throttled too.
+    assert statuses == [403] * (accounts.LOGIN_ACCOUNT_LIMIT - 1)
+    with pytest.raises(ApiError) as error:
+        owner.set_user_role(operator.account_id, None, confirm_password=OWNER_PASSWORD)
+    assert error.value.status == 429
+
+
+def test_right_confirmation_passwords_do_not_use_up_the_sign_in_limit(auth_api_url):
+    accounts.create_first_admin("owner", OWNER_PASSWORD)
+    accounts.set_account_role("owner", accounts.AccessRole.ADMIN, password=OWNER_PASSWORD)
+    owner = ApiClient(auth_api_url)
+    owner.login("owner", OWNER_PASSWORD)
+    operator = owner.create_user_account("operator", OPERATOR_PASSWORD, is_admin=False)
+    for _ in range(accounts.LOGIN_ACCOUNT_LIMIT * 2):
+        owner.set_user_role(operator.account_id, None, confirm_password=OWNER_PASSWORD)
 
 
 def test_admin_lists_and_revokes_sessions_but_cannot_revoke_current_session(auth_api_url):

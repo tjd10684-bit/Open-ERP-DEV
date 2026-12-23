@@ -51,9 +51,10 @@ of shipped features. Mark items complete after their acceptance checks pass.
   an active administrator or accidentally open access.
 - [x] Integrate desktop server sign-in and first-run administrator setup for company,
   host-managed shared documents and backups, and user onboarding.
-- [ ] Bring account onboarding to the Qt client: a Server Accounts window for setup
-  administrators on the same account routes. Today only the older Tk window adds accounts after
-  the first.
+- [x] Bring account onboarding to the Qt client: **Database > Server Accounts...** for setup
+  administrators on the same account routes, with sessions and audit history. Owner-level
+  administrators (setup administrator plus the Admin role) also grant roles, link employees and
+  reset role holders' passwords, confirming each with their own password (decided 2026-12-23).
 - [x] Serve only business routes that have been checked for server use (`SERVER_ROUTES` in
   `erp_api/server_routes.py`); the rest answer 404. Preserve local and example workspaces.
 
@@ -62,7 +63,8 @@ of shipped features. Mark items complete after their acceptance checks pass.
 - [x] Expose the Master Schedule's Schedule, Calendar, and Board views to role-authorized
   server users. Enforce reads and writes on every API request; omit financial and comment
   fields from Shop Floor data.
-- [x] Grant server accounts the built-in Admin, Office, and Shop Floor roles from the trusted host.
+- [x] Grant server accounts the built-in Admin, Office, and Shop Floor roles from the trusted host,
+  or from a PC by an owner-level administrator who confirms with their own password.
   The desktop builds its usual access from the role; setup administration stays separate.
 - [ ] Carry forward custom roles and individual overrides: one permission matrix (per role, with
   per-user toggles) that the server and the desktop both enforce. Accounts linked to an employee
@@ -94,7 +96,8 @@ of shipped features. Mark items complete after their acceptance checks pass.
   the server copies. Shop Floor cannot open these screens.
 - [x] Batch D, setup and files: Session Timeout, To Do Settings, Margin Colors, the CPI update and
   Folder Cleanup (with its reminder) need the Admin role; recovery snapshots and Backup Settings
-  need a setup administrator. Restoring snapshots and Users & Permissions stay on the server PC.
+  need a setup administrator. Restoring snapshots stays on the server PC; Server Accounts replaces
+  Users & Permissions there.
   Document Folder only finds the folder the server PC set up. Drafts stay on each PC, per
   workspace and account. The idle lock uses the server's timeout, read at sign-in.
 
@@ -161,6 +164,9 @@ behavior is unchanged.
 - [ ] Keep the production multi-user rollout disabled until authentication,
   API authorization, and session handling are verified. A working login screen
   is not sufficient.
+- [ ] Check server and desktop compatibility on connect: a contract number that changes with
+  requests, fields or tables, so a mismatched PC or server says which side to update instead of
+  failing midway. Keep contract changes additive and update the server first.
 
 **Current stage:** Phase 2 is complete for the private setup pilot. Phase 3 serves every desktop
 screen and the Database menu's settings, document and backup commands (batches A to D) with the

@@ -66,21 +66,21 @@ opens a private HTTPS setup pilot. Sign in with the username
 and password issued for your account, not your employee number. Only the
 server URL and workspace ID are remembered on this PC. Administrators can set up
 the company profile, check shared documents, test backups and manage accounts.
-If the server operator gives your account a role (Shop Floor, Office or Admin,
+If an administrator gives your account a role (Shop Floor, Office or Admin,
 the same roles as local sign-in), Open ERP opens the screens the server offers
 for that role. Office and Admin get every screen, including the full Master
 Schedule with Blankets, Quotes and payments. Shop Floor gets Job Builder,
 Quality Builder and the Master Schedule's Calendar and Board, with prices,
 costs, contact details, invoice details and comments left blank. Time Tracker
-needs your account linked to your employee record on the server PC; you then
+needs your account linked to your employee record (Server Accounts or the server PC); you then
 see only your own time (the Admin role sees everyone's). Closing or reopening a
 Finance month records the person signed in, and only the Admin role can reopen
 one. Bank statement files are copied to the server when you import them. The
 server checks every request and records every saved change.
 On the Database menu, Session Timeout, To Do Settings, Margin Colors, Folder
-Cleanup and the CPI update need the Admin role; Create Recovery Snapshot Now and
-Backup Settings need a server setup administrator. Restore snapshots and manage
-accounts on the server PC. Document Folder only finds the folder the server PC
+Cleanup and the CPI update need the Admin role; Create Recovery Snapshot Now,
+Backup Settings and Server Accounts need a server setup administrator. Restore
+snapshots on the server PC. Document Folder only finds the folder the server PC
 set up; it cannot set one up, rename it or change it. Unsaved drafts stay on
 this PC, kept separately for each server workspace and account. The older Tk
 window opens only the Master Schedule.
@@ -88,13 +88,23 @@ Open ERP locks the server session after the shop's idle timeout (Database >
 Session Timeout; other PCs use a new value from their next sign-in) and checks
 the server session periodically. Use Lock / Switch User to sign out sooner or change
 users; an expired, revoked or role-changed session closes the open screens.
-Workspace administrators can view active sessions and sign out another user's
-session from Manage Accounts. The administrator's current session is protected.
-Audit History in Manage Accounts shows recent account, session, company-profile,
-backup-policy, server-requested snapshot, Master Schedule, Shop Board and other
-saved business changes with server timestamps; trusted-host changes are
-identified separately. Record, profile and comment contents are not stored in
-the audit history. If the server cannot
+
+Server Accounts (Database menu, server setup administrators) lists everyone who
+can sign in, with their role, linked employee and whether the account is on.
+New Account... creates a sign-in; give the person the password yourself. Turn
+Off stops an account signing in (it keeps its history). Reset Password... sets
+a new one and signs the person out everywhere. Signed In Now shows who is
+signed in, and Sign Out Selected... ends one sign-in (not your own). History
+shows recent account, session, company-profile, backup-policy, server-requested
+snapshot, Master Schedule, Shop Board and other saved business changes with
+server timestamps; changes made on the server PC show "Server PC". Record,
+profile and comment contents are not stored in the history.
+A setup administrator who also has the Admin role can also give, change or
+remove roles (Change Role...), link an account to its employee (Link
+Employee...) and reset the password of someone with a role; each asks for your
+own password, and a wrong one counts like a failed sign-in. Giving a role also
+sets a new password for that person, so only they can use the account. Change
+your own role or password on the server PC. If the server cannot
 audit a settings change or a new snapshot, it does not save the change or keep
 the new snapshot.
 

@@ -93,9 +93,19 @@ piece in general terms, with Windows examples.
   entering credentials. Bootstrap succeeds only while no accounts exist.
 - Through the API, a signed-in setup administrator can list and create accounts, disable or
   re-enable them, and reset passwords for accounts without a business role. Use the `is_admin`
-  flag at creation to provision a second administrator. The Qt desktop has no screen for this
-  yet (Users & Permissions is greyed out on a server workspace), and `auth_admin` creates only
-  the first administrator, so further accounts need the older Tk window's setup panel for now.
+  flag at creation to provision a second administrator. In the Qt desktop this is
+  **Database > Server Accounts...** (setup administrators only), which also lists who is signed
+  in (with Sign Out Selected) and the audit history. `auth_admin` creates only the first
+  administrator.
+- An **owner-level** administrator (a setup administrator who also has the Admin business role)
+  can also give, change or remove other accounts' roles, link any account to an active employee
+  and reset role holders' passwords from the desktop. Each such request carries the
+  administrator's own password (`confirm_password`): a wrong one counts against the account's
+  sign-in limit (a right one does not), and the change is recorded in the audit history under
+  that person. Giving a role sets a fresh password for that account, as on the host, so whoever
+  created it cannot keep using it; it signs the account out everywhere. Your own role and
+  password stay on the server PC. Linking an employee signs the account out of its other
+  sessions.
   The API refuses to disable the last active administrator. Disabling an account does not
   change Employee Registry records.
 - If no administrator can sign in, a trusted server operator can run
@@ -123,8 +133,10 @@ python -m erp_api.auth_admin --role none
 The Admin role is business access only; it does not make an account a setup administrator, and
 setup administrators receive no role automatically. When granting a role or resetting a role
 holder's password, set a fresh password on the host using the corresponding command; it
-invalidates previous sessions. Desktop password resets are blocked while a role is present, so a
-setup administrator cannot take over a role holder's account. To remove access, select `none`;
+invalidates previous sessions. Desktop password resets of role holders need an owner-level
+administrator who confirms with their own password, so a setup-only administrator cannot take
+over a role holder's account. An owner-level administrator can also grant roles from
+**Database > Server Accounts...** (see above). To remove access, select `none`;
 the API checks the current role on each request. Reopen or sign back into the desktop pilot to
 refresh the link and preview.
 
@@ -193,10 +205,9 @@ menu's settings, document and backup commands follow the role too (see below).
   The CPI update records the signed-in person, not a name typed on the PC.
 - **Backups belong to the server's setup administrators:** Create Recovery Snapshot Now and
   Backup Settings use the setup routes (`POST /v1/backups/snapshots`, `/v1/backups/policy`).
-  Snapshots are restored on the server PC, and business roles are granted there
-  (`python -m erp_api.auth_admin --role`), so Browse and Restore Host Snapshots and Users &
-  Permissions stay greyed out on a PC (`/v1/backups/restore` and `/v1/access` are not served).
-  Qt has no screen for adding accounts yet (see
+  Snapshots are restored on the server PC, so Browse and Restore Host Snapshots stays greyed out on
+  a PC (`/v1/backups/restore` is not served). Users & Permissions (`/v1/access`, the desktop's
+  employee-number sign-in) is replaced on a server by **Server Accounts...** (see
   [Server account setup and recovery](#server-account-setup-and-recovery)).
 - **Unsaved drafts stay on each PC,** in a separate folder for each server workspace and
   account (`Server drafts` in the Open ERP settings folder, `%APPDATA%\Open ERP`).
@@ -280,9 +291,11 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | POST | `/v1/master-schedule/close` | Office or Admin only; closes confirmed eligible lines. |
 | POST | `/v1/master-schedule/rows/{line_id}/reopen` | Office or Admin only. |
 | POST | `/v1/auth/logout` | Revokes the current user session. |
-| GET, POST | `/v1/auth/accounts` | Administrator only. List accounts or create one with `username`, `password`, optional `employee_id` and optional `is_admin` (defaults to false). |
+| GET, POST | `/v1/auth/accounts` | Administrator only. List accounts (with each one's `role`, `employee_name` and `employee_number`) or create one with `username`, `password`, optional `employee_id` and optional `is_admin` (defaults to false). |
 | PUT | `/v1/auth/accounts/{id}/active` | Administrator only. Set `{"active": false}` or `{"active": true}`. Disabling the last active administrator returns 409. |
-| POST | `/v1/auth/accounts/{id}/reset-password` | Administrator only. Set a new `password` and revoke the account's existing sessions. |
+| POST | `/v1/auth/accounts/{id}/reset-password` | Administrator only. Set a new `password` and revoke the account's existing sessions. A role holder's needs `confirm_password` from an owner-level administrator (409 without it, 403 if not owner-level or wrong). |
+| PUT | `/v1/auth/accounts/{id}/role` | Owner-level administrator only, with `confirm_password`. `role` is `shop_floor`, `office`, `admin` or null; giving one needs a new `password` for that account. Signs the account out. 409 for your own account; 403 for a wrong confirmation; 429 after too many wrong ones. |
+| PUT | `/v1/auth/accounts/{id}/employee` | Owner-level administrator only, with `confirm_password`. Links the account to an active employee (`employee_id`, or null to unlink) and signs out its other sessions. Returns the employee's name. |
 | GET | `/v1/auth/sessions` | Administrator only. Lists active sessions with account, start, expiry, and current-session details; never returns bearer tokens. |
 | DELETE | `/v1/auth/sessions/{id}` | Administrator only. Revokes another active session; revoking the current administrator session returns 409. |
 | GET | `/v1/auth/audit` | Administrator only. Returns the latest 100 account, company-profile, backup-policy, backup-snapshot, session, Master Schedule, Shop Board and shared business-route changes with server-recorded UTC times and actor identity. Passwords, bearer tokens, company-profile contents, comment contents and other record contents are never recorded; shared business-route entries name the route and the record path. Trusted-host operations have a `trusted_host` actor rather than a user identity. |
@@ -293,7 +306,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET, PUT | `/v1/settings/{company,todo,timeout,document-root,cpi}` | Shared settings; document root changes compare the previous ID and name. In server mode `GET /v1/settings/company` serves any business role or setup administrator and its `PUT` only setup administrators. Every role reads `timeout`, Schedule users read `todo`, the screens that use them read `document-root` and `cpi`, and only the Admin role changes `timeout`, `todo` and `cpi`. `PUT /v1/settings/document-root` is not served. |
 | PUT | `/v1/settings/margin-limits` | Save quote margin thresholds. Admin role only in server mode. |
 | POST | `/v1/settings/cpi/check` | Claim a CPI check before fetching data. Admin role only in server mode. |
-| GET, PUT | `/v1/access` | Local API only. Desktop employee-number sign-in: roles, each employee's role and personal changes. Saves use the desktop's rules, including keeping one administrator while sign-in is on. Server accounts get their business role on the trusted host instead. |
+| GET, PUT | `/v1/access` | Local API only. Desktop employee-number sign-in: roles, each employee's role and personal changes. Saves use the desktop's rules, including keeping one administrator while sign-in is on. Server accounts get their business role on the trusted host or from an owner-level administrator instead. |
 | GET | `/v1/quote-history` | Price history by `part_number`. |
 | GET | `/v1/jobs/{job_id}/purchased-requirements` | Purchased components for traveler packets. |
 | GET, POST | `/v1/master-schedule/blankets/{po_id}/closeout` | Load or commit a reviewed closeout, including jobs and travelers. |

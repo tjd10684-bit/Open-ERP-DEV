@@ -51,6 +51,20 @@ class LoginThrottled(Exception):
         self.retry_after = retry_after
 
 
+class ConfirmationFailed(PermissionError):
+    """The acting administrator did not confirm the change with their own password."""
+
+
+OWNER_REQUIRED = (
+    "Only a setup administrator who also has the Admin role can change roles, employee links "
+    "or the passwords of people with a role."
+)
+ROLE_HOLDER_RESET = (
+    "This person has a business role. Reset their password as a setup administrator with the Admin "
+    "role (confirm with your own password), or on the server PC."
+)
+
+
 class AccessRole(str, Enum):
     """Built-in desktop sign-in roles, granted to server accounts on the trusted host."""
 
@@ -105,6 +119,16 @@ class AuditEvent:
     actor_session_id: str | None
     action: str
     target_id: str
+
+
+@dataclass(frozen=True)
+class AccountDetails:
+    """An account as the accounts list shows it: its business role and linked employee too."""
+
+    account: UserAccount
+    role: AccessRole | None
+    employee_name: str | None
+    employee_number: str | None
 
 
 def _record_audit(
@@ -276,11 +300,25 @@ def _account(row: Row | HybridRow) -> UserAccount:
     return UserAccount(row["id"], row["username"], row["employee_id"], bool(row["is_admin"]), bool(row["active"]))
 
 
-def list_accounts(session_id: str) -> list[UserAccount]:
+def list_accounts(session_id: str) -> list[AccountDetails]:
     with _admin_connection(session_id) as connection:
-        return [_account(row) for row in connection.execute(
-            f"SELECT {_ACCOUNT_COLUMNS} FROM erp_user_accounts ORDER BY username"
-        )]
+        roles = {
+            row["account_id"]: AccessRole(row["role"])
+            for row in connection.execute("SELECT account_id, role FROM erp_account_roles").fetchall()
+        }
+        employees: dict[str, tuple[str, str]] = {}
+        if table_exists(connection, "employees"):
+            number = "employee_number" if "employee_number" in table_columns(connection, "employees") else "''"
+            employees = {
+                row["id"]: (row["name"], row["number"])
+                for row in connection.execute(f"SELECT id, name, {number} AS number FROM employees").fetchall()
+            }
+        details = []
+        for row in connection.execute(f"SELECT {_ACCOUNT_COLUMNS} FROM erp_user_accounts ORDER BY username").fetchall():
+            account = _account(row)
+            name, number = employees.get(account.employee_id or "", (None, None))
+            details.append(AccountDetails(account, roles.get(account.account_id), name, number or None))
+        return details
 
 
 def list_active_sessions(session_id: str) -> list[ActiveUserSession]:
@@ -397,15 +435,145 @@ def _replace_password(connection: Connection, account_id: str, password_hash: st
     _revoke_account_sessions(connection, account_id)
 
 
-def reset_password(session_id: str, account_id: str, password: str) -> None:
+def _has_role(connection: Connection, account_id: str) -> bool:
+    return connection.execute(
+        "SELECT 1 FROM erp_account_roles WHERE account_id=?", (account_id,),
+    ).fetchone() is not None
+
+
+def reset_password(
+    session_id: str, account_id: str, password: str, *, confirm_password: str | None = None, peer: str = "unknown",
+) -> None:
+    """Set a new password. A role holder's needs an owner-level account and its own password (see `change_role`)."""
     password_hash = _hash_password(password)
-    with _admin_connection(session_id, write=True) as connection:
-        if connection.execute(
-            "SELECT 1 FROM erp_account_roles WHERE account_id=?", (account_id,),
-        ).fetchone():
-            raise AccountConflict("Reset passwords for accounts with a business role on the trusted server.")
+    if confirm_password is None:
+        with _admin_connection(session_id, write=True) as connection:
+            if _has_role(connection, account_id):
+                raise AccountConflict(ROLE_HOLDER_RESET)
+            _record_audit(connection, session_id, "account.reset_password", account_id)
+            _replace_password(connection, account_id, password_hash)
+        return
+    checked = _confirm_owner(session_id, confirm_password, peer)
+    with _owner_connection(session_id, checked) as (connection, _actor):
         _record_audit(connection, session_id, "account.reset_password", account_id)
         _replace_password(connection, account_id, password_hash)
+
+
+def _actor(connection: Connection, session_id: str) -> Row | HybridRow | None:
+    return connection.execute(
+        "SELECT a.id, a.username, a.password_hash, a.is_admin, p.role FROM erp_user_sessions s "
+        "JOIN erp_user_accounts a ON a.id=s.account_id LEFT JOIN erp_account_roles p ON p.account_id=a.id "
+        "WHERE s.id=? AND s.expires_at>? AND a.active=1",
+        (session_id, datetime.now(timezone.utc).isoformat()),
+    ).fetchone()
+
+
+def _check_owner(actor: Row | HybridRow | None) -> None:
+    if actor is None or not actor["is_admin"]:
+        raise AdminRequired("An active administrator session is required.")
+    if actor["role"] != AccessRole.ADMIN.value:
+        raise AdminRequired(OWNER_REQUIRED)
+
+
+def _confirm_owner(session_id: str, password: str, peer: str) -> str:
+    """Check the session is owner-level (setup administrator with the Admin role) and ``password`` is its own.
+
+    A wrong password counts against the account's sign-in limit, so a session left open cannot be used
+    to guess it; a right one gives its try back, so setting up several people is not throttled.
+    Returns the checked hash; `_owner_connection` makes sure it has not changed.
+    """
+    with open_connection() as connection:
+        ensure_auth_schema(connection)
+        actor = _actor(connection, session_id)
+        _check_owner(actor)
+        _reserve_login_attempt(connection, actor["username"], peer)
+    # Checked outside the write lock: the deliberately slow hash would hold up every other write.
+    if not _verify_password(password, actor["password_hash"]):
+        raise ConfirmationFailed("That is not your password. Nothing was changed.")
+    with open_connection() as connection:
+        begin_write(connection)
+        connection.executemany(
+            "UPDATE erp_login_attempts SET attempts=attempts-1 WHERE bucket=? AND attempts>0",
+            [(f"account:{actor['username']}",), (f"peer:{peer}",)],
+        )
+    return actor["password_hash"]
+
+
+@contextmanager
+def _owner_connection(session_id: str, password_hash: str) -> Iterator[tuple[Connection, Row | HybridRow]]:
+    with open_connection() as connection:
+        ensure_auth_schema(connection)
+        begin_write(connection)
+        actor = _actor(connection, session_id)
+        _check_owner(actor)
+        if actor["password_hash"] != password_hash:
+            raise ConfirmationFailed("Your password changed while it was being checked. Nothing was changed.")
+        yield connection, actor
+
+
+def _target(connection: Connection, account_id: str) -> None:
+    if connection.execute("SELECT 1 FROM erp_user_accounts WHERE id=?", (account_id,)).fetchone() is None:
+        raise AccountNotFound("Account not found.")
+
+
+def change_role(
+    session_id: str, account_id: str, role: AccessRole | None, *, confirm_password: str,
+    password: str | None = None, peer: str = "unknown",
+) -> None:
+    """Grant, change or remove another account's business role from a desktop: owner-level accounts only.
+
+    As on the trusted host, granting a role also sets a fresh password for that person, so whoever
+    created the account cannot keep using it. Their sessions are signed out either way.
+    """
+    if role is not None and password is None:
+        raise ValueError("Set a new password for this person when giving them a role.")
+    password_hash = _hash_password(password) if role is not None and password is not None else None
+    checked = _confirm_owner(session_id, confirm_password, peer)
+    with _owner_connection(session_id, checked) as (connection, actor):
+        _target(connection, account_id)
+        if account_id == actor["id"]:
+            raise AccountConflict("Change your own role on the server PC (python -m erp_api.auth_admin --role).")
+        if role is None:
+            connection.execute("DELETE FROM erp_account_roles WHERE account_id=?", (account_id,))
+        else:
+            connection.execute(
+                "INSERT INTO erp_account_roles (account_id, role) VALUES (?, ?) "
+                "ON CONFLICT(account_id) DO UPDATE SET role=excluded.role",
+                (account_id, role.value),
+            )
+            _replace_password(connection, account_id, password_hash)
+        _revoke_account_sessions(connection, account_id)
+        _record_audit(connection, session_id, "account.role." + (role.value if role is not None else "none"), account_id)
+
+
+def change_employee(
+    session_id: str, account_id: str, employee_id: str | None, *, confirm_password: str, peer: str = "unknown",
+) -> str | None:
+    """Link an account to an active employee (None removes the link): owner-level accounts only.
+
+    The account's other sessions are signed out, so its next sign-in picks up the change. Returns the
+    linked employee's name.
+    """
+    checked = _confirm_owner(session_id, confirm_password, peer)
+    with _owner_connection(session_id, checked) as (connection, _actor):
+        _target(connection, account_id)
+        name = None
+        if employee_id is not None:
+            _utf8(employee_id, "Employee ID")
+            employee = connection.execute(
+                "SELECT name, active FROM employees WHERE id=?", (employee_id,),
+            ).fetchone() if "\0" not in employee_id and table_exists(connection, "employees") else None
+            if employee is None:
+                raise ValueError("Choose an existing employee to link to this account.")
+            if not employee["active"]:
+                raise ValueError(f"{employee['name']} is inactive in Employee Registry. Reactivate them first.")
+            name = employee["name"]
+        connection.execute("UPDATE erp_user_accounts SET employee_id=? WHERE id=?", (employee_id, account_id))
+        connection.execute("DELETE FROM erp_user_sessions WHERE account_id=? AND id<>?", (account_id, session_id))
+        _record_audit(
+            connection, session_id, "account.employee." + ("link" if employee_id is not None else "unlink"), account_id,
+        )
+        return name
 
 
 def set_account_role(username: str, role: AccessRole | None, *, password: str | None = None) -> str:

@@ -45,6 +45,7 @@ from .margin_colors import MarginColorsDialog
 from .opening import open_local_or_alert
 from .requests import Request, RequestOwner, api_context
 from .ribbon import MenuRibbon, unavailable_action
+from .server_accounts import ServerAccountsDialog
 from .sidebar import NavigationSidebar
 from .todo import TodoSettingsDialog, TodoWindow
 from .updates import QtModuleUpdates, UpdateChecker
@@ -56,9 +57,6 @@ NEEDS_WORKSPACE = "Requires a connected workspace."
 ADMIN_ROLE_ONLY = "Only the Admin role can use this on a server workspace."
 SETUP_ADMIN_ONLY = "Only a server setup administrator can use this."
 RESTORE_ON_SERVER = "Restore snapshots on the server PC."
-ACCOUNTS_ON_SERVER = (
-    "Server accounts and their roles are managed on the server PC (python -m erp_api.auth_admin)."
-)
 INBOX_SCREENS = ("customer_registry", "part_builder", "po_builder", "job_traveler")
 INBOX_NEEDS_SCREENS = "Needs access to Contact Registry, Part Builder, PO Builder and Job Builder."
 logger = logging.getLogger(__name__)
@@ -466,9 +464,11 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self._workspace_action(menu, "Unsaved Drafts...", self.show_drafts)
         if admin_role or setup_admin:
             menu.addSeparator()
-            if admin_role:
-                self._workspace_action(menu, "Users & Permissions...", self.show_permissions,
-                                       unavailable=ACCOUNTS_ON_SERVER if server else None)
+            if server:
+                self._workspace_action(menu, "Server Accounts...", self.show_server_accounts,
+                                       unavailable=unless(setup_admin, SETUP_ADMIN_ONLY))
+            elif admin_role:
+                self._workspace_action(menu, "Users & Permissions...", self.show_permissions)
             self._workspace_action(menu, "Backup Settings...", self.show_backup_settings,
                                    unavailable=unless(setup_admin, SETUP_ADMIN_ONLY))
             if admin_role:
@@ -549,6 +549,16 @@ class MasterQtShell(RequestOwner, QMainWindow):
 
         self.launch(lambda: (store.load(), client.employees()), opened, self._report("Users & Permissions"),
                     queue=True)
+
+    def show_server_accounts(self) -> None:
+        account = self.session.server_session
+        # Owner-level: a setup administrator with the Admin role may also give roles and link employees.
+        dialog = ServerAccountsDialog(
+            self, self.session.client, account_id=account.account_id,
+            owner=account.is_admin and account.role == "admin",
+        )
+        dialog.exec()
+        dialog.deleteLater()
 
     def show_company_profile(self) -> None:
         client = self.session.client

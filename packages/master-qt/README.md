@@ -538,8 +538,7 @@ others follow the account's role there.
     Folder** instead)
 12. [x] **Backup Settings...** (administrators)
 13. [x] **Users & Permissions...** (administrators, *local*) - through new local-API routes
-    (`/v1/access`); private servers don't offer them, because server accounts get their
-    business role on the trusted host (setup item 24).
+    (`/v1/access`). On a private server **Server Accounts...** takes its place (setup item 24).
 14. [x] **Margin Colors...** (administrators) - open Quote Builder and Pricing screens
     recolor on save.
 15. [ ] **Agent API...**, **Start Assistant** and **Assistant Program...** (Master Schedule users) -
@@ -575,9 +574,13 @@ The Master Schedule menu opens Machine Capacity and Shop-floor Display through t
     - [x] **Recover Database...** from the chooser, and returning there when preparation fails.
     - [x] Out-of-date and open-elsewhere copy warnings, with explicit confirmation and rechecks.
     - [ ] PostgreSQL workspaces in the local chooser.
-    - [ ] Private-server setup and administration (accounts, roles, sessions). Next, decided
-      2026-12-23: a Server Accounts window for setup administrators on the existing
-      `/v1/auth/accounts` routes; today only Tk's panel adds accounts after the first.
+    - [x] Private-server account administration: **Database > Server Accounts...**
+      (`server_accounts.py`, setup administrators) lists accounts with role, employee and
+      status; creates accounts, turns them on or off and resets passwords; lists signed-in
+      sessions (Sign Out Selected) and the audit history. An owner-level administrator (setup
+      administrator with the Admin role) also gives roles, links employees and resets role
+      holders' passwords, confirming each with their own password. Your own account stays on
+      the server PC.
     - [x] Measurement modules and automatic CPI refresh (item 16) at start-up.
     - [x] An error dialog and log entry for unexpected errors.
 

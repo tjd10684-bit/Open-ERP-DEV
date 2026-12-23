@@ -15,7 +15,7 @@ from erp_api.local import LocalApiServer
 from erp_api.access import ADMIN_ROLE, OFFICE_ROLE, SHOP_FLOOR_ROLE, FULL_ACCESS, AccessStore, sign_in
 from master_qt import shell as shell_module
 from master_qt.connection import WorkspaceSession
-from master_qt.shell import ACCOUNTS_ON_SERVER, MasterQtShell
+from master_qt.shell import SETUP_ADMIN_ONLY, MasterQtShell
 from master_qt.users_permissions import ALLOW, DENY, NO_ROLE, ROLE_DEFAULT, UsersPermissionsDialog
 from qms_common import database
 
@@ -183,14 +183,17 @@ def test_roles_are_added_renamed_switched_and_only_deleted_when_unused(app, work
         dialog.close()
 
 
-def test_private_server_workspace_disables_users_and_permissions(app, workspace, tmp_path):
+def test_private_server_workspace_offers_server_accounts_instead_of_users_and_permissions(app, workspace, tmp_path):
     _server, client, _people, _path = workspace
     window = MasterQtShell(
         session=WorkspaceSession(client, FULL_ACCESS, "Server"),
         settings=QSettings(str(tmp_path / "server.ini"), QSettings.Format.IniFormat),
     )
     try:
-        action = next(item for item in window.database_menu.actions() if item.text() == "Users && Permissions...")
-        assert not action.isEnabled() and action.toolTip() == ACCOUNTS_ON_SERVER
+        items = {item.text(): item for item in window.database_menu.actions()}
+        assert "Users && Permissions..." not in items
+        # Accounts belong to the server's setup administrators, not the Admin business role.
+        action = items["Server Accounts..."]
+        assert not action.isEnabled() and action.toolTip() == SETUP_ADMIN_ONLY
     finally:
         window.close()

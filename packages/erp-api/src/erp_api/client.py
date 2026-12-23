@@ -118,12 +118,19 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+_ACCOUNT_ROLES = ("shop_floor", "office", "admin")
+
+
 @dataclass(frozen=True)
 class AccountSummary:
     account_id: str
     username: str
     is_admin: bool
     active: bool
+    role: str | None = None
+    employee_id: str | None = None
+    employee_name: str | None = None
+    employee_number: str | None = None
 
     @classmethod
     def from_response(cls, data: object) -> AccountSummary:
@@ -131,9 +138,13 @@ class AccountSummary:
             not isinstance(data, dict) or not isinstance(data.get("id"), str)
             or not isinstance(data.get("username"), str) or not isinstance(data.get("is_admin"), bool)
             or not isinstance(data.get("active"), bool)
+            or data.get("role") not in (None, *_ACCOUNT_ROLES)
+            or any(data.get(key) is not None and not isinstance(data.get(key), str)
+                   for key in ("employee_id", "employee_name", "employee_number"))
         ):
             raise ApiError("The Open ERP API returned an invalid account.")
-        return cls(data["id"], data["username"], data["is_admin"], data["active"])
+        return cls(data["id"], data["username"], data["is_admin"], data["active"], data.get("role"),
+                   data.get("employee_id"), data.get("employee_name"), data.get("employee_number"))
 
 
 @dataclass(frozen=True)
@@ -353,20 +364,46 @@ class ApiClient:
         if self._request("DELETE", f"/v1/auth/sessions/{quote(session_id, safe='')}") is not None:
             raise ApiError("The Open ERP API returned an unexpected response.")
 
-    def create_user_account(self, username: str, password: str, *, is_admin: bool) -> AccountSummary:
-        return AccountSummary.from_response(self._request(
-            "POST", "/v1/auth/accounts", payload={"username": username, "password": password, "is_admin": is_admin},
-        ))
+    def create_user_account(
+        self, username: str, password: str, *, is_admin: bool, employee_id: str | None = None,
+    ) -> AccountSummary:
+        payload: dict[str, object] = {"username": username, "password": password, "is_admin": is_admin}
+        if employee_id is not None:
+            payload["employee_id"] = employee_id
+        return AccountSummary.from_response(self._request("POST", "/v1/auth/accounts", payload=payload))
 
     def set_user_active(self, account_id: str, active: bool) -> None:
         if self._request("PUT", f"/v1/auth/accounts/{quote(account_id, safe='')}/active",
                          payload={"active": active}) is not None:
             raise ApiError("The Open ERP API returned an unexpected response.")
 
-    def reset_user_password(self, account_id: str, password: str) -> None:
+    def reset_user_password(self, account_id: str, password: str, *, confirm_password: str | None = None) -> None:
+        """A role holder's password needs ``confirm_password``: an owner-level administrator's own password."""
+        payload = {"password": password}
+        if confirm_password is not None:
+            payload["confirm_password"] = confirm_password
         if self._request("POST", f"/v1/auth/accounts/{quote(account_id, safe='')}/reset-password",
-                         payload={"password": password}) is not None:
+                         payload=payload) is not None:
             raise ApiError("The Open ERP API returned an unexpected response.")
+
+    def set_user_role(
+        self, account_id: str, role: str | None, *, confirm_password: str, password: str | None = None,
+    ) -> None:
+        """Give, change or remove another account's role (owner-level). Giving one needs a new ``password``."""
+        payload: dict[str, object] = {"role": role, "confirm_password": confirm_password}
+        if password is not None:
+            payload["password"] = password
+        if self._request("PUT", f"/v1/auth/accounts/{quote(account_id, safe='')}/role", payload=payload) is not None:
+            raise ApiError("The Open ERP API returned an unexpected response.")
+
+    def set_user_employee(self, account_id: str, employee_id: str | None, *, confirm_password: str) -> str | None:
+        """Link an account to an employee, or unlink it with None (owner-level). Returns the employee's name."""
+        data = self._request("PUT", f"/v1/auth/accounts/{quote(account_id, safe='')}/employee",
+                             payload={"employee_id": employee_id, "confirm_password": confirm_password})
+        if not isinstance(data, dict) or (data.get("employee_name") is not None
+                                          and not isinstance(data.get("employee_name"), str)):
+            raise ApiError("The Open ERP API returned an unexpected response.")
+        return data.get("employee_name")
 
     def server_documents(self) -> dict[str, str]:
         data = self._get("/v1/setup/documents")

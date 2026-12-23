@@ -1,0 +1,187 @@
+"""Database > Server Accounts against a real server-mode API on a throwaway workspace."""
+
+import os
+import time
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+
+from employee_registry.persistence import Employee, EmployeeStore
+from erp_api import accounts
+from erp_api.app import create_app
+from erp_api.client import ApiClient
+from master_qt import server_accounts
+from master_qt.server_accounts import OWNER_ONLY, ServerAccountsDialog
+from qms_common import database
+
+from erp_api_testkit import NEW_PASSWORD, OPERATOR_PASSWORD, OWNER_PASSWORD, serving
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def server(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "_database_path", database.create_database_file(tmp_path / "server.sqlite3"))
+    owner = accounts.create_first_admin("owner", OWNER_PASSWORD)
+    accounts.set_account_role("owner", accounts.AccessRole.ADMIN, password=OWNER_PASSWORD)
+    worker = Employee(name="Morgan Lee", employee_number="415")
+    EmployeeStore.save(worker)
+    with serving(create_app(None)) as url:
+        client = ApiClient(url)
+        client.login("owner", OWNER_PASSWORD)
+        yield url, client, owner.account_id, worker
+
+
+def wait_idle(app, dialog) -> None:
+    deadline = time.monotonic() + 30
+    while dialog.busy:
+        app.processEvents()
+        if time.monotonic() > deadline and dialog.busy:
+            pytest.fail("The accounts request did not finish")
+        time.sleep(0.01)
+    app.processEvents()
+
+
+def rows(dialog) -> dict[str, list[str]]:
+    view = dialog.account_list
+    return {
+        view.topLevelItem(index).text(0): [view.topLevelItem(index).text(column) for column in range(1, 5)]
+        for index in range(view.topLevelItemCount())
+    }
+
+
+def select(dialog, username: str) -> None:
+    view = dialog.account_list
+    item = next(view.topLevelItem(i) for i in range(view.topLevelItemCount()) if view.topLevelItem(i).text(0) == username)
+    view.setCurrentItem(item)
+    item.setSelected(True)
+
+
+def answer(dialog_class, monkeypatch, *fills):
+    """Each ``exec`` of ``dialog_class`` runs the next fill, then OK; a fill the dialog refuses must be followed by another."""
+    pending = list(fills)
+
+    def exec_(dialog):
+        while pending:
+            pending.pop(0)(dialog)
+            dialog.accept()
+            if dialog.result is not None:
+                return QDialog.DialogCode.Accepted
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(dialog_class, "exec", exec_)
+
+
+def test_owner_creates_an_account_with_a_role_and_employee_then_changes_it(app, server, monkeypatch):
+    url, client, owner_id, worker = server
+    dialog = ServerAccountsDialog(None, client, account_id=owner_id, owner=True)
+    refused = []
+    try:
+        wait_idle(app, dialog)
+        assert rows(dialog) == {"owner (you)": ["Yes", "Admin", "", "On"]}
+        select(dialog, "owner (you)")
+        assert not dialog.reset_button.isEnabled() and not dialog.role_button.isEnabled()
+        assert dialog.employee_button.isEnabled() and "server PC" in dialog.role_button.toolTip()
+
+        def mismatched(new):
+            new.username.setText("operator")
+            new.password.setText(OPERATOR_PASSWORD)
+            new.again.setText("something else entirely")
+            new.role.setCurrentIndex(new.role.findData("office"))
+
+        def fixed(new):
+            refused.append(new.error.text())
+            new.again.setText(OPERATOR_PASSWORD)
+            new.employee.setCurrentIndex(new.employee.findData(worker.entity_id))
+            new.confirm.setText(OWNER_PASSWORD)
+
+        answer(server_accounts.NewAccountDialog, monkeypatch, mismatched, fixed)
+        dialog.new_account()
+        wait_idle(app, dialog)
+        assert refused == ["The two passwords don't match."]
+        assert rows(dialog)["operator"] == ["", "Office", "Morgan Lee (#415)", "On"]
+        assert "Office role" in dialog.status.text()
+        person = ApiClient(url)
+        person.login("operator", OPERATOR_PASSWORD)
+        assert person.current_user()["role"] == "office" and person.current_user()["employee_name"] == "Morgan Lee"
+
+        # A wrong own password changes nothing and says why.
+        select(dialog, "operator")
+        assert dialog.role_button.isEnabled() and dialog.reset_button.isEnabled()
+
+        def demote(role_dialog, confirm):
+            role_dialog.role.setCurrentIndex(role_dialog.role.findData("shop_floor"))
+            role_dialog.password.setText(NEW_PASSWORD)
+            role_dialog.again.setText(NEW_PASSWORD)
+            role_dialog.confirm.setText(confirm)
+
+        answer(server_accounts.RoleDialog, monkeypatch, lambda d: demote(d, "not the owner's password"))
+        dialog.change_role()
+        wait_idle(app, dialog)
+        assert "not your password" in dialog.status.text() and dialog.status.objectName() == "warning"
+        assert rows(dialog)["operator"][1] == "Office"
+        select(dialog, "operator")
+        answer(server_accounts.RoleDialog, monkeypatch, lambda d: demote(d, OWNER_PASSWORD))
+        dialog.change_role()
+        wait_idle(app, dialog)
+        assert rows(dialog)["operator"][1] == "Shop Floor"
+        replaced = ApiClient(url)
+        replaced.login("operator", NEW_PASSWORD)
+        assert replaced.current_user()["role"] == "shop_floor"
+
+        select(dialog, "operator")
+        monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+        dialog.toggle_active()
+        wait_idle(app, dialog)
+        assert rows(dialog)["operator"][3] == "Off"
+        history = [dialog.history_list.topLevelItem(i).text(2) for i in range(dialog.history_list.topLevelItemCount())]
+        assert history[:4] == ["Turned account off", "Role: Shop Floor", "Role: Office", "Created account"]
+        assert dialog.history_list.topLevelItem(0).text(3) == "operator"
+    finally:
+        dialog.close()
+
+
+def test_setup_only_administrator_manages_sign_ins_but_cannot_hand_out_access(app, server, monkeypatch):
+    url, owner_client, _owner_id, _worker = server
+    helper = owner_client.create_user_account("helper", OPERATOR_PASSWORD, is_admin=True)
+    owner_client.create_user_account("office", OPERATOR_PASSWORD, is_admin=False)
+    accounts.set_account_role("office", accounts.AccessRole.OFFICE, password=NEW_PASSWORD)
+    client = ApiClient(url)
+    client.login("helper", OPERATOR_PASSWORD)
+    dialog = ServerAccountsDialog(None, client, account_id=helper.account_id, owner=False)
+    try:
+        wait_idle(app, dialog)
+        assert set(rows(dialog)) == {"helper (you)", "office", "owner"}
+        select(dialog, "office")
+        assert not dialog.role_button.isEnabled() and not dialog.employee_button.isEnabled()
+        assert not dialog.reset_button.isEnabled() and dialog.reset_button.toolTip() == OWNER_ONLY
+        assert dialog.active_button.isEnabled()
+
+        def plain(new):
+            assert not hasattr(new, "role")
+            new.username.setText("visitor")
+            new.password.setText(OPERATOR_PASSWORD)
+            new.again.setText(OPERATOR_PASSWORD)
+
+        answer(server_accounts.NewAccountDialog, monkeypatch, plain)
+        dialog.new_account()
+        wait_idle(app, dialog)
+        assert rows(dialog)["visitor"] == ["", "No role", "", "On"]
+        select(dialog, "visitor")
+        assert dialog.reset_button.isEnabled() and dialog.reset_button.toolTip() != OWNER_ONLY
+
+        dialog.tabs.setCurrentIndex(1)
+        sessions = dialog.session_list
+        assert sessions.topLevelItemCount() == 2
+        current = next(sessions.topLevelItem(i) for i in range(2) if sessions.topLevelItem(i).text(3))
+        sessions.setCurrentItem(current)
+        current.setSelected(True)
+        assert not dialog.revoke_button.isEnabled()
+    finally:
+        dialog.close()

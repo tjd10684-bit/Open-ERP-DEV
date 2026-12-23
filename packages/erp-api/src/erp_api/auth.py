@@ -38,13 +38,40 @@ class AccountStatusRequest(BaseModel):
     active: StrictBool
 
 
+class ConfirmRequest(BaseModel):
+    """Owner-level changes: the acting administrator's own password."""
+
+    confirm_password: SecretStr = Field(min_length=1, max_length=1024)
+
+
+class ResetPasswordRequest(PasswordRequest):
+    confirm_password: SecretStr | None = Field(default=None, min_length=1, max_length=1024)
+
+
+class RoleRequest(ConfirmRequest):
+    role: accounts.AccessRole | None
+    password: SecretStr | None = Field(default=None, min_length=1, max_length=1024)
+
+
+class EmployeeLinkRequest(ConfirmRequest):
+    employee_id: str | None = Field(min_length=1, max_length=128)
+
+
+def _secret(value: SecretStr | None) -> str | None:
+    return value.get_secret_value() if value is not None else None
+
+
+def _peer(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
 @contextmanager
 def account_errors() -> Iterator[None]:
     try:
         yield
     except accounts.LoginThrottled as error:
         raise HTTPException(429, str(error), {"Retry-After": str(error.retry_after)}) from error
-    except accounts.AdminRequired as error:
+    except (accounts.AdminRequired, accounts.ConfirmationFailed) as error:
         raise HTTPException(403, str(error)) from error
     except accounts.AccountNotFound as error:
         raise HTTPException(404, str(error)) from error
@@ -151,7 +178,14 @@ def register(app: FastAPI) -> None:
         session = _session(request, admin=True)
         with account_errors():
             users = accounts.list_accounts(session.session_id)
-        return [{**_identity(account), "active": account.active} for account in users]
+        return [
+            {
+                **_identity(item.account), "active": item.account.active,
+                "role": item.role.value if item.role is not None else None,
+                "employee_name": item.employee_name, "employee_number": item.employee_number,
+            }
+            for item in users
+        ]
 
     @app.get("/v1/auth/sessions")
     def list_sessions(request: Request) -> list[dict[str, object]]:
@@ -211,8 +245,31 @@ def register(app: FastAPI) -> None:
         return Response(status_code=204)
 
     @app.post("/v1/auth/accounts/{account_id}/reset-password", status_code=204)
-    def reset_password(account_id: UUID, payload: PasswordRequest, request: Request) -> Response:
+    def reset_password(account_id: UUID, payload: ResetPasswordRequest, request: Request) -> Response:
         session = _session(request, admin=True)
         with account_errors():
-            accounts.reset_password(session.session_id, str(account_id), payload.password.get_secret_value())
+            accounts.reset_password(
+                session.session_id, str(account_id), payload.password.get_secret_value(),
+                confirm_password=_secret(payload.confirm_password), peer=_peer(request),
+            )
         return Response(status_code=204)
+
+    @app.put("/v1/auth/accounts/{account_id}/role", status_code=204)
+    def set_role(account_id: UUID, payload: RoleRequest, request: Request) -> Response:
+        session = _session(request, admin=True)
+        with account_errors():
+            accounts.change_role(
+                session.session_id, str(account_id), payload.role, password=_secret(payload.password),
+                confirm_password=payload.confirm_password.get_secret_value(), peer=_peer(request),
+            )
+        return Response(status_code=204)
+
+    @app.put("/v1/auth/accounts/{account_id}/employee")
+    def set_employee(account_id: UUID, payload: EmployeeLinkRequest, request: Request) -> dict[str, object]:
+        session = _session(request, admin=True)
+        with account_errors():
+            name = accounts.change_employee(
+                session.session_id, str(account_id), payload.employee_id,
+                confirm_password=payload.confirm_password.get_secret_value(), peer=_peer(request),
+            )
+        return {"employee_id": payload.employee_id, "employee_name": name}

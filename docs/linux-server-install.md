@@ -314,21 +314,18 @@ Administrator username: ...
 Created the initial administrator account '...'.
 ```
 
-This account is the server's **setup administrator**: it can make backups and change server
-settings. To use the business screens too, give it the business **Admin** role. The command
-asks for the username and a new password (you can type the same one again):
+This account is the server's **setup administrator**: it can make backups, change server
+settings and manage accounts. To use the business screens too, give it the business **Admin**
+role. The command asks for the username and a new password (you can type the same one again):
 
 ```bash
 sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.auth_admin --role admin
 ```
 
-The same command changes an existing account's role (`--role shop_floor`, `--role office` or
-`--role none`), links an account to an employee number (`--employee`) or resets a forgotten
-administrator password (`--recover`).
-
-> **Not built yet: accounts for everyone else.** Only this first account can be created today.
-> **Users & Permissions** is greyed out on a server workspace, and `auth_admin` changes existing
-> accounts but can't create new ones.
+Being a setup administrator *and* having the Admin role is what lets this account add everyone
+else from a PC in step 13. The same command changes an existing account's role
+(`--role shop_floor`, `--role office` or `--role none`), links an account to an employee number
+(`--employee`) or resets a forgotten administrator password (`--recover`).
 
 ## 8. Copy the document folder
 
@@ -494,6 +491,12 @@ On a PC that trusts the certificate (step 9), start Open ERP. In the workspace c
 Choose **Open Workspace**. Check that customers, jobs, the schedule and invoices look right
 before anyone relies on the server.
 
+Then add everyone else from this PC: **Database > Server Accounts... > New Account...**. Give
+each person a username, a password of 12 or more characters (tell them yourself), a role and,
+for Time Tracker, their employee. The window asks for your own password whenever you give a
+role. **Signed In Now** and **History** on the same window show who is connected and what
+changed.
+
 ## 14. Check the backups
 
 The database is backed up every night at 02:30, or as soon as the server is switched on if it
@@ -623,8 +626,6 @@ not PostgreSQL's.
 ## Known limits
 
 - **Not tried on a real server yet.** See the top of this guide.
-- **Only the first account can be created** (step 7). Accounts for everyone else need a new
-  feature.
 - **The PCs can't reach the server's document folder yet** (step 8).
 - **Always start with a move** (step 6): a server started on an empty database doesn't create
   every table yet.

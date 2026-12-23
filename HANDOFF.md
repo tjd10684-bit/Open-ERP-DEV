@@ -26,13 +26,13 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Stopping point (2026-12-23):** Committed the Linux server install kit and its
-  [guide](./docs/linux-server-install.md), plus the move of the shared sign-in, module-list and
-  restore code into `erp_api`. Nothing has run on the real server yet, and no release contains
-  the kit. Next session: build the Qt Server Accounts window (Open work, server-move item 10;
-  first ask the owner whether it should also grant roles), then release 0.4.5 with the kit
-  before installing on the real server. Also pending: the snapshot-rename retry (see Earlier
-  test-run flakiness).
+- **Stopping point (2026-12-23, evening):** Committed the Linux server install kit and its
+  [guide](./docs/linux-server-install.md), the move of the shared sign-in, module-list and
+  restore code into `erp_api`, and the Qt **Server Accounts** window (Open work, server-move
+  item 10), so the owner can add everyone from a PC after the first administrator. Nothing has
+  run on the real server yet, and no release contains the kit. Next: the server/desktop version
+  check (item 11), then release 0.4.5 with both before installing on the real server. Also
+  pending: the snapshot-rename retry (see Earlier test-run flakiness).
 - **Direction ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)):** Qt replaces Tk. Tk is
   frozen: bug fixes only, no new features. Current step: make `erp_api` and `master_qt` load
   without Tk by splitting mixed logic/Tk modules. The API loads without Tk: since 2026-12-23
@@ -83,8 +83,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The Help menu and every Database command except the Agent API now work in Qt (cutover
   checklist items 1-14), with Tk's start-up tasks: update check, drafts, To Do and the folder
   cleanup reminder. On a private server the Database menu follows the role (item 9 below).
-  Users & Permissions uses new local-only `/v1/access` routes; server accounts keep getting
-  their business role on the trusted host.
+  Users & Permissions uses new local-only `/v1/access` routes; on a server, Server Accounts takes
+  its place (item 10 below).
   Local Qt timeout now warns and keeps supported drafts before taking the configured automatic
   snapshot; unsupported dialogs and Tooling Library work may be discarded. Draft or snapshot
   failure keeps the window open. Qt PO and invoice edits, including recovered drafts, now use
@@ -96,7 +96,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The startup workspace chooser (owner-requested, 2026-12-23) lists workspaces by file name with
   Employee # first; **Open Existing...** carries Create Local and Example under its arrow, and
   right-click removes a list entry. It has no parent window, so it gets its own taskbar button.
-- **Latest validation:** After the Linux server install kit and the `erp_api` module move
+- **Latest validation:** After the Qt Server Accounts window (2026-12-23 evening), the full
+  parallel suite passed **4,107 of 4,108 tests in 26 groups**; the one failure was the known Tk
+  calendar arrow-key test, whose file then passed alone (65). After the Linux server install kit and the `erp_api` module move
   (2026-12-23), the full parallel suite passed **4,101 of 4,103 tests in 24 groups** in 5 min 49 s.
   Both failures were the recurring `WinError 5` snapshot-publish failure (see Earlier test-run
   flakiness), in `finance` and `master-schedule`; both files passed on a rerun (50 passed).
@@ -423,18 +425,28 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      server's timeout (read at sign-in, so another PC's change applies at the next sign-in).
      None of this has run against a live PostgreSQL server yet. See the
      [roadmap](./docs/workspace-and-access-roadmap.md#3-server-side-permissions).
-  10. **Next: server accounts (decided 2026-12-23: a Qt window).** `auth_admin` creates only the
-      first administrator; Qt greys out Users & Permissions on a server, and its tooltip
-      (`ACCOUNTS_ON_SERVER` in `master_qt/shell.py`) wrongly points to `auth_admin`. Only Tk's
-      Server Workspaces panel can add accounts. Build a Qt "Server Accounts" window for setup
-      administrators on the existing `/v1/auth/accounts` routes (`ApiClient.user_accounts`,
-      `create_user_account`, `set_user_active`, `reset_user_password`), so any client can do the
-      same. Business roles are granted on the host by design (`auth_admin --role`, with a fresh
-      password, so a setup administrator cannot take over a role holder's account); decide with
-      the owner whether the window should grant roles too. Needed before a second person can use
-      the server. Then rewrite the in-app guide's account sentences (Manage Accounts, sessions,
-      audit history under "Choose a workspace" in `qms_common/assets/user-guide.txt`), which
-      still describe Tk's panel.
+  10. **Done (2026-12-23): server accounts in Qt.** **Database > Server Accounts...**
+      (`master_qt/server_accounts.py`) replaces the greyed-out Users & Permissions on a server
+      for setup administrators: accounts with role, employee and status, New Account, Turn
+      Off/On, Reset Password, Signed In Now (Sign Out Selected) and History. **Owner decision:**
+      an owner-level administrator (setup administrator plus the Admin role) can also give,
+      change or remove roles, link employees and reset role holders' passwords from any PC.
+      Each such request carries their own password (`confirm_password`); a wrong one counts
+      against the account's sign-in limit, a right one gives its try back. Giving a role sets
+      a fresh password for that account, as `auth_admin --role` does; your own role and password
+      stay on the server PC. New routes: `PUT /v1/auth/accounts/{id}/role` and `/employee`; the
+      account list now includes role and employee (`erp_api.accounts.change_role`,
+      `change_employee`, `reset_password`). Setup-only administrators still cannot hand out
+      access. Not yet run against a live server.
+  11. **Server/desktop version check (owner-requested 2026-12-23), with the 0.4.5 release.** The
+      handshake already compares `API_VERSION` (`erp_api/app.py`) with the desktop's
+      (`master_front_end/workspace_connection.py`, `workspace_startup.py`), but it has been `"1"`
+      since the start and never changes, so a mismatched server and PC fail midway instead of
+      saying which to update. Raise a contract number whenever requests, fields or tables change
+      (not for layout-only desktop changes or server-only fixes), report it with the app version,
+      and have the PC name the side to update. Keep changes additive and update the server first,
+      so older PCs (and a phone app updated on its own schedule) keep working. Then drop the
+      install guide's "No version check" known limit and its "always match versions" rule.
 - [ ] **Retire Tk** ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)), in order:
   1. Tk-free core: `erp_api` and `master_qt` import without tkinter, and Qt stops importing
      `master_front_end`. The API is done (`qms_common.session_core`); Qt's remaining importers
