@@ -12,8 +12,9 @@ The loopback application token identifies the local app, not an employee.
   `erp_api.local.LocalApiServer`. It listens only on `127.0.0.1`, on a free port, with a new
   random token each time.
 - **Server setup pilot:** a restricted HTTPS API lets users sign in and administrators
-  prepare a workspace. Its business routes are limited to the role-protected Master Schedule
-  and Shop Board slice. Keep the pilot on a private interface; it is not the production multi-user server.
+  prepare a workspace. It serves only the business screens already checked for server use
+  ([what the server workspace opens](#what-the-server-workspace-opens)), each protected by role and audited.
+  Keep the pilot on a private interface; it is not the production multi-user server.
 
 Server-hosted API mode (`create_app(None)`) accepts database-backed user sessions instead of a
 shared application token. Create a desktop client with `ApiClient.for_server(url)` before
@@ -21,7 +22,8 @@ signing in. It verifies the HTTPS certificate and does not follow redirects. Ses
 after eight hours and can be revoked with `logout()`. Accounts are independent of Employee
 Registry records and may optionally link to one. Passwords are stored as salted PBKDF2 hashes.
 The desktop locks server workspaces after the configured idle timeout, checks the active
-session every 30 seconds, and closes the Master Schedule when the session or role changes.
+session every 30 seconds, and closes the workspace window when the session or role changes
+(screens that support drafts keep unsaved work as a draft first).
 
 ### Start a private HTTPS setup pilot
 
@@ -42,8 +44,8 @@ session every 30 seconds, and closes the Master Schedule when the session or rol
    DNS name. Do not bind a public interface or turn off certificate verification.
 4. Open **Server Workspaces...** in the desktop workspace picker and sign in. The administrator
    panel provides company settings, document-folder status, backup settings/test backup, and
-   account onboarding. Accounts assigned a business role on the host can open the Schedule,
-   Calendar, and Board views described below.
+   account onboarding. Accounts assigned a business role on the host can open the screens
+   described in [What the server workspace opens](#what-the-server-workspace-opens).
 5. To initialize or locate the shared folder, run this on the API host with its workspace
    configuration, then check **Shared Documents** in the desktop:
 
@@ -89,12 +91,6 @@ python -m erp_api.auth_admin --role admin
 python -m erp_api.auth_admin --role none
 ```
 
-The server workspace currently opens the Schedule, Calendar, and Board views. Shop Floor can
-read production data and update board progress, routing, and machine assignments; responses
-omit prices, invoice details, and comments. Office and Admin can also read schedule prices and
-invoice details, edit comments and statuses, and close or reopen lines. Changes are checked by
-the API on every request. Payments, Quotes, Blankets, and cross-module actions are not enabled
-in the server Master Schedule yet.
 The Admin role is business access only; it does not make an account a setup administrator, and
 setup administrators receive no role automatically. When granting a role or resetting a role
 holder's password, set a fresh password on the host using the corresponding command; it
@@ -103,12 +99,49 @@ setup administrator cannot take over a role holder's account. To remove access, 
 the API checks the current role on each request. Reopen or sign back into the desktop pilot to
 refresh the link and preview.
 
-The client uses `erp_api.client.ApiClient`. In server mode, only the explicitly role-protected
-schedule, board and job-certificate routes below are available; other business routes remain
-unregistered.
-Server Schedule, Shop Board, company-profile, and SQLite backup-policy writes commit in the
-same transaction as their audit entries. The API rolls back the edit if the actor no longer
-has access or the audit write fails. Retention cleanup starts only after the policy commits.
+### What the server workspace opens
+
+The Qt desktop opens these screens on a server workspace. The older Tk window still opens only
+its Master Schedule.
+
+| Role | Screens |
+| --- | --- |
+| Office, Admin | Contact Registry, Part Builder, Quote Builder, PO Builder, Job Builder, Invoice Builder and the full Master Schedule: Schedule, Blankets, Quotes, Calendar and Board, with payments, blanket closeout and links to jobs, invoices and quotes. |
+| Shop Floor | Job Builder, and the Master Schedule's Calendar and Board, as on the desktop. |
+
+`GET /v1/auth/me` lists them in `modules`, and the desktop offers only those. Other screens
+(Quality Builder, Material Certs, Metrology, Time Tracker, Employee Registry, Material Planner,
+Tooling Library, Crystal Ball, Expenses and Finance) are not served yet.
+
+- **Shop Floor sees no prices, costs or contact details.** PO line prices, part-build charges
+  and costs, and contact addresses, phone numbers, emails, terms and people are sent blank.
+  Schedule and board answers also omit invoice details and comments. Shop Floor can still save
+  jobs and travelers and update board progress, routing and machines.
+- **Every request is checked** against the account's current role: a route answers only roles
+  that open one of its screens (403 otherwise). Routes the server does not offer answer 404, and
+  a method a route does not offer answers 405.
+- **Every saved change is audited** in the same transaction, with the signed-in person, the
+  server time, the route (for example `PUT /v1/customers/{entity_id}`) and the record path
+  (`/v1/customers/<id>`). If the audit entry cannot be written, nothing is saved (503). Reads are
+  not audited, and record contents are not copied into the audit history.
+- **Company Profile** can be read by any account with a role, because printed quotes, invoices
+  and travelers need it; only setup administrators can change it.
+- **Documents** use the shared folder registered with `--document-folder`; each PC opens the
+  files there directly. The Database menu's document commands (Document Folder, Inbox, Folder
+  Cleanup) are not available on a server workspace yet.
+- Desktop-only settings stay unavailable on a server: Session Timeout, Margin Colors, To Do
+  Settings, Users & Permissions and the CPI update.
+
+The client uses `erp_api.client.ApiClient`. In server mode, the sign-in, setup, schedule, board
+and job-certificate routes below make their own checks. The other business routes are served only
+when listed in `erp_api/server_routes.py` (`SERVER_ROUTES`, with the screens allowed to call
+each); the rest answer 404. A route Shop Floor can reach must also say what Shop Floor may see
+(`SHOP_FLOOR_VIEWS`, even when nothing is hidden), or the server refuses to start. If an answer
+no longer matches its view, Shop Floor gets a 500 error instead of the unblanked answer.
+Server Schedule, Shop Board, company-profile, SQLite backup-policy and shared business-route
+writes commit in the same transaction as their audit entries. The API rolls back the edit if the
+actor no longer has access or the audit write fails. Retention cleanup starts only after the
+policy commits.
 Server-requested snapshots are staged on the host. The server rechecks the administrator
 session and inserts the audit entry before publishing the file or folder. If the rename
 fails, the entry is rolled back; if the audit commit fails, the server withdraws the snapshot
@@ -177,12 +210,12 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | POST | `/v1/auth/accounts/{id}/reset-password` | Administrator only. Set a new `password` and revoke the account's existing sessions. |
 | GET | `/v1/auth/sessions` | Administrator only. Lists active sessions with account, start, expiry, and current-session details; never returns bearer tokens. |
 | DELETE | `/v1/auth/sessions/{id}` | Administrator only. Revokes another active session; revoking the current administrator session returns 409. |
-| GET | `/v1/auth/audit` | Administrator only. Returns the latest 100 account, company-profile, backup-policy, backup-snapshot, session, Master Schedule and Shop Board changes with server-recorded UTC times and actor identity. Passwords, bearer tokens, company-profile contents, and comment contents are never recorded. Trusted-host operations have a `trusted_host` actor rather than a user identity. |
+| GET | `/v1/auth/audit` | Administrator only. Returns the latest 100 account, company-profile, backup-policy, backup-snapshot, session, Master Schedule, Shop Board and shared business-route changes with server-recorded UTC times and actor identity. Passwords, bearer tokens, company-profile contents, comment contents and other record contents are never recorded; shared business-route entries name the route and the record path. Trusted-host operations have a `trusted_host` actor rather than a user identity. |
 | GET | `/health` | Confirms the API is running and reports `api_version`. |
 | GET | `/v1/workspace` | Returns the stable workspace UUID, backend, and API version. |
 | GET | `/v1/setup/documents` | Server pilot administrator only. Reports whether the host can find the shared folder, without returning its full path. |
 | POST | `/v1/workspace/prepare` | Runs workspace schema preparation on the API host. The local desktop supplies its host callback; standalone API hosts must configure one. |
-| GET, PUT | `/v1/settings/{company,todo,timeout,document-root,cpi}` | Shared settings; document root changes compare the previous ID and name. |
+| GET, PUT | `/v1/settings/{company,todo,timeout,document-root,cpi}` | Shared settings; document root changes compare the previous ID and name. In server mode only `GET /v1/settings/company` (any business role or setup administrator), `PUT /v1/settings/company` (setup administrator) and `GET /v1/settings/document-root` are served. |
 | PUT | `/v1/settings/margin-limits` | Save quote margin thresholds. |
 | POST | `/v1/settings/cpi/check` | Claim a CPI check before fetching data. |
 | GET, PUT | `/v1/access` | Local API only. Desktop employee-number sign-in: roles, each employee's role and personal changes. Saves use the desktop's rules, including keeping one administrator while sign-in is on. Server accounts get their business role on the trusted host instead. |

@@ -208,8 +208,8 @@ rather than to a saved archive, set up and test base backups with WAL archiving 
 2. Enter the API's HTTPS URL and the Open ERP account username and password. The URL must
    match the certificate; do not enter PostgreSQL credentials.
 3. Confirm the workspace identity. Use host-granted Shop Floor or Office roles to test the
-   limited Schedule and Shop Board pilot described in the
-   [API guide](../packages/erp-api/README.md#grant-a-business-role).
+   screens described in the
+   [API guide](../packages/erp-api/README.md#what-the-server-workspace-opens).
 
 ### Disposable pilot rehearsal
 

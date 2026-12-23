@@ -381,7 +381,8 @@ def test_master_schedule_menu_opens_board_tools(app, shop):
             window.close()
 
 
-def test_server_workspace_hides_blankets_and_quotes(app, shop):
+def test_server_workspace_gets_the_full_schedule(app, shop):
+    # No local_server: the shell treats this like a private-server workspace.
     with LocalApiServer() as server:
         client = ApiClient(server.base_url, server.token)
         window = MasterQtShell(session=WorkspaceSession(client, FULL_ACCESS, "Test API"))
@@ -391,16 +392,14 @@ def test_server_workspace_hides_blankets_and_quotes(app, shop):
             page = window.stack.currentWidget()
             assert isinstance(page, MasterSchedulePage)
             wait_for(app, lambda: not page.busy and page.snapshot is not None)
-            assert [page.tabs.isTabVisible(index) for index in range(page.tabs.count())] == [True, False, False, True]
-            assert page.snapshot.quotes == []
-            assert page.schedule_tree.topLevelItemCount() == 4
-            assert page.open_invoice is None and page.board.open_invoice is None
-            assert page.open_job is None and page.open_quote is None
+            assert all(page.tabs.isTabVisible(index) for index in range(page.tabs.count()))
+            assert page.open_invoice is not None and page.board.open_invoice is not None
+            assert page.open_job is not None and page.open_quote is not None
+            assert {"Open...", "Record Payment..."} <= page.actions.keys()
             assert window.open_module("shop_board")
             shop_board = window.stack.currentWidget()
             assert isinstance(shop_board, ShopBoardPage)
             assert shop_board.board.isVisible() and shop_board.board.area.viewport().height() > 0
-            assert shop_board.board.open_invoice is None and shop_board.board.open_job is None
         finally:
             window.close()
 

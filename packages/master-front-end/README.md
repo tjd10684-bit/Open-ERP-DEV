@@ -92,7 +92,9 @@ An account given a role on the host (Shop Floor, Office, or Admin, as in local s
 the role-authorized **Master Schedule**. Shop Floor sees Calendar and Board, without prices,
 invoice details, or comments; Office and Admin also see the Schedule and can edit schedule
 status and comments or close/reopen lines. Board progress and routing actions are checked by the
-API. Quotes, Blankets, payments, and other business modules remain unavailable in this pilot.
+API. Quotes, Blankets, payments, and other business modules remain unavailable in this Tk
+window; the Qt desktop opens every screen the server serves for the role (see
+[what the server workspace opens](../erp-api/README.md#what-the-server-workspace-opens)).
 Setup administrator status alone does not grant a business role. See
 [server setup](../erp-api/README.md#start-a-private-https-setup-pilot).
 Server sessions lock after the configured idle timeout. **Lock / Switch User** signs out

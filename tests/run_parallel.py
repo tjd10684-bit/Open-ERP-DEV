@@ -27,8 +27,10 @@ from dashboard_helper import read_snapshot, write_snapshot
 CACHE = ROOT / ".pytest_cache"
 DASHBOARD = CACHE / "test-progress.js"
 # Qt tests run offscreen and keep their settings per process, so several can run at once.
-# Tk tests share real windows and keyboard focus, so Tk areas are never split.
-SPLIT_AREAS = {"master-qt"}
+# API tests start their own servers on free ports, each on its own temporary workspace.
+# Tk tests share real windows and keyboard focus, so Tk areas are never split; erp-api keeps
+# its Tk screen tests in test_api.py, and one file always stays in one group.
+SPLIT_AREAS = {"master-qt", "erp-api"}
 SHARD_SECONDS = 180
 UNKNOWN_FILE_SECONDS = 30
 

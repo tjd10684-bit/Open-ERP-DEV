@@ -396,6 +396,71 @@ def test_postgresql_change_counter_counts_writes_not_reads():
     assert connection.total_changes == 2
 
 
+class _TransactionDriver:
+    """psycopg stand-in that records statements and how each transaction ended."""
+
+    def __init__(self):
+        self.calls = []
+
+    def execute(self, statement, _parameters):
+        self.calls.append(statement)
+        status = "SELECT 1" if statement.startswith("SELECT") else "INSERT 0 1"
+        return SimpleNamespace(statusmessage=status, rowcount=1)
+
+    def commit(self):
+        self.calls.append("COMMIT")
+
+    def rollback(self):
+        self.calls.append("ROLLBACK")
+
+    def __exit__(self, exc_type, _exc_value, _traceback):
+        self.calls.append("ROLLBACK" if exc_type is not None else "COMMIT")
+
+
+def test_postgresql_commit_hook_runs_inside_each_transaction_that_changed_rows(commit_hook):
+    driver = _TransactionDriver()
+    connection = PostgreSQLConnection(driver)
+    hooked = []
+    commit_hook(lambda target: hooked.append(target) or target.execute("INSERT INTO audit VALUES (?)", ("x",)))
+
+    connection.execute("SELECT 1")
+    connection.commit()
+    connection.execute("INSERT INTO widgets VALUES (?)", (1,))
+    connection.commit()
+    connection.commit()
+    connection.execute("INSERT INTO widgets VALUES (?)", (2,))
+    connection.rollback()
+    connection.commit()
+    with connection:
+        connection.execute("INSERT INTO widgets VALUES (?)", (3,))
+
+    assert hooked == [connection, connection]
+    assert driver.calls == [
+        "SELECT 1", "COMMIT",
+        "INSERT INTO widgets VALUES (%s)", "INSERT INTO audit VALUES (%s)", "COMMIT", "COMMIT",
+        "INSERT INTO widgets VALUES (%s)", "ROLLBACK", "COMMIT",
+        "INSERT INTO widgets VALUES (%s)", "INSERT INTO audit VALUES (%s)", "COMMIT",
+    ]
+
+
+def test_a_failing_postgresql_commit_hook_rolls_the_change_back(commit_hook):
+    def refuse(_connection):
+        raise PermissionError("audit unavailable")
+
+    commit_hook(refuse)
+    driver = _TransactionDriver()
+    connection = PostgreSQLConnection(driver)
+    connection.execute("INSERT INTO widgets VALUES (?)", (1,))
+
+    with pytest.raises(PermissionError, match="audit unavailable"):
+        connection.commit()
+    with pytest.raises(PermissionError, match="audit unavailable"):
+        with connection:
+            pass
+
+    assert driver.calls == ["INSERT INTO widgets VALUES (%s)", "ROLLBACK"]
+
+
 def test_postgresql_begin_write_takes_a_transaction_write_lock():
     class DriverConnection:
         def __init__(self):

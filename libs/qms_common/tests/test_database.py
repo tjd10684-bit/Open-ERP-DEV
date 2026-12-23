@@ -302,6 +302,58 @@ def test_connect_existing_opens_awkward_paths_but_never_creates_a_file(tmp_path,
     assert not missing.exists()
 
 
+def test_commit_hook_runs_inside_each_sqlite_transaction_that_changed_rows(tmp_path, commit_hook):
+    path = create_database_file(tmp_path / "open_erp.sqlite3")
+    with open_connection(path) as connection:
+        connection.execute("CREATE TABLE widgets (id INTEGER)")
+        connection.execute("CREATE TABLE audit (widgets INTEGER)")
+    commit_hook(lambda hooked: hooked.execute("INSERT INTO audit SELECT COUNT(*) FROM widgets"))
+
+    with open_connection(path) as connection:
+        connection.execute("SELECT COUNT(*) FROM widgets").fetchone()
+        connection.commit()
+        connection.execute("INSERT INTO widgets VALUES (1)")
+        connection.commit()
+        connection.commit()
+        connection.execute("INSERT INTO widgets VALUES (2)")
+        connection.rollback()
+        connection.commit()
+        with connection:
+            connection.execute("INSERT INTO widgets VALUES (3)")
+        connection.execute("INSERT INTO widgets VALUES (4)")
+
+    commit_hook(None)
+    with open_connection(path) as connection:
+        # One record per saved transaction, written before it committed, so it saw that transaction's rows.
+        assert [row[0] for row in connection.execute("SELECT widgets FROM audit")] == [1, 2, 3]
+
+
+def test_a_failing_commit_hook_keeps_the_sqlite_change_from_saving(tmp_path, commit_hook):
+    path = create_database_file(tmp_path / "open_erp.sqlite3")
+    with open_connection(path) as connection:
+        connection.execute("CREATE TABLE widgets (id INTEGER)")
+
+    def refuse(_connection):
+        raise PermissionError("audit unavailable")
+
+    commit_hook(refuse)
+    with pytest.raises(PermissionError, match="audit unavailable"):
+        with open_connection(path) as connection:
+            connection.execute("INSERT INTO widgets VALUES (1)")
+    connection = connect_existing(path)
+    try:
+        with pytest.raises(PermissionError, match="audit unavailable"):
+            with connection:
+                connection.execute("INSERT INTO widgets VALUES (2)")
+        assert not connection.in_transaction
+    finally:
+        connection.close()
+
+    commit_hook(None)
+    with open_connection(path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM widgets").fetchone()[0] == 0
+
+
 def test_database_signature_changes_only_when_a_write_commits(tmp_path):
     path = create_database_file(tmp_path / "open_erp.sqlite3")
     before = database_signature(path)

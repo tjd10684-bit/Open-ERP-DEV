@@ -103,8 +103,9 @@ By default, the primary desktop workflows use the [ERP API](./packages/erp-api/R
 All six Finance tabs switch together; reports and original bank files use the same API host,
 while exports are generated on the desktop. Without API mode, standalone behavior is unchanged.
 **Server Workspaces...** is a separate [private HTTPS setup pilot](./packages/erp-api/README.md#start-a-private-https-setup-pilot)
-for account sign-in and administrator setup. It does not open business modules or require
-database credentials on the desktop.
+for account sign-in, administrator setup and the business screens already checked for server
+use ([what the server workspace opens](./packages/erp-api/README.md#what-the-server-workspace-opens)).
+It never needs database credentials on the desktop.
 The startup **Example Workspace...** offers linked sample records covering costing,
 quotes, blanket/releases, board progress, machine capacity, employees/time and planning.
 Business data is fictional; the owner-approved collet/drill/reamer catalog is a bundled
@@ -347,9 +348,11 @@ in a browser, then run:
 The runner starts up to six areas at once, longest first; each runs its own tests sequentially in a
 separate process and temporary directory. Every run records each test file's time in
 `.pytest_cache\test-timings.json`. The next run uses those times to order the work and to split
-`master-qt`, the slowest area, into groups of about three minutes that run side by side
-(`master-qt-1`, `master-qt-2`, ...). Tk areas are never split: Tk tests use real windows and
-keyboard focus. The dashboard shows each area's current test and
+`master-qt` and `erp-api`, once either takes longer than about three minutes, into groups that
+run side by side (`master-qt-1`, `master-qt-2`, ...). A test file always stays whole, so the
+server API tests are kept in one file per subject: `test_auth.py` for accounts and
+`test_server_<subject>.py` for each group of server screens. Tk areas are never split: Tk tests
+use real windows and keyboard focus. The dashboard shows each area's current test and
 results, plus the ten most recent and slowest test timings. Logs are retained under
 `.pytest_cache\parallel-runs`. A failed area remains failed even if a later rerun passes.
 GUI tests can interfere across processes, so investigate parallel-only failures rather than
@@ -365,6 +368,9 @@ Use `--workers 4` to reduce concurrency, or select specific areas:
 To run every package in the original single process, use `.\.venv\Scripts\pytest`.
 [pytest.ini](./pytest.ini) includes `packages/`, `libs/` and the test-infrastructure checks
 in `tests/`. `--import-mode=importlib` allows modules to share test filenames without collisions.
+It also stops test files importing one another, so helpers shared by several test files go in
+that package's `tests/support` folder, listed under `pythonpath` in pytest.ini (for example
+[erp_api_testkit.py](./packages/erp-api/tests/support/erp_api_testkit.py)).
 
 For a live progress bar, open [tests/progress.html](./tests/progress.html) in a browser and
 add `--dashboard` to a full or targeted run:

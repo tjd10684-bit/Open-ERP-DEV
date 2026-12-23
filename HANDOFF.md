@@ -39,7 +39,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The PySide6 shell now has a folding QtAwesome sidebar, a temporary Tk-style ribbon and
   View > Dark Mode. The builders, schedule, inspection, planning, finance and registry screens
   use the existing workspace services. Test writes and document generation on a disposable
-  local workspace. Private-server access remains limited to Schedule/Calendar/Board.
+  local workspace. On a private server Qt opens the batch A screens (item 9 below).
   See [master-qt/README.md](./packages/master-qt/README.md) for launch commands, tests and
   remaining gaps. Validate hardware capture, session handling and packaging before cutover;
   bundle QtAwesome's font data and licences when packaging the Qt client.
@@ -62,8 +62,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Employee Registry groups its fields in boxes under a header and keeps an employee's files in a
   drawer that slides in from the right edge (`side_flyout.SideFlyout`, `document_panel.DocumentFlyout`);
   the owner is still reviewing that layout.
-- **Latest validation:** After the PO chooser customer filter (2026-12-23), the full parallel
-  suite passed **4,040 tests in 26 groups** with no failures; after the Qt Employee Registry
+- **Latest validation:** After server batch A and the server test grouping (2026-12-23), the
+  full parallel suite passed **4,057 of 4,059 tests in 24 groups** in 5 min 32 s. The two
+  failures were known Tk focus tests (inspection visual-check button, Master Schedule calendar
+  switch keys); both passed alone. After the PO chooser customer filter (2026-12-23), the full
+  parallel suite passed **4,040 tests in 26 groups** with no failures; after the Qt Employee Registry
   rework (2026-12-22 evening) it passed 4,038. The full parallel suite for
   0.4.3 passed **4,034 of 4,035
   tests in 25 groups**. The one failure was the known inspection visual-check Tk test (its
@@ -81,6 +84,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   switch's arrow-key test failed the same way and passed alone. Tk is frozen, so these are noted,
   not chased. Earlier failures listed here (inspection-image layout, package count with an
   untracked prototype, Quality Builder version literal, Quote Builder layout) did not recur.
+  In `erp-api`, `test_local_api_only_reads_the_saw_certificate_link_for_quality_builder` fails
+  about one run in five on Windows with "Could not reach the Open ERP API": its POSTs to routes
+  the local API does not have are answered 404 before their bodies are read, and Windows resets
+  the connection. It passes on a rerun. Follow-up: send those requests without a body.
 - **Test isolation fixes (2026-12-21):** The self-test now clears its API routing and restores
   Metrology's database selection. The root `conftest.py` restores Metrology's selection after every test.
   Certificate saves and new POs now get strictly increasing timestamps
@@ -310,9 +317,15 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   8. **Decide file security.** On a network share, anyone with share access can open every file,
      including employee files and pay. Either restrict the share with Windows permissions for the
      first cutover, or serve files through the API (needed later for phones and remote access).
-  9. **Longest pole.** Server workspaces open only Schedule, Calendar, Board and the phone
-     certificate routes. Every other module needs role-checked, audited server routes before
-     production can move.
+  9. **Longest pole.** Every module needs role-checked, audited server routes before production
+     can move. Shared routes are written once; server mode adds the role check and the audit
+     entry (`erp_api/server_routes.py`). Done: batch A (Contact Registry, Part Builder, Quote
+     Builder, PO Builder, Job Builder, Invoice Builder, full Master Schedule), with Shop Floor
+     answers blanking prices, costs and contact details. Next: batch B (Quality Builder lookups,
+     Material Certs, Metrology, Time Tracker, Employees), C (Material Planner, Tooling, Crystal
+     Ball, Expenses, Finance/Ledger) and D (settings, documents, backups, file uploads). Batch A
+     has not run against a live PostgreSQL server yet. See the
+     [roadmap](./docs/workspace-and-access-roadmap.md#3-server-side-permissions).
 - [ ] **Retire Tk** ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)), in order:
   1. Tk-free core: `erp_api` and `master_qt` import without tkinter, and Qt stops importing
      `master_front_end`. The API is done (`qms_common.session_core`); Qt's remaining importers
@@ -405,7 +418,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   a group of changes, do one documentation pass (READMEs, user guide, guided tour) and run the
   full suite. **Before every full-suite run**, open the [live test dashboard](./tests/progress.html)
   in a browser, then run `.\.venv\Scripts\python.exe .\tests\run_parallel.py` from the repository
-  root (about six areas at once, longest first; the Qt tests split into groups). Leave the page
+  root (about six areas at once, longest first; the Qt and API tests split into groups once they
+  pass about three minutes). Leave the page
   open to follow progress. `.\.venv\Scripts\python.exe -m pytest --dashboard -q` runs everything
   in one process instead. Targeted runs do not need `--dashboard`.
 - **Guided tour:** `tour/build_tour.py` screen-grabs the live screen and can capture the desktop by

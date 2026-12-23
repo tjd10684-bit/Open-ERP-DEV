@@ -29,6 +29,11 @@ _DUMMY_DIGEST = hashlib.pbkdf2_hmac("sha256", b"not-a-real-password", _DUMMY_SAL
 _DUMMY_PASSWORD_HASH = f"{_HASH_NAME}${PASSWORD_ITERATIONS}${_DUMMY_SALT.hex()}${_DUMMY_DIGEST.hex()}"
 _ACCOUNT_COLUMNS = "id, username, employee_id, is_admin, active"
 
+# Desktop permission keys (master_front_end.access), restated here so the API stays independent of the desktop.
+ADMIN_PERMISSION = "access_admin"
+SCHEDULE_FULL_PERMISSION = "master_schedule_full"
+SHOP_FLOOR_PERMISSIONS = frozenset({"master_schedule", "inspection_front_end", "job_traveler", "time_tracker"})
+
 
 class AccountConflict(ValueError):
     """The account change conflicts with the workspace's current state."""
@@ -58,7 +63,13 @@ class AccessRole(str, Enum):
     @property
     def schedule_full(self) -> bool:
         """Matches the desktop's master_schedule_full permission: prices, billing, and edits."""
-        return self is not AccessRole.SHOP_FLOOR
+        return self.allows(SCHEDULE_FULL_PERMISSION)
+
+    def allows(self, permission: str) -> bool:
+        """Whether the built-in desktop role grants a screen (module id) or permission key."""
+        if self is AccessRole.SHOP_FLOOR:
+            return permission in SHOP_FLOOR_PERMISSIONS
+        return self is AccessRole.ADMIN or permission != ADMIN_PERMISSION
 
 
 @dataclass(frozen=True)

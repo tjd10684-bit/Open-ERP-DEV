@@ -7,6 +7,8 @@ import sqlite3
 from collections.abc import Iterator, Sequence
 from typing import Any
 
+from . import commit_hooks
+
 
 class HybridRow:
     """A row that behaves like ``sqlite3.Row``: integer and named access, iteration over values,
@@ -215,6 +217,7 @@ class PostgreSQLConnection:
     def __init__(self, connection) -> None:
         self._connection = connection
         self._total_changes = 0
+        self._committed_changes = 0
 
     @property
     def total_changes(self) -> int:
@@ -251,17 +254,24 @@ class PostgreSQLConnection:
         except Exception as error:
             _raise_mapped_driver_error(error)
 
+    def _before_commit(self) -> None:
+        if self._total_changes > self._committed_changes:
+            commit_hooks.before_commit(self)
+
     def commit(self) -> None:
+        self._before_commit()
         try:
             self._connection.commit()
         except Exception as error:
             _raise_mapped_driver_error(error)
+        self._committed_changes = self._total_changes
 
     def rollback(self) -> None:
         try:
             self._connection.rollback()
         except Exception as error:
             _raise_mapped_driver_error(error)
+        self._committed_changes = self._total_changes
 
     def close(self) -> None:
         try:
@@ -273,10 +283,20 @@ class PostgreSQLConnection:
         return self
 
     def __exit__(self, exc_type, exc_value, traceback) -> bool:
+        hook_error = None
+        if exc_type is None:
+            try:
+                self._before_commit()
+            except BaseException as error:
+                # psycopg's exit commits on success; passing the hook's failure makes it roll back instead.
+                hook_error = error
+                exc_type, exc_value, traceback = type(error), error, error.__traceback__
         try:
             self._connection.__exit__(exc_type, exc_value, traceback)
         except Exception as error:
             _raise_mapped_driver_error(error)
+        if hook_error is not None:
+            raise hook_error
         return False
 
 

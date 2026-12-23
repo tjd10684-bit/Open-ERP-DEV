@@ -71,6 +71,11 @@ class AnnualUpdate(BaseModel):
 
 
 def register_company(app: FastAPI | APIRouter) -> None:
+    register_company_read(app)
+    register_company_write(app)
+
+
+def register_company_read(app: FastAPI | APIRouter) -> None:
     @app.get("/v1/settings/company")
     def company() -> Profile:
         with _operation():
@@ -79,6 +84,8 @@ def register_company(app: FastAPI | APIRouter) -> None:
                 data[key] = base64.b64encode(data[key]).decode("ascii")
             return Profile(**data)
 
+
+def register_company_write(app: FastAPI | APIRouter) -> None:
     @app.put("/v1/settings/company", status_code=204)
     def save_company(profile: Profile, request: Request) -> None:
         with _operation():

@@ -1493,9 +1493,11 @@ def create_app(
                 return
         raise HTTPException(401, "Missing or invalid API credential.", {"WWW-Authenticate": "Bearer"})
 
+    from . import server_routes
+
     app = FastAPI(
         title="Open ERP API", version=API_VERSION, docs_url=None, redoc_url=None, openapi_url=None,
-        dependencies=[Depends(require_token)],
+        dependencies=[Depends(require_token)] + ([Depends(server_routes.gate)] if token is None else []),
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     from . import auth
@@ -1541,7 +1543,9 @@ def create_app(
                 for row in rows if not row.is_blanket_balance
             ])
 
-        return app
+        # Everything registered so far makes its own role checks and audit records. The shared routes
+        # below are then trimmed to server_routes.SERVER_ROUTES, which adds both automatically.
+        self_managed = list(app.router.routes)
 
     from . import agent_reads, blankets, desktop_access, documents, job_certificates, maintenance, settings
 
@@ -3491,4 +3495,6 @@ def create_app(
             temporary_path.unlink(missing_ok=True)
         return MetrologyCalibrationOut.from_event(event)
 
+    if token is None:
+        server_routes.install(app, self_managed)
     return app

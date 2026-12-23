@@ -877,7 +877,6 @@ class MasterQtShell(RequestOwner, QMainWindow):
                 session.client if session is not None else None,
                 workspace=self.schedule_workspace,
                 limited=self.access.schedule_limited,
-                server_workspace=session is not None and session.local_server is None,
                 only_salesperson=self.access.own_time_only or None,
                 open_invoice=self._open_invoice if session and "invoicing" in self.modules else None,
                 open_job=self._open_job if session and "job_traveler" in self.modules else None,

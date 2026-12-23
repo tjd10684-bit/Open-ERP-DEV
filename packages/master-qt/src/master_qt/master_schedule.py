@@ -301,7 +301,7 @@ class _PlanningPage(QScrollArea):
     is_schedule: bool
 
     def __init__(
-        self, client: ApiClient | None = None, *, limited: bool = False, server_workspace: bool = False,
+        self, client: ApiClient | None = None, *, limited: bool = False,
         only_salesperson: str | None = None, open_invoice=None, open_job=None, open_quote=None,
         workspace: ScheduleWorkspace | None = None, inspection_open=None, open_board_tool=None,
     ) -> None:
@@ -312,11 +312,10 @@ class _PlanningPage(QScrollArea):
         self.board = self.workspace.board
         self.client = client
         self.limited = limited
-        self.server_workspace = server_workspace
-        self.blankets_and_quotes = self.is_schedule and not limited and not server_workspace
-        self.open_invoice = open_invoice if not server_workspace and not limited else None
-        self.open_job = open_job if not server_workspace and not limited else None
-        self.open_quote = open_quote if not server_workspace and not limited else None
+        self.blankets_and_quotes = self.is_schedule and not limited
+        self.open_invoice = open_invoice if not limited else None
+        self.open_job = open_job if not limited else None
+        self.open_quote = open_quote if not limited else None
         self.inspection_open = inspection_open
         self.open_board_tool = open_board_tool
         self.board.open_invoice = self.open_invoice
@@ -550,11 +549,8 @@ class MasterSchedulePage(_PlanningPage):
         self.schedule_tree.itemCollapsed.connect(lambda item: self._remember(item, False))
         layout.addWidget(self.schedule_tree, 1)
         self._apply_schedule_view()
-        actions = SCHEDULE_ACTIONS
-        if self.server_workspace:
-            actions = tuple(name for name in actions if name not in ("Open...", "Record Payment..."))
         layout.addWidget(self._action_row(
-            actions,
+            SCHEDULE_ACTIONS,
             "Red = late or invoice past due   Amber = due within 5 days   Gray = production finished   "
             "Blue = blanket   Green = unpaid invoice due within 5 days",
         ))

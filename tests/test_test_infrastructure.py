@@ -337,7 +337,7 @@ def test_parallel_runner_ignores_module_template(tmp_path, monkeypatch):
     assert set(runner.areas()) == {"real-module", "test-infrastructure"}
 
 
-def test_parallel_runner_splits_only_qt_tests_into_balanced_groups_longest_first(tmp_path, monkeypatch):
+def test_parallel_runner_splits_only_qt_and_api_tests_into_balanced_groups_longest_first(tmp_path, monkeypatch):
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("parallel_runner", REPO_ROOT / "tests" / "run_parallel.py")
@@ -347,6 +347,7 @@ def test_parallel_runner_splits_only_qt_tests_into_balanced_groups_longest_first
     monkeypatch.setattr(runner, "SHARD_SECONDS", 300)
     timings = {}
     for area, seconds in (("master-qt", {"a": 300, "b": 200, "c": 100, "d": 100, "e": 50}),
+                          ("erp-api", {"h": 280, "i": 120, "j": 100}),
                           ("tk-screens", {"f": 200, "g": 60})):
         (tmp_path / "packages" / area / "tests").mkdir(parents=True)
         for name, value in seconds.items():
@@ -359,8 +360,10 @@ def test_parallel_runner_splits_only_qt_tests_into_balanced_groups_longest_first
 
     assert [(name, sorted(path.stem for path in targets)) for name, targets in planned.items()] == [
         ("master-qt-1", ["test_a"]),  # 300 s
+        ("erp-api-1", ["test_h"]),  # 280 s
         ("tk-screens", ["tk-screens"]),  # 260 s, whole: Tk tests share windows and focus
         ("master-qt-2", ["test_b", "test_e"]),  # 250 s
+        ("erp-api-2", ["test_i", "test_j"]),  # 220 s
         ("master-qt-3", ["test_c", "test_d"]),  # 200 s
         ("test-infrastructure", ["tests"]),
     ]

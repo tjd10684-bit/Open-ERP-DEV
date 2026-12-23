@@ -77,6 +77,12 @@ def require_role(request: Request) -> accounts.AccessRole:
     return role
 
 
+def require_role_or_admin(request: Request) -> None:
+    session = _session(request)
+    if session.role is None and not session.account.is_admin:
+        raise HTTPException(403, "This account does not have a business role on this server.")
+
+
 def require_schedule_full(request: Request) -> accounts.AccessRole:
     role = require_role(request)
     if not role.schedule_full:
@@ -121,10 +127,13 @@ def register(app: FastAPI) -> None:
 
     @app.get("/v1/auth/me")
     def current_user(request: Request) -> dict[str, object]:
+        from .server_routes import modules_for
+
         session = _session(request)
         return {
             **_identity(session.account), "session_id": session.session_id,
             "role": session.role.value if session.role is not None else None,
+            "modules": modules_for(session.role),
         }
 
     @app.post("/v1/auth/logout", status_code=204)

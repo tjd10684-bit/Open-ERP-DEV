@@ -1,0 +1,430 @@
+"""Which shared API routes a private server answers, and which screens may call each one.
+
+Desktop (local) mode registers every route for its one signed-in person. Server mode registers the
+same routes, then keeps only the ones listed in ``SERVER_ROUTES``; the rest answer 404 until their
+screen has been checked on the server. Every kept route:
+
+* needs a signed-in account whose business role opens at least one of the route's screens (403 otherwise);
+* records each saved change in the server audit log, in the same transaction, as the person, the
+  route (``"PUT /v1/customers/{entity_id}"``) and the record path (``"/v1/customers/<id>"``).
+  If the audit record cannot be written, the change is not saved;
+* answers Shop Floor accounts with prices, costs and contact details blanked, as ``SHOP_FLOOR_VIEWS``
+  says. Every route Shop Floor can reach must be listed there, even when nothing needs hiding, so
+  the server will not start if a new route is forgotten. An answer that cannot be blanked is
+  replaced by an error instead of being sent whole.
+
+Routes registered before the shared ones (sign-in, setup, schedule and board, phone material tags)
+make their own role checks and audit records, so they are not listed here.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+from collections.abc import Iterator
+from types import UnionType
+from typing import Annotated, Union, get_args, get_origin
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.routing import APIRoute
+from pydantic import BaseModel
+from starlette.routing import BaseRoute
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from qms_common import commit_hooks
+
+from . import accounts, audit, auth
+
+logger = logging.getLogger(__name__)
+
+CUSTOMERS, PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, SCHEDULE = (
+    "customer_registry", "part_builder", "quote_builder", "po_builder", "job_traveler", "invoicing",
+    "master_schedule",
+)
+# The Schedule's Office parts (blankets, quote follow-ups, stock); Shop Floor sees the Schedule without them.
+SCHEDULE_FULL = accounts.SCHEDULE_FULL_PERMISSION
+
+# Screens (desktop module ids) a server workspace opens. Add a screen once every route it calls is listed below.
+SERVER_MODULES: frozenset[str] = frozenset({CUSTOMERS, PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, SCHEDULE})
+
+
+def _on(*screens: str) -> frozenset[str]:
+    return frozenset(screens)
+
+
+_DOCUMENTS = _on(PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, SCHEDULE)
+_PO = "/v1/purchase-orders/{entity_id}"
+_INVOICE = "/v1/invoices/{entity_id}"
+_JOB = "/v1/jobs/{job_id}"
+_JOB_LINE = "/v1/job-review/orders/{po_id}/lines/{line_id}"
+_BLANKET = "/v1/master-schedule/blankets"
+
+# (method, path template) -> screens whose users may call it. A route shared by screens lists each one.
+SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
+    # Contacts
+    ("GET", "/v1/customers"): _on(CUSTOMERS, PART_BUILDER, QUOTES, ORDERS, INVOICES),
+    ("POST", "/v1/customers"): _on(CUSTOMERS, QUOTES),
+    ("GET", "/v1/customers/{entity_id}"): _on(CUSTOMERS),
+    ("PUT", "/v1/customers/{entity_id}"): _on(CUSTOMERS, QUOTES),
+    ("DELETE", "/v1/customers/{entity_id}"): _on(CUSTOMERS),
+    ("GET", "/v1/customers/lookup"): _on(PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, SCHEDULE),
+    ("GET", "/v1/customers/for-record"): _on(QUOTES, INVOICES),
+    # Part builds and their rates and tooling
+    ("GET", "/v1/part-builds"): _on(PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES),
+    ("GET", "/v1/part-builds/{entity_id}"): _on(PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, SCHEDULE),
+    ("POST", "/v1/part-builds"): _on(PART_BUILDER, QUOTES, INVOICES),
+    ("PUT", "/v1/part-builds/{entity_id}"): _on(PART_BUILDER, INVOICES),
+    ("PUT", "/v1/part-builds/{entity_id}/status"): _on(PART_BUILDER, QUOTES),
+    ("GET", "/v1/part-builds/{entity_id}/deletion-check"): _on(PART_BUILDER),
+    ("DELETE", "/v1/part-builds/{entity_id}"): _on(PART_BUILDER),
+    ("GET", "/v1/part-builder/operation-rates"): _on(PART_BUILDER, QUOTES, INVOICES),
+    ("PUT", "/v1/part-builder/operation-rates"): _on(PART_BUILDER, QUOTES),
+    ("GET", "/v1/part-builder/work-centers"): _on(PART_BUILDER),
+    ("GET", "/v1/tooling/churn-profiles"): _on(PART_BUILDER),
+    ("GET", "/v1/tooling/items"): _on(PART_BUILDER),
+    ("GET", "/v1/tooling/types"): _on(PART_BUILDER),
+    # Quotes
+    ("GET", "/v1/quotes"): _on(QUOTES, JOBS, INVOICES, SCHEDULE),
+    ("POST", "/v1/quotes"): _on(QUOTES, INVOICES),
+    ("GET", "/v1/quotes/{entity_id}"): _on(QUOTES, INVOICES),
+    ("PUT", "/v1/quotes/{entity_id}"): _on(QUOTES, INVOICES),
+    ("GET", "/v1/quotes/{entity_id}/follow-up"): _on(QUOTES, SCHEDULE_FULL),
+    ("PUT", "/v1/quotes/{entity_id}/follow-up"): _on(QUOTES, SCHEDULE_FULL),
+    ("DELETE", "/v1/quotes/{entity_id}/follow-up"): _on(QUOTES),
+    ("POST", "/v1/quotes/{entity_id}/follow-up/sent"): _on(QUOTES),
+    ("GET", "/v1/quotes/follow-ups"): _on(QUOTES, SCHEDULE_FULL),
+    ("GET", "/v1/quotes/settings"): _on(QUOTES, INVOICES),
+    ("PUT", "/v1/quotes/settings"): _on(QUOTES),
+    ("GET", "/v1/quotes/line-price"): _on(QUOTES, ORDERS, INVOICES),
+    ("GET", "/v1/quotes/latest-for-part"): _on(INVOICES),
+    ("GET", "/v1/quote-history"): _on(QUOTES),
+    ("GET", "/v1/crystal-ball/margin-limits"): _on(QUOTES),
+    ("GET", "/v1/employees/choices"): _on(QUOTES),
+    ("GET", "/v1/employees/{entity_id}"): _on(QUOTES),
+    # Purchase orders
+    ("GET", "/v1/purchase-orders"): _on(ORDERS, INVOICES),
+    ("POST", "/v1/purchase-orders"): _on(ORDERS),
+    ("GET", "/v1/purchase-orders/newest"): _on(ORDERS, JOBS),
+    ("POST", "/v1/purchase-orders/line-usage"): _on(ORDERS),
+    ("GET", "/v1/purchase-orders/closed-line-ids"): _on(ORDERS, INVOICES),
+    ("GET", _PO): _on(ORDERS, JOBS, INVOICES, SCHEDULE),
+    ("PUT", _PO): _on(ORDERS),
+    ("DELETE", _PO): _on(ORDERS),
+    ("GET", _PO + "/actions"): _on(ORDERS),
+    ("GET", _PO + "/deletion-check"): _on(ORDERS),
+    ("POST", _PO + "/checked"): _on(ORDERS),
+    ("POST", _PO + "/date-changes"): _on(ORDERS),
+    ("GET", _PO + "/lines/{line_id}/date-changes"): _on(ORDERS),
+    ("POST", _PO + "/lines/{line_id}/date-changes"): _on(ORDERS),
+    ("POST", _PO + "/lines/{line_id}/cancellation"): _on(ORDERS),
+    # Invoices
+    ("GET", "/v1/invoices"): _on(INVOICES),
+    ("POST", "/v1/invoices"): _on(INVOICES),
+    ("GET", "/v1/invoices/next-number"): _on(INVOICES),
+    ("GET", "/v1/invoices/invoiced-quantity"): _on(INVOICES),
+    ("POST", "/v1/invoices/payments"): _on(INVOICES),
+    ("GET", _INVOICE): _on(INVOICES),
+    ("PUT", _INVOICE): _on(INVOICES),
+    ("DELETE", _INVOICE): _on(INVOICES),
+    ("GET", _INVOICE + "/closeout-rows"): _on(INVOICES),
+    ("GET", _INVOICE + "/deletion-check"): _on(INVOICES),
+    ("POST", _INVOICE + "/checked"): _on(INVOICES),
+    ("PUT", _INVOICE + "/paid-date"): _on(INVOICES),
+    # Job Builder
+    ("GET", "/v1/job-review/orders"): _on(JOBS),
+    ("GET", "/v1/job-review/orders/{po_id}"): _on(JOBS),
+    ("POST", _JOB_LINE + "/preview"): _on(JOBS),
+    ("POST", _JOB_LINE + "/save"): _on(JOBS),
+    ("PUT", _JOB_LINE + "/build-link"): _on(JOBS),
+    ("GET", _JOB): _on(JOBS, SCHEDULE),
+    ("GET", _JOB + "/top-level"): _on(JOBS, INVOICES),
+    ("GET", _JOB + "/children"): _on(JOBS),
+    ("GET", _JOB + "/travelers"): _on(JOBS),
+    ("GET", _JOB + "/purchased-requirements"): _on(JOBS),
+    ("GET", "/v1/quality/orders/{po_id}/lines/{line_id}/version"): _on(JOBS),
+    ("GET", "/v1/quality/travelers/{traveler_id}/current"): _on(JOBS, INVOICES),
+    ("GET", "/v1/quality/po-lines"): _on(SCHEDULE),
+    # The Schedule's Office parts
+    ("GET", _BLANKET + "/{po_id}/closeout"): _on(SCHEDULE_FULL),
+    ("GET", _BLANKET + "/{po_id}/closeout/preview"): _on(SCHEDULE_FULL),
+    ("POST", _BLANKET + "/{po_id}/closeout"): _on(SCHEDULE_FULL),
+    ("GET", _BLANKET + "/temporary-traveler"): _on(SCHEDULE_FULL),
+    ("GET", "/v1/crystal-ball/stock"): _on(SCHEDULE_FULL),
+    # Document folders
+    ("GET", "/v1/settings/document-root"): _DOCUMENTS,
+    ("GET", "/v1/documents/jobs"): _DOCUMENTS,
+    ("GET", "/v1/documents/folder"): _DOCUMENTS,
+    ("PUT", "/v1/documents/folder"): _DOCUMENTS,
+    ("PUT", "/v1/documents/move"): _DOCUMENTS,
+}
+
+# What Shop Floor sees of each listed route it can reach: field path -> the value sent instead of the real one.
+# "order.line_items[].unit_price" is the unit_price of every item in the order's line_items list.
+_ORDER_PRICES: dict[str, object] = {"line_items[].unit_price": None}
+_BUILD_COSTS: dict[str, object] = {
+    "operation_lines[].line_charge": "0",
+    "expense_lines[].cost": "0",
+    "expense_lines[].cost_per_package": "0",
+    "expense_lines[].cost_per_container": "0",
+    "tooling_churn[].lines[].unit_cost": None,
+}
+_CONTACT_DETAILS: dict[str, object] = {
+    **dict.fromkeys(("street_address", "city", "state", "zip_code", "phone", "email", "default_terms"), ""),
+    "contacts": [],
+}
+
+
+def _under(field: str, view: dict[str, object]) -> dict[str, object]:
+    return {f"{field}.{path}": blank for path, blank in view.items()}
+
+
+SHOP_FLOOR_VIEWS: dict[tuple[str, str], dict[str, object]] = {
+    ("GET", "/v1/customers/lookup"): _CONTACT_DETAILS,
+    ("GET", "/v1/part-builds/{entity_id}"): _BUILD_COSTS,
+    ("GET", _PO): _ORDER_PRICES,
+    ("GET", "/v1/job-review/orders/{po_id}"): _under("order", _ORDER_PRICES),
+    ("POST", _JOB_LINE + "/preview"): {**_under("order", _ORDER_PRICES), **_under("build", _BUILD_COSTS)},
+    # Checked: nothing to hide.
+    **{key: {} for key in (
+        ("GET", "/v1/part-builds"),
+        ("GET", "/v1/quotes"),
+        ("GET", "/v1/purchase-orders/newest"),
+        ("GET", "/v1/job-review/orders"),
+        ("POST", _JOB_LINE + "/save"),
+        ("PUT", _JOB_LINE + "/build-link"),
+        ("GET", _JOB),
+        ("GET", _JOB + "/top-level"),
+        ("GET", _JOB + "/children"),
+        ("GET", _JOB + "/travelers"),
+        ("GET", _JOB + "/purchased-requirements"),
+        ("GET", "/v1/quality/orders/{po_id}/lines/{line_id}/version"),
+        ("GET", "/v1/quality/travelers/{traveler_id}/current"),
+        ("GET", "/v1/quality/po-lines"),
+        ("GET", "/v1/settings/document-root"),
+        ("GET", "/v1/documents/jobs"),
+        ("GET", "/v1/documents/folder"),
+        ("PUT", "/v1/documents/folder"),
+        ("PUT", "/v1/documents/move"),
+    )},
+}
+
+_VIEW_STATE = "server_route_view"
+
+
+def modules_for(role: accounts.AccessRole | None) -> list[str]:
+    """The screens this account can open on the server, for the client's sidebar."""
+    if role is None:
+        return []
+    return sorted(module for module in SERVER_MODULES if role.allows(module))
+
+
+def _limited(role: accounts.AccessRole) -> bool:
+    """Roles that see the Schedule without prices also get the Shop Floor views."""
+    return not role.schedule_full
+
+
+def _api_routes(routes: list[BaseRoute]) -> Iterator[APIRoute]:
+    """The API routes, including those of routers added with include_router, which FastAPI keeps nested."""
+    for route in routes:
+        if isinstance(route, APIRoute):
+            yield route
+        elif (nested := getattr(route, "original_router", None)) is not None:
+            yield from _api_routes(nested.routes)
+
+
+def install(app: FastAPI, self_managed: list[BaseRoute]) -> None:
+    """Keep the server's own routes plus the listed shared routes, and remember each one's screens and view."""
+    own = {id(route) for route in self_managed}
+    own_keys = {(method, route.path) for route in _api_routes(self_managed) for method in route.methods}
+    listed: dict[tuple[str, str], APIRoute] = {}
+    rules: dict[int, frozenset[str]] = {}
+    kept: list[BaseRoute] = []
+    for route in app.router.routes:
+        if id(route) in own:
+            kept.append(route)
+            continue
+        if not isinstance(route, APIRoute):
+            continue
+        keys = {(method, route.path) for method in route.methods}
+        screens = {SERVER_ROUTES[key] for key in keys if key in SERVER_ROUTES}
+        if not screens:
+            continue
+        if len(screens) > 1 or not keys <= SERVER_ROUTES.keys():
+            raise ValueError(f"List every method of {route.path} for the server with the same screens.")
+        if keys & own_keys or keys & listed.keys():
+            raise ValueError(f"{route.path} is already answered by another server route.")
+        listed.update(dict.fromkeys(keys, route))
+        rules[id(route)] = screens.pop()
+        kept.append(route)
+    unknown = SERVER_ROUTES.keys() - listed.keys()
+    if unknown:
+        raise ValueError(f"Server route list names routes that do not exist: {sorted(unknown)}")
+    limited = [role for role in accounts.AccessRole if _limited(role)]
+    reachable = {
+        key for key, screens in SERVER_ROUTES.items()
+        if any(role.allows(screen) for role in limited for screen in screens)
+    }
+    if reachable - SHOP_FLOOR_VIEWS.keys():
+        raise ValueError(
+            "Say what Shop Floor may see of these server routes in SHOP_FLOOR_VIEWS: "
+            f"{sorted(reachable - SHOP_FLOOR_VIEWS.keys())}"
+        )
+    if SHOP_FLOOR_VIEWS.keys() - reachable:
+        raise ValueError(
+            f"SHOP_FLOOR_VIEWS lists routes Shop Floor cannot reach: {sorted(SHOP_FLOOR_VIEWS.keys() - reachable)}"
+        )
+    views: dict[int, dict[str, object]] = {}
+    for key, view in SHOP_FLOOR_VIEWS.items():
+        if view:
+            _check_view(listed[key], view)
+            views[id(listed[key])] = view
+    app.router.routes[:] = kept
+    app.state.server_route_rules = rules
+    app.state.server_route_views = views
+    app.add_middleware(ShopFloorViews)
+
+
+def _unwrap(annotation: object) -> object:
+    """The type inside Annotated[...] and Optional[...]."""
+    while True:
+        origin = get_origin(annotation)
+        if origin is Annotated:
+            annotation = get_args(annotation)[0]
+        elif origin is Union or origin is UnionType:
+            options = [option for option in get_args(annotation) if option is not type(None)]
+            if len(options) != 1:
+                return annotation
+            annotation = options[0]
+        else:
+            return annotation
+
+
+def _check_view(route: APIRoute, view: dict[str, object]) -> None:
+    """Each field path must name fields of the route's response model, so a typo cannot hide nothing."""
+    for path in view:
+        names = path.split(".")
+        if not all(name.removesuffix("[]") for name in names) or names[-1].endswith("[]"):
+            raise ValueError(f"Shop Floor view of {route.path} has a malformed field path: {path}")
+        annotation = route.response_model
+        for depth, name in enumerate(names):
+            model = _unwrap(annotation)
+            if not (isinstance(model, type) and issubclass(model, BaseModel)):
+                if depth == 0:
+                    raise ValueError(f"Shop Floor view of {route.path} needs a response model to check {path}.")
+                break  # Free-form data below here; ShopFloorViews still refuses an answer that lacks the field.
+            field = model.model_fields.get(name.removesuffix("[]"))
+            if field is None:
+                raise ValueError(f"Shop Floor view of {route.path} names an unknown field: {path}")
+            annotation = field.annotation
+            if name.endswith("[]"):
+                annotation = _unwrap(annotation)
+                if get_origin(annotation) is not list:
+                    raise ValueError(f"Shop Floor view of {route.path} treats a non-list as a list: {path}")
+                annotation = get_args(annotation)[0]
+
+
+async def gate(request: Request) -> None:
+    """Server-wide dependency, run after sign-in: role check, automatic audit and Shop Floor view.
+
+    It is async on purpose: the commit hook set here must reach the endpoint, and FastAPI runs sync
+    dependencies in a copied context that is thrown away.
+    """
+    commit_hooks.set_commit_hook(None)
+    route = request.scope.get("route")
+    screens = getattr(request.app.state, "server_route_rules", {}).get(id(route))
+    if screens is None:
+        return
+    role = auth.require_role(request)
+    if not any(role.allows(screen) for screen in screens):
+        raise HTTPException(403, "Your business role cannot use this screen on the server.")
+    view = getattr(request.app.state, "server_route_views", {}).get(id(route))
+    if view and _limited(role):
+        setattr(request.state, _VIEW_STATE, view)
+    commit_hooks.set_commit_hook(
+        audit.business_before_commit(request, role, f"{request.method} {route.path}", [request.url.path]),
+    )
+
+
+class _ViewMismatch(Exception):
+    """The answer lacks a field its Shop Floor view hides."""
+
+
+def _blank(value: object, names: list[str], blank: object) -> None:
+    if value is None:
+        return
+    key = names[0].removesuffix("[]")
+    if not isinstance(value, dict) or key not in value:
+        raise _ViewMismatch(key)
+    if len(names) == 1:
+        value[key] = copy.deepcopy(blank)
+    elif names[0].endswith("[]"):
+        if value[key] is not None and not isinstance(value[key], list):
+            raise _ViewMismatch(key)
+        for item in value[key] or ():
+            _blank(item, names[1:], blank)
+    else:
+        _blank(value[key], names[1:], blank)
+
+
+def blanked(body: bytes, view: dict[str, object]) -> bytes:
+    """The JSON answer with each field in the view replaced; raises ValueError if one is missing."""
+    data = json.loads(body)
+    try:
+        for path, blank in view.items():
+            _blank(data, path.split("."), blank)
+    except _ViewMismatch as error:
+        raise ValueError(f"The answer has no {error} field.") from error
+    return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+
+
+class ShopFloorViews:
+    """Blanks the answer to a Shop Floor account as the gate's view says, before it leaves the server.
+
+    An answer that cannot be blanked becomes a 500 error rather than being sent whole.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        # Set before the route runs, so the gate's request.state writes land in this same dict.
+        state = scope.setdefault("state", {})
+        start: Message | None = None
+        body = bytearray()
+
+        async def send_blanked(message: Message) -> None:
+            nonlocal start
+            if message["type"] == "http.response.start":
+                if state.get(_VIEW_STATE) is None or not 200 <= message["status"] < 300:
+                    await send(message)
+                else:
+                    start = message
+                return
+            if start is None or message["type"] != "http.response.body":
+                await send(message)
+                return
+            body.extend(message.get("body", b""))
+            if message.get("more_body", False):
+                return
+            if not body:
+                await send(start)
+                await send(message)
+                return
+            headers = [(name, value) for name, value in start["headers"] if name.lower() != b"content-length"]
+            try:
+                content = blanked(bytes(body), state[_VIEW_STATE])
+            except ValueError:
+                logger.exception("Could not blank %s %s for Shop Floor; sent an error instead", scope["method"], scope["path"])
+                content = b'{"detail":"The server could not prepare this answer for your role."}'
+                start = {**start, "status": 500}
+                headers = [(name, value) for name, value in headers if name.lower() != b"content-type"]
+                headers.append((b"content-type", b"application/json"))
+            headers.append((b"content-length", str(len(content)).encode("ascii")))
+            await send({**start, "headers": headers})
+            await send({"type": "http.response.body", "body": content})
+
+        await self.app(scope, receive, send_blanked)

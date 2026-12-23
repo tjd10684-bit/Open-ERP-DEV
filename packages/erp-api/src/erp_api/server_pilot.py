@@ -19,8 +19,13 @@ from . import accounts, auth, maintenance, settings
 
 
 def register_setup(app: FastAPI) -> None:
+    # Every screen prints the company name and logo, so any account with a role (or admin) may read them.
+    readers = APIRouter(dependencies=[Depends(auth.require_role_or_admin)])
+    settings.register_company_read(readers)
+    app.include_router(readers)
+
     router = APIRouter(dependencies=[Depends(auth.require_admin)])
-    settings.register_company(router)
+    settings.register_company_write(router)
     maintenance.register_backup_setup(router)
 
     @router.get("/v1/setup/documents")

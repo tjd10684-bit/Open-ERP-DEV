@@ -16,6 +16,7 @@ from typing import Callable, Iterator
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
+from . import commit_hooks
 from .database_adapter import PostgreSQLConnection, connect_postgresql
 from .database_targets import PostgreSQLCredentialStore, PostgreSQLTarget
 
@@ -277,9 +278,39 @@ def existing_database_uri(path: str | Path, mode: str = "rw") -> str:
     return f"file:{quote(text, safe='/:')}?mode={mode}"
 
 
+class _HookedSQLiteConnection(sqlite3.Connection):
+    """SQLite connection that runs the request's commit hook (see commit_hooks) before saving changes."""
+
+    _committed_changes = 0
+
+    def commit(self) -> None:
+        if self.in_transaction and self.total_changes > self._committed_changes:
+            commit_hooks.before_commit(self)
+        super().commit()
+        self._committed_changes = self.total_changes
+
+    def rollback(self) -> None:
+        super().rollback()
+        self._committed_changes = self.total_changes
+
+    def __exit__(self, exc_type, exc_value, traceback) -> bool:
+        # The built-in context manager commits in C, which would skip the hook.
+        if exc_type is None:
+            try:
+                self.commit()
+            except BaseException:
+                self.rollback()
+                raise
+        else:
+            self.rollback()
+        return False
+
+
 def connect_existing(path: str | Path, *, timeout: float = 30, mode: str = "rw") -> sqlite3.Connection:
     try:
-        return sqlite3.connect(existing_database_uri(path, mode), timeout=timeout, uri=True)
+        return sqlite3.connect(
+            existing_database_uri(path, mode), timeout=timeout, uri=True, factory=_HookedSQLiteConnection,
+        )
     except sqlite3.OperationalError as error:
         if not Path(path).is_file():
             raise DatabaseError(f"Open ERP database file does not exist: {path}") from error

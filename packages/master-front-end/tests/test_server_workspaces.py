@@ -5,7 +5,9 @@ from unittest.mock import Mock
 
 import pytest
 
+from erp_api.accounts import AccessRole
 from erp_api.client import ApiError, AuthAuditEntry, UserSessionSummary, server_origin
+from master_front_end.access import all_permissions, built_in_role_access
 from master_front_end.server_workspace_dialog import ServerAccountsDialog, ServerSessionsDialog, ServerWorkspaceDialog
 from master_front_end.workspace_connection import ServerProfiles, connect_server
 from master_schedule.schedule_model import ScheduleRow
@@ -73,6 +75,28 @@ def test_unready_or_replaced_server_revokes_session_without_updating_profile(tmp
         connect_server(profiles, URL, "operator", "an in-memory password")
     assert client.logout.call_count == 2
     assert profiles.load() == {URL: WORKSPACE_ID}
+
+
+@pytest.mark.parametrize("role", list(AccessRole))
+def test_server_business_roles_grant_the_same_screens_as_the_desktop_roles(role):
+    granted = {permission for permission, _label in all_permissions() if role.allows(permission)}
+    assert granted == built_in_role_access(role.value).permissions
+
+
+def test_server_session_offers_only_the_screens_the_server_serves(tmp_path, client):
+    profiles = ServerProfiles(tmp_path / "servers.json")
+    client.current_user.return_value.update(role="office", modules=["customer_registry", "master_schedule"])
+    access = connect_server(profiles, URL, "operator", "an in-memory password").access
+    assert access.module_allowed("customer_registry") and access.module_allowed("master_schedule")
+    assert not access.module_allowed("finance")
+    assert not access.schedule_limited
+
+    client.current_user.return_value["modules"] = "customer_registry"
+    with pytest.raises(ApiError, match="invalid account identity"):
+        connect_server(profiles, URL, "operator", "an in-memory password")
+    # Servers from before the screen list: the role alone decides, as before.
+    del client.current_user.return_value["modules"]
+    assert connect_server(profiles, URL, "operator", "an in-memory password").access.module_allowed("finance")
 
 
 @pytest.mark.parametrize(("role", "expected_tabs"), [

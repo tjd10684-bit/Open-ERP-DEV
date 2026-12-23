@@ -51,8 +51,8 @@ of shipped features. Mark items complete after their acceptance checks pass.
   an active administrator or accidentally open access.
 - [x] Integrate desktop server sign-in and first-run administrator setup for company,
   host-managed shared documents and backups, and user onboarding.
-- [x] Keep other business API routes unavailable in the server pilot. Only the role-protected
-  Master Schedule and Shop Board routes are exposed; preserve local and example workspaces.
+- [x] Serve only business routes that have been checked for server use (`SERVER_ROUTES` in
+  `erp_api/server_routes.py`); the rest answer 404. Preserve local and example workspaces.
 
 ## 3. Server-side permissions
 
@@ -72,20 +72,32 @@ of shipped features. Mark items complete after their acceptance checks pass.
 - [x] Let a signed-in phone attach a material certificate to a job at the saw: traveler lookup,
   certificate lookup and an audited attach, each open to any business role. One certificate per
   job for now. Still to decide: who may correct or remove a link, and how that is audited.
+- [x] Write each shared route once for both modes: server mode adds the role check and the audit
+  entry automatically, and tells the desktop which screens it serves (`/v1/auth/me` `modules`).
+- [x] Batch A, order to ship: Contact Registry, Part Builder, Quote Builder, PO Builder, Job
+  Builder, Invoice Builder and the full Master Schedule (Blankets, Quotes, payments). Shop Floor
+  answers blank prices, costs and contact details, and the server will not start if a route Shop
+  Floor can reach has no view. Any role can read Company Profile; only setup administrators
+  change it. Still to do: a live PostgreSQL run through the Qt desktop.
+- [ ] Batch B, shop floor: Quality Builder lookups, Material Certs, Metrology, Time Tracker (own
+  time needs the account's linked employee) and Employee Registry.
+- [ ] Batch C, office: Material Planner, Tooling Library, Crystal Ball, Expenses, Finance and the
+  General Ledger.
+- [ ] Batch D, setup and files: settings, document commands, backups, and commands that send a
+  file from the PC (pricing folder, Fusion import, bank files).
 
 Master Schedule follows the local roles; refine it later if needed:
 
 | Area | Shop Floor (`master_schedule`) | Office and Admin (`master_schedule_full`) |
 | --- | --- | --- |
-| Tabs currently enabled on server | Calendar and Board | Schedule, Calendar, Board |
+| Tabs enabled on server | Calendar and Board | Schedule, Blankets, Quotes, Calendar, Board |
 | Schedule prices, billing, invoice details | Hidden | Visible |
 | Board moves, routing, machines | Allowed | Allowed |
 | Schedule status, comments, close/reopen | Not available | Allowed |
-| Payments, Blankets, Quotes, cross-module actions | Not available | Not yet enabled |
+| Payments, blanket closeout, opening linked jobs, invoices and quotes | Not available | Allowed |
 
-Blankets, Quotes, payment recording, and cross-module actions remain outside the server
-Master Schedule until their supporting APIs are explicitly authorized. Local SQLite behavior
-is unchanged.
+The server Master Schedule in the Qt desktop now matches the desktop for each role. Local SQLite
+behavior is unchanged.
 
 ## 4. Sessions and audit history
 
@@ -112,6 +124,9 @@ is unchanged.
   session, role, or audit write fails before commit.
 - [ ] Audit additional sensitive business changes as their server routes become available:
   stock changes, PO due-date edits, invoice deletion, journal posting, and other permissioned writes.
+  Every change saved through a served shared route is now audited automatically (person, time,
+  route and record path), which covers batch A's PO due-date edits and invoice deletions. Not yet
+  covered: writes from background threads a route starts, and direct `sqlite3.connect` writes.
 
 ## 5. Granular permissions and migration
 
@@ -131,12 +146,11 @@ is unchanged.
   API authorization, and session handling are verified. A working login screen
   is not sufficient.
 
-**Current stage:** Phase 2 is complete for the private setup pilot. Phase 3 has a
-role-protected Schedule, Calendar, and Board slice using the built-in Admin, Office, and
-Shop Floor roles. Phase 4 includes server-session locking, switching, revalidation, and
-administrator session revocation and account/business audit history for enabled server routes.
-Remaining Master Schedule workflows, custom roles, broader business permissions, and
-production rollout remain gated.
+**Current stage:** Phase 2 is complete for the private setup pilot. Phase 3 serves batch A
+(order to ship) with the built-in Admin, Office, and Shop Floor roles. Phase 4 includes
+server-session locking, switching, revalidation, and administrator session revocation and
+account/business audit history for enabled server routes. Batches B to D, custom roles, broader
+business permissions, and production rollout remain gated.
 
 Related: [Application API ADR](./adr/0025-application-api-for-every-client.md) and
 [ERP API documentation](../packages/erp-api/README.md).

@@ -203,8 +203,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   list or By PO tree with order progress, sortable/reorderable columns and Tk's colour legend.
   Blankets: per blanket PO + part balances with Crystal Ball stock. Quotes: sent quotes needing
   follow-up with Show/Salesperson/Customer filters. Calendar: month grid for PO Due, Invoice Due
-  or Quotes. Server workspaces hide Blankets and Quotes, as Tk does; shop-floor
-  (schedule-limited) users see only Calendar here and can open Shop Board separately. Status shows the board column; Set Status
+  or Quotes. On a server workspace, Office and Admin get the same tabs as on the desktop
+  (Tk's server window hides Blankets and Quotes); shop-floor (schedule-limited) users see only
+  Calendar here and can open Shop Board separately. Status shows the board column; Set Status
   uses the board move rules. Edit comments, close eligible lines or reopen them. With access,
   open the linked job, invoice, payment or quote follow-up.
 - **Planning & Reports > Shop Board:** open the Kanban board directly with existing Master Schedule
@@ -419,10 +420,10 @@ role. Passwords are cleared from the dialog on submission and are not saved in p
 Server sessions are checked periodically and close on inactivity, access changes, or a failed
 session check. Sign Out closes the client and revokes the remote session.
 
-The current private-server pilot permits Schedule/Calendar/Board workflows only. Qt does not
-bypass those restrictions: other builders' API requests may be refused on that host.
-Evaluate these screens using the local loopback API for now. Treat broader server support
-as a recorded gap, not a reason to change the API during screen migration.
+A private server serves the screens in
+[what the server workspace opens](../erp-api/README.md#what-the-server-workspace-opens). Qt
+offers only the screens the server reports in `modules`, so a screen that is not served yet
+never opens there. Evaluate the other screens using the local loopback API for now.
 
 ## Tests
 
