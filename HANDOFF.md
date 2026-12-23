@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-22
+Last updated: 2026-12-23
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -269,6 +269,50 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Open work
 
+- [ ] **Next: move the shop workspace to the PostgreSQL server, database and documents.** The
+  server hardware has arrived; the owner plans to move off the Google Drive SQLite workspace within
+  a few weeks. Write the plan into [postgresql-server.md section 6](./docs/postgresql-server.md#6-migrating-an-existing-sqlite-database)
+  and roadmap item 5, then build it and rehearse it on a scratch database and folder on the server.
+  SQLite stays the production database until cutover day.
+  1. **One true copy.** Close Open ERP on every PC, let Drive finish syncing, then compare the
+     save stamps and recent snapshots. The tool refuses a copy that `sync_guard.check_stale`
+     flags. On 2026-12-23 an out-of-date copy had overwritten about two days of shop-PC work
+     (board moves, two Part Build edits, an expense); it was restored selectively from a recovery
+     snapshot after a rehearsal on a copy. Expect more of this until the move.
+  2. **Database copy tool, run on the server.** Target an empty PostgreSQL database only. Create
+     the tables with each module's `ensure_schema`, then copy every table in one transaction,
+     keeping IDs, timestamps, version counters and the workspace ID (this is a move). Reset
+     identity counters such as `shop_board_events.id`. Building blocks: the recovery JSON exports
+     and `master_front_end.recovery.restore_database_from_exports`, which only writes SQLite today.
+  3. **Verify the data.** Compare row counts and content per table and check foreign keys. Compare
+     totals the app shows (open PO value, invoice totals, trial balance, board positions), then
+     open the workspace in the app.
+  4. **Copy the documents.** The database already sits inside the document root, so the server
+     gets the same tree: the whole root, with its hidden `.open-erp-root` marker and folder tags,
+     goes in a server folder shared on the shop network. Mark the Drive folder "Available
+     offline" and pre-copy a week ahead; copy only new and changed files on cutover day. Verify
+     each file's SHA-256, that every record link in the migrated database resolves, and that
+     certificate PDFs match their stored hashes. The root ID travels with the database and the
+     marker; register the folder with `python -m erp_api.server_pilot --document-folder <folder>`.
+     All links are root-relative except imported quote history's `source_file`, which is shown
+     as text only; leave it.
+  5. **Retire the Drive copies.** Archive the SQLite file as the rollback copy. Disable the old
+     folder's root marker and make the folder read-only: each PC remembers the old location for
+     the root ID (`document_roots.json`), so a live old marker would split the documents the way
+     the database split. Code change: a "retired" marker that `locate_document_root` refuses,
+     telling the user to switch to the server.
+  6. **Files beside the SQLite file.** Sales contact notes live in `Sales` beside the database
+     (`sales_documents.py`); PostgreSQL has no such folder yet, so give them a home inside the
+     document root. SQLite backups are archived with the old file; finish or discard drafts
+     before cutover (PostgreSQL drafts are per user on each PC).
+  7. **Back up together.** Schedule server backups of PostgreSQL and the documents together;
+     restore drills test both.
+  8. **Decide file security.** On a network share, anyone with share access can open every file,
+     including employee files and pay. Either restrict the share with Windows permissions for the
+     first cutover, or serve files through the API (needed later for phones and remote access).
+  9. **Longest pole.** Server workspaces open only Schedule, Calendar, Board and the phone
+     certificate routes. Every other module needs role-checked, audited server routes before
+     production can move.
 - [ ] **Retire Tk** ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)), in order:
   1. Tk-free core: `erp_api` and `master_qt` import without tkinter, and Qt stops importing
      `master_front_end`. The API is done (`qms_common.session_core`); Qt's remaining importers
@@ -283,7 +327,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The assistant hooks (item 15), PostgreSQL chooser and server administration don't block it.
 - [ ] **API / PostgreSQL:** verify API workflows and pre-delete snapshots on PostgreSQL, and
   continue schema-migration and read/write parity work. The phone certificate-at-saw link
-  (`job_material_certificates`, schema v6) has only run on SQLite. Invoicing historical Quote/Part pricing
+  (`job_material_certificates`, schema v6) passed its tests on a disposable PostgreSQL cluster
+  but has not run in a live PostgreSQL workflow. Invoicing historical Quote/Part pricing
   and Part Builder deletion are now API-backed; employee profile editing and local PDF/document
   operations remain outside that boundary. Metrology has an isolated PostgreSQL API round-trip;
   broader workflow coverage and production deployment readiness remain open. Keep SQLite as the
