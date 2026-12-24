@@ -241,8 +241,14 @@ def _stored_plan(plan: InspectionPlan, workbook_path: Path) -> InspectionPlan:
     )
 
 
-def create_workbook(path: str | Path, inspection: InspectionWorkbook) -> Path:
-    """Create a new human-readable inspection workbook."""
+def write_erp_link(workbook: Any, line_id: str) -> None:
+    link = workbook["ERP Link"] if "ERP Link" in workbook.sheetnames else workbook.create_sheet("ERP Link")
+    link["A1"], link["B1"] = "PO Line ID", line_id
+    link.sheet_state = "hidden"
+
+
+def create_workbook(path: str | Path, inspection: InspectionWorkbook, *, line_id: str = "") -> Path:
+    """Create an inspection workbook, including the PO line or component link on the first save."""
     Workbook, _, Table, TableStyleInfo = _openpyxl()
     output_path = Path(path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -265,6 +271,8 @@ def create_workbook(path: str | Path, inspection: InspectionWorkbook) -> Path:
     )
     _write_summary(workbook[SHEET_SUMMARY])
     _write_documents(workbook[SHEET_DOCUMENTS], inspection.documents, Table, TableStyleInfo)
+    if line_id:
+        write_erp_link(workbook, line_id)
 
     workbook.save(output_path)
     return output_path

@@ -7,8 +7,8 @@ import re
 from datetime import date
 from pathlib import Path
 from shutil import copy2
-from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile
+from xml.etree.ElementTree import ParseError, fromstring
+from zipfile import BadZipFile, ZipFile
 
 from part_builder.folders import ensure_part_build_folder, ensure_revision_folder, part_build_target
 from part_builder.part_model import PartBuild
@@ -123,14 +123,40 @@ def existing_part_folder(build: PartBuild) -> Path | None:
     return target if target.is_dir() else None
 
 
+def _inline_inspection_link(path: Path) -> str | None:
+    """The duplicate check visits every spreadsheet. Read only the sheet list and our inline B1.
+
+    None requests the normal Excel reader for other layouts, including shared strings.
+    """
+    from openpyxl.packaging.relationship import get_dependents
+    from openpyxl.xml.constants import ARC_WORKBOOK, ARC_WORKBOOK_RELS, REL_NS
+
+    with ZipFile(path) as archive:
+        if ARC_WORKBOOK not in archive.namelist():
+            return None
+        sheets = fromstring(archive.read(ARC_WORKBOOK)).find("{*}sheets")
+        if sheets is None:
+            return None
+        link = sheets.find("{*}sheet[@name='ERP Link']")
+        if link is None:
+            return ""
+        relationships = get_dependents(archive, ARC_WORKBOOK_RELS)
+        target = relationships.get(link.attrib[f"{{{REL_NS}}}id"]).Target
+        sheet = fromstring(archive.read(target))
+        return sheet.findtext("{*}sheetData/{*}row/{*}c[@r='B1'][@t='inlineStr']/{*}is/{*}t")
+
+
 def inspection_line_id(path: Path) -> str:
     from qms_common.workbook_reader import open_workbook
 
     try:
+        inline = _inline_inspection_link(path)
+        if inline is not None:
+            return inline
         with open_workbook(path) as workbook:
             return (str(workbook["ERP Link"]["B1"].value or "")
                     if "ERP Link" in workbook.sheetnames else "")
-    except (BadZipFile, ParseError, ValueError) as error:
+    except (BadZipFile, KeyError, ParseError, ValueError) as error:
         raise DocumentStoreError(f"Cannot read inspection workbook {path}:\n{error}") from error
 
 

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from part_builder.folders import ensure_part_build_folder
-from qms_common.document_store import current_document_root, INSPECTION_PLAN_FOLDER
+from qms_common.document_store import current_document_root, INSPECTION_PLAN_FOLDER, rename_no_overwrite
 from qms_common.inspection_documents import ProductionCounts
 from qms_common.part_stock import part_key
 from job_traveler.job_model import Job, JobTraveler
@@ -16,7 +18,7 @@ from .document_folders import find_inspection_job, inspection_filename, inspecti
 from .stores import ProductionLookups, active
 from .modules.excel_storage import (
     Batch, InspectionWorkbook, create_workbook, file_signature, load_plan_workbook, load_workbook_data,
-    wait_for_background_save, write_production_counts,
+    wait_for_background_save, write_erp_link, write_production_counts,
 )
 from .modules.general_inspection import get_inspection_filename
 
@@ -37,17 +39,23 @@ def ordered_quantity(production: ProductionLookups, line_id: str, customer: str,
     return job.quantity
 
 
-def _replace_job(path: Path, workbook, signature: tuple[int, int] | None) -> None:
+@contextmanager
+def _staged_job(path: Path) -> Iterator[Path]:
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix="~$", suffix=".xlsx", delete=False) as stream:
         temporary = Path(stream.name)
     try:
+        yield temporary
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _replace_job(path: Path, workbook, signature: tuple[int, int] | None) -> None:
+    with _staged_job(path) as temporary:
         workbook.save(temporary)
         wait_for_background_save(path)
         if signature is None or file_signature(path) != signature:
             raise ValueError("The inspection workbook changed. Reload it before saving.")
         os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def update_production_counts(
@@ -95,9 +103,7 @@ def update_job_header(path: Path, *, line_id: str = "", po_number: str,
         ):
             return
         if line_id:
-            link = workbook["ERP Link"] if "ERP Link" in workbook.sheetnames else workbook.create_sheet("ERP Link")
-            link["A1"], link["B1"] = "PO Line ID", line_id
-            link.sheet_state = "hidden"
+            write_erp_link(workbook, line_id)
         sheet.cell(2, 4, po_number)
         sheet.cell(2, 5, quantity)
         _replace_job(path, workbook, signature)
@@ -112,7 +118,13 @@ def sync_traveler_inspection(job: Job, traveler: JobTraveler) -> tuple[Path | No
     if order is None or build is None:
         raise ValueError("The saved traveler's PO or part build is unavailable.")
     record_id = job.entity_id if job.parent_job_id else job.purchase_order_line_item_id
-    folder = ensure_part_build_folder(current_document_root(), build)
+    root = current_document_root()
+    folder = ensure_part_build_folder(root, build)
+    # Choose the name before checking for existing jobs, not after the potentially long search.
+    target = folder / inspection_filename(job.part_number, order.display_number)
+    if target.exists():
+        kind = "JOB" if job.parent_job_id else "LINE"
+        target = target.with_stem(f"{target.stem} - {kind} {record_id}")
     existing = find_inspection_job(folder, job.part_number, job.revision, order.display_number,
                                    record_id, allow_legacy=not job.parent_job_id)
     if existing:
@@ -136,26 +148,21 @@ def sync_traveler_inspection(job: Job, traveler: JobTraveler) -> tuple[Path | No
     if not plan.characteristics:
         return None, "Inspection setup needed: the saved inspection plan has no characteristics."
     # A revision/build correction must not silently abandon an inspection in the old folder.
-    for candidate in current_document_root().rglob("*.xlsx"):
+    for candidate in root.rglob("*.xlsx"):
         if not candidate.name.startswith("~$") and inspection_line_id(candidate) == record_id:
             raise ValueError(f"This PO line already has an inspection under a different part/revision:\n"
                              f"{candidate}\nReview it before creating a replacement.")
-    target = folder / inspection_filename(job.part_number, order.display_number)
-    if target.exists():
-        kind = "JOB" if job.parent_job_id else "LINE"
-        target = target.with_stem(f"{target.stem} - {kind} {record_id}")
-    # Exclusive reservation ensures an existing workbook is never overwritten.
-    with target.open("xb"):
-        pass
-    try:
-        create_workbook(target, InspectionWorkbook(
+    # Publish only the complete, linked job. A synced folder may retimestamp a new file.
+    with _staged_job(target) as temporary:
+        create_workbook(temporary, InspectionWorkbook(
             plan=plan, batch=Batch(batch_id=f"PO-{order.display_number}", part_number=job.part_number,
                                   revision=job.revision, po_number=order.display_number,
                                   expected_quantity=job.quantity),
-        ))
-        update_job_header(target, line_id=record_id, po_number=order.display_number,
-                          quantity=job.quantity, part=job.part_number, revision=job.revision)
-    except (OSError, RuntimeError, ValueError):
-        target.unlink(missing_ok=True)
-        raise
+        ), line_id=record_id)
+        try:
+            rename_no_overwrite(temporary, target)
+        except FileExistsError as error:
+            raise FileExistsError(
+                f"An inspection workbook already exists. Review it before trying again:\n{target}"
+            ) from error
     return target, "Inspection job created from the saved plan."

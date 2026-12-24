@@ -33,6 +33,16 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   run on the real server yet, and no release contains the kit. Next: the server/desktop version
   check (item 11), then release 0.4.5 with both before installing on the real server. Also
   pending: the snapshot-rename retry (see Earlier test-run flakiness).
+- **Quality Builder shop fixes (2026-12-24):** scanning a traveler with no inspection and
+  confirming Create Job failed with "The inspection workbook changed. Reload it before saving."
+  New jobs used to be saved, reopened and rewritten to add the hidden ERP link, and a timestamp
+  change in between (likely cloud sync) tripped the stale-file check. They are now written once
+  with the link and published with `qms_common.document_store.rename_no_overwrite`; existing jobs
+  keep the stale-file check. The duplicate-job search reads only each workbook's link cell
+  (local median 0.935 s to 0.112 s over 162 files; not timed on the shared drive). The Qt
+  Inspection Plan table again offers the Tk-style editable **Inspection Method** /
+  **Indicator Method** dropdown on double-click (`MethodCombo`, `MethodDelegate` in
+  `master_qt.quality_plan`), with the shared Metrology categories; typed values reach drafts.
 - **Direction ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)):** Qt replaces Tk. Tk is
   frozen: bug fixes only, no new features. Current step: make `erp_api` and `master_qt` load
   without Tk by splitting mixed logic/Tk modules. The API loads without Tk: since 2026-12-23

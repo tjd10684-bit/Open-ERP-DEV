@@ -1209,10 +1209,13 @@ Inspection Plan
   Loaded legacy plans keep their location. Without a configured document folder,
   the first save asks for a folder. There is no separate Save As button.
 - Double-click a balloon cell to edit it. Enter keeps a typed value; Esc cancels.
+  Inspection Method and Indicator Method open a dropdown in the cell; other cells
+  open Edit Characteristic (the older client edits every cell in place).
   Type is direct, indirect, gonogo, visual or twogauge; Units is in or mm.
   Nominal and positive + Tol / - Tol amounts define numeric limits. Go/no-go
   and visual checks may leave those values blank. Inspection Method uses the shared
   Metrology categories; reopen its dropdown to refresh changes from another PC.
+  You can also type a method that is not listed; older methods are kept.
   A twogauge balloon also shows Indicator Method and Reverse Ind. columns.
 - Drawing... groups Scan PDF for Dimensions, Review Extracted Balloons and
   Set Location.... Scanning reads simple dimensions from selectable PDF text;
@@ -1272,7 +1275,10 @@ Job Info
 Inspection workbooks use part + PO/release names; changing quantity does not make
 another workbook. Blanket releases include their R01/R02 suffix. Internal PO-line
 IDs keep separate lines distinct. Scan Traveler opens the existing QC job when
-one is available, rather than starting a second copy.
+one is available, rather than starting a second copy. If there is none, confirm
+Create Job to build it from the saved plan; the scan box then clears and reads
+"Inspection ready for this traveler." A new job never replaces a file another
+PC created at the same moment.
 In Job Info, Choose PO / Inspection... searches PO lines and opens their saved inspection
 without a QR. Closed lines are hidden by default; uncheck Hide closed lines to show them.
 This includes billed Blanket closeout lines at their final invoice quantity,

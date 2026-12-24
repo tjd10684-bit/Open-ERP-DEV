@@ -342,6 +342,14 @@ kind = "button"
 target = "Plan"
 label = "Plan actions"
 what = "Plan actions let you load, create or save a revision's inspection plan."
+[[page.hotspots]]
+kind = "table"
+target = "Characteristics"
+label = "Characteristics"
+what = """
+One row per balloon. Double-click Inspection Method (or Indicator Method on a two-gauge check) to
+pick a Metrology category or type your own; double-click any other cell to open Edit Characteristic.
+"""
 
 [[page]]
 replace = "In Process"

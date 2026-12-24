@@ -39,6 +39,7 @@ def _environment(folder: Path) -> None:
 class QtHarvester:
     def __init__(self, folder: Path) -> None:
         from PySide6.QtCore import QSettings
+        from PySide6.QtGui import QFont, QFontDatabase
         from PySide6.QtWidgets import QApplication
 
         from erp_api.client import ApiClient
@@ -57,6 +58,9 @@ class QtHarvester:
         self.client = ApiClient(self.server.base_url, self.server.token)
         self.app = QApplication.instance() or QApplication([])
         self.app.setStyle("Fusion")
+        if "Segoe UI" in QFontDatabase.families():
+            # Offscreen Qt otherwise uses the first installed family, which differs between PCs.
+            self.app.setFont(QFont("Segoe UI", 9))
         session = WorkspaceSession(self.client, FULL_ACCESS, "Tour Example", local_server=self.server)
         settings = QSettings(str(folder / "qt-settings.ini"), QSettings.Format.IniFormat)
         self.window = MasterQtShell(session=session, settings=settings)
@@ -291,20 +295,21 @@ def build(inventory: bool) -> int:
         return 0
 
     data = _legacy_data()
-    replacements = {
-        source["replace"]: rendered for source, rendered in zip(config["page"], refreshed)
-    }
+    replacements = {}
+    for source, rendered in zip(config["page"], refreshed):
+        # A previous refresh may already have renamed the page to its Qt title.
+        replacements[source["replace"]] = replacements[source["title"]] = (source["replace"], rendered)
     found = set()
     for index, page in enumerate(data["pages"]):
         replacement = replacements.get(page["title"])
         if replacement is not None:
-            data["pages"][index] = replacement
-            found.add(page["title"])
+            data["pages"][index] = replacement[1]
+            found.add(replacement[0])
         else:
             page["legacy"] = True
             if not page["section"].startswith("Legacy Tk"):
                 page["section"] = f"Legacy Tk - {page['section']}"
-    missing = set(replacements) - found
+    missing = {source["replace"] for source in config["page"]} - found
     if missing:
         raise RuntimeError("Existing tour is missing pages to replace: " + ", ".join(sorted(missing)))
     from master_front_end import __version__

@@ -602,12 +602,15 @@ class JobInfoPanel(RequestOwner, QWidget):
 
         self._start("Save Job", "Saving job...", write, saved, failed)
 
-    def _open(self, path: Path, inspection: InspectionWorkbook) -> None:
+    def _open(self, path: Path, inspection: InspectionWorkbook, *, scan_status: str = "") -> None:
         if not self.before_change():
             return
         self._show(path, inspection)
         if self.loaded is not None:
             self.loaded(path, inspection)
+        if scan_status:
+            self.scan.clear()
+            self.scan_status.setText(scan_status)
         QMessageBox.information(
             self, "Job Loaded",
             f"Loaded:\n{path.name}\n\nJob information and the inspection plan are now available for review.",
@@ -709,9 +712,12 @@ class JobInfoPanel(RequestOwner, QWidget):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes or not self._confirm_change():
             return
-        self._start("Create Job", "Preparing inspection...",
-                    lambda: prepare_inspection(client, order_id, line_id, scan),
-                    lambda result: self._open(*result))
+        scan_status = "Inspection ready for this traveler." if scan else ""
+        self._start(
+            "Create Job", "Preparing inspection...",
+            lambda: prepare_inspection(client, order_id, line_id, scan),
+            lambda result: self._open(*result, scan_status=scan_status),
+        )
 
     def scan_traveler(self) -> None:
         if self.busy or self.client is None:
@@ -738,9 +744,7 @@ class JobInfoPanel(RequestOwner, QWidget):
             return
         if not self._confirm_change():
             return
-        self._open(*found)
-        self.scan.clear()
-        self.scan_status.setText(OPENED)
+        self._open(*found, scan_status=OPENED)
 
     def open_certificate(self) -> None:
         path = Path(self.cert_path.text())

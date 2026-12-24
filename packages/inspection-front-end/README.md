@@ -233,6 +233,13 @@ require review rather than overwriting or discarding inspection records.
 An unchanged header is not rewritten, so an unchanged traveler update does not falsely make
 an inspection report appear stale. Save pending inspection edits before updating the traveler;
 a clean loaded job is refreshed.
+A new workbook is written once, batch and ERP link together, to a `~$` temporary file beside
+it, then published only if no file of that name exists
+(`qms_common.document_store.rename_no_overwrite`). A failed creation removes only its temporary
+file, never a workbook another PC created meanwhile. Before creating, linked jobs saved in other
+folders are found by reading just the hidden link cell from each workbook, falling back to the
+full Excel reader for other layouts, so a job moved to another part/revision folder still blocks
+a duplicate.
 The standalone Job Traveler does not perform the suite's inspection synchronization.
 
 Assembly saves synchronize the manufactured component inspections too. Their hidden ERP link

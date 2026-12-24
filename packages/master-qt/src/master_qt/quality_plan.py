@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -59,7 +61,7 @@ from inspection_front_end.modules.excel_storage import (
     save_plan_workbook,
 )
 from inspection_front_end.modules.general_inspection import get_inspection_filename
-from inspection_front_end.modules.lookup_lists import UNIT_OPTIONS
+from inspection_front_end.modules.lookup_lists import UNIT_OPTIONS, load_inspection_method_options
 from inspection_front_end.modules.pdf_scanner import PdfScanError, ProposedDimension, scan_pdf
 from inspection_front_end.stores import active
 from part_builder.folders import ensure_part_build_folder
@@ -80,7 +82,7 @@ from .quality_drawing import (
     balloon_location,
     plan_pdf_path,
 )
-from .editing import ValidatedDialog
+from .editing import RefreshCombo, ValidatedDialog
 from .flow_layout import flow_row
 from .formatting import parse_number
 from .opening import open_document
@@ -104,8 +106,56 @@ PLAN_COLUMNS = (
     ("image_label", "Image", 140),
 )
 TWO_GAUGE_COLUMNS = ("indicator_method", "indicator_reversed")
+METHOD_FIELDS = ("inspection_method", "indicator_method")
 CHARACTERISTIC_ROLE = Qt.ItemDataRole.UserRole + 1
 IMAGE_FILTER = "Images (" + " ".join(f"*{suffix}" for suffix in sorted(IMAGE_EXTENSIONS)) + ")"
+
+
+class MethodCombo(RefreshCombo):
+    """Offer current Metrology categories without replacing a typed or historical method."""
+
+    def __init__(self, label: str) -> None:
+        super().__init__(load_inspection_method_options, self._choices, self._lookup_failed, editable=True)
+        self.setAccessibleName(label)
+        self.setCompleter(None)
+        self.lineEdit().setPlaceholderText("Optional")
+
+    def _choices(self, methods: list[str]) -> None:
+        text = self.currentText()
+        with QSignalBlocker(self), QSignalBlocker(self.lineEdit()):
+            self.clear()
+            self.addItems(methods)
+            self.setCurrentIndex(self.findText(text))
+            self.setEditText(text)
+
+    def _lookup_failed(self, message: str) -> None:
+        self._choices([])
+        QMessageBox.critical(self.parentWidget(), "Inspection Methods", message)
+
+
+class MethodDelegate(QStyledItemDelegate):
+    def createEditor(self, parent, option, index):
+        editor = MethodCombo(PLAN_COLUMNS[index.column()][1])
+        editor.setParent(parent)
+        editor.setMinimumContentsLength(0)
+        editor.setStyleSheet("QComboBox, QLineEdit { padding: 0; border: none; }")
+
+        def selected():
+            self.commitData.emit(editor)
+            self.closeEditor.emit(editor)
+
+        editor.activated.connect(selected)
+        editor.showPopup()
+        return editor
+
+    def setEditorData(self, editor, index) -> None:
+        editor.setEditText(index.data())
+
+    def setModelData(self, editor, model, index) -> None:
+        characteristic = index.siblingAtColumn(0).data(CHARACTERISTIC_ROLE)
+        method = editor.currentText().strip()
+        setattr(characteristic, PLAN_COLUMNS[index.column()][0], method)
+        model.setData(index, method)
 
 
 class CharacteristicDialog(ValidatedDialog):
@@ -132,12 +182,15 @@ class CharacteristicDialog(ValidatedDialog):
             ("pdf_height", "PDF Height", format_number(self.characteristic.pdf_height)
              if self.characteristic.pdf_height else ""),
         ):
-            field = QLineEdit(value)
-            field.setAccessibleName(label)
-            if key in ("inspection_method", "indicator_method"):
-                field.setPlaceholderText("Optional")
+            if key in METHOD_FIELDS:
+                field = MethodCombo(label)
+                field.setEditText(value)
+                self.fields[key] = field.lineEdit()
+            else:
+                field = QLineEdit(value)
+                field.setAccessibleName(label)
+                self.fields[key] = field
             form.addRow(f"{label}:", field)
-            self.fields[key] = field
 
         self.measurement_type = QComboBox()
         self.measurement_type.addItems(VALID_MEASUREMENT_TYPES)
@@ -461,8 +514,11 @@ class PlanPanel(RequestOwner, QWidget):
         self.view = tree(PLAN_COLUMNS)
         self.view.setAccessibleName("Characteristics")
         self.view.setMinimumHeight(140)
+        for column, (key, _, _) in enumerate(PLAN_COLUMNS):
+            if key in METHOD_FIELDS:
+                self.view.setItemDelegateForColumn(column, MethodDelegate(self.view))
         self.view.itemSelectionChanged.connect(self._sync_drawing)
-        self.view.itemDoubleClicked.connect(lambda _item, _column: self.edit_characteristic())
+        self.view.itemDoubleClicked.connect(self.edit_characteristic)
         layout.addWidget(self.view, 1)
         self.status = QLabel("No inspection plan loaded.")
         self.status.setAccessibleName("Plan status")
@@ -475,11 +531,19 @@ class PlanPanel(RequestOwner, QWidget):
     def _field_values(self) -> tuple[str, ...]:
         return tuple(self.fields[key].text() for key in ("part_number", "revision", "customer", "inspection_pdf"))
 
+    def _characteristic_at(self, row: int) -> Characteristic:
+        item = self.view.topLevelItem(row)
+        characteristic = item.data(0, CHARACTERISTIC_ROLE)
+        # A timeout draft can be taken before focus leaves an editable method cell.
+        if item is self.view.currentItem():
+            column = self.view.currentColumn()
+            editor = self.view.itemWidget(item, column)
+            if isinstance(editor, MethodCombo):
+                return replace(characteristic, **{PLAN_COLUMNS[column][0]: editor.currentText()})
+        return characteristic
+
     def _snapshot(self) -> tuple:
-        rows = tuple(
-            repr(self.view.topLevelItem(index).data(0, CHARACTERISTIC_ROLE))
-            for index in range(self.view.topLevelItemCount())
-        )
+        rows = tuple(repr(self._characteristic_at(index)) for index in range(self.view.topLevelItemCount()))
         return self._field_values(), rows
 
     def has_unsaved_changes(self) -> bool:
@@ -626,10 +690,7 @@ class PlanPanel(RequestOwner, QWidget):
         plan.customer = self.fields["customer"].text().strip()
         plan.inspection_pdf = self.fields["inspection_pdf"].text().strip()
         plan.characteristics = sorted(
-            [
-                copy.deepcopy(self.view.topLevelItem(index).data(0, CHARACTERISTIC_ROLE))
-                for index in range(self.view.topLevelItemCount())
-            ],
+            [copy.deepcopy(self._characteristic_at(index)) for index in range(self.view.topLevelItemCount())],
             key=lambda item: item.balloon,
         )
         return plan
@@ -698,6 +759,7 @@ class PlanPanel(RequestOwner, QWidget):
                 "minus_tol": characteristic.minus_tolerance,
             })
             item.setData(0, CHARACTERISTIC_ROLE, characteristic)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
         two_gauge = any(item.measurement_type == TWO_GAUGE_MEASUREMENT_TYPE for item in characteristics)
         for key in TWO_GAUGE_COLUMNS:
             self.view.setColumnHidden(columns.index(key), not two_gauge)
@@ -828,9 +890,12 @@ class PlanPanel(RequestOwner, QWidget):
         number = max((item.balloon for item in plan.characteristics), default=0) + 1
         self._edit_characteristic(CharacteristicDialog(self, Characteristic(number)), None)
 
-    def edit_characteristic(self) -> None:
+    def edit_characteristic(self, item: SortItem | None = None, column: int = 0) -> None:
         if self._pending_balloon is not None:
             self.status.setText("Resume the recovered balloon draft before editing balloons.")
+            return
+        if item is not None and PLAN_COLUMNS[column][0] in METHOD_FIELDS:
+            self.view.editItem(item, column)
             return
         selected = self.selected_characteristic()
         if selected is None:

@@ -13,6 +13,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QDate, QSettings, Qt, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QFormLayout, QGroupBox, QMessageBox, QPushButton,
 )
@@ -29,6 +30,7 @@ from inspection_front_end.modules.excel_storage import (
 )
 from inspection_front_end.modules.general_inspection import get_inspection_filename
 from inspection_front_end.traveler_jobs import sync_traveler_inspection
+from inspection_tools.reference_data import ReferenceData
 from job_traveler import po_review
 from job_traveler.scanning import scan_payload
 from master_front_end import __version__, module_registry
@@ -113,7 +115,7 @@ def wait_for(app, condition):
     app.processEvents()
 
 
-def linked_inspection(build, quantity=8, number="78051"):
+def saved_traveler(build, quantity, number):
     order = PurchaseOrder(customer="Example", po_number=number)
     order.add_line_item("P-1", "A", quantity, "2026-11-01", build.entity_id)
     PurchaseOrderStore.save(order)
@@ -121,6 +123,11 @@ def linked_inspection(build, quantity=8, number="78051"):
     _job, traveler = po_review.save_reviewed(
         order.entity_id, line, reviewed_version=po_review.source_version(order.entity_id, line),
     )
+    return order, traveler
+
+
+def linked_inspection(build, quantity=8, number="78051"):
+    order, traveler = saved_traveler(build, quantity, number)
     job, _ = po_review.require_current(traveler.entity_id)
     path, _note = sync_traveler_inspection(job, traveler)
     return order, traveler, path
@@ -804,6 +811,103 @@ def test_in_process_stock_check_tracks_selected_plan_without_job_path(app, shop)
         page.close()
 
 
+def test_inspection_method_cells_offer_current_metrology_choices_and_save(app, shop, messages, monkeypatch):
+    methods = ReferenceData(shop.tmp / "shop.sqlite3")
+    methods.set_categories(["Caliper", "OD Micrometer"])
+    dialogs = []
+    monkeypatch.setattr(quality_plan.CharacteristicDialog, "exec", lambda dialog: dialogs.append(dialog))
+    with LocalApiServer() as server:
+        page = QualityBuilderPage(ApiClient(server.base_url, server.token))
+        try:
+            panel = page.plan_view
+            panel.current_folder = shop.tmp
+            panel.display_plan(InspectionPlan(
+                part_number="P-1", revision="A", characteristics=[
+                    Characteristic(1, "Width", inspection_method="Legacy gauge"),
+                    Characteristic(2, "Height", measurement_type=TWO_GAUGE_MEASUREMENT_TYPE),
+                ],
+            ), None)
+            page.resize(1200, 700)
+            page.tabs.setCurrentWidget(panel)
+            page.show()
+            app.processEvents()
+            tree = panel.view
+
+            def double_click(row, key):
+                column = next(i for i, (name, _, _) in enumerate(quality_plan.PLAN_COLUMNS) if name == key)
+                item = tree.topLevelItem(row)
+                index = tree.indexFromItem(item, column)
+                tree.scrollTo(index)
+                pos = tree.visualRect(index).center()
+                QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+                QTest.mouseDClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+                return tree.itemWidget(item, column)
+
+            def choose(row, key, expected, original):
+                combo = double_click(row, key)
+                assert combo is not None and not dialogs
+                wait_for(app, lambda: not combo.busy)
+                assert combo.view().isVisible() and combo.currentText() == original
+                assert [combo.itemText(i) for i in range(combo.count())] == expected
+                QTest.keyClick(combo.view(), Qt.Key.Key_End)
+                QTest.keyClick(combo.view(), Qt.Key.Key_Return)
+                app.processEvents()
+                assert getattr(panel.get_current_plan().characteristics[row], key) == expected[-1]
+
+            combo = double_click(0, "inspection_method")
+            wait_for(app, lambda: not combo.busy)
+            combo.hidePopup()
+            combo.lineEdit().selectAll()
+            QTest.keyClicks(combo.lineEdit(), "Custom")
+            assert panel.has_unsaved_changes()
+            assert panel.session_draft()["plan"]["characteristics"][0]["inspection_method"] == "Custom"
+            QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Escape)
+            assert not panel.has_unsaved_changes()
+            choose(0, "inspection_method", ["Caliper", "OD Micrometer"], "Legacy gauge")
+            assert panel.has_unsaved_changes()
+            methods.set_categories(["Height Gauge", "Dial Indicator"])
+            choose(1, "indicator_method", ["Height Gauge", "Dial Indicator"], "")
+            double_click(0, "description")
+            assert len(dialogs) == 1
+            panel.save_plan()
+            wait_for(app, lambda: not panel.busy)
+            saved = load_plan_workbook(shop.tmp / get_inspection_filename("A"))
+            assert [(c.inspection_method, c.indicator_method) for c in saved.characteristics] == [
+                ("OD Micrometer", ""), ("", "Dial Indicator"),
+            ]
+        finally:
+            page.close()
+
+
+def test_balloon_method_dropdown_preserves_custom_text_on_refresh_and_failure(app, shop, messages, monkeypatch):
+    def lookup():
+        if not choices:
+            raise RuntimeError("Metrology unavailable")
+        return choices
+
+    choices = ["Caliper"]
+    monkeypatch.setattr(quality_plan, "load_inspection_method_options", lookup)
+    editor = quality_plan.PlanPanel()
+    dialog = quality_plan.CharacteristicDialog(editor, Characteristic(1, inspection_method="Old gauge"))
+    try:
+        dialog.show()
+        combo = dialog.fields["inspection_method"].parentWidget()
+        combo.setFocus()
+        combo.showPopup()
+        wait_for(app, lambda: not combo.busy)
+        assert combo.itemText(0) == "Caliper" and combo.currentText() == "Old gauge"
+        combo.hidePopup()
+        combo.setEditText("Custom gauge")
+        choices.clear()
+        combo.showPopup()
+        wait_for(app, lambda: not combo.busy)
+        assert messages.shown[-1] == ("critical", "Inspection Methods", "Metrology unavailable")
+        assert combo.count() == 0 and dialog.value().inspection_method == "Custom gauge"
+    finally:
+        dialog.close()
+        editor.close()
+
+
 def test_inspection_plan_editor_saves_reusable_plan(app, shop, messages):
     page = QualityBuilderPage(None)
     try:
@@ -886,6 +990,7 @@ def test_inspection_plan_draft_recovers_open_balloon_editor(app, shop, messages,
             dialog = editor._balloon_editor[0]
             dialog.fields["nominal"].setText("1.")
             dialog.fields["description"].setText("  unfinished  ")
+            dialog.fields["inspection_method"].setText("Custom method")
             dialog.units.setCurrentText("custom")
             captured.append(json.loads(json.dumps(editor.session_draft())))
             dialog.reject()
@@ -914,7 +1019,8 @@ def test_inspection_plan_draft_recovers_open_balloon_editor(app, shop, messages,
         assert restored._pending_balloon is None
         result = restored.get_current_plan().characteristics
         assert len(result) == (1 if editing else 2)
-        assert next(item for item in result if item.description == "unfinished").nominal == 1.2
+        edited = next(item for item in result if item.description == "unfinished")
+        assert edited.nominal == 1.2 and edited.inspection_method == "Custom method"
     finally:
         page.close()
         restored_page.close()
@@ -1827,6 +1933,72 @@ def test_job_info_shows_job_and_material_side_by_side_and_stacks_when_narrow(app
         assert not info.open_snapshot_cert.isEnabled()
     finally:
         info.close()
+
+
+def test_scan_creates_linked_inspection_even_if_new_file_timestamp_settles_late(app, shop, messages, monkeypatch):
+    from qms_common import inspection_documents
+
+    order, traveler = saved_traveler(shop.build, 6, "123")
+    plan = shop.folder / get_inspection_filename("A")
+    original = plan.read_bytes()
+    path = shop.folder / "P-1 INSPECTION PO 123.xlsx"
+    read = inspection_documents.load_workbook_data
+    first_links = []
+
+    def read_while_syncing(file, **kwargs):
+        workbook = read(file, **kwargs)
+        # A sync client can adjust a new file's timestamp without changing its contents.
+        if file == path and not first_links:
+            first_links.append(quality_builder.inspection_line_id(path))
+            stat = path.stat()
+            os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+        return workbook
+
+    monkeypatch.setattr(inspection_documents, "load_workbook_data", read_while_syncing)
+    with LocalApiServer() as server:
+        page = QualityBuilderPage(ApiClient(server.base_url, server.token))
+        try:
+            page.plan_view.display_plan(load_plan_workbook(plan), None)
+            info = page.job_info
+            info.scan.setText(scan_payload(traveler.entity_id))
+            info.scan.returnPressed.emit()
+            wait_for(app, lambda: not info.busy)
+            assert [title for kind, title, _ in messages.shown if kind == "question"] == [
+                "Create Job", "Change Inspection Plan",
+            ]
+            assert info.current_job_path == path, messages.shown
+            assert info.quantity.text() == "6" and info.po_number.text() == order.display_number
+            assert first_links == [order.line_items[0].entity_id]
+            assert set(shop.folder.glob("*.xlsx")) == {path, plan} and plan.read_bytes() == original
+            assert not info.scan.text() and "No saved inspection" not in info.scan_status.text()
+            assert page.tabs.isEnabled() and info.use_traveler.isEnabled()
+        finally:
+            page.close()
+
+
+def test_scan_refuses_inspection_moved_to_another_folder_and_allows_retry(app, shop, messages):
+    _order, traveler, path = linked_inspection(shop.build)
+    other = shop.folder.parent / "Old revision" / "renamed.xlsx"
+    other.parent.mkdir()
+    path.rename(other)
+    before = other.read_bytes()
+    with LocalApiServer() as server:
+        page = QualityBuilderPage(ApiClient(server.base_url, server.token))
+        try:
+            info = page.job_info
+            info.scan.setText(scan_payload(traveler.entity_id))
+            info.use_traveler.click()
+            wait_for(app, lambda: not info.busy)
+            assert messages.shown[-1][:2] == ("critical", "Create Job")
+            assert "different part/revision" in messages.shown[-1][2]
+            assert info.current_job_path is None and not path.exists() and other.read_bytes() == before
+            assert page.tabs.isEnabled() and info.use_traveler.isEnabled()
+            other.rename(path)
+            info.use_traveler.click()
+            wait_for(app, lambda: not info.busy)
+            assert info.current_job_path == path and path.read_bytes() == before
+        finally:
+            page.close()
 
 
 def test_scan_traveler_opens_inspection_and_needs_new_job_before_another(app, shop, messages):

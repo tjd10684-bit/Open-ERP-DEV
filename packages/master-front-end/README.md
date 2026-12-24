@@ -414,8 +414,11 @@ $env:PYTHONPATH = $sourceRoots -join ';'
 ```
 
 The Qt generator uses a temporary example workspace, documents and settings, with an empty
-measurement-module location. It forces Qt's offscreen platform and captures only its own
-window; `--inventory` lists the controls on the refreshed pages. The old `build_tour.py` is a
+measurement-module location. It forces Qt's offscreen platform, uses Segoe UI 9 pt when installed
+(otherwise offscreen Qt takes the PC's first font alphabetically) and captures only its own
+window; `--inventory` lists the controls on the refreshed pages. Screenshots show the temporary
+folder path, so set `$env:TEMP` and `$env:TMP` to a neutral folder such as `C:\Temp` first to
+keep your Windows user name out of them. The old `build_tour.py` is a
 legacy Tk desktop-capture tool and requires an explicit `--legacy` flag. Commit the generated
 HTML alongside its source. Screenshots do not verify physical gauge hardware.
 

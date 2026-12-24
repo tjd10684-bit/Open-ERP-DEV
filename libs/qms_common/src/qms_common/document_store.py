@@ -154,7 +154,7 @@ def _write_once(path: Path, payload: dict[str, object], temp_prefix: str) -> Non
     try:
         temp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         _hide(temp)
-        _rename_no_overwrite(temp, path)
+        rename_no_overwrite(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -781,7 +781,8 @@ def file_sha256(path: str | Path) -> str:
     return digest.hexdigest()
 
 
-def _rename_no_overwrite(source: Path, destination: Path) -> None:
+def rename_no_overwrite(source: Path, destination: Path) -> None:
+    """Publish a staged file on the same filesystem, failing if the destination exists."""
     if os.name == "nt":
         os.rename(source, destination)  # Raises FileExistsError instead of replacing.
         return
@@ -839,7 +840,7 @@ def copy_into_folder(
                         return CopyResult(path=candidate, sha256=source_hash, reused=True)
                     continue
                 try:
-                    _rename_no_overwrite(temp, candidate)
+                    rename_no_overwrite(temp, candidate)
                 except FileExistsError:
                     continue
                 return CopyResult(path=candidate, sha256=source_hash, reused=False)

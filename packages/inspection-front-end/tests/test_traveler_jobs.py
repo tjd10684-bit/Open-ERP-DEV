@@ -62,6 +62,67 @@ def test_unchanged_traveler_update_does_not_rewrite_inspection(setup):
     assert path.stat().st_mtime_ns == before_mtime
 
 
+def test_new_inspection_never_replaces_or_removes_a_competing_file(setup, monkeypatch):
+    from inspection_front_end import traveler_jobs
+
+    job, traveler, folder, plan, _ = setup
+    source = create_plan_workbook(folder / get_inspection_filename("A"), plan)
+    target = folder / "P-1 INSPECTION PO 123.xlsx"
+    create = traveler_jobs.create_workbook
+
+    def concurrent_create(*args, **kwargs):
+        result = create(*args, **kwargs)
+        target.write_bytes(b"Another writer's file")
+        return result
+
+    monkeypatch.setattr(traveler_jobs, "create_workbook", concurrent_create)
+    with pytest.raises(FileExistsError, match="already exists"):
+        sync_traveler_inspection(job, traveler)
+    assert target.read_bytes() == b"Another writer's file"
+    assert set(folder.glob("*.xlsx")) == {source, target}
+
+
+def test_duplicate_check_recognizes_reformatted_link_in_renamed_workbook(setup):
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+    from openpyxl.cell.text import InlineFont
+
+    job, traveler, folder, plan, _ = setup
+    create_plan_workbook(folder / get_inspection_filename("A"), plan)
+    path, _ = sync_traveler_inspection(job, traveler)
+    other = folder.parent / "Previous inspection.xlsx"
+    path.rename(other)
+    link = job.purchase_order_line_item_id
+    workbook = load_workbook(other)
+    workbook.move_sheet("ERP Link", offset=-1)
+    workbook["ERP Link"]["B1"] = CellRichText(link[:4], TextBlock(InlineFont(b=True), link[4:]))
+    workbook.save(other)
+    workbook.close()
+    with pytest.raises(ValueError, match="already has an inspection"):
+        sync_traveler_inspection(job, traveler)
+    assert not path.exists()
+
+
+def test_header_update_refuses_changes_during_save(setup, monkeypatch):
+    from inspection_front_end import traveler_jobs
+
+    job, traveler, folder, plan, _ = setup
+    source = create_plan_workbook(folder / get_inspection_filename("A"), plan)
+    path, _ = sync_traveler_inspection(job, traveler)
+
+    def concurrent_edit(file):
+        inspection = load_workbook_data(file)
+        inspection.batch.inspector = "Another inspector"
+        save_workbook_data(file, inspection)
+        return inspection
+
+    monkeypatch.setattr(traveler_jobs, "load_workbook_data", concurrent_edit)
+    with pytest.raises(ValueError, match="workbook changed"):
+        sync_traveler_inspection(replace(job, quantity=8), traveler)
+    batch = load_workbook_data(path).batch
+    assert batch.inspector == "Another inspector" and batch.expected_quantity == 5
+    assert set(folder.glob("*.xlsx")) == {source, path}
+
+
 def test_production_counts_upgrade_legacy_batch_and_require_unchanged_linked_job(setup):
     job, traveler, folder, plan, _ = setup
     create_plan_workbook(folder / get_inspection_filename("A"), plan)

@@ -275,7 +275,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   and respects prior-year locks.
 - **Quality Builder:** opens saved inspection jobs and runs them. Job Info: Load Job (any job
   workbook), Choose PO / Inspection (Hide closed lines on by default) or a traveler scan opens the
-  line's saved inspection. If missing, confirm creation from a matching saved plan. Job fields sit
+  line's saved inspection. If missing, confirm creation from a matching saved plan; the scan field
+  then clears and reads "Inspection ready for this traveler." The new workbook is saved with its
+  hidden PO link in one write and never replaces a file another PC created meanwhile. Job fields sit
   in two columns, **Job** (PO, quantity, inspector, date) and **Material** (tag scan and
   certificate), which stack only on a narrow window. The Inspection Date picker saves to the job
   when a date is picked or typed; Edit Job updates inspector, date and quantity. Scan a tag
@@ -301,7 +303,11 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   reveals retired builds). The **Plan** menu (New, Load, Save, Save Plan As), **Balloons** menu (add, remove, refresh, set
   location, set or clear image) and **PDF** menu (Browse, Show Drawing, Open PDF, Scan PDF, Review
   Extracted) replace the row of buttons. Show Drawing opens a PyMuPDF page view with the selected
-  balloon outlined (zoom, pan, Fit), and Open PDF launches the drawing. Inspection: the Tk
+  balloon outlined (zoom, pan, Fit), and Open PDF launches the drawing. Double-click an
+  **Inspection Method** (or two-gauge **Indicator Method**) cell for an editable dropdown of the
+  Metrology Library categories, refreshed each time it opens; picking a method, Enter or Tab keeps
+  it and Esc cancels. Typed and historical methods are kept. Double-click any other cell to open
+  Edit Characteristic, which has the same dropdowns. Inspection: the Tk
   Inspection tab, one characteristic at a time: Assign Equipment, PASS/FAIL with
   Skip/Fail/Remeasure, indirect, go/no-go, visual and two-gauge checks, Next/Last Part, chime,
   characteristic images, Ctrl+M measurement capture and Ctrl+R remeasure. Results are written to
