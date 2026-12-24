@@ -915,6 +915,9 @@ In Add PO Line, type in Part # and pick the right revision, or use Load Part
 Build... for the full list. In Qt, both searches start with the PO customer.
 All customers widens the list but does not let you link a different customer's
 build. Choose an active saved build before adding the line.
+PO Lines shows the part description. Hover to read a long description. Drag a
+column heading to move it or drag its edge to resize it. This computer remembers
+your layout. Right-click a heading and choose Reset Columns to start over.
 
 Blanket orders and releases
 A Blanket is the customer's total commitment, for example 300 pieces over the
@@ -1035,8 +1038,17 @@ In the sidebar this module is called Job Builder. It turns one saved PO line
 into a shop traveler: the line's PO, customer, part, revision, quantity and due
 date, plus the steps and notes copied from the linked part build. Order details
 belong to PO Builder and are read-only here, so enter internal work as a PO too.
-Nothing is saved until you click Create Traveler or Update Traveler, so leaving
-the screen never asks to save. The Job Builder menu has no settings yet.
+Reviewing a line does not save a traveler. Click Create Traveler or Update
+Traveler for one line, or use Batch Travelers + PDFs... for the open PO.
+
+Batch Travelers + PDFs...
+Check the preview before clicking Run. Each line shows Create traveler, Update
+traveler, PDF only or Skip, with a reason. Stock does not exclude a line.
+Review skipped lines individually, for example if the part revision changed
+or the update would remove component jobs. Run replaces the traveler PDFs in
+their job folders, including manufactured component PDFs, and copies them to
+Downloads. Check the report for skipped lines, missing plans and file errors.
+A failed PDF does not undo a saved traveler. Traveler Packet stays separate.
 
 Choosing a PO line
 Type a PO number in Find PO and pick it from the suggestions, or use Choose
@@ -1061,6 +1073,9 @@ Not created, Saved traveler or OUT OF SYNC. Select a line to review it. Job Info
 shows its PO #, Customer, Part #, Revision, Quantity and Due Date (read-only;
 change them in PO Builder, then Refresh). Operation Review lists the steps that
 will print with Op Type and Value Add. Charge-only cost lines are left off.
+Click Job Info or Assembly Components to expand or collapse its details.
+Both remember your choice on this computer. Assembly Components appears only
+when there are components. Its summary shows how many are ready.
 
 Shelf stock
 Before making a part, check whether the shelf already has it. Stock in PO Lines
@@ -1173,9 +1188,9 @@ Contact Code. For a whole blanket before a release exists, see Temporary
 Blanket Traveler under MASTER SCHEDULE.
 
 Inspection setup
-Create Traveler / Update Traveler also prepares the inspection job from the saved
-inspection plan. If no finished plan exists, the status explains that inspection
-setup is needed. Save the plan, then Update Traveler to retry. File errors report
+Create Traveler / Update Traveler also prepares the inspection job. "Inspection
+plan needed" means you can record material and production counts now, but QC
+must save a plan with characteristics before you can measure parts. File errors report
 that the traveler was saved but inspection setup needs attention.
 An existing inspection keeps its plan, measurements and QC details; only its PO/
 quantity header changes. Save pending inspection edits first. Quantities below
@@ -1190,12 +1205,13 @@ Work with inspection plans, jobs, measurements and reports.
 
 Start here
 Tabs are Job Info, Inspection Plan, In Process, Inspection and Results.
-In the suite, saving a traveler prepares its inspection job from the saved plan.
-If setup is needed, save a plan with characteristics and Update Traveler to retry.
-Existing jobs retain their plan and measurements; only the PO/quantity header
-is synchronized. Save pending inspection edits first.
-For manual setup, select a part or load a plan on Inspection Plan, enter the PO
-details and inspector on Job Info, then Create Job. Use In Process for temporary
+Scan a traveler or use Choose PO / Inspection... to open or prepare the job.
+If the plan is missing or empty, you can still enter job details, scan material
+tags and record cut and finished counts. On Inspection Plan, save the matching
+part revision's plan with characteristics. Save Plan adds it to waiting jobs
+in that part folder and lists them. If a job was open on another PC, reopen it
+to pick up the plan. Update Traveler also checks for a first plan. Jobs that
+already have a plan or measurements keep them. Use In Process for temporary
 checks or Inspection for recorded measurements, and Results for reports.
 
 Inspection Plan
@@ -1276,19 +1292,21 @@ Inspection workbooks use part + PO/release names; changing quantity does not mak
 another workbook. Blanket releases include their R01/R02 suffix. Internal PO-line
 IDs keep separate lines distinct. Scan Traveler opens the existing QC job when
 one is available, rather than starting a second copy. If there is none, confirm
-Create Job to build it from the saved plan; the scan box then clears and reads
-"Inspection ready for this traveler." A new job never replaces a file another
+creation, even if the plan is not ready. A new job never replaces a file another
 PC created at the same moment.
 In Job Info, Choose PO / Inspection... searches PO lines and opens their saved inspection
 without a QR. Closed lines are hidden by default; uncheck Hide closed lines to show them.
 This includes billed Blanket closeout lines at their final invoice quantity,
 but not unbilled Blanket commitments.
-You can cancel while the list loads. If an open line has no inspection,
-it offers to load the part/plan and fill the PO and quantity. Load Job can also
+If an open line has no inspection, confirm creation to fill in the PO and
+quantity. Load Job can also
 browse workbooks, starting at the ERP document folder.
 Ambiguous legacy workbooks and quantities below recorded part counts require
 review rather than overwriting inspection records.
 New Job clears the active job but leaves the selected inspection plan available.
+Save Job finishes pending measurement saves and checks the loaded job details
+and counts against the file. Recorded measurements still save automatically.
+Use Edit Job... to change job details and Save Plan for the reusable plan.
 Once a job is open, scan a material tag or use Choose from Library... to attach
 a certificate. The picker lists available materials only. Use the same search
 as Material Library, or choose a Class and then a Subclass to narrow the list.

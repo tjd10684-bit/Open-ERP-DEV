@@ -84,11 +84,17 @@ files are retained. The date-override flag, hierarchy and receipts are included 
    - Part, revision or linked build changes rebuild the instructions from the linked build
      only after confirmation. Obsolete-part warnings still apply.
    - Editing the contents of the same part build does not retroactively replace frozen steps.
-   - In the main suite, both save actions also prepare the inspection workbook from the saved
-     inspection plan. Existing workbooks receive only PO/quantity header updates, never a new
-     plan or replacement measurements. Missing plans show setup guidance; file errors clearly
+   - In the main suite, both save actions also prepare the inspection workbook. A missing
+     or empty plan triggers a warning, not a stop: material and counts can be recorded now.
+     Update Traveler can add a first plan to a waiting job. Existing plans and measurements
+     are preserved when PO/quantity headers change. File errors clearly
      report the already-saved traveler and allow retry through Update Traveler. Save any pending
      inspection edits first. Standalone Job Traveler keeps its independent workflow.
+   - In Qt, **Batch Travelers + PDFs...** previews all lines of the open PO. Run creates
+     missing travelers, updates eligible ones and regenerates PDFs even for current travelers.
+     It includes lines covered by stock. Review skipped lines individually. Existing traveler
+     PDFs are replaced in the respective job folders, including manufactured component PDFs.
+     Check the report for inspection or file problems; these do not undo a saved traveler.
 6. **Generate PDF** saves a fresh standalone traveler PDF automatically in the ERP job folder,
    creating that folder if needed, plus a verified copy in `Downloads\Open ERP - Travelers`.
    The confirmation describes the ERP location and links to the Downloads folder.

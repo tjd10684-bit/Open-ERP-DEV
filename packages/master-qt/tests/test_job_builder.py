@@ -16,12 +16,12 @@ from PySide6.QtWidgets import (
 
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
-from erp_api.client import ApiClient, RemoteCrystalBallStore
+from erp_api.client import ApiClient, RemoteCrystalBallStore, RemoteJobReviewStore
 from erp_api.local import LocalApiServer
 from job_traveler import po_review
 from job_traveler.persistence import JobStore
 from erp_api.access import FULL_ACCESS
-from master_qt import generated_files, job_builder
+from master_qt import batch_travelers, generated_files, job_builder
 from master_qt.connection import WorkspaceSession
 from master_qt.drafts import DraftsDialog
 from master_qt.job_builder import JobBuilderPage
@@ -145,9 +145,14 @@ def test_job_builder_reviews_newest_order_through_api(app, shop):
             assert isinstance(page, JobBuilderPage)
             wait_for(app, lambda: not page.busy and page.line_review is not None)
             assert {group.title() for group in page.findChildren(QGroupBox)} >= {
-                "PO Lines - select a line to review", "Job Info - from selected PO line (read-only)",
-                "Operation Review",
+                "PO Lines - select a line to review", "Operation Review",
             }
+            assert page.job_info.summary.text() == "PO PO-1  |  Example  |  P-1 Rev A  |  Qty 5  |  Due 2026-11-20"
+            assert not page.job_info.expanded and not page.fields["po_number"].isVisible()
+            page.job_info.toggle.click()
+            assert page.job_info.expanded
+            wait_for(app, lambda: page.job_info.drawer.animation.state() == page.job_info.drawer.animation.State.Stopped)
+            assert page.fields["po_number"].isVisible()
             assert page.order.entity_id == shop.entity_id
             assert row(page.po_lines, 0) == ["P-1", "A", "5", "2026-11-20", "No count", "Saved traveler"]
             assert row(page.po_lines, 1)[-1] == "Not created"
@@ -953,3 +958,86 @@ def test_job_builder_layout_fits_minimum_shell_width(app, tmp_path):
         assert not page.find_po.isEnabled()
     finally:
         window.close()
+
+def test_batch_creates_updates_and_prints_every_ready_line_then_replaces_pdfs(app, shop, documents, monkeypatch):
+    import fitz
+
+    shop.line_items[0].quantity = 6
+    shop.add_line_item("LOOSE-1", "A", 3, "2026-11-22")
+    PurchaseOrderStore.save(shop)
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: pytest.fail("The batch must not stop to ask"))
+    plans = []
+
+    def run_all(dialog):
+        plans.append([(dialog.lines.item(row, 1).text(), dialog.lines.item(row, 2).text())
+                      for row in range(dialog.lines.rowCount())])
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(batch_travelers.BatchPlanDialog, "exec", run_all)
+    reports = []
+    report = job_builder.complete_generated_files
+    monkeypatch.setattr(job_builder, "complete_generated_files",
+                        lambda *args, **kwargs: reports.append(kwargs["details"]) or report(*args, **kwargs))
+    with LocalApiServer() as server:
+        page = JobBuilderPage(ApiClient(server.base_url, server.token), initial_line=(shop.entity_id, ""))
+        try:
+            wait_for(app, lambda: not page.busy)
+            page.batch_button.click()
+            wait_for(app, lambda: not page.busy)
+            assert [action for action, _reason in plans[0]] == [
+                batch_travelers.UPDATE, batch_travelers.CREATE, batch_travelers.SKIP,
+            ]
+            assert "Relink Part Build" in plans[0][2][1]
+            assert page.notice.text() == (
+                "Created 1, updated 1, already up to date 0, skipped 1, failed 0. PDFs written: 2."
+            )
+            assert reports[0].count("Inspection plan needed") == 2
+            first, second = (po_review.review_line(shop.entity_id, line.entity_id) for line in shop.line_items[:2])
+            assert first.traveler.quantity == 6 and not first.changes
+            assert second.job is not None and not second.changes
+            pdfs = sorted(documents.rglob("*.pdf"))
+            assert len(pdfs) == 2
+            assert len(list((documents.parent / "Downloads" / "Open ERP - Travelers").glob("*.pdf"))) == 2
+            assert [row(page.po_lines, index)[-1] for index in range(2)] == ["Saved traveler"] * 2
+
+            for pdf in pdfs:
+                pdf.write_bytes(b"old copy")
+            page.batch_button.click()
+            wait_for(app, lambda: not page.busy)
+            assert [action for action, _reason in plans[1]][:2] == [batch_travelers.PDF_ONLY] * 2
+            assert page.notice.text().startswith("Created 0, updated 0, already up to date 2, skipped 1")
+            for pdf in pdfs:
+                with fitz.open(pdf) as document:
+                    assert "Mill the profile" in document[0].get_text()
+        finally:
+            page.close()
+
+
+def test_batch_skips_lines_whose_part_changed_or_use_obsolete_builds(app, shop):
+    first, second = shop.line_items
+    revised = PartBuild(customer=shop.customer, part_number="P-1", revision="B", operation_lines=[
+        OperationLine(op_type="Mill", description="Mill rev B", total_minutes=5),
+    ])
+    obsolete = PartBuild(customer=shop.customer, part_number="P-1", revision="A", status="Obsolete",
+                         status_changed_at="2026-12-20T12:00:00+00:00", status_reason="Superseded")
+    PartBuildStore.save(revised)
+    PartBuildStore.save(obsolete)
+    first.revision, first.part_build_id = "B", revised.entity_id
+    second.part_build_id = obsolete.entity_id
+    PurchaseOrderStore.save(shop)
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        plan = batch_travelers.plan_batch(RemoteJobReviewStore(client), client, PurchaseOrderStore.load(shop.entity_id))
+    assert [item.action for item in plan] == [batch_travelers.SKIP] * 2
+    assert plan[0].reason.startswith("Part, revision or part build changed")
+    assert plan[1].reason == "Uses obsolete P-1 Rev A - create it by hand."
+
+
+def test_job_builder_drawers_remember_whether_they_are_open(app):
+    page = JobBuilderPage()
+    assert not page.job_info.expanded and not page.component_group.expanded
+    page.job_info.toggle.click()
+    page.close()
+    again = JobBuilderPage()
+    assert again.job_info.expanded and not again.component_group.expanded
+    again.close()

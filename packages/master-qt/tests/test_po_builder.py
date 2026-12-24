@@ -9,7 +9,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QAbstractAnimation, QItemSelectionModel, QMimeData, QPoint, QPointF, Qt, QUrl
+from PySide6.QtCore import QAbstractAnimation, QItemSelectionModel, QMimeData, QPoint, QPointF, QSettings, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QGroupBox, QInputDialog, QLabel, QMessageBox
@@ -21,10 +21,12 @@ from erp_api.local import LocalApiServer
 from invoicing.invoice_model import Invoice
 from invoicing.persistence import InvoiceStore
 from erp_api.access import FULL_ACCESS
+from master_qt.app_settings import SETTINGS_FILE_ENV
 from master_qt.connection import WorkspaceSession
 from master_qt.document_panel import DocumentList, DocumentPanel, DocumentSource
 from master_qt.po_builder import (
-    PurchaseOrderBuilderPage, check_save_requirements, lookup_entry_unit_price, purchase_order_folder,
+    PurchaseOrderBuilderPage, check_save_requirements, description_key, line_descriptions, lookup_entry_unit_price,
+    purchase_order_folder,
 )
 from master_qt.shell import MasterQtShell
 from master_qt.widgets import RecordPicker
@@ -122,6 +124,55 @@ def test_add_line_rejects_manual_part_without_saved_build(app):
     page.close()
 
 
+def test_line_descriptions_come_from_linked_or_matching_part_builds(app):
+    order = PurchaseOrder(customer="PO Customer")
+    order.add_line_item("LINKED", "A", 1, "2027-01-01", "build-1")
+    order.add_line_item("old-part", "b", 1, "2027-01-01")
+    order.add_line_item("ELSEWHERE", "A", 1, "2027-01-01")
+
+    class Client:
+        def part_build_summaries(self, *, include_obsolete):
+            assert include_obsolete
+            return [
+                {"id": "build-1", "customer": "PO Customer", "part_number": "LINKED", "revision": "A",
+                 "description": "Linked bracket"},
+                {"id": "build-2", "customer": " po customer", "part_number": "OLD-PART", "revision": "B",
+                 "description": "Old plate"},
+                {"id": "build-3", "customer": "Other", "part_number": "ELSEWHERE", "revision": "A",
+                 "description": "Another customer's part"},
+            ]
+
+    page = PurchaseOrderBuilderPage()
+    page.show_purchase_order(order, descriptions=line_descriptions(Client(), order))
+    assert [page.lines.item(row, 5).text() for row in range(3)] == ["Linked bracket", "Old plate", ""]
+    page.show_purchase_order(PurchaseOrder(), new=True)
+    assert not page.line_descriptions
+    page.close()
+
+
+def test_po_line_columns_remember_widths_and_order(app):
+    page = PurchaseOrderBuilderPage()
+    header = page.lines.horizontalHeader()
+    header.resizeSection(1, 133)
+    header.moveSection(1, 0)
+    page.close()
+
+    again = PurchaseOrderBuilderPage()
+    header = again.lines.horizontalHeader()
+    assert header.logicalIndex(0) == 1 and header.sectionSize(1) == 133
+    again.line_columns.reset()
+    assert header.logicalIndex(0) == 0 and header.sectionSize(1) == 80
+    header.moveSection(3, 0)
+    again.close()
+
+    settings = QSettings(os.environ[SETTINGS_FILE_ENV], QSettings.Format.IniFormat)
+    settings.setValue("columns/po_builder/lines/labels", '["Part #", "Revision", "Qty"]')
+    settings.sync()
+    changed = PurchaseOrderBuilderPage()
+    assert changed.lines.horizontalHeader().logicalIndex(0) == 0
+    changed.close()
+
+
 def drop(widget, files):
     data = QMimeData()
     data.setUrls([QUrl.fromLocalFile(str(path)) for path in files])
@@ -141,7 +192,7 @@ def test_po_draft_keeps_unfinished_line_documents_and_original(app, tmp_path, mo
         page = PurchaseOrderBuilderPage(ApiClient(server.base_url, server.token))
         try:
             wait_for(app, lambda: not page.busy and not page.documents.busy)
-            page.show_purchase_order(deepcopy(order))
+            page.show_purchase_order(deepcopy(order), descriptions={description_key(order.line_items[0]): "Plate"})
             wait_for(app, lambda: not page.documents.busy)
             page.part_number.setText("P2")
             page.revision.setText("B")
@@ -149,6 +200,7 @@ def test_po_draft_keeps_unfinished_line_documents_and_original(app, tmp_path, mo
             page.unit_price.setText("12.")
             page.part_id = "build-id"
             page.part_customer = "Customer"
+            page.part_description = "Bracket"
             source = tmp_path / "pending.pdf"
             source.write_bytes(b"%PDF")
             page.documents.pending = [source]
@@ -157,6 +209,8 @@ def test_po_draft_keeps_unfinished_line_documents_and_original(app, tmp_path, mo
             assert page.quantity.text() == "unfinished"
             assert page.unit_price.text() == "12."
             assert page.part_id == "build-id"
+            assert page.part_description == "Bracket"
+            assert page.lines.item(0, 5).text() == "Plate"
             assert page.documents.pending == [source]
             assert page.baseline == order
             assert page.has_unsaved_changes()
@@ -209,7 +263,7 @@ def test_recovered_po_draft_rejects_concurrent_change(app, tmp_path, monkeypatch
 def test_po_builder_reads_latest_saved_order_through_api(app, tmp_path, monkeypatch):
     monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "purchase-orders.sqlite3"))
     CustomerStore.save(Customer(name="PO Customer", customer_code="PC"))
-    part = PartBuild(customer="PO Customer", part_number="PART-901", revision="A")
+    part = PartBuild(customer="PO Customer", part_number="PART-901", revision="A", description="Mounting bracket")
     PartBuildStore.save(part)
     PartBuildStore.save(PartBuild(customer="PO Customer", part_number="PART-901", revision="B", status="Obsolete"))
     PartBuildStore.save(PartBuild(customer="Other", part_number="PART-902", revision="A"))
@@ -237,8 +291,8 @@ def test_po_builder_reads_latest_saved_order_through_api(app, tmp_path, monkeypa
             assert page.date_received.text() == "2027-01-03"
             assert page.order_type.currentText() == "Standard"
             assert page.lines.rowCount() == 1
-            assert [page.lines.item(0, column).text() for column in range(5)] == [
-                "PART-900", "B", "12", "3.50", "2027-02-10",
+            assert [page.lines.item(0, column).text() for column in range(6)] == [
+                "PART-900", "B", "12", "3.50", "2027-02-10", "",
             ]
             assert not page.po_number.isReadOnly()
             assert not page.blanket.isVisible()
@@ -284,6 +338,7 @@ def test_po_builder_reads_latest_saved_order_through_api(app, tmp_path, monkeypa
             assert page.part_number.text() == "PART-901"
             page.actions["Add to PO"].click()
             wait_for(app, lambda: not page.busy)
+            assert page.lines.item(1, 5).text() == "Mounting bracket"
             page.actions["Save"].click()
             wait_for(app, lambda: not page.busy)
             saved = client.purchase_order(order.entity_id)
@@ -291,6 +346,10 @@ def test_po_builder_reads_latest_saved_order_through_api(app, tmp_path, monkeypa
             assert saved.line_items[1].part_build_id == part.entity_id
             assert saved.line_items[1].unit_price == 2.5
             assert not page.dirty
+            assert page.lines.item(1, 5).text() == "Mounting bracket"
+            page.load_purchase_order(order.entity_id)
+            wait_for(app, lambda: not page.busy)
+            assert page.lines.item(1, 5).text() == "Mounting bracket"
 
             window.open_module("part_builder")
             window.go_back()

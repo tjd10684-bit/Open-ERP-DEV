@@ -237,9 +237,11 @@ Existing cert files can be registered in place. Internal IDs distinguish repeate
 numbers. Database snapshots include registry metadata; back up the Document Folder separately
 for the PDFs themselves.
 
-In the main suite, **Create Traveler / Update Traveler** also prepares the inspection job
-from its saved inspection plan. Existing QC workbooks keep their recorded plan/measurements;
-only their PO/quantity header is synchronized. Missing plans show setup guidance. Inspection
+In Qt Job Builder, **Batch Travelers + PDFs...** previews the open PO and generates traveler
+PDFs for ready lines and manufactured components. Creating or updating a traveler also prepares
+its inspection job. If QC has not finished the plan, production can still record material and
+counts. Saving the plan or reopening the waiting job adds the first matching plan without
+replacing an existing plan or measurements. Inspection
 workbooks and new traveler folders use part + PO/release names, not quantity/due date, with
 stable internal IDs preventing collisions. See [Quality Builder](./packages/inspection-front-end/README.md).
 

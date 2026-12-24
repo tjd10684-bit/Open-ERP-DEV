@@ -9,6 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox  # noqa: E402
 
+from master_qt.app_settings import SETTINGS_FILE_ENV  # noqa: E402
 from master_qt.widgets import forget_customer_filters  # noqa: E402
 
 # The cautious answer for each pop-up, as if the user pressed Escape.
@@ -42,6 +43,12 @@ def choosers_start_on_all_customers():
     forget_customer_filters()
     yield
     forget_customer_filters()
+
+
+@pytest.fixture(autouse=True)
+def private_preferences(tmp_path, monkeypatch):
+    """Keep remembered layouts in a throwaway file instead of this computer's real Qt client preferences."""
+    monkeypatch.setenv(SETTINGS_FILE_ENV, str(tmp_path / "qt-preferences.ini"))
 
 
 @pytest.fixture(autouse=True)

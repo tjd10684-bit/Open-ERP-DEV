@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import copy
 from dataclasses import astuple
-from datetime import date
+from datetime import date, datetime
 import logging
 import os
 from pathlib import Path
@@ -30,7 +30,7 @@ from inspection_front_end.modules.excel_storage import (
     Document, ExcelStorageError, InspectionWorkbook, file_signature, load_workbook_data, save_workbook_data,
 )
 from inspection_front_end.stores import active
-from inspection_front_end.traveler_jobs import sync_traveler_inspection, update_production_counts
+from inspection_front_end.traveler_jobs import adopt_waiting_plan, sync_traveler_inspection, update_production_counts
 from job_traveler import po_review
 from job_traveler.scanning import traveler_id_from_scan
 from master_front_end import __version__, module_registry
@@ -68,7 +68,12 @@ NO_WORKSPACE = (
 SCAN_HINT = "Scan a traveler QR, then press Enter or Use Traveler."
 OPENED = "Opened the existing inspection job; measurements preserved."
 NOT_PREPARED = (
-    "No saved inspection was found for this {source}. Create it from the saved inspection plan?"
+    "No saved inspection was found for this {source}. Create it now?\n\n"
+    "If QC has not saved the inspection plan yet, the job is created to wait for it."
+)
+WAITING_FOR_PLAN = (
+    "This job has no inspection plan yet. Material, counts and job details can be recorded now; "
+    "parts can be measured once QC saves the inspection plan."
 )
 CUSTOMER_MISMATCH = "The linked build's customer differs from the PO. Correct the build link first."
 CHANGE_PLAN = "Changing the inspection plan will clear the current plan and job information. Continue?"
@@ -90,6 +95,19 @@ def read_job(path: Path) -> InspectionWorkbook:
         return load_workbook_data(path)
     except (BadZipFile, ParseError) as error:
         raise ExcelStorageError(f"Cannot read inspection workbook {path}:\n{error}") from error
+
+
+def open_job(path: Path) -> InspectionWorkbook:
+    """Read a job, first adding the inspection plan QC has saved since the job was made without one."""
+    inspection = read_job(path)
+    if inspection.plan.characteristics:
+        return inspection
+    try:
+        if adopt_waiting_plan(path, inspection):
+            return read_job(path)
+    except (BadZipFile, ParseError, ExcelStorageError, OSError, ValueError):
+        logger.warning("Could not add the saved inspection plan to %s", path, exc_info=True)
+    return inspection
 
 
 def inspection_for_line(order_id: str, line_id: str) -> Found | None:
@@ -118,7 +136,7 @@ def inspection_for_line(order_id: str, line_id: str) -> Found | None:
             f"Several PO lines share this part and revision, and the inspection has no "
             f"PO-line link:\n{existing}\nUse Load Job to review the file before choosing a line."
         )
-    return existing, read_job(existing)
+    return existing, open_job(existing)
 
 
 def inspection_for_traveler(scan: str) -> Found | None:
@@ -155,7 +173,7 @@ def inspection_for_traveler(scan: str) -> Found | None:
     production.require_current(traveler_id)
     if production.source_version(po.entity_id, line.entity_id) != version:
         raise ValueError("The PO or traveler changed. Scan again to review the latest data.")
-    return existing, read_job(existing)
+    return existing, open_job(existing)
 
 
 def prepare_inspection(client: ApiClient, order_id: str, line_id: str, scan: str = "") -> Found:
@@ -244,6 +262,7 @@ class JobInfoPanel(RequestOwner, QWidget):
         self.loaded: Callable[[Path, InspectionWorkbook], None] | None = None
         self.cleared: Callable[[], None] | None = None
         self.before_write: Callable[[], bool] = lambda: True
+        self.before_save: Callable[[], bool] = lambda: True
         self.before_count: Callable[[], bool] = lambda: True
         self.before_change: Callable[[], bool] = lambda: True
         # Tk also asks before replacing a plan that New Job left on view.
@@ -306,13 +325,17 @@ class JobInfoPanel(RequestOwner, QWidget):
 
         self.new_button = QPushButton("New Job")
         self.new_button.clicked.connect(self.new_job)
-        self.create_button = button("Create Job", self.choose_po_inspection)
+        self.save_button = button("Save Job", self.save_job)
+        self.save_button.setToolTip(
+            "Results and job details already save as you enter them. Save Job writes anything still waiting "
+            "and checks the job file matches this screen."
+        )
         self.edit_button = button("Edit Job...", self.edit_job)
         self.load_button = QPushButton("Load Job")
         self.load_button.clicked.connect(self.load_job)
         self.status = hint("")
         self.status.setAccessibleName("Job status")
-        actions = flow_row(self.new_button, self.create_button, self.load_button, self.edit_button, self.status)
+        actions = flow_row(self.new_button, self.save_button, self.load_button, self.edit_button, self.status)
 
         self.material_snapshot = QGroupBox("Material Snapshot")
         grid = QGridLayout(self.material_snapshot)
@@ -352,10 +375,10 @@ class JobInfoPanel(RequestOwner, QWidget):
 
     def _set_busy(self, busy: bool, status: str = "") -> None:
         workspace = self.client is not None
-        for widget in (self.scan, self.use_traveler, self.choose_po, self.create_button):
+        for widget in (self.scan, self.use_traveler, self.choose_po):
             widget.setEnabled(workspace and not busy)
-        for widget in (self.choose_cert, self.use_tag_button, self.tag, self.edit_button, self.inspection_date,
-                       self.production.cut_button, self.production.finish_button):
+        for widget in (self.choose_cert, self.use_tag_button, self.tag, self.edit_button, self.save_button,
+                       self.inspection_date, self.production.cut_button, self.production.finish_button):
             widget.setEnabled(workspace and not busy and self.current_job_path is not None)
         self.new_button.setEnabled(not busy)
         self.load_button.setEnabled(not busy)
@@ -490,6 +513,21 @@ class JobInfoPanel(RequestOwner, QWidget):
         if values:
             self.save_details(*values)
 
+    def save_job(self) -> None:
+        """Peace of mind: results already save as they are recorded, so finish any write still waiting and
+        check the job file on disk matches this screen."""
+        path = self.current_job_path
+        if self.client is None or path is None or self.busy or not self.before_save():
+            return
+        if self.inspection_date.iso_text() != self._header[6]:
+            self.change_inspection_date()
+            return
+        expected, counts = self._header, self.production.counts
+        self._start(
+            "Save Job", "Saving job...", lambda: self._job_for_edit(path, expected, counts),
+            lambda _result: self.status.setText(f"Job saved {datetime.now():%H:%M}. Everything is in {path.name}."),
+        )
+
     def change_inspection_date(self) -> None:
         if self.current_job_path is None or self.busy:
             return
@@ -611,9 +649,15 @@ class JobInfoPanel(RequestOwner, QWidget):
         if scan_status:
             self.scan.clear()
             self.scan_status.setText(scan_status)
+        waiting = not inspection.plan.characteristics
+        if waiting:
+            self.status.setText(WAITING_FOR_PLAN)
         QMessageBox.information(
             self, "Job Loaded",
-            f"Loaded:\n{path.name}\n\nJob information and the inspection plan are now available for review.",
+            f"Loaded:\n{path.name}\n\n" + (
+                WAITING_FOR_PLAN if waiting
+                else "Job information and the inspection plan are now available for review."
+            ),
         )
 
     def _confirm_change(self) -> bool:
@@ -656,7 +700,7 @@ class JobInfoPanel(RequestOwner, QWidget):
         if not path:
             return
         try:
-            inspection = read_job(Path(path))
+            inspection = open_job(Path(path))
         except (ExcelStorageError, OSError, ValueError) as error:
             QMessageBox.critical(self, "Load Job Error", str(error))
             return
@@ -784,6 +828,7 @@ class QualityBuilderPage(QScrollArea):
         self.results = ResultsPanel(client)
         self.job_info.loaded = self._job_loaded
         self.job_info.before_write = self.inspection.confirm_close
+        self.job_info.before_save = self.inspection.confirm_workbook_saved
         self.job_info.before_count = self.inspection.confirm_workbook_saved
         self.job_info.before_change = self._before_job_change
         self.job_info.cleared = self._job_cleared
@@ -792,6 +837,7 @@ class QualityBuilderPage(QScrollArea):
         )
         self.plan_view.confirm_replace = self._confirm_plan_replaced
         self.plan_view.plan_replaced = self._plan_replaced
+        self.plan_view.jobs_filled = self._jobs_filled
         self.inspection.plan_changed = self._plan_changed
         self.results.before_read = self.inspection.wait_for_saves
         for inspection in (self.inspection, self.in_process.inspection):
@@ -904,6 +950,16 @@ class QualityBuilderPage(QScrollArea):
         if self.job_info.current_job_path is not None:
             self.job_info.clear_fields()
             self._job_cleared()
+
+    def _jobs_filled(self, paths: list[Path]) -> None:
+        """Reload the open job when QC's newly saved plan was just added to it, so it can be measured."""
+        current = self.job_info.current_job_path
+        if current is None or all(path.resolve() != current.resolve() for path in paths):
+            return
+        workbook = read_job(current)
+        self.job_info._show(current, workbook)
+        self._job_loaded(current, workbook)
+        self.job_info.status.setText("The saved inspection plan was added to this job. Parts can now be measured.")
 
     def _tab_changed(self, index: int) -> None:
         widget = self.tabs.widget(index)

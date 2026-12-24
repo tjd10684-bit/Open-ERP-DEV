@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
@@ -64,6 +65,7 @@ from inspection_front_end.modules.general_inspection import get_inspection_filen
 from inspection_front_end.modules.lookup_lists import UNIT_OPTIONS, load_inspection_method_options
 from inspection_front_end.modules.pdf_scanner import PdfScanError, ProposedDimension, scan_pdf
 from inspection_front_end.stores import active
+from inspection_front_end.traveler_jobs import fill_waiting_jobs
 from part_builder.folders import ensure_part_build_folder
 from qms_common.document_store import (
     DRAWINGS_FOLDER,
@@ -460,6 +462,8 @@ class PlanPanel(RequestOwner, QWidget):
         self.drawing_window: DrawingWindow | None = None
         self.confirm_replace = None
         self.plan_replaced = None
+        # Called with the jobs a newly saved plan was added to, so the page can reload the open one.
+        self.jobs_filled: Callable[[list[Path]], None] | None = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(8)
@@ -1238,7 +1242,12 @@ class PlanPanel(RequestOwner, QWidget):
             prepared = prepare_plan_images(plan, folder)
         self._check_recovered_target(path, save_as=save_as)
         save_plan_workbook(path, prepared)
-        return folder, path, prepared
+        # Only the part's own plan file is the one waiting jobs would look for.
+        filled = (
+            fill_waiting_jobs(folder, prepared) if path.name == get_inspection_filename(prepared.revision)
+            else ([], [])
+        )
+        return folder, path, prepared, filled
 
     def _check_recovered_target(self, path: Path, *, save_as: bool) -> None:
         if save_as:
@@ -1251,8 +1260,10 @@ class PlanPanel(RequestOwner, QWidget):
             if (target is not None and path != target) or changed:
                 raise ValueError("The inspection plan changed or already exists. Use Save Plan As to keep the draft.")
 
-    def _plan_saved(self, result: tuple[Path, Path, InspectionPlan]) -> None:
-        folder, path, prepared = result
+    def _plan_saved(
+        self, result: tuple[Path, Path, InspectionPlan, tuple[list[Path], list[str]]],
+    ) -> None:
+        folder, path, prepared, (filled, problems) = result
         # Keep the loaded job: display_plan forgets the plan file and folder whenever it is given a job.
         self.display_plan(prepared, self.job_path)
         self.current_folder = folder
@@ -1260,7 +1271,18 @@ class PlanPanel(RequestOwner, QWidget):
         signature = file_signature(path)
         self._plan_signature = (path, signature) if signature is not None else None
         self._recovered_target = None
-        QMessageBox.information(self, "Saved", f"Inspection Plan Saved\n\n{path}")
+        if filled and self.jobs_filled is not None:
+            self.jobs_filled(filled)
+        message = f"Inspection Plan Saved\n\n{path}"
+        if filled:
+            message += f"\n\nAdded to {len(filled)} job(s) that were waiting for it:\n" + "\n".join(
+                item.name for item in filled
+            )
+        if problems:
+            message += "\n\nThese waiting jobs could not be updated; open them later to add the plan:\n" + "\n".join(
+                problems
+            )
+        QMessageBox.information(self, "Saved", message)
 
     def load_plan(self) -> None:
         start = str(self.current_folder or "")

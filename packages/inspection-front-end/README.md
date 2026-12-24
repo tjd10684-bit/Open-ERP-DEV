@@ -215,12 +215,17 @@ report or database record is required or created. A loaded job takes priority; u
 ## Scan a traveler to start inspection
 
 In the main Open ERP suite, **Create Traveler / Update Traveler** also creates or updates
-the inspection workbook when a saved plan with characteristics is available. A missing/
-unfinished plan produces an **Inspection setup needed** message, not an incomplete QC job.
+the inspection workbook. **Inspection plan needed** means the job can record material,
+production counts and job details while QC prepares the characteristics. In Qt, saving the
+part revision's plan fills matching waiting jobs in its folder. Opening a waiting job or
+updating the traveler also checks for a plan. Jobs with a plan or measurements keep them.
+An unrelated plan with a different part, revision or customer is not substituted.
 New workbooks are prefilled with the available PO, part, revision and ordered quantity;
 inspection date and material certificate remain for the user to enter, and the inspector is
 chosen on Job Info (see **Inspector** below).
-Save the plan and Update Traveler to retry. Filesystem/Excel errors explicitly report that
+Qt **Save Job** settles pending measurement writes and checks the loaded job details and
+counts against the workbook. It does not replace **Save Plan** or change automatic saving.
+Use **Choose PO / Inspection...** or scan a traveler to prepare a job. File errors report that
 the traveler was saved but inspection setup needs attention; they do not undo the traveler.
 
 Inspection filenames use `<part> INSPECTION PO <order/release>.xlsx`; quantity is editable
@@ -286,7 +291,7 @@ inspection keeps the inspector it was made with after a rename or deactivation.
 - A registry read failure is shown when the list opens (not when the screen is built), and an
   empty registry says where to add employees. The current value is kept in both cases.
 
-Job Info has one **Create Job / Save Job** button. It shows Create Job for a new inspection
+In the older Tk client, Job Info has one **Create Job / Save Job** button. It shows Create Job for a new inspection
 and Save Job when a job is loaded or the matching part/revision/PO-line workbook already exists.
 Saving updates an existing workbook in place, preserving measurements and other job data.
 Both actions also save the reusable inspection plan, so a new plan loaded from a traveler

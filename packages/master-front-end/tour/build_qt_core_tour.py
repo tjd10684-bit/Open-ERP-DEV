@@ -31,6 +31,7 @@ def _environment(folder: Path) -> None:
     os.environ["APPDATA"] = str(folder / "appdata")
     os.environ["LOCALAPPDATA"] = str(folder / "localappdata")
     os.environ["OPEN_ERP_MODULES_HOME"] = str(folder / "modules")
+    os.environ["OPEN_ERP_QT_SETTINGS"] = str(folder / "qt-settings.ini")
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     if Path(r"C:\Windows\Fonts").is_dir():
         os.environ["QT_QPA_FONTDIR"] = r"C:\Windows\Fonts"
@@ -133,6 +134,8 @@ class QtHarvester:
         else:
             raise ValueError(f"Unknown Qt tour setup: {name}")
         self.wait_idle(page)
+        if name == "assembly_job":
+            page.component_group.set_expanded(True, animate=False)
 
     def select_tab(self, page, name: str) -> None:
         index = next((i for i in range(page.tabs.count()) if page.tabs.tabText(i) == name), None)

@@ -38,7 +38,7 @@ from .date_field import DateField
 from .opening import open_local_or_alert
 from .part_search import PartCompleter, load_active_part, pick_active_part
 from .requests import RequestOwner, api_context
-from .widgets import PO_CUSTOMER_FILTER, ElidedLabel, RecordPicker, hint, menu_button, table
+from .widgets import PO_CUSTOMER_FILTER, ColumnMemory, ElidedLabel, RecordPicker, hint, menu_button, table
 
 LINE_ACTIONS = (
     ("ph.trash-light", "Remove", "Remove the selected line from this PO."),
@@ -339,6 +339,29 @@ def read_purchase_order(client: ApiClient, entity_id: str) -> PurchaseOrder:
     return order
 
 
+def description_key(line: PurchaseOrderLineItem) -> str:
+    return line.part_build_id or unlinked_part_key(line.part_number, line.revision)
+
+
+def unlinked_part_key(part_number: str, revision: str) -> str:
+    return f"{part_number.strip().casefold()}\n{revision.strip().casefold()}"
+
+
+def line_descriptions(client: ApiClient, order: PurchaseOrder) -> dict[str, str]:
+    """Each line's part description, from its linked part build or, for older unlinked lines, a matching one."""
+    if not order.line_items:
+        return {}
+    by_key: dict[str, str] = {}
+    customer = order.customer.strip().casefold()
+    for row in client.part_build_summaries(include_obsolete=True):
+        description = row.get("description", "")
+        by_key[row["id"]] = description
+        if row["customer"].strip().casefold() == customer:
+            by_key.setdefault(unlinked_part_key(row["part_number"], row["revision"]), description)
+    keys = {description_key(line) for line in order.line_items}
+    return {key: by_key[key] for key in keys if by_key.get(key)}
+
+
 def save_order(client: ApiClient, draft: PurchaseOrder, baseline: PurchaseOrder | None) -> PurchaseOrder:
     if baseline:
         removed = {line.entity_id for line in baseline.line_items} - {line.entity_id for line in draft.line_items}
@@ -440,6 +463,8 @@ class PurchaseOrderBuilderPage(BuilderPage):
         self.po_store = RemotePurchaseOrderStore(client) if client is not None else None
         self.baseline: PurchaseOrder | None = None
         self.part_id = ""
+        self.part_description = ""
+        self.line_descriptions: dict[str, str] = {}
         self.purchase_order: PurchaseOrder | None = None
         self.picker: RecordPicker | None = None
         self.delete_action: QAction | None = None
@@ -592,7 +617,8 @@ class PurchaseOrderBuilderPage(BuilderPage):
         lines_group = QGroupBox("PO Lines")
         lines_layout = QVBoxLayout(lines_group)
         lines_layout.setContentsMargins(12, 18, 12, 12)
-        self.lines = table(["Part #", "Revision", "Qty", "Unit Price", "Due Date"], multiple=True)
+        self.lines = table(["Part #", "Revision", "Qty", "Unit Price", "Due Date", "Description"], multiple=True)
+        self.line_columns = ColumnMemory(self.lines, "po_builder/lines", (140, 80, 70, 100, 110, 280))
         self.lines.itemSelectionChanged.connect(self.update_line_actions)
         self.lines.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.lines.customContextMenuRequested.connect(self.line_menu_at)
@@ -1043,6 +1069,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
                 "line_unit_price": self.unit_price.text(),
             },
             "staged_part_build_id": self.part_id, "staged_part_customer": self.part_customer,
+            "staged_part_description": self.part_description, "line_descriptions": dict(self.line_descriptions),
             "part_build_label": self.part_build_label.text(),
             "pending_customer_files": [str(path) for path in self.documents.pending],
         }
@@ -1067,7 +1094,10 @@ class PurchaseOrderBuilderPage(BuilderPage):
         fields = draft["fields"]
         if fields["order_type"] not in ORDER_TYPES:
             raise ValueError("The PO draft has an unknown order type.")
-        self.show_purchase_order(order, new=baseline is None)
+        self.show_purchase_order(
+            order, new=baseline is None,
+            descriptions={str(key): str(value) for key, value in draft.get("line_descriptions", {}).items()},
+        )
         self.baseline = baseline
         self.po_number.setText(fields["po_number"])
         self.customer.setCurrentText(fields["customer"])
@@ -1088,6 +1118,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
             field.setText(fields[key])
         self.part_id = draft["staged_part_build_id"]
         self.part_customer = draft["staged_part_customer"]
+        self.part_description = draft.get("staged_part_description", "")
         self.part_build_label.setText(draft["part_build_label"])
         self.documents.pending = [Path(path) for path in draft["pending_customer_files"]]
         self.documents.render()
@@ -1245,6 +1276,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
     def unlink_part(self, *_args) -> None:
         self.part_id = ""
         self.part_customer = ""
+        self.part_description = ""
         self.unit_price.clear()
         self.part_build_label.setText("")
         self.part_build_label.setToolTip("")
@@ -1260,6 +1292,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
             self.customer.setCurrentText(part.customer)
         self.part_id = part.entity_id
         self.part_customer = part.customer
+        self.part_description = part.description
         self.part_number.setText(part.part_number)
         self.revision.setText(part.revision)
         self.unit_price.clear()
@@ -1311,6 +1344,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
 
         def add(unit_price):
             self.purchase_order.add_line_item(part, rev, qty, due, self.part_id, unit_price)
+            self.line_descriptions[self.part_id] = self.part_description
             self.clear_entry()
             self.render_lines()
             self.mark_dirty()
@@ -1716,9 +1750,19 @@ class PurchaseOrderBuilderPage(BuilderPage):
         client = self.client
         self.actions["Open..."].setEnabled(False)
         self.notice.setText("Loading purchase order...")
-        self.run(lambda: read_purchase_order(client, entity_id), self.show_purchase_order)
 
-    def show_purchase_order(self, order: PurchaseOrder, *, new: bool = False) -> None:
+        def read():
+            order = read_purchase_order(client, entity_id)
+            return order, line_descriptions(client, order)
+
+        self.run(read, lambda result: self.show_purchase_order(result[0], descriptions=result[1]))
+
+    def show_purchase_order(
+        self, order: PurchaseOrder, *, new: bool = False, descriptions: dict[str, str] | None = None,
+    ) -> None:
+        """``descriptions`` replaces the line descriptions shown; a new PO starts without any."""
+        if descriptions is not None or new:
+            self.line_descriptions = dict(descriptions or {})
         self.purchase_order = order
         self.baseline = None if new else deepcopy(order)
         self.clear_entry()
@@ -1778,9 +1822,12 @@ class PurchaseOrderBuilderPage(BuilderPage):
                 str(line.quantity),
                 "" if line.unit_price is None else f"{line.unit_price:,.2f}",
                 line.due_date,
+                self.line_descriptions.get(description_key(line), ""),
             )
             for column, value in enumerate(values):
-                self.lines.setItem(row, column, QTableWidgetItem(value))
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.lines.setItem(row, column, item)
 
     def failed(self, error: Exception) -> None:
         self.actions["Open..."].setEnabled(self.client is not None)

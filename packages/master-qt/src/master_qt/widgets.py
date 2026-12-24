@@ -1,22 +1,24 @@
 """Shared read-only tables, saved-record selection and small page helpers."""
 
+import json
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import TypeVar
 
 from PySide6.QtCore import (
-    QAbstractAnimation, QCoreApplication, QEasingCurve, QEvent, QRect, QSize, QSortFilterProxyModel, Qt,
-    QVariantAnimation,
+    QAbstractAnimation, QByteArray, QCoreApplication, QEasingCurve, QEvent, QObject, QPoint, QRect, QSettings,
+    QSignalBlocker, QSize, QSortFilterProxyModel, Qt, QVariantAnimation,
 )
 from PySide6.QtGui import QFont, QPalette, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
-    QPushButton, QSizePolicy, QTableView, QTableWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-    QWidget,
+    QAbstractItemView, QButtonGroup, QComboBox, QDialog, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QMenu, QPushButton, QSizePolicy, QTableView, QTableWidget, QToolButton, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 import qtawesome  # after PySide6, so QtAwesome's qtpy layer binds to the same Qt
 from qms_common.theme import DARK, LIGHT, PALETTES
 
+from .app_settings import app_settings
 from .toggle_switch import ToggleSwitch
 
 W = TypeVar("W", bound=QWidget)
@@ -61,6 +63,11 @@ class SlideDrawer(QWidget):
 
     def set_expanded(self, expanded: bool, animate: bool = True) -> None:
         self.animation.set_expanded(expanded, animate)
+
+    def refresh(self) -> None:
+        """Re-measure after the content's height changed."""
+        self._slide(float(self.animation.currentValue() or 0.0))
+        self.content.setGeometry(0, self.gap, self.width(), self.content.height())
 
     def _slide(self, progress: float) -> None:
         self.setFixedHeight(round(progress * (self.gap + self.content.height())))
@@ -343,6 +350,50 @@ def table(headers: list[str], *, multiple: bool = False) -> QTableWidget:
     return widget
 
 
+class ColumnMemory(QObject):
+    """Lets the user resize and drag a table's columns and keeps that arrangement in this computer's preferences.
+
+    The arrangement is saved under ``columns/<key>`` after every change and comes back the next time the table is
+    built, unless its columns have changed since. Right-clicking the column headings offers Reset Columns.
+    """
+
+    def __init__(self, view: QTableWidget, key: str, widths: Sequence[int], settings: QSettings | None = None) -> None:
+        header = view.horizontalHeader()
+        super().__init__(header)
+        self.header = header
+        self.settings = settings if settings is not None else app_settings()
+        self.key = f"columns/{key}"
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setSectionsMovable(True)
+        header.setStretchLastSection(True)
+        view.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        for index, width in enumerate(widths):
+            header.resizeSection(index, width)
+        self.default = header.saveState()
+        self.labels = json.dumps([view.horizontalHeaderItem(index).text() for index in range(view.columnCount())])
+        saved = self.settings.value(f"{self.key}/state")
+        if self.settings.value(f"{self.key}/labels") == self.labels and isinstance(saved, QByteArray):
+            header.restoreState(saved)
+        header.sectionResized.connect(self.save)
+        header.sectionMoved.connect(self.save)
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self.menu_at)
+
+    def save(self, *_args) -> None:
+        self.settings.setValue(f"{self.key}/state", self.header.saveState())
+        self.settings.setValue(f"{self.key}/labels", self.labels)
+
+    def reset(self) -> None:
+        with QSignalBlocker(self.header):
+            self.header.restoreState(self.default)
+        self.settings.remove(self.key)
+
+    def menu_at(self, position: QPoint) -> None:
+        menu = QMenu(self.header)
+        menu.addAction("Reset Columns", self.reset)
+        menu.exec(self.header.mapToGlobal(position))
+
+
 def hint(text: str = "") -> QLabel:
     label = QLabel(text)
     label.setObjectName("hint")
@@ -488,6 +539,73 @@ class DisclosureButton(QToolButton):
             color=palette.color(QPalette.ColorGroup.Active, QPalette.ColorRole.ButtonText).name(),
             color_disabled=palette.color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText).name(),
         ))
+
+
+class DrawerBox(QGroupBox):
+    """A boxed section that folds to one line - its title and a summary - and slides `content` open below,
+    like the document strips, so seldom-needed detail stays out of the way.
+
+    With a `key`, the user's choice to keep it open or closed is remembered in this computer's preferences.
+    """
+
+    def __init__(
+        self, title: str, content: QWidget, *, key: str = "", expanded: bool = False,
+        settings: QSettings | None = None,
+    ) -> None:
+        super().__init__()
+        self.content = content
+        self.key = f"drawers/{key}" if key else ""
+        self.settings = settings if settings is not None or not key else app_settings()
+        self.expanded = False
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(0)
+        self.head = QHBoxLayout()
+        self.head.setSpacing(6)
+        self.toggle = DisclosureButton(title)
+        self.toggle.setToolTip(f"Show or hide {title}.")
+        self.toggle.clicked.connect(lambda: self.set_expanded(not self.expanded, remember=True))
+        self.head.addWidget(self.toggle)
+        self.summary = ElidedLabel()
+        self.head.addWidget(self.summary, 1)
+        layout.addLayout(self.head)
+        self.drawer = SlideDrawer(content, gap=8)
+        self.drawer.animation.valueChanged.connect(self.toggle.set_progress)
+        layout.addWidget(self.drawer)
+        content.installEventFilter(self)
+        if self.settings is not None:
+            expanded = self.settings.value(self.key, expanded, type=bool)
+        self.set_expanded(expanded, animate=False)
+
+    def set_summary(self, text: str) -> None:
+        self.summary.setText(text)
+
+    def set_expanded(self, expanded: bool, *, animate: bool | None = None, remember: bool = False) -> None:
+        self.expanded = expanded
+        self._fit()
+        self.drawer.set_expanded(expanded, self.isVisible() if animate is None else animate)
+        if remember and self.settings is not None:
+            self.settings.setValue(self.key, expanded)
+
+    def _fit(self) -> None:
+        """Size the content for the drawer's width; the drawer clips it while sliding."""
+        width = self.drawer.width() or self.content.sizeHint().width()
+        layout = self.content.layout()
+        height = layout.heightForWidth(width) if layout is not None and layout.hasHeightForWidth() else -1
+        if height < 0:
+            height = self.content.sizeHint().height()
+        if (width, height) != (self.content.width(), self.content.height()):
+            self.content.resize(width, height)
+            self.drawer.refresh()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self.content and event.type() == QEvent.Type.LayoutRequest:
+            self._fit()
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit()
 
 
 def menu_button(menu: QMenu) -> QPushButton:

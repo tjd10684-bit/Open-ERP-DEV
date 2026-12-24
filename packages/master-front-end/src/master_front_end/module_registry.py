@@ -313,11 +313,12 @@ def _sync_traveler_inspection(job, traveler):
             pending.append((child, travelers[0]))
     _, path, note = results[0]
     if len(results) > 1:
-        ready = sum(path is not None for _, path, _ in results[1:])
-        missing = [part for part, path, _ in results[1:] if path is None]
-        note += f"\nComponent inspections ready: {ready} of {len(results) - 1}."
-        if missing:
-            note += " Setup needed: " + ", ".join(missing) + "."
+        from inspection_front_end.traveler_jobs import PLAN_NEEDED
+
+        waiting = [part for part, path, part_note in results[1:] if path is None or part_note.startswith(PLAN_NEEDED)]
+        note += f"\nComponent inspections ready: {len(results) - 1 - len(waiting)} of {len(results) - 1}."
+        if waiting:
+            note += f" {PLAN_NEEDED}: " + ", ".join(waiting) + "."
     return path, note
 
 

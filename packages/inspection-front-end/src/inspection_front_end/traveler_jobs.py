@@ -17,10 +17,13 @@ from job_traveler.job_model import Job, JobTraveler
 from .document_folders import find_inspection_job, inspection_filename, inspection_line_id
 from .stores import ProductionLookups, active
 from .modules.excel_storage import (
-    Batch, InspectionWorkbook, create_workbook, file_signature, load_plan_workbook, load_workbook_data,
-    wait_for_background_save, write_erp_link, write_production_counts,
+    Batch, InspectionPlan, InspectionWorkbook, create_workbook, file_signature, load_plan_workbook,
+    load_workbook_data, save_workbook_data, wait_for_background_save, write_erp_link, write_production_counts,
 )
 from .modules.general_inspection import get_inspection_filename
+
+PLAN_NEEDED = "Inspection plan needed"
+MEASURE_AFTER_PLAN = "QC must save an inspection plan before parts can be measured."
 
 
 def ordered_quantity(production: ProductionLookups, line_id: str, customer: str, batch: Batch) -> int | None:
@@ -112,7 +115,11 @@ def update_job_header(path: Path, *, line_id: str = "", po_number: str,
 
 
 def sync_traveler_inspection(job: Job, traveler: JobTraveler) -> tuple[Path | None, str]:
-    """Called after a traveler save. Missing plans do not prevent production paperwork."""
+    """Called after a traveler save. Missing plans do not prevent production paperwork.
+
+    Without a saved plan the job is still created, so material and counts can be recorded; the note starts
+    with `PLAN_NEEDED` until QC saves the plan and it is added to the job.
+    """
     order = active().purchase_orders.load(job.purchase_order_id)
     build = active().part_builds.load(job.part_build_id)
     if order is None or build is None:
@@ -136,17 +143,13 @@ def sync_traveler_inspection(job: Job, traveler: JobTraveler) -> tuple[Path | No
                              f"explicit PO-line association before it can be reused:\n{existing}")
         update_job_header(existing, line_id=record_id, po_number=order.display_number,
                           quantity=job.quantity, part=job.part_number, revision=job.revision)
-        return existing, "Inspection job updated; recorded measurements and plan preserved."
-    plan_name = get_inspection_filename(job.revision)
-    plan_path = next((path for path in (folder / plan_name, folder / INSPECTION_PLAN_FOLDER / plan_name)
-                      if path.is_file()), None)
-    if plan_path is None:
-        return None, "Inspection setup needed: save an inspection plan, then Update Traveler to create the QC job."
-    plan = load_plan_workbook(plan_path)
-    if (plan.part_number, plan.revision, plan.customer) != (build.part_number, build.revision, build.customer):
-        raise ValueError(f"Inspection plan does not match the traveler part/customer/revision:\n{plan_path}")
-    if not plan.characteristics:
-        return None, "Inspection setup needed: the saved inspection plan has no characteristics."
+        if load_workbook_data(existing).plan.characteristics:
+            return existing, "Inspection job updated; recorded measurements and plan preserved."
+        plan = saved_plan(folder, build.part_number, build.revision, build.customer)
+        if plan is not None and adopt_plan(existing, plan):
+            return existing, "Inspection job updated; the saved inspection plan was added."
+        return existing, f"{PLAN_NEEDED}: inspection job updated. {MEASURE_AFTER_PLAN}"
+    plan = saved_plan(folder, build.part_number, build.revision, build.customer)
     # A revision/build correction must not silently abandon an inspection in the old folder.
     for candidate in root.rglob("*.xlsx"):
         if not candidate.name.startswith("~$") and inspection_line_id(candidate) == record_id:
@@ -155,9 +158,11 @@ def sync_traveler_inspection(job: Job, traveler: JobTraveler) -> tuple[Path | No
     # Publish only the complete, linked job. A synced folder may retimestamp a new file.
     with _staged_job(target) as temporary:
         create_workbook(temporary, InspectionWorkbook(
-            plan=plan, batch=Batch(batch_id=f"PO-{order.display_number}", part_number=job.part_number,
-                                  revision=job.revision, po_number=order.display_number,
-                                  expected_quantity=job.quantity),
+            plan=plan or InspectionPlan(part_number=build.part_number, revision=build.revision,
+                                        customer=build.customer),
+            batch=Batch(batch_id=f"PO-{order.display_number}", part_number=job.part_number,
+                        revision=job.revision, po_number=order.display_number,
+                        expected_quantity=job.quantity),
         ), line_id=record_id)
         try:
             rename_no_overwrite(temporary, target)
@@ -165,4 +170,76 @@ def sync_traveler_inspection(job: Job, traveler: JobTraveler) -> tuple[Path | No
             raise FileExistsError(
                 f"An inspection workbook already exists. Review it before trying again:\n{target}"
             ) from error
+    if plan is None:
+        return target, (f"{PLAN_NEEDED}: inspection job created without a plan so material and counts can be "
+                        f"recorded. {MEASURE_AFTER_PLAN}")
     return target, "Inspection job created from the saved plan."
+
+
+def saved_plan(folder: Path, part_number: str, revision: str, customer: str) -> InspectionPlan | None:
+    """The part's saved inspection plan, or None while QC has not saved one with characteristics."""
+    name = get_inspection_filename(revision)
+    path = next((path for path in (folder / name, folder / INSPECTION_PLAN_FOLDER / name) if path.is_file()), None)
+    if path is None:
+        return None
+    plan = load_plan_workbook(path)
+    if (plan.part_number, plan.revision, plan.customer) != (part_number, revision, customer):
+        raise ValueError(f"Inspection plan does not match the traveler part/customer/revision:\n{path}")
+    return plan if plan.characteristics else None
+
+
+def _same(first: str, second: str) -> bool:
+    return first.strip().casefold() == second.strip().casefold()
+
+
+def adopt_plan(path: Path, plan: InspectionPlan) -> bool:
+    """Give a job created before QC saved its plan that plan. Jobs that already have one are never changed."""
+    wait_for_background_save(path)
+    signature = file_signature(path)
+    inspection = load_workbook_data(path)
+    batch = inspection.batch
+    if inspection.plan.characteristics or inspection.measurements or not plan.characteristics or not (
+        _same(batch.part_number, plan.part_number) and _same(batch.revision, plan.revision)
+        and _same(inspection.plan.customer, plan.customer)
+    ):
+        return False
+    inspection.plan = plan
+    if file_signature(path) != signature:
+        raise ValueError("The inspection workbook changed. Reload it before saving.")
+    save_workbook_data(path, inspection)
+    return True
+
+
+def adopt_waiting_plan(path: Path, inspection: InspectionWorkbook | None = None) -> bool:
+    """When a job still waiting for its plan is opened, add the plan QC has saved in its folder since.
+
+    Pass the job's `inspection` when it has just been read, to skip reading it again.
+    """
+    inspection = inspection or load_workbook_data(path)
+    if inspection.plan.characteristics:
+        return False
+    try:
+        plan = saved_plan(path.parent, inspection.batch.part_number, inspection.batch.revision,
+                          inspection.plan.customer)
+    except (OSError, ValueError):
+        return False  # A wrong plan file is reported when the traveler is updated; opening still works.
+    return plan is not None and adopt_plan(path, plan)
+
+
+def fill_waiting_jobs(folder: Path, plan: InspectionPlan) -> tuple[list[Path], list[str]]:
+    """After QC saves a plan, add it to the part folder's jobs still waiting for one: (filled, problems)."""
+    if folder.name.casefold() == INSPECTION_PLAN_FOLDER.casefold():
+        folder = folder.parent
+    filled: list[Path] = []
+    problems: list[str] = []
+    if not plan.characteristics:
+        return filled, problems
+    for path in sorted(folder.glob("*INSPECTION PO*.xlsx")):
+        if path.name.startswith("~$"):
+            continue
+        try:
+            if adopt_plan(path, plan):
+                filled.append(path)
+        except (OSError, ValueError) as error:
+            problems.append(f"{path.name}: {error}")
+    return filled, problems

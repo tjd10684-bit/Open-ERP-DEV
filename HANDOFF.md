@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -26,7 +26,16 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Stopping point (2026-12-23, evening):** Committed the Linux server install kit and its
+- **Stopping point (2026-12-24):** Next session: review this batch of shop changes before
+  release. Qt PO Lines shows descriptions and remembers column order and widths. Job Builder
+  folds Job Info and Assembly Components into drawers and previews a whole PO before batch
+  traveler saves and PDF replacement. Quality Builder's Save Job settles pending writes and
+  checks the workbook. A missing plan no longer blocks saw work: the linked workbook accepts
+  material and counts. Saving the plan or reopening a waiting job adds its first matching plan.
+  During development the Quality Builder test process stopped with Windows `0xC0000374`
+  at the plan-editor save after 25 tests. Removing a redundant workbook read on open let
+  the full file pass (62 tests); the underlying native cause is unconfirmed.
+- **Server work (2026-12-23, evening):** Committed the Linux server install kit and its
   [guide](./docs/linux-server-install.md), the move of the shared sign-in, module-list and
   restore code into `erp_api`, and the Qt **Server Accounts** window (Open work, server-move
   item 10), so the owner can add everyone from a PC after the first administrator. Nothing has
@@ -106,7 +115,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The startup workspace chooser (owner-requested, 2026-12-23) lists workspaces by file name with
   Employee # first; **Open Existing...** carries Create Local and Example under its arrow, and
   right-click removes a list entry. It has no parent window, so it gets its own taskbar button.
-- **Latest validation:** After the Qt Server Accounts window (2026-12-23 evening), the full
+- **Latest validation:** On 2026-12-24 the full parallel suite passed **4,121 of 4,124 tests
+  in 26 groups**. The Tk calendar keyboard test failed for both themes and the Qt document
+  folder relocation test timed out. Both files passed on a sequential rerun (71 tests).
+  After the Qt Server Accounts window (2026-12-23 evening), the full
   parallel suite passed **4,107 of 4,108 tests in 26 groups**; the one failure was the known Tk
   calendar arrow-key test, whose file then passed alone (65). After the Linux server install kit and the `erp_api` module move
   (2026-12-23), the full parallel suite passed **4,101 of 4,103 tests in 24 groups** in 5 min 49 s.

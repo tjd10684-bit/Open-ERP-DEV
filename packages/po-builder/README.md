@@ -94,6 +94,10 @@ module's schema follows.
   click-to-sort any column) listing every saved part build in the shared database, matching
   Part Builder's own "Open Part Build" dialog. Selecting one stages its Part # and Revision in
   the Add PO Line panel.
+- **PO Lines (Qt)** shows each linked part build's description. Older unlinked lines use a
+  customer, part number and revision match. Drag headings to reorder columns or drag their
+  edges to resize them. The layout is saved locally for this user. Right-click a heading
+  and choose **Reset Columns** to restore the defaults.
 - **Add PO Line** - labels sit above the aligned Part #, Revision, Quantity and Due Date inputs;
   Revision and Quantity use matching compact widths.
   **Unit Price**, above Due Date, is optional. On a Release, selecting the parent Blanket

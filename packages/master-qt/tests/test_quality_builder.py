@@ -39,7 +39,7 @@ from master_qt import quality_builder, quality_inspection, quality_plan, shell
 from master_qt.connection import WorkspaceSession
 from master_qt.date_field import DateField
 from master_qt.production_counts import CountDialog
-from master_qt.quality_builder import NO_WORKSPACE, NOT_PREPARED, OPENED, QualityBuilderPage
+from master_qt.quality_builder import NO_WORKSPACE, NOT_PREPARED, OPENED, WAITING_FOR_PLAN, QualityBuilderPage
 from master_qt.quality_drawing import DrawingWindow, PdfDocument
 from master_qt.quality_equipment import EquipmentSetupDialog
 from master_qt.quality_results import NO_JOB
@@ -1431,7 +1431,7 @@ def test_choose_po_opens_linked_inspection_and_hides_closed_lines(app, shop, mes
             )
             assert info.current_job_path == path
             pickers_choice.append(open_order.line_items[0].entity_id)
-            info.create_button.click()
+            info.choose_po.click()
             wait_for(app, lambda: not info.busy)
             assert info.current_job_path != path and info.po_number.text() == "OPEN", messages.shown
             info.save_details("New Inspector", "2026-12-16", "4")
@@ -1441,6 +1441,15 @@ def test_choose_po_opens_linked_inspection_and_hides_closed_lines(app, shop, mes
             assert saved.batch.inspection_date == "2026-12-16"
             assert saved.plan.characteristics[0].description == "Length"
             assert quality_builder.inspection_line_id(info.current_job_path) == open_order.line_items[0].entity_id
+
+            info.save_button.click()
+            wait_for(app, lambda: not info.busy)
+            assert info.status.text().startswith("Job saved ") and info.current_job_path.name in info.status.text()
+            saved.batch.inspector = "Another Station"
+            save_workbook_data(info.current_job_path, saved)
+            info.save_button.click()
+            wait_for(app, lambda: not info.busy)
+            assert messages.shown[-1] == ("critical", "Save Job", "The job changed. Reload it before saving.")
         finally:
             page.close()
 
@@ -2166,3 +2175,29 @@ def test_quality_builder_opens_in_shell_fits_and_guards_close(app, shop, tmp_pat
         finally:
             window.close()
     assert stopped == [True]
+
+def test_job_without_a_plan_opens_for_production_and_takes_the_plan_when_qc_saves_it(app, shop, messages):
+    plan_file = shop.folder / get_inspection_filename("A")
+    plan = load_plan_workbook(plan_file)
+    plan_file.unlink()
+    _order, _traveler, path = linked_inspection(shop.build)
+    assert not load_workbook_data(path).plan.characteristics
+    with LocalApiServer() as server:
+        page = QualityBuilderPage(ApiClient(server.base_url, server.token), "Pat Inspector")
+        try:
+            info = page.job_info
+            info._open(path, quality_builder.open_job(path))
+            assert messages.shown[-1] == ("information", "Job Loaded", f"Loaded:\n{path.name}\n\n{WAITING_FOR_PLAN}")
+            assert info.status.text() == WAITING_FOR_PLAN
+            assert info.save_button.isEnabled() and info.use_tag_button.isEnabled()
+
+            editor = page.plan_view
+            editor._add_characteristics(plan.characteristics)
+            editor.save_plan()
+            wait_for(app, lambda: not editor.busy and messages.shown[-1][1] == "Saved")
+            assert f"Added to 1 job(s) that were waiting for it:\n{path.name}" in messages.shown[-1][2]
+            assert [item.balloon for item in load_workbook_data(path).plan.characteristics] == [1]
+            assert [item.balloon for item in page.inspection.plan.characteristics] == [1]
+            assert info.status.text() == "The saved inspection plan was added to this job. Parts can now be measured."
+        finally:
+            page.close()

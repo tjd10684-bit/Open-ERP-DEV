@@ -5,13 +5,15 @@ from openpyxl import load_workbook
 
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
-from inspection_front_end.document_folders import find_inspection_job
+from inspection_front_end.document_folders import find_inspection_job, inspection_line_id
 from inspection_front_end.modules.excel_storage import (
-    Characteristic, InspectionPlan, Part, Measurement, create_plan_workbook, file_signature, load_workbook_data,
-    save_workbook_data,
+    Characteristic, InspectionPlan, Part, Measurement, create_plan_workbook, create_workbook, file_signature,
+    load_workbook_data, save_plan_workbook, save_workbook_data,
 )
 from inspection_front_end.modules.general_inspection import get_inspection_filename
-from inspection_front_end.traveler_jobs import sync_traveler_inspection, update_production_counts
+from inspection_front_end.traveler_jobs import (
+    PLAN_NEEDED, adopt_waiting_plan, fill_waiting_jobs, sync_traveler_inspection, update_production_counts,
+)
 from job_traveler.traveler_factory import build_job_and_traveler
 from part_builder.folders import ensure_part_build_folder
 from part_builder.part_model import PartBuild, OperationLine
@@ -19,6 +21,7 @@ from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common import database, document_store
+from qms_common.document_store import INSPECTION_PLAN_FOLDER
 from qms_common.inspection_documents import ProductionCounts
 
 
@@ -44,11 +47,50 @@ def setup(tmp_path, monkeypatch):
     return job, traveler, folder, plan, order
 
 
-def test_missing_plan_is_explicit_and_does_not_create_job(setup):
+def test_missing_plan_creates_a_waiting_job_that_takes_the_plan_once_saved(setup):
     job, traveler, folder, plan, order = setup
+    plan_file = folder / get_inspection_filename("A")
+    create_plan_workbook(plan_file, replace(plan, characteristics=[]))
     path, note = sync_traveler_inspection(job, traveler)
-    assert path is None and "setup needed" in note
-    assert not list(folder.glob("*INSPECTION PO*.xlsx"))
+    assert note.startswith(PLAN_NEEDED) and "created without a plan" in note
+    waiting = load_workbook_data(path)
+    assert not waiting.plan.characteristics and waiting.plan.customer == "Example"
+    assert (waiting.batch.po_number, waiting.batch.expected_quantity) == ("123", 5)
+    assert inspection_line_id(path) == job.purchase_order_line_item_id
+
+    again, note = sync_traveler_inspection(job, traveler)
+    assert again == path and note.startswith(PLAN_NEEDED)
+    save_plan_workbook(plan_file, plan)
+    again, note = sync_traveler_inspection(job, traveler)
+    assert again == path and note == "Inspection job updated; the saved inspection plan was added."
+    assert [item.balloon for item in load_workbook_data(path).plan.characteristics] == [1]
+    assert inspection_line_id(path) == job.purchase_order_line_item_id
+
+
+def test_saved_plan_fills_only_jobs_still_waiting_for_one(setup):
+    job, traveler, folder, plan, _order = setup
+    waiting, _ = sync_traveler_inspection(job, traveler)
+    planned = folder / "P-1 INSPECTION PO 999.xlsx"
+    workbook = load_workbook_data(waiting)
+    workbook.plan = replace(plan, characteristics=[Characteristic(balloon=7, nominal=2, plus_tolerance=.1)])
+    create_workbook(planned, workbook)
+    before = planned.read_bytes()
+
+    filled, problems = fill_waiting_jobs(folder / "INSPECTION PLAN", plan)
+    assert filled == [waiting] and not problems
+    assert [item.balloon for item in load_workbook_data(waiting).plan.characteristics] == [1]
+    assert planned.read_bytes() == before
+    assert fill_waiting_jobs(folder, plan) == ([], [])
+
+
+def test_opening_a_waiting_job_adds_the_plan_saved_since(setup):
+    job, traveler, folder, plan, _order = setup
+    path, _ = sync_traveler_inspection(job, traveler)
+    assert not adopt_waiting_plan(path)
+    create_plan_workbook(folder / INSPECTION_PLAN_FOLDER / get_inspection_filename("A"), plan)
+    assert adopt_waiting_plan(path)
+    assert [item.balloon for item in load_workbook_data(path).plan.characteristics] == [1]
+    assert not adopt_waiting_plan(path)
 
 
 def test_unchanged_traveler_update_does_not_rewrite_inspection(setup):

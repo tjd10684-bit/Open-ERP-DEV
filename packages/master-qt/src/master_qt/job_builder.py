@@ -35,6 +35,7 @@ from qms_common.record_folders import JOB, move_record_folder, planned_move
 from qms_common.session_core import DraftRecord, DraftStore, SessionSaveResult
 
 from .date_field import date_input_dialog
+from .batch_travelers import SKIP, BatchPlanDialog, obsolete_builds, plan_batch, run_line, summary_text, sync_inspection
 from .document_panel import DocumentList, DocumentSource, DocumentStrip
 from .editing import button
 from .generated_files import (
@@ -43,7 +44,7 @@ from .generated_files import (
 from .pdf_packet import choose_packet
 from .part_search import PartPicker
 from .requests import RequestOwner, api_context
-from .widgets import PO_CUSTOMER_FILTER, RecordPicker, set_notice, set_style_property, table
+from .widgets import PO_CUSTOMER_FILTER, DrawerBox, RecordPicker, set_notice, set_style_property, table
 
 COMPONENT_JOB_ROLE = Qt.ItemDataRole.UserRole + 1
 COMPONENT_BASE_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -92,20 +93,6 @@ def read_order(
 
 def quantity_text(value: float) -> str:
     return f"{value:g}"
-
-
-def obsolete_builds(client: ApiClient, build_id: str) -> list[PartBuild]:
-    root = client.part_build(build_id)
-    if root is None:
-        raise ValueError("The selected part build no longer exists. Review the PO line and choose it again.")
-    loaded: dict[str, PartBuild | None] = {root.entity_id: root}
-
-    def load(entity_id: str) -> PartBuild | None:
-        if entity_id not in loaded:
-            loaded[entity_id] = client.part_build(entity_id)
-        return loaded[entity_id]
-
-    return [build for build, _quantity in root.component_requirements(load) if build.is_obsolete]
 
 
 def plan_job_folder_move(client: ApiClient, job: Job) -> JobFolderPlan:
@@ -265,11 +252,21 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         self.po_lines.itemSelectionChanged.connect(self._line_selected)
         self.po_lines.cellDoubleClicked.connect(lambda _row, _column: self._retry_line())
         lines_layout.addWidget(self.po_lines)
+        batch_row = QHBoxLayout()
+        self.batch_button = QPushButton("Batch Travelers + PDFs...")
+        self.batch_button.setToolTip(
+            "Create or update the traveler of every ready line on this PO and write their PDFs. "
+            "Shows what will happen to each line first."
+        )
+        self.batch_button.clicked.connect(self.batch_travelers)
+        batch_row.addWidget(self.batch_button)
+        batch_row.addStretch()
+        lines_layout.addLayout(batch_row)
         layout.addWidget(lines_group)
 
-        header = QGroupBox("Job Info - from selected PO line (read-only)")
-        grid = QGridLayout(header)
-        grid.setContentsMargins(12, 18, 12, 12)
+        info = QWidget()
+        grid = QGridLayout(info)
+        grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(8)
         grid.setColumnStretch(1, 1)
@@ -294,7 +291,9 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         self.stock_label.setWordWrap(True)
         grid.addWidget(self.stock_label, 4, 0, 1, 3)
         grid.addWidget(self.actions["Update Stock..."], 4, 3, Qt.AlignmentFlag.AlignRight)
-        layout.addWidget(header)
+        self.job_info = DrawerBox("Job Info", info, key="job_builder/job_info")
+        self.job_info.setToolTip("Read-only: these details come from the selected PO line. Change them in PO Builder.")
+        layout.addWidget(self.job_info)
 
         documents_strip = DocumentStrip(client, JOB_DOCUMENTS, drop_area=body)
         self.documents = documents_strip.panel
@@ -303,9 +302,9 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         self.review_status = self.hint("Select a PO line.")
         layout.addWidget(self.review_status)
 
-        self.component_group = QGroupBox("Assembly Components")
-        components_layout = QVBoxLayout(self.component_group)
-        components_layout.setContentsMargins(12, 18, 12, 12)
+        components = QWidget()
+        components_layout = QVBoxLayout(components)
+        components_layout.setContentsMargins(0, 0, 0, 0)
         self.components = QTreeWidget()
         self.components.setHeaderLabels(["Type", "Part / Requirement", "Rev", "Required Qty", "Due Date", "Readiness"])
         self.components.setMinimumHeight(140)
@@ -320,6 +319,7 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         component_actions.addWidget(self.component_readiness, 1)
         component_actions.addWidget(self.actions["Component PDF..."])
         components_layout.addLayout(component_actions)
+        self.component_group = DrawerBox("Assembly Components", components, key="job_builder/components")
         self.component_group.hide()
         layout.addWidget(self.component_group)
 
@@ -591,7 +591,7 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         if client is None:
             return
         po_id = review.order.entity_id
-        sync_inspection = not self.inspection_open()
+        inspection_open = self.inspection_open()
 
         def write():
             job, traveler = self.store.save_reviewed(
@@ -600,17 +600,7 @@ class JobBuilderPage(RequestOwner, QScrollArea):
                 received_overrides=received_overrides or None,
                 allow_component_removal=bool(removed_components),
             )
-            if not sync_inspection:
-                note = "Inspection open. Close the job and Update Traveler to sync inspection."
-            else:
-                from master_front_end import module_registry
-
-                try:
-                    with api_context(client):
-                        module_registry.set_api_client(client)
-                        _, note = module_registry._sync_traveler_inspection(job, traveler)
-                except (RuntimeError, ValueError, OSError) as error:
-                    note = f"Inspection not synced: {error}"
+            note, _synced = sync_inspection(client, job, traveler, inspection_open)
             folder_plan = plan_job_folder_move(client, job) if traveler_id else None
             return job, traveler, note, folder_plan
 
@@ -628,6 +618,64 @@ class JobBuilderPage(RequestOwner, QScrollArea):
                 self.load_order(po_id, line_id, traveler.entity_id)
 
         self._start("Saving reviewed traveler...", write, saved)
+
+    def batch_travelers(self) -> None:
+        store, client, order = self.store, self.client, self.order
+        if store is None or client is None or order is None or self.busy:
+            return
+        if self.has_unsaved_changes():
+            if not self._confirm_discard_component_edits():
+                return
+            self._clear_component_edits()
+        self._start(
+            "Checking every line on this PO...", lambda: plan_batch(store, client, order),
+            lambda plan: self._batch_planned(order, plan),
+        )
+
+    def _batch_planned(self, order: PurchaseOrder, plan) -> None:
+        self._set_busy(False)
+        store, client = self.store, self.client
+        if store is None or client is None:
+            return
+        if BatchPlanDialog(self, order, plan).exec() != QDialog.DialogCode.Accepted:
+            self._restore_component_status()
+            return
+        work = [item for item in plan if item.action != SKIP]
+        results = []
+        inspection_open = self.inspection_open()
+
+        def step(index: int) -> None:
+            if index == len(work):
+                self._batch_finished(order, plan, results)
+                return
+            item = work[index]
+
+            def done(result) -> None:
+                results.append(result)
+                self._set_busy(False)
+                step(index + 1)
+
+            self._start(
+                f"Batch {index + 1} of {len(work)}: {item.label}...",
+                lambda: run_line(store, client, order, item, inspection_open=inspection_open), done,
+            )
+
+        step(0)
+
+    def _batch_finished(self, order: PurchaseOrder, plan, results) -> None:
+        text = summary_text(plan, results)
+        self.notice.setText(text.splitlines()[0])
+        if any(result.done in ("Created", "Updated") for result in results):
+            self.changed.emit()
+        self.load_order(order.entity_id, self.line_id)
+        pdfs = [path for result in results for path in result.pdfs]
+        if pdfs:
+            complete_generated_files(
+                self, "Batch Travelers + PDFs", pdfs, downloads_subfolder="Open ERP - Travelers",
+                erp_message="ERP copies were saved in each job's folder.", details=text,
+            )
+        else:
+            QMessageBox.information(self, "Batch Travelers + PDFs", text)
 
     def _confirm_obsolete_part_use(self, builds: list[PartBuild]) -> bool:
         for build in builds:
@@ -1186,6 +1234,7 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         self.actions["Create Traveler"].setEnabled(bool(ready and self.line_review.tree))
         self.actions["Update Stock..."].setEnabled(ready and self.stock_allowed)
         self.relink.setEnabled(ready)
+        self.batch_button.setEnabled(connected and not busy and self.order is not None)
         self._update_output_actions(busy)
 
     def _set_summaries(self, summaries: list[dict[str, str]]) -> None:
@@ -1238,6 +1287,7 @@ class JobBuilderPage(RequestOwner, QScrollArea):
             builds = ", ".join(f"{build['part_number']} (Rev {build['revision']})" for build in review.relink_candidates)
             text = f"Select Relink Part Build to repair this PO line. Matching builds: {builds}."
             self.relink.show()
+            self.job_info.set_expanded(True)
             self._set_busy(False)
         else:
             text = "This PO line has no available matching part build. Link a saved build in PO Builder first."
@@ -1251,6 +1301,10 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         for key, value in expected_header(order, line).items():
             self.fields[key].setText(str(value))
         self.fields["po_number"].setText(order.display_number)
+        self.job_info.set_summary(
+            f"PO {order.display_number}  |  {order.customer}  |  {line.part_number} Rev {line.revision or '-'}  |  "
+            f"Qty {line.quantity}  |  Due {line.due_date}"
+        )
         self._show_stock()
 
     def _stock(self, customer: str, part_number: str, revision: str, quantity: int):
@@ -1345,6 +1399,9 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         self.component_readiness.setText(
             f"Ready: {ready} of {len(requirements) + len(jobs)} (informational). "
             "Select a manufactured row for its PDF. Double-click to edit a due date or receipt."
+        )
+        self.component_group.set_summary(
+            f"{len(jobs)} made, {len(requirements)} purchased  |  Ready: {ready} of {len(requirements) + len(jobs)}"
         )
         self.component_group.show()
 

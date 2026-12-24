@@ -164,7 +164,8 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
     draft, save the quote to record the reminder. Regenerating preserves existing reminders.
     **Follow-up** edits or clears the reminder.
 - **PO Builder:** customer/PO header, order type and parent Blanket, plus ordered part/quantity/
-  unit-price/due-date lines. Opens the newest non-INT PO on entry or another saved PO from the API;
+  unit-price/due-date lines. PO Lines shows part descriptions and remembers column widths and
+  order locally; right-click a heading for **Reset Columns**. Opens the newest non-INT PO on entry or another saved PO from the API;
   search saved POs by number or customer, choose a registered customer or type an unregistered
   name, and use **Load Part Build...** to search by part number or customer, or choose a
   part-number suggestion. Adding a line requires an
@@ -186,7 +187,11 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
 - **Job Builder:** PO-driven traveler review. Opens the newest open PO on entry, or another one
   via Find PO / Choose PO...; lists its lines with shelf stock and traveler status (Saved
   traveler, Not created, OUT OF SYNC); shows the selected line's job info, saved or previewed
-  operation steps and assembly components. Previews do not save. Create or update a traveler
+  operation steps and assembly components. **Job Info** and **Assembly Components** fold to
+  one-line summaries and remember their open state locally. **Batch Travelers + PDFs...**
+  previews Create, Update, PDF only or Skip with reasons for every line, regardless of stock.
+  Run replaces traveler and component PDFs in job folders, copies them to Downloads and
+  reports skipped lines and inspection or output problems. Previews do not save. Create or update a traveler
   after review, relink a build, edit component due dates or Received status, and update stock
   with Crystal Ball access (leave the count blank to clear it). **Job Documents** accepts file
   drops anywhere on the page and lets you add, open, reveal or remove stored files.
@@ -194,7 +199,7 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   is disabled while edits are pending, and changing lines asks before discarding them. Save a
   local recovery draft on close or session timeout, then use Job Builder > Resume Draft... to
   restore it. Drafts are version-checked and retained if the PO or assembly changed. Traveler
-  saves attempt to sync inspections from existing plans. Before a rebuild, Qt rechecks and
+  saves prepare inspection workbooks even while waiting for a plan. Before a rebuild, Qt rechecks and
   confirms obsolete part builds; updates confirm when saved component jobs will be removed.
   After an update, Job Builder offers to move the job folder if PO details changed its target.
   **Generate PDF** prints the saved instructions and QR to the job folder and Downloads.
@@ -275,8 +280,11 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   and respects prior-year locks.
 - **Quality Builder:** opens saved inspection jobs and runs them. Job Info: Load Job (any job
   workbook), Choose PO / Inspection (Hide closed lines on by default) or a traveler scan opens the
-  line's saved inspection. If missing, confirm creation from a matching saved plan; the scan field
-  then clears and reads "Inspection ready for this traveler." The new workbook is saved with its
+  line's saved inspection. If missing, confirm creation. A missing or empty plan warns without
+  blocking material, counts or job details. Saving the revision's plan fills matching waiting
+  jobs; reopening one also checks for a plan. Existing plans and measurements stay intact.
+  **Save Job** finishes pending result saves and verifies job details and counts without
+  changing autosave. The new workbook is saved with its
   hidden PO link in one write and never replaces a file another PC created meanwhile. Job fields sit
   in two columns, **Job** (PO, quantity, inspector, date) and **Material** (tag scan and
   certificate), which stack only on a narrow window. The Inspection Date picker saves to the job
