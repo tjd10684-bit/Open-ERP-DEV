@@ -1,5 +1,6 @@
 """Prepare local workspaces and start their private API."""
 
+from collections.abc import Callable
 import logging
 from pathlib import Path
 
@@ -49,20 +50,38 @@ def prepare_database(database_path: Path) -> None:
     refresh_cpi(database_path, force=True)
 
 
-def start_local_api(database_path: Path, *, prepare_workspace=None):
+class LocalApiStartupError(RuntimeError):
+    """Loopback service unavailable before any preparation request was sent."""
+
+
+def start_local_api(
+    database_path: Path, *, prepare_workspace=None, progress: Callable[[str], None] | None = None,
+):
     """Start the loopback API, prepare the workspace, and return (server, client)."""
-    from erp_api.client import ApiClient
+    from erp_api.client import ApiClient, ApiError
     from erp_api.local import LocalApiServer
 
     prepare = prepare_database if prepare_workspace is None else prepare_workspace
-    server = LocalApiServer(workspace_preparer=lambda: prepare(database_path))
+    try:
+        server = LocalApiServer(start_timeout=30, workspace_preparer=lambda: prepare(database_path))
+    except (OSError, RuntimeError) as error:
+        raise LocalApiStartupError(str(error)) from error
     try:
         client = ApiClient(server.base_url, server.token)
-        health = client.health()
+        try:
+            health = client.health()
+        except ApiError as error:
+            if error.status is None and isinstance(error.__cause__, OSError):
+                raise LocalApiStartupError(str(error)) from error
+            raise
         if not isinstance(health, dict) or health.get("status") != "ok" \
                 or health.get("api_version") != "1":
             raise RuntimeError("The local Open ERP API is not ready or is incompatible with this desktop.")
-        client.prepare_workspace()
+        if progress:
+            progress("Preparing database tables")
+        client.prepare_workspace(timeout=120)
+        if progress:
+            progress("Verifying workspace identity")
         identity = client.workspace()
         if identity["backend"] != "sqlite":
             raise RuntimeError("The selected local workspace is not using SQLite.")

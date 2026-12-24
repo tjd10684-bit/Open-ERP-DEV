@@ -14,6 +14,7 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from qms_common.gui_helpers import application_has_focus, bind_within, center_window
+from qms_common.inspection_documents import tolerance_text
 from qms_common.session import jsonable, read_variables, write_variables
 
 from datetime import datetime
@@ -1340,12 +1341,7 @@ class InspectionFrame(ttk.Frame):
             self.nominal_var.set("-")
         else:
             self.nominal_var.set(str(characteristic.nominal))
-        if characteristic.plus_tolerance is None or characteristic.minus_tolerance is None:
-            self.tolerance_var.set("-")
-        else:
-            self.tolerance_var.set(
-                f"+{characteristic.plus_tolerance} / -{characteristic.minus_tolerance}"
-            )
+        self.tolerance_var.set(tolerance_text(characteristic))
         self.type_var.set(characteristic.measurement_type)
         self.asset_tag_var.set(
             self._asset_tag_display_for(characteristic.asset_tag, characteristic.asset_id)

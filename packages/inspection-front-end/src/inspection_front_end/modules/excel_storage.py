@@ -62,6 +62,8 @@ class Characteristic:
     indicator_asset_tag: str = ""
     indicator_asset_id: str = ""
     indicator_reversed: bool = False
+    drawing_callout: str = ""
+    manual_limits: bool = False
 
 
 @dataclass
@@ -507,7 +509,11 @@ def _write_characteristics(
             characteristic.indicator_asset_tag,
             characteristic.indicator_asset_id,
             "Yes" if characteristic.indicator_reversed else "",
+            characteristic.drawing_callout,
+            "Yes" if characteristic.manual_limits else "",
         ))
+        if characteristic.drawing_callout:
+            sheet.cell(row, CHARACTERISTIC_HEADERS.index("Drawing Callout") + 1).data_type = "s"
     _style_header(sheet, len(CHARACTERISTIC_HEADERS))
     end = max(2, len(characteristics) + 1)
     _add_table(sheet, f"A1:{_column_letter(len(CHARACTERISTIC_HEADERS))}{end}", "Characteristics", Table, TableStyleInfo)

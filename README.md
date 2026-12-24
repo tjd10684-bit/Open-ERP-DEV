@@ -207,10 +207,12 @@ python -m venv .venv
 .\.venv\Scripts\pip install -e .\packages\finance
 .\.venv\Scripts\pip install -e .\packages\erp-api
 .\.venv\Scripts\pip install -e .\packages\master-front-end
+.\.venv\Scripts\pip install -e .\packages\master-qt
 .\.venv\Scripts\python.exe -m pip install pytest zxing-cpp
 ```
 
-Then run the whole suite with the `open-erp` console script (installed by `master-front-end`),
+Launch the Qt desktop with `open-erp-qt` (installing `master-qt` also installs the English
+model for offline drawing OCR). Use `open-erp` for the legacy Tk client,
 or launch a single module standalone with its own console script (`inspection-front-end`,
 `metrology`, `part-builder`, `quote-builder`, `po-builder`, `job-traveler`, `customer-registry`,
 `invoicing`, `master-schedule`, `crystal-ball`, `expense-tracker`, `finance`, `material-planner`, `tooling-library`) - see that module's README.
@@ -297,11 +299,11 @@ workbooks, certificates or Sales documents: back up those separately. A restored
 preserves document links, but a new computer may still need **Database > Document Folder... >
 Locate...** to find the actual files.
 
-The Qt startup chooser checks a database read-only when you open it and refuses it as Corrupt,
-Unavailable or Not checked; missing/disconnected files and inconclusive checks are not called
-corrupt. Ready means SQLite's quick check passed, not a full business-data audit; opening still
-checks again. (The legacy Tk chooser also labels every recent database in the background and has
-**Recheck**.)
+The Qt startup chooser shows each opening step and retries temporary file, lock and local API
+startup failures. A missing file or inconclusive check is not treated as corruption. Ready means
+SQLite's read-only quick check passed, not a full business-data audit. Use **Copy Progress**
+while waiting, or **Troubleshoot...** on the chooser or Help menu to check the selected file
+or an update and copy a report without paths or raw logs. These checks cannot confirm cloud sync.
 **Recover Database...** is available before opening anything: choose an intact SQLite backup
 or JSON snapshot exports and an unused destination filename. A successfully recovered database
 is checked before opening. A startup schema/preparation failure returns to the chooser rather

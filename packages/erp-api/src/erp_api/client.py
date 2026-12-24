@@ -464,8 +464,8 @@ class ApiClient:
             raise ApiError("The Open ERP API returned an invalid workspace identity.") from error
         return data
 
-    def prepare_workspace(self) -> None:
-        if self._request("POST", "/v1/workspace/prepare") is not None:
+    def prepare_workspace(self, *, timeout: float | None = None) -> None:
+        if self._request("POST", "/v1/workspace/prepare", timeout=timeout) is not None:
             raise ApiError("The Open ERP API returned an unexpected response.")
 
     def _settings(self, method: str, key: str, payload: Any = None) -> Any:

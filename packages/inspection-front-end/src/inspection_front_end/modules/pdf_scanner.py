@@ -3,13 +3,75 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import re
+import sys
 from pathlib import Path
 from typing import Optional
 
 
 class PdfScanError(RuntimeError):
     """Raised when a PDF cannot be scanned."""
+
+
+@dataclass(frozen=True)
+class CalloutScan:
+    text: str
+    preview: bytes
+    used_ocr: bool
+
+
+def ocr_callout(preview: bytes) -> str:
+    """Recognize only the rendered selection using MuPDF's local Tesseract engine."""
+    import fitz
+
+    try:
+        import tessdata
+    except ImportError as error:
+        raise PdfScanError("OCR requires the tessdata.fast-eng package. Install it or repair Open ERP.") from error
+    bundle = getattr(sys, "_MEIPASS", None)
+    folder = Path(bundle) / "share" / "tessdata" if bundle else Path(tessdata.data_path())
+    if not (folder / "eng.traineddata").is_file():
+        raise PdfScanError("The English OCR model is missing. Reinstall tessdata.fast-eng or repair Open ERP.")
+    try:
+        pdf = fitz.Pixmap(preview).pdfocr_tobytes(language="eng", tessdata=str(folder))
+        with fitz.open("pdf", pdf) as result:
+            text = " ".join(result[0].get_text().split())
+    except (OSError, fitz.FileDataError, ValueError, fitz.mupdf.FzErrorBase) as error:
+        raise PdfScanError(f"Could not read the selection with OCR: {error}") from error
+    if not text:
+        raise PdfScanError("No text found. Draw a box around one complete callout or enter it manually.")
+    return text
+
+
+def scan_callout(pdf_path: str | Path, page_number: int, box: tuple[float, float, float, float]) -> CalloutScan:
+    """Read a single stored balloon rectangle, not the rest of the page or the drawing."""
+    import fitz
+
+    if not all(math.isfinite(value) for value in box) or box[0] >= box[2] or box[1] >= box[3]:
+        raise PdfScanError("Set a valid balloon location before scanning.")
+    try:
+        with fitz.open(pdf_path) as document:
+            if not document.is_pdf or document.needs_pass:
+                raise PdfScanError("Choose an unlocked inspection PDF.")
+            if not 1 <= page_number <= len(document):
+                raise PdfScanError(f"Page {page_number} is not in this drawing. Set the location again.")
+            page = document[page_number - 1]
+            # Text coordinates are unrotated, but get_pixmap clips in displayed coordinates.
+            clip = fitz.Rect(box)
+            shown = clip * page.rotation_matrix
+            if shown.is_empty or not page.rect.contains(shown):
+                raise PdfScanError("The balloon location is outside the page. Set the location again.")
+            text = " ".join(page.get_text("text", clip=clip).split())
+            # Keep even an accidentally large selection bounded on wide-format drawings.
+            dpi = min(400, int(72 * 2000 / max(shown.width, shown.height)))
+            if dpi < 72:
+                raise PdfScanError("Select a smaller area around one callout.")
+            pixmap = page.get_pixmap(clip=shown, dpi=dpi, colorspace=fitz.csRGB, alpha=False)
+            preview = pixmap.tobytes("png")
+    except (OSError, fitz.FileNotFoundError, fitz.FileDataError, ValueError, fitz.mupdf.FzErrorBase) as error:
+        raise PdfScanError(f"Could not scan the selected PDF area: {error}") from error
+    return CalloutScan(text or ocr_callout(preview), preview, not text)
 
 
 @dataclass

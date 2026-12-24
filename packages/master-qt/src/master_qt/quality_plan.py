@@ -10,13 +10,15 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -24,6 +26,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
@@ -55,6 +58,7 @@ from inspection_front_end.modules.excel_storage import (
     ATTRIBUTE_MEASUREMENT_TYPES,
     TWO_GAUGE_MEASUREMENT_TYPE,
     VALID_MEASUREMENT_TYPES,
+    VISUAL_MEASUREMENT_TYPE,
     Characteristic,
     InspectionPlan,
     file_signature,
@@ -62,8 +66,10 @@ from inspection_front_end.modules.excel_storage import (
     save_plan_workbook,
 )
 from inspection_front_end.modules.general_inspection import get_inspection_filename
-from inspection_front_end.modules.lookup_lists import UNIT_OPTIONS, load_inspection_method_options
-from inspection_front_end.modules.pdf_scanner import PdfScanError, ProposedDimension, scan_pdf
+from inspection_front_end.modules.lookup_lists import load_inspection_method_options
+from inspection_front_end.modules.pdf_scanner import (
+    CalloutScan, PdfScanError, ProposedDimension, ocr_callout, scan_callout, scan_pdf,
+)
 from inspection_front_end.stores import active
 from inspection_front_end.traveler_jobs import fill_waiting_jobs
 from part_builder.folders import ensure_part_build_folder
@@ -75,6 +81,7 @@ from qms_common.document_store import (
     ensure_folder,
     list_documents,
 )
+from qms_common.number_input import positive_whole_number, whole_number
 from qms_common.session_core import jsonable
 
 from .quality_drawing import (
@@ -89,10 +96,13 @@ from .flow_layout import flow_row
 from .formatting import parse_number
 from .opening import open_document
 from .part_search import PartPicker
+from .quality_dimension import DimensionEditor
+from .quality_image import ImagePanel
 from .quality_results import format_number
 from .requests import RequestOwner, api_context
+from .symbol_picker import SymbolButton
 from .toggle_switch import ToggleSwitch
-from .widgets import SortItem, hint, menu_button, tree
+from .widgets import DrawerBox, SortItem, hint, menu_button, tree
 
 PLAN_COLUMNS = (
     ("number", "#", 48),
@@ -111,6 +121,10 @@ TWO_GAUGE_COLUMNS = ("indicator_method", "indicator_reversed")
 METHOD_FIELDS = ("inspection_method", "indicator_method")
 CHARACTERISTIC_ROLE = Qt.ItemDataRole.UserRole + 1
 IMAGE_FILTER = "Images (" + " ".join(f"*{suffix}" for suffix in sorted(IMAGE_EXTENSIONS)) + ")"
+STOCK_IMAGE = "Select Stock Image..."
+CUSTOM_IMAGE = "Select Custom Image..."
+UPLOAD_IMAGE = "Upload Custom Image..."
+IMAGE_CHOICES = (STOCK_IMAGE, CUSTOM_IMAGE, UPLOAD_IMAGE)
 
 
 class MethodCombo(RefreshCombo):
@@ -160,54 +174,158 @@ class MethodDelegate(QStyledItemDelegate):
         model.setData(index, method)
 
 
+class CalloutReviewDialog(QDialog):
+    def __init__(self, parent: QWidget, scan: CalloutScan) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Review Scanned Callout")
+        self.setMinimumWidth(490)
+        layout = QVBoxLayout(self)
+        preview = QLabel()
+        preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        picture = QPixmap()
+        if not picture.loadFromData(scan.preview, "PNG"):
+            raise PdfScanError("Could not display the scanned area for review.")
+        preview.setPixmap(picture.scaled(460, 180, Qt.AspectRatioMode.KeepAspectRatio,
+                                         Qt.TransformationMode.SmoothTransformation))
+        layout.addWidget(preview)
+        self.source = QLabel("Tesseract OCR" if scan.used_ocr else "Selectable PDF text")
+        layout.addWidget(self.source)
+        entry = QHBoxLayout()
+        self.text = QLineEdit(scan.text)
+        self.text.setAccessibleName("Scanned callout")
+        entry.addWidget(self.text, 1)
+        entry.addWidget(SymbolButton(self.text))
+        layout.addLayout(entry)
+        layout.addWidget(hint(
+            "Check digits, decimal points, signs and letter case against the drawing. "
+            "Use Callout replaces the drawing callout and updates its limits in the editor."
+        ))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.use = buttons.addButton("Use Callout", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.use.setAutoDefault(False)
+        self.text.textChanged.connect(lambda text: self.use.setEnabled(bool(text.strip())))
+        if not scan.used_ocr:
+            retry = buttons.addButton("Try OCR", QDialogButtonBox.ButtonRole.ActionRole)
+            retry.setToolTip("Read the pixels instead if the PDF text is incomplete.")
+            retry.setAutoDefault(False)
+            retry.clicked.connect(lambda: self._read_pixels(scan.preview))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _read_pixels(self, preview: bytes) -> None:
+        try:
+            text = ocr_callout(preview)
+        except PdfScanError as error:
+            QMessageBox.warning(self, "Scan Callout", str(error))
+            return
+        self.text.setText(text)
+        self.source.setText("Tesseract OCR")
+
+
 class CharacteristicDialog(ValidatedDialog):
-    def __init__(self, parent: QWidget, characteristic: Characteristic | None = None) -> None:
+    def __init__(self, parent: PlanPanel, characteristic: Characteristic | None = None) -> None:
         super().__init__(parent, "Edit Characteristic" if characteristic else "Add Characteristic")
-        self.resize(520, 530)
+        self.panel = parent
+        self.resize(650, min(650, self.screen().availableGeometry().height() - 56))
         self.characteristic = copy.deepcopy(characteristic) if characteristic else Characteristic(1)
         layout = QVBoxLayout(self)
-        form = QFormLayout()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        body = QWidget()
+        sections = QVBoxLayout(body)
+        sections.setContentsMargins(0, 0, 4, 0)
+        scroll.setWidget(body)
+        layout.addWidget(scroll, 1)
         self.fields: dict[str, QLineEdit] = {}
-        for key, label, value in (
-            ("balloon", "Balloon", str(self.characteristic.balloon)),
-            ("nominal", "Nominal", format_number(self.characteristic.nominal)),
-            ("plus_tolerance", "Plus Tolerance", format_number(self.characteristic.plus_tolerance)),
-            ("minus_tolerance", "Minus Tolerance", format_number(self.characteristic.minus_tolerance)),
-            ("description", "Description", self.characteristic.description),
-            ("inspection_method", "Inspection Method", self.characteristic.inspection_method),
-            ("indicator_method", "Indicator Method", self.characteristic.indicator_method),
-            ("pdf_page", "PDF Page", str(self.characteristic.pdf_page or "")),
-            ("pdf_x", "PDF X", format_number(self.characteristic.pdf_x) if self.characteristic.pdf_x else ""),
-            ("pdf_y", "PDF Y", format_number(self.characteristic.pdf_y) if self.characteristic.pdf_y else ""),
-            ("pdf_width", "PDF Width", format_number(self.characteristic.pdf_width)
-             if self.characteristic.pdf_width else ""),
-            ("pdf_height", "PDF Height", format_number(self.characteristic.pdf_height)
-             if self.characteristic.pdf_height else ""),
-        ):
-            if key in METHOD_FIELDS:
-                field = MethodCombo(label)
-                field.setEditText(value)
-                self.fields[key] = field.lineEdit()
-            else:
-                field = QLineEdit(value)
-                field.setAccessibleName(label)
-                self.fields[key] = field
-            form.addRow(f"{label}:", field)
-
+        info = QGroupBox("Characteristic")
+        grid = QGridLayout(info)
+        balloon = QLineEdit(str(self.characteristic.balloon))
+        balloon.setAccessibleName("Balloon")
+        self.fields["balloon"] = balloon
+        grid.addWidget(QLabel("Balloon #"), 0, 0)
+        grid.addWidget(balloon, 0, 1)
         self.measurement_type = QComboBox()
+        self.measurement_type.setAccessibleName("Measurement Type")
         self.measurement_type.addItems(VALID_MEASUREMENT_TYPES)
         self.measurement_type.setCurrentText(self.characteristic.measurement_type)
-        form.addRow("Measurement Type:", self.measurement_type)
-        self.units = QComboBox()
-        self.units.setEditable(True)
-        self.units.addItems(UNIT_OPTIONS)
-        self.units.setCurrentText(self.characteristic.units)
-        form.addRow("Units:", self.units)
+        grid.addWidget(QLabel("Measurement Type"), 0, 2)
+        grid.addWidget(self.measurement_type, 0, 3, 1, 2)
+        description = QLineEdit(self.characteristic.description)
+        description.setAccessibleName("Description")
+        self.fields["description"] = description
+        grid.addWidget(QLabel("Description"), 1, 0)
+        grid.addWidget(description, 1, 1, 1, 3)
+        grid.addWidget(SymbolButton(description), 1, 4)
+        grid.setColumnStretch(3, 2)
+        grid.setColumnStretch(1, 1)
+        sections.addWidget(info)
+
+        self.dimension = DimensionEditor(self.characteristic)
+        self.fields.update(self.dimension.fields)
+        self.units = self.dimension.units
+        sections.addWidget(self.dimension)
+        self.methods = QWidget()
+        form = QFormLayout(self.methods)
+        form.setContentsMargins(0, 0, 0, 0)
+        self.method = MethodCombo("Inspection Method")
+        self.indicator = MethodCombo("Indicator Method")
+        for key, combo in zip(METHOD_FIELDS, (self.method, self.indicator)):
+            combo.setEditText(getattr(self.characteristic, key))
+            self.fields[key] = combo.lineEdit()
+            form.addRow(combo.accessibleName() + ":", combo)
         self.indicator_reversed = ToggleSwitch("Reverse indicator reading")
         self.indicator_reversed.setChecked(self.characteristic.indicator_reversed)
-        form.addRow("", self.indicator_reversed)
-        layout.addLayout(form)
-        layout.addWidget(hint("For go/no-go and visual checks, nominal and tolerances may be blank."))
+        self.formula = hint()
+        form.addRow(self.indicator_reversed, self.formula)
+        sections.addWidget(self.methods)
+        self.optional = hint("Nominal and tolerances may be blank for this check.")
+        sections.addWidget(self.optional)
+        self.measurement_type.currentTextChanged.connect(self._show_methods)
+        self.indicator_reversed.toggled.connect(self._show_methods)
+        self._show_methods()
+
+        images = QWidget()
+        image_layout = QHBoxLayout(images)
+        image_layout.setContentsMargins(0, 0, 0, 0)
+        self.image = ImagePanel(empty_message="No image selected")
+        self.image.canvas.setFixedSize(170, 100)
+        image_layout.addWidget(self.image)
+        choose = QMenu("Set Image...", self)
+        for label in IMAGE_CHOICES:
+            choose.addAction(label, lambda checked=False, choice=label: self._choose_image(choice))
+        self.clear_image = QPushButton("Clear Image")
+        self.clear_image.clicked.connect(lambda: self._show_image(""))
+        image_layout.addWidget(flow_row(menu_button(choose), self.clear_image), 1)
+        self.image_drawer = DrawerBox("Characteristic Image", images)
+        sections.addWidget(self.image_drawer)
+        self._show_image(self.characteristic.image)
+
+        pdf = QWidget()
+        coords = QGridLayout(pdf)
+        coords.setContentsMargins(0, 0, 0, 0)
+        locate = QPushButton("Set Location...")
+        locate.clicked.connect(self._locate)
+        self.scan_button = QPushButton("Scan Callout...")
+        self.scan_button.setToolTip("Set a location around one callout, then read just that box using PDF text or OCR.")
+        self.scan_button.clicked.connect(self._scan_callout)
+        clear = QPushButton("Clear Location")
+        clear.clicked.connect(lambda: self._set_location({}))
+        coords.addWidget(flow_row(locate, self.scan_button, clear), 0, 0, 1, 5)
+        self.pdf_drawer = DrawerBox("PDF Balloon Location", pdf)
+        for col, key in enumerate(("page", "x", "y", "width", "height")):
+            label = "PDF " + (key.upper() if len(key) == 1 else key.title())
+            field = QLineEdit()
+            field.setAccessibleName(label)
+            self.fields[f"pdf_{key}"] = field
+            field.textChanged.connect(self._location_summary)
+            coords.addWidget(QLabel(label), 1, col)
+            coords.addWidget(field, 2, col)
+        self._set_location(vars(self.characteristic))
+        sections.addWidget(self.pdf_drawer)
+        sections.addStretch()
         layout.addWidget(self.error)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel,
@@ -215,6 +333,94 @@ class CharacteristicDialog(ValidatedDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        for button in body.findChildren(QPushButton):
+            button.setAutoDefault(False)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setDefault(True)
+
+    def _show_methods(self) -> None:
+        kind = self.measurement_type.currentText()
+        two = kind == TWO_GAUGE_MEASUREMENT_TYPE
+        self.methods.setVisible(kind != VISUAL_MEASUREMENT_TYPE)
+        form = self.methods.layout()
+        form.labelForField(self.method).setText("Height Gauge Method:" if two else "Inspection Method:")
+        form.setRowVisible(self.indicator, two)
+        form.setRowVisible(self.formula, two)
+        self.formula.setText("Result = Height − Indicator" if self.indicator_reversed.isChecked()
+                             else "Result = Height + Indicator")
+        self.optional.setVisible(kind in ATTRIBUTE_MEASUREMENT_TYPES)
+
+    def _show_image(self, path: str) -> None:
+        self.characteristic.image = path
+        resolved = self.panel._resolve_image(path)
+        self.image.show_image(resolved)
+        self.image_drawer.set_summary(image_label(resolved))
+        self.clear_image.setEnabled(bool(path))
+
+    def _choose_image(self, choice: str) -> None:
+        path = self.panel.choose_characteristic_image(
+            self, choice, self.fields["inspection_method"].text(), self.fields["description"].text(),
+        )
+        if path:
+            self._show_image(str(path))
+
+    def _location_summary(self) -> None:
+        try:
+            location = balloon_location(self._location())
+        except ValueError:
+            self.scan_button.setEnabled(False)
+            self.pdf_drawer.set_summary("Check coordinates")
+        else:
+            self.scan_button.setEnabled(location is not None)
+            self.pdf_drawer.set_summary(f"Located on page {location[0]}" if location else "Not located")
+
+    def _location(self) -> Characteristic:
+        page = whole_number(self.fields["pdf_page"].text().strip() or "0", "PDF page")
+        if page < 0:
+            raise ValueError("PDF page cannot be negative.")
+        coords = {
+            key: parse_number(field.text(), field.accessibleName(), negative=key in ("pdf_x", "pdf_y"))
+            for key, field in self.fields.items() if key.startswith("pdf_") and key != "pdf_page"
+        }
+        return replace(self.characteristic, pdf_page=page, **coords)
+
+    def _set_location(self, values: dict) -> None:
+        for key, field in self.fields.items():
+            if key.startswith("pdf_"):
+                field.setText(str(values[key]) if values.get(key) else "")
+        self._location_summary()
+
+    def _locate(self) -> None:
+        path = self.panel._inspection_pdf_file("Set Location")
+        if path is None:
+            return
+        try:
+            dialog = LocationDialog(self, path, self.fields["balloon"].text(), self._location())
+        except (DrawingError, ValueError) as error:
+            self.error.setText(str(error))
+            return
+        if dialog.exec() and dialog.location_result is not None:
+            self._set_location(dialog.location_result)
+            self.error.clear()
+        dialog.deleteLater()
+
+    def _scan_callout(self) -> None:
+        path = self.panel._inspection_pdf_file("Scan Callout")
+        if path is None:
+            return
+        try:
+            location = balloon_location(self._location())
+            if location is None:
+                raise ValueError("Set a balloon location before scanning.")
+            scan = scan_callout(path, *location)
+            review = CalloutReviewDialog(self, scan)
+        except (PdfScanError, ValueError) as error:
+            self.error.setText(str(error))
+            return
+        self.error.clear()
+        if review.exec():
+            self.dimension.callout.setText(review.text.text().strip())
+            self.dimension.callout.setFocus()
+        review.deleteLater()
 
     def session_draft(self) -> dict:
         return {
@@ -223,6 +429,10 @@ class CharacteristicDialog(ValidatedDialog):
             "measurement_type": self.measurement_type.currentText(),
             "units": self.units.currentText(),
             "indicator_reversed": self.indicator_reversed.isChecked(),
+            "drawing_callout": self.dimension.callout.text(),
+            "manual_limits": self.dimension.manual.isChecked(),
+            "image_expanded": self.image_drawer.expanded,
+            "pdf_expanded": self.pdf_drawer.expanded,
         }
 
     def session_restore(self, draft: dict) -> None:
@@ -231,47 +441,35 @@ class CharacteristicDialog(ValidatedDialog):
                 or not all(isinstance(value, str) for value in fields.values())
                 or draft["measurement_type"] not in VALID_MEASUREMENT_TYPES
                 or not isinstance(draft["units"], str)
-                or not isinstance(draft["indicator_reversed"], bool)):
+                or not isinstance(draft["indicator_reversed"], bool)
+                or not isinstance(draft.get("drawing_callout", ""), str)
+                or not all(isinstance(draft.get(key, False), bool)
+                           for key in ("manual_limits", "image_expanded", "pdf_expanded"))):
             raise ValueError("The recovered balloon editor has invalid fields.")
         characteristic = Characteristic(**draft["characteristic"])
         self.characteristic = characteristic
+        self.dimension.restore(characteristic, draft.get("drawing_callout", ""), draft.get("manual_limits", False))
+        self._show_image(characteristic.image)
+        self.image_drawer.set_expanded(draft.get("image_expanded", False), animate=False)
+        self.pdf_drawer.set_expanded(draft.get("pdf_expanded", False), animate=False)
         for key, value in fields.items():
-            self.fields[key].setText(value)
+            if not self.fields[key].isReadOnly():
+                self.fields[key].setText(value)
         self.measurement_type.setCurrentText(draft["measurement_type"])
-        self.units.setCurrentText(draft["units"])
+        if self.units.isEnabled():
+            self.units.setCurrentText(draft["units"])
         self.indicator_reversed.setChecked(draft["indicator_reversed"])
 
     def value(self) -> Characteristic:
         kind = self.measurement_type.currentText()
 
-        def number(name: str, label: str, *, optional: bool = False) -> float | None:
-            text = self.fields[name].text()
-            if not text.strip() and not optional:
-                raise ValueError(f"{label} must be a number.")
-            return parse_number(text, label, blank=None, negative=True)
-
-        balloon = int(self.fields["balloon"].text().strip())
-        if balloon < 1:
-            raise ValueError("Balloon number must be a positive whole number.")
-        optional = kind in ATTRIBUTE_MEASUREMENT_TYPES
-        nominal = number("nominal", "Nominal", optional=optional)
-        plus = number("plus_tolerance", "Plus Tolerance", optional=optional)
-        minus = number("minus_tolerance", "Minus Tolerance", optional=optional)
-        if (plus or 0) < 0 or (minus or 0) < 0:
-            raise ValueError("Enter tolerances as positive amounts.")
-        page_text = self.fields["pdf_page"].text().strip()
-        page = int(page_text) if page_text else 0
-        if page < 0:
-            raise ValueError("PDF page cannot be negative.")
-        values = {
-            name: number(name, label, optional=True) or 0.0
-            for name, label in (
-                ("pdf_x", "PDF X"), ("pdf_y", "PDF Y"),
-                ("pdf_width", "PDF Width"), ("pdf_height", "PDF Height"),
-            )
-        }
-
-        updated = copy.deepcopy(self.characteristic)
+        balloon = positive_whole_number(self.fields["balloon"].text(), "Balloon number")
+        nominal, plus, minus = self.dimension.values(kind)
+        try:
+            updated = self._location()
+        except ValueError:
+            self.pdf_drawer.set_expanded(True)
+            raise
         for key in ("description", "inspection_method", "indicator_method"):
             setattr(updated, key, self.fields[key].text().strip())
         updated.units = self.units.currentText().strip()
@@ -280,11 +478,8 @@ class CharacteristicDialog(ValidatedDialog):
         updated.nominal = nominal
         updated.plus_tolerance = plus
         updated.minus_tolerance = minus
-        updated.pdf_page = page
-        updated.pdf_x = values["pdf_x"]
-        updated.pdf_y = values["pdf_y"]
-        updated.pdf_width = values["pdf_width"]
-        updated.pdf_height = values["pdf_height"]
+        updated.drawing_callout = self.dimension.callout.text().strip()
+        updated.manual_limits = self.dimension.manual.isChecked()
         updated.indicator_reversed = self.indicator_reversed.isChecked()
         return updated
 
@@ -743,12 +938,18 @@ class PlanPanel(RequestOwner, QWidget):
         self.view.clear()
         characteristics = self.plan.characteristics if self.plan is not None else []
         columns = tuple(key for key, _heading, _width in PLAN_COLUMNS)
+        signed = any((item.plus_tolerance or 0) < 0 or (item.minus_tolerance or 0) < 0 for item in characteristics)
+        self.view.headerItem().setText(columns.index("plus_tol"), "Upper dev." if signed else "+ Tol")
+        self.view.headerItem().setText(columns.index("minus_tol"), "Lower dev." if signed else "- Tol")
         for characteristic in characteristics:
+            minus = characteristic.minus_tolerance
+            if signed and minus:
+                minus = -minus
             item = SortItem(self.view, columns, {
                 "number": str(characteristic.balloon),
                 "nominal": format_number(characteristic.nominal),
                 "plus_tol": format_number(characteristic.plus_tolerance),
-                "minus_tol": format_number(characteristic.minus_tolerance),
+                "minus_tol": format_number(minus),
                 "type": characteristic.measurement_type,
                 "description": characteristic.description,
                 "units": characteristic.units,
@@ -760,9 +961,12 @@ class PlanPanel(RequestOwner, QWidget):
                 "number": characteristic.balloon,
                 "nominal": characteristic.nominal,
                 "plus_tol": characteristic.plus_tolerance,
-                "minus_tol": characteristic.minus_tolerance,
+                "minus_tol": minus,
             })
             item.setData(0, CHARACTERISTIC_ROLE, characteristic)
+            if characteristic.drawing_callout:
+                for key in ("nominal", "plus_tol", "minus_tol"):
+                    item.setToolTip(columns.index(key), characteristic.drawing_callout)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
         two_gauge = any(item.measurement_type == TWO_GAUGE_MEASUREMENT_TYPE for item in characteristics)
         for key in TWO_GAUGE_COLUMNS:
@@ -904,7 +1108,10 @@ class PlanPanel(RequestOwner, QWidget):
         selected = self.selected_characteristic()
         if selected is None:
             return
-        self._edit_characteristic(CharacteristicDialog(self, selected), selected)
+        dialog = CharacteristicDialog(self, selected)
+        if item is not None and PLAN_COLUMNS[column][0] == "image_label":
+            dialog.image_drawer.set_expanded(True, animate=False)
+        self._edit_characteristic(dialog, selected)
 
     def _edit_characteristic(self, dialog: CharacteristicDialog, selected: Characteristic | None) -> None:
         self._balloon_editor = (dialog, selected)
@@ -926,7 +1133,7 @@ class PlanPanel(RequestOwner, QWidget):
         if pending["target"] is not None:
             matches = [item for item in (self.plan.characteristics if self.plan else [])
                        if item.balloon == pending["target"]]
-            if len(matches) != 1 or jsonable(matches[0]) != pending["original"]:
+            if len(matches) != 1 or matches[0] != Characteristic(**pending["original"]):
                 QMessageBox.warning(self, "Resume Balloon Draft", "The original balloon changed; the draft was kept.")
                 return
             selected = matches[0]
@@ -1090,41 +1297,41 @@ class PlanPanel(RequestOwner, QWidget):
         menu = QMessageBox(self)
         menu.setWindowTitle("Inspection Image")
         menu.setText(f"Choose an image for balloon {characteristic.balloon}.")
-        stock = menu.addButton("Select Stock Image...", QMessageBox.ButtonRole.ActionRole)
-        upload = menu.addButton("Upload Custom Image...", QMessageBox.ButtonRole.ActionRole)
-        custom = menu.addButton("Select Custom Image...", QMessageBox.ButtonRole.ActionRole)
-        cancel = menu.addButton(QMessageBox.StandardButton.Cancel)
+        choices = {menu.addButton(label, QMessageBox.ButtonRole.ActionRole): label for label in IMAGE_CHOICES}
+        menu.addButton(QMessageBox.StandardButton.Cancel)
         menu.exec()
-        chosen = menu.clickedButton()
-        if chosen is cancel:
+        choice = choices.get(menu.clickedButton())
+        if not choice:
             return
+        path = self.choose_characteristic_image(self, choice, characteristic.inspection_method, characteristic.description)
+        if path is not None:
+            self._replace_characteristic(characteristic, replace(characteristic, image=str(path)))
+
+    def choose_characteristic_image(
+        self, parent: QWidget, choice: str, method: str, description: str,
+    ) -> Path | None:
         try:
-            if chosen is stock:
+            if choice == STOCK_IMAGE:
                 with api_context(self.client):
                     folder = stock_image_folder()
-                suggestions = suggested_images(folder, characteristic.inspection_method, characteristic.description)
-                path = self._choose_image(folder, "Select Stock Image", suggestions[0] if suggestions else None)
-            elif chosen is upload:
-                source, _filter = QFileDialog.getOpenFileName(self, "Upload Custom Image", "", IMAGE_FILTER)
-                path = upload_image(source, self._custom_image_folder()) if source else None
-            elif chosen is custom:
-                path = self._choose_image(self._custom_image_folder(), "Select Custom Image")
-            else:
-                return
+                suggestions = suggested_images(folder, method, description)
+                return self._choose_image(parent, folder, "Select Stock Image", suggestions[0] if suggestions else None)
+            if choice == UPLOAD_IMAGE:
+                source, _filter = QFileDialog.getOpenFileName(parent, "Upload Custom Image", "", IMAGE_FILTER)
+                return upload_image(source, self._custom_image_folder()) if source else None
+            if choice == CUSTOM_IMAGE:
+                return self._choose_image(parent, self._custom_image_folder(), "Select Custom Image")
+            raise ValueError("Unknown inspection image source.")
         except (DocumentStoreError, ImageError, OSError, ValueError) as error:
-            QMessageBox.critical(self, "Inspection Image", str(error))
-            return
-        if path is not None:
-            replacement = copy.deepcopy(characteristic)
-            replacement.image = str(path)
-            self._replace_characteristic(characteristic, replacement)
+            QMessageBox.critical(parent, "Inspection Image", str(error))
+            return None
 
     @staticmethod
-    def _choose_image(folder: Path, title: str, suggested: Path | None = None) -> Path | None:
+    def _choose_image(parent: QWidget, folder: Path, title: str, suggested: Path | None = None) -> Path | None:
         if not folder.is_dir():
             raise ImageError(f"Image folder not found:\n{folder}")
         path, _filter = QFileDialog.getOpenFileName(
-            None, title, str(suggested.parent if suggested else folder),
+            parent, title, str(suggested.parent if suggested else folder),
             IMAGE_FILTER,
         )
         if not path:
@@ -1140,9 +1347,7 @@ class PlanPanel(RequestOwner, QWidget):
         if characteristic is None:
             QMessageBox.warning(self, "Inspection Image", "Select one balloon to clear its image.")
             return
-        replacement = copy.deepcopy(characteristic)
-        replacement.image = ""
-        self._replace_characteristic(characteristic, replacement)
+        self._replace_characteristic(characteristic, replace(characteristic, image=""))
 
     def _known_folder(self) -> Path | None:
         if self.current_plan_file is not None:

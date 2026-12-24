@@ -9,6 +9,18 @@ report naming/metadata. `excel_storage` retains its public dataclasses and write
 delegate to the shared projection with those dataclass factories. Report and asset helper exports
 remain available at their existing module paths.
 
+`drawing_callouts.parse_callout` interprets one complete dimension offline, not a fragment
+of a PDF or a GD&T frame. The optional **Drawing Callout** (text) and **Manual Limits**
+columns travel with the approved numeric values in plans and jobs. Readers do not recompute
+limits. A G7 hole or g6 shaft can have a signed stored tolerance: lower is still nominal
+minus Minus Tolerance and upper is nominal plus Plus Tolerance. Upgrade every editing PC
+before using these fields; older releases can discard them on save.
+
+`pdf_scanner.scan_callout` uses a one-based page and an unrotated `(x0, y0, x1, y1)` box.
+It reads selectable text and renders only that area for review and local English OCR. The Qt
+client supplies `tessdata.fast-eng` for PyMuPDF's Tesseract engine. The separate whole-drawing
+`scan_pdf` command remains text-only.
+
 ## Visual and two-gauge checks
 
 Inspection Plan's **Type** choices are `direct`, `indirect`, `gonogo`, `visual`, and

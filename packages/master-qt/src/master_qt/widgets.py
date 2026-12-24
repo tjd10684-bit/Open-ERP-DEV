@@ -1,12 +1,13 @@
 """Shared read-only tables, saved-record selection and small page helpers."""
 
 import json
+import logging
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import TypeVar
 
 from PySide6.QtCore import (
     QAbstractAnimation, QByteArray, QCoreApplication, QEasingCurve, QEvent, QObject, QPoint, QRect, QSettings,
-    QSignalBlocker, QSize, QSortFilterProxyModel, Qt, QVariantAnimation,
+    QSize, QSortFilterProxyModel, Qt, QVariantAnimation, Signal,
 )
 from PySide6.QtGui import QFont, QPalette, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
@@ -356,43 +357,109 @@ def table(headers: list[str], *, multiple: bool = False) -> QTableWidget:
     return widget
 
 
+class ColumnLayout(QObject):
+    """One ordered set of columns shared by tables that can show different subsets."""
+
+    changed = Signal(str, object)
+
+    def __init__(self, key: str, widths: dict[str, int], aliases: dict[str, str], legacy: tuple[str, ...]) -> None:
+        super().__init__()
+        self.key = f"columns/{key}"
+        self.widths = widths
+        self.aliases = aliases
+        self.legacy = legacy
+
+    def load(self, settings: QSettings, maximum_width: int) -> dict[str, int]:
+        saved = settings.value(f"{self.key}/state")
+        labels = settings.value(f"{self.key}/labels")
+        if isinstance(saved, QByteArray) and labels == json.dumps(self.legacy):
+            # Decode the old PO-only Qt header even when Invoice Builder opens first.
+            table = QTableWidget(0, len(self.legacy))
+            header = table.horizontalHeader()
+            if header.restoreState(saved) and header.count() == len(self.legacy):
+                header.setStretchLastSection(False)
+                indices = (header.logicalIndex(i) for i in range(header.count()))
+                widths = {}
+                for name, width in self.widths.items():
+                    if name in self.legacy:
+                        index = next(indices)
+                        name, width = self.legacy[index], header.sectionSize(index)
+                    widths[name] = width
+                return widths
+        elif isinstance(saved, str) and labels == json.dumps(list(self.widths)):
+            try:
+                widths = json.loads(saved)
+            except json.JSONDecodeError:
+                widths = {}
+            if (isinstance(widths, dict) and widths.keys() == self.widths.keys()
+                    and all(type(size) is int and 0 < size <= maximum_width for size in widths.values())):
+                return widths
+        if saved is not None:
+            logging.getLogger(__name__).warning("Ignoring incompatible column layout for %s", self.key)
+        return self.widths.copy()
+
+
 class ColumnMemory(QObject):
-    """Lets the user resize and drag a table's columns and keeps that arrangement in this computer's preferences.
+    """Apply the shared order and widths without changing logical data column indexes."""
 
-    The arrangement is saved under ``columns/<key>`` after every change and comes back the next time the table is
-    built, unless its columns have changed since. Right-clicking the column headings offers Reset Columns.
-    """
-
-    def __init__(self, view: QTableWidget, key: str, widths: Sequence[int], settings: QSettings | None = None) -> None:
+    def __init__(self, view: QTableWidget, layout: ColumnLayout) -> None:
         header = view.horizontalHeader()
         super().__init__(header)
         self.header = header
-        self.settings = settings if settings is not None else app_settings()
-        self.key = f"columns/{key}"
+        self.settings = app_settings()
+        self.layout = layout
+        self.widths: dict[str, int] = {}
+        labels = [view.horizontalHeaderItem(i).text() for i in range(view.columnCount())]
+        self.fields = [layout.aliases.get(label, label) for label in labels]
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setSectionsMovable(True)
-        header.setStretchLastSection(True)
         view.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        for index, width in enumerate(widths):
-            header.resizeSection(index, width)
-        self.default = header.saveState()
-        self.labels = json.dumps([view.horizontalHeaderItem(index).text() for index in range(view.columnCount())])
-        saved = self.settings.value(f"{self.key}/state")
-        if self.settings.value(f"{self.key}/labels") == self.labels and isinstance(saved, QByteArray):
-            header.restoreState(saved)
-        header.sectionResized.connect(self.save)
-        header.sectionMoved.connect(self.save)
+        self.apply(self.settings.fileName(), layout.load(self.settings, header.maximumSectionSize()))
+        layout.changed.connect(self.apply)
+        header.sectionResized.connect(self.resized)
+        header.sectionMoved.connect(self.moved)
         header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         header.customContextMenuRequested.connect(self.menu_at)
 
-    def save(self, *_args) -> None:
-        self.settings.setValue(f"{self.key}/state", self.header.saveState())
-        self.settings.setValue(f"{self.key}/labels", self.labels)
+    def apply(self, path: str, widths: dict[str, int]) -> None:
+        if path != self.settings.fileName() or widths is self.widths:
+            return
+        self.widths = widths.copy()
+        self.applying = True
+        try:
+            visible = (name for name in widths if name in self.fields)
+            for position, name in enumerate(visible):
+                index = self.fields.index(name)
+                self.header.moveSection(self.header.visualIndex(index), position)
+                self.header.resizeSection(index, widths[name])
+        finally:
+            self.applying = False
+
+    def resized(self, index: int, _old: int, size: int) -> None:
+        if not self.applying and size > 0:
+            self.widths[self.fields[index]] = size
+            self.save()
+
+    def moved(self, index: int, old: int, new: int) -> None:
+        if self.applying or old == new:
+            return
+        # Move only the dragged field, leaving invoice-only columns in their relative order.
+        order = list(self.widths)
+        name = self.fields[index]
+        order.remove(name)
+        neighbor = self.fields[self.header.logicalIndex(new + 1 if new < old else new - 1)]
+        order.insert(order.index(neighbor) + int(new > old), name)
+        self.widths = {field: self.widths[field] for field in order}
+        self.save()
+
+    def save(self) -> None:
+        self.settings.setValue(f"{self.layout.key}/state", json.dumps(self.widths))
+        self.settings.setValue(f"{self.layout.key}/labels", json.dumps(list(self.layout.widths)))
+        self.layout.changed.emit(self.settings.fileName(), self.widths)
 
     def reset(self) -> None:
-        with QSignalBlocker(self.header):
-            self.header.restoreState(self.default)
-        self.settings.remove(self.key)
+        self.settings.remove(self.layout.key)
+        self.layout.changed.emit(self.settings.fileName(), self.layout.widths)
 
     def menu_at(self, position: QPoint) -> None:
         menu = QMenu(self.header)

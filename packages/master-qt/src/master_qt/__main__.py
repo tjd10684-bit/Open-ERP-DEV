@@ -14,6 +14,7 @@ from qms_common.measurement_modules.host import stop_measurement_modules
 from .company_profile import apply_window_icon
 from .connection import WorkspaceDialog
 from .shell import MasterQtShell
+from .updates import check_previous_install
 from .wheel_guard import install_wheel_guard
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,7 @@ def main() -> int:
             window = preview
         else:
             chooser = workspace_chooser(preview)
+            check_previous_install(chooser)
             if chooser.exec() != QDialog.DialogCode.Accepted:
                 return 0
             session = chooser.session

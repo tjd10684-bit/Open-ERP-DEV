@@ -8,10 +8,10 @@ Tk is frozen for new features ([ADR 0027](../../docs/adr/0027-qt-only-desktop-cl
 ## Run from source
 
 Use an existing Open ERP development environment with the repository's dependencies,
-PySide6 and QtAwesome installed. If either is missing, install it in that environment:
+PySide6, QtAwesome and the English Tesseract model installed. To install the Qt dependencies:
 
 ```powershell
-python -m pip install "PySide6>=6.8" "QtAwesome>=1.4"
+python -m pip install "PySide6>=6.8" "QtAwesome>=1.4" "tessdata.fast-eng==1.0.0"
 ```
 
 From the repository root, with the environment activated:
@@ -60,6 +60,20 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   browser. The tour refresh is staged: Getting Started, Job Pipeline and Quality Builder pages show
   Qt; the other pages and tester checklist are labeled Legacy Tk. Check for Updates... uses Tk's
   release checks and verified downloads; an automatic check runs at most once a day at start-up.
+  Interrupted installer downloads retry after 3, 10 and 20 seconds. On approval, Qt checks for
+  unsaved work once, starts the verified Setup process and closes. The next installed launch
+  compares its version with the requested update. Setup starting is not proof of installation.
+- **Troubleshoot...** is available on the chooser and under Help. Check File and Check Update
+  run on demand without changing the workspace or installing an update. The report includes
+  opening timings, available save evidence, local update history, cache verification and free
+  download space. Copy Report excludes paths, user names, credentials and raw log messages.
+  Cloud sync is never certified by a file check.
+- **Local opening:** Copy Progress captures the timed steps even while waiting. Only temporary
+  file/lock failures and API startup failures before preparation retry (3, 10, 20 seconds).
+  Each attempt checks access and sync warnings again. Cancel can stop read-only checks and
+  retry waits, not active preparation. The opening SQLite check allows 10 seconds for locks,
+  with no overall integrity deadline. Local server startup allows 30 seconds; preparation
+  alone gets a 120-second HTTP timeout. Shutdown still drains running requests before retry.
 - **Start-up:** installed measurement modules start after connecting. Qt also applies the
   company's window icon, offers session drafts and the To Do window (unless "Don't show again
   today"), and shows the monthly folder cleanup reminder in the status bar (on a server
@@ -164,8 +178,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
     draft, save the quote to record the reminder. Regenerating preserves existing reminders.
     **Follow-up** edits or clears the reminder.
 - **PO Builder:** customer/PO header, order type and parent Blanket, plus ordered part/quantity/
-  unit-price/due-date lines. PO Lines shows part descriptions and remembers column widths and
-  order locally; right-click a heading for **Reset Columns**. Opens the newest non-INT PO on entry or another saved PO from the API;
+  unit-price/due-date lines. PO Lines shows part descriptions and shares column widths and
+  order with both Invoice Builder tables on this computer. Right-click a heading for
+  **Reset Columns** in all three tables. Opens the newest non-INT PO on entry or another saved PO from the API;
   search saved POs by number or customer, choose a registered customer or type an unregistered
   name, and use **Load Part Build...** to search by part number or customer, or choose a
   part-number suggestion. Adding a line requires an
@@ -209,7 +224,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   then combines the checked saved PDFs without changing remaining originals; it warns if the
   traveler PDF is missing. Refresh and review any changed records before printing.
   Updating a traveler does not replace its PDF; use Generate PDF again for a fresh copy.
-- **Invoice Builder:** open a saved invoice, select a PO or scan a traveler. Review the remaining
+- **Invoice Builder:** open a saved invoice, select a PO or scan a traveler. Both line tables
+  show Part Build descriptions; Purchase Order Lines also shows the PO due date. Drag a heading
+  or its edge to move or resize matching columns in both builders. Review the remaining
   quantity and add partial or full shipments. Pricing uses the PO price, a matching quote, or a
   pricing preview from a quote or build. Edit prices, shipped quantities and header details;
   Save assigns the invoice number. Generate PDFs and packing labels, gather document packets,
@@ -318,13 +335,29 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   **Inspection Method** (or two-gauge **Indicator Method**) cell for an editable dropdown of the
   Metrology Library categories, refreshed each time it opens; picking a method, Enter or Tab keeps
   it and Esc cancels. Typed and historical methods are kept. Double-click any other cell to open
-  Edit Characteristic, which has the same dropdowns. Inspection: the Tk
+  Edit Characteristic. Only two-gauge checks show both methods and reversal; visual checks hide
+  equipment. The image and PDF location drawers stage assignments until Save. Double-click the
+  Image cell to open its drawer. The symbol button or Ctrl+Space in Drawing Callout and Description
+  inserts at the cursor or replaces a selection; the six recent choices are shared locally.
+  Enter `1.250 ±.005`, `1.205 +.005/-.000`, `1.245 - 1.255` or `Ø60 mm H7` to preview the limits.
+  Offline ISO lookup covers H/h and JS/js grades 6–9, G7 and g6 above 0 through 500 mm. Case
+  matters. Unsupported notation requires explicit Manual limits; GD&T is not evaluated. Leave
+  the callout blank for ordinary numeric entry.
+  **PDF Balloon Location > Scan Callout** reads the selected box only, including unsaved locations.
+  It prefers selectable text and falls back to local Tesseract OCR via PyMuPDF. **Try OCR** reads
+  the same crop when the text layer is incomplete. Check or correct the result beside the preview
+  before **Use Callout**. No extra Tesseract executable or online service is needed.
+  Inspection: the Tk
   Inspection tab, one characteristic at a time: Assign Equipment, PASS/FAIL with
   Skip/Fail/Remeasure, indirect, go/no-go, visual and two-gauge checks, Next/Last Part, chime,
   characteristic images, Ctrl+M measurement capture and Ctrl+R remeasure. Results are written to
   the job workbook in the background, so Tk and Qt can open the same job. In Process supports
   temporary job checks and stock checks from the selected plan; its current-part results and
-  equipment changes are never written to the job workbook. Results: statistics, per-part
+  equipment changes are never written to the job workbook. Assign Equipment and the live
+  asset dropdowns filter by Metrology category, separately for each gauge. In Process allows
+  all eligible assets only for blank or unrecognized methods; a known category with no eligible
+  tools has an empty list. Multi-selection offers only assets compatible with every selected row.
+  Results: statistics, per-part
   measurements, Generate Report (report and summary PDFs) and Asset List. Settings > Measurement
   Devices... shows installed measurement modules and their setup windows. Settings > Stock
   Inspection Images... manages the shared stock-image library.

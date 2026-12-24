@@ -24,9 +24,10 @@ from erp_api.access import FULL_ACCESS
 from master_qt.app_settings import SETTINGS_FILE_ENV
 from master_qt.connection import WorkspaceSession
 from master_qt.document_panel import DocumentList, DocumentPanel, DocumentSource
+from master_qt.invoice_builder import InvoiceBuilderPage
+from master_qt.order_lines import description_key, line_descriptions
 from master_qt.po_builder import (
-    PurchaseOrderBuilderPage, check_save_requirements, description_key, line_descriptions, lookup_entry_unit_price,
-    purchase_order_folder,
+    PurchaseOrderBuilderPage, check_save_requirements, lookup_entry_unit_price, purchase_order_folder,
 )
 from master_qt.shell import MasterQtShell
 from master_qt.widgets import RecordPicker
@@ -171,6 +172,64 @@ def test_po_line_columns_remember_widths_and_order(app):
     changed = PurchaseOrderBuilderPage()
     assert changed.lines.horizontalHeader().logicalIndex(0) == 0
     changed.close()
+
+
+def test_line_layout_follows_changes_from_all_three_tables_and_resets_together(app):
+    po = PurchaseOrderBuilderPage()
+    invoice = InvoiceBuilderPage()
+    order = po.lines.horizontalHeader()
+    source = invoice.po_lines.horizontalHeader()
+    billed = invoice.lines.horizontalHeader()
+    order.moveSection(5, 1)
+    order.resizeSection(5, 215)
+    assert source.logicalIndex(1) == 7 and source.sectionSize(7) == 215
+    assert billed.logicalIndex(1) == 6 and billed.sectionSize(6) == 215
+
+    source.resizeSection(6, 136)
+    source.moveSection(source.visualIndex(4), 0)
+    billed.moveSection(billed.visualIndex(4), 0)
+    billed.resizeSection(4, 152)
+    assert order.sectionSize(4) == 136
+    assert order.logicalIndex(0) == 3 and order.sectionSize(3) == 152
+    assert source.logicalIndex(0) == 4 and source.logicalIndex(1) == 5 and source.sectionSize(5) == 152
+    reopened = InvoiceBuilderPage()
+    assert reopened.po_lines.horizontalHeader().logicalIndex(0) == 4
+    assert reopened.lines.horizontalHeader().sectionSize(4) == 152
+    reopened.line_columns.reset()
+    for header in (order, source, billed):
+        assert [header.logicalIndex(i) for i in range(header.count())] == list(range(header.count()))
+    assert order.sectionSize(3) == source.sectionSize(5) == billed.sectionSize(4) == 100
+    reopened.close()
+    invoice.close()
+    po.close()
+
+
+def test_invoice_opened_first_inherits_existing_po_only_header(app):
+    from master_qt.widgets import table
+    from PySide6.QtWidgets import QHeaderView
+
+    labels = ["Part #", "Revision", "Qty", "Unit Price", "Due Date", "Description"]
+    old = table(labels)
+    header = old.horizontalHeader()
+    header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+    header.setSectionsMovable(True)
+    header.setStretchLastSection(True)
+    header.moveSection(5, 1)
+    header.resizeSection(5, 234)
+    settings = QSettings(os.environ[SETTINGS_FILE_ENV], QSettings.Format.IniFormat)
+    settings.setValue("columns/po_builder/lines/labels", json.dumps(labels))
+    settings.setValue("columns/po_builder/lines/state", header.saveState())
+    old.close()
+
+    invoice = InvoiceBuilderPage()
+    assert invoice.po_lines.horizontalHeader().logicalIndex(1) == 7
+    assert invoice.lines.horizontalHeader().sectionSize(6) == 234
+    invoice.po_lines.horizontalHeader().resizeSection(2, 108)
+    po = PurchaseOrderBuilderPage()
+    assert po.lines.horizontalHeader().logicalIndex(1) == 5
+    assert po.lines.horizontalHeader().sectionSize(2) == 108
+    po.close()
+    invoice.close()
 
 
 def drop(widget, files):

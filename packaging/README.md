@@ -21,8 +21,9 @@ The shop server is installed differently, from this source tree with the kit in
 winget install --id JRSoftware.InnoSetup -e
 ```
 
-Install the suite's runtime dependencies in `.venv` (see the root README), including PySide6
-and QtAwesome. The build adds this checkout's package and library sources to `PYTHONPATH`.
+Install the suite's runtime dependencies in `.venv` (see the root README), including PySide6,
+QtAwesome and `tessdata.fast-eng==1.0.0`. The installer includes the English OCR model for
+Quality Builder. The build adds this checkout's package and library sources to `PYTHONPATH`.
 
 For the Qt pilot, use a training workspace and document copy; the chooser does not enforce that
 selection. Validate each packaged build separately.
@@ -1048,10 +1049,13 @@ When a newer stable release is found and the user chooses **Update now**, Open E
 `%TEMP%\Open ERP Updates` (older downloaded installers there are removed), with a progress
 window and Cancel. The installer must come from the approved downloads repository's
 `/releases/download/<tag>/` URL, match the published asset size, and match its SHA-256 entry;
-otherwise it is deleted and the user may open the download page instead. Open ERP then runs
-its normal close checks (unsaved-work prompts, recovery snapshot). If the user keeps Open ERP
-open, nothing installs. Otherwise Setup starts (normal wizard, per-user, no admin) and Open
-ERP closes. Releases without a valid checksum file fall back to opening the download page.
+otherwise it is deleted and the user may open the download page instead. Qt retries interrupted
+transfers after 3, 10 and 20 seconds, never a checksum mismatch. It checks for unsaved work
+before launching Setup (normal wizard, per-user, no admin). If Setup cannot start, the app
+stays open and offers the download page. Otherwise Qt closes without repeating the prompts.
+The next installed launch checks the running version against the requested release. Use
+**Troubleshoot...** in the chooser or Help menu for a shareable report; update events go
+to `open-erp.log`. Releases without a valid checksum file fall back to opening the download page.
 **Every release must therefore include `SHA256SUMS.txt` listing its Setup.** Installs of
 0.1.11 and earlier still open the download page; automatic installation starts with the
 first update offered to a build that contains this feature.

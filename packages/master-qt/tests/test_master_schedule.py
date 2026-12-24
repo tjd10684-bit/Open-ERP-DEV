@@ -1340,6 +1340,42 @@ def test_invoice_uses_one_fresh_quantity_lookup_per_open_and_save(shop, monkeypa
         assert requests == ["/v1/invoices/invoiced-quantities"] * 2
 
 
+def test_invoice_line_descriptions_follow_source_lines_through_draft_and_reopen(app, shop):
+    from master_qt.invoice_builder import InvoiceBuilderPage
+
+    build = PartBuildStore.load(shop.line_items[0].part_build_id)
+    build.description = "Mounting plate"
+    PartBuildStore.save(build)
+    shop.line_items[1].part_build_id = ""
+    PurchaseOrderStore.save(shop)
+    with LocalApiServer() as server:
+        page = InvoiceBuilderPage(ApiClient(server.base_url, server.token))
+        try:
+            page.start_invoice(shop.entity_id, shop.line_items[1].entity_id)
+            wait_for(app, lambda: not page.busy)
+            assert page.po_lines.item(0, 7).text() == "Mounting plate"
+            assert page.po_lines.item(1, 6).text() == "2099-01-01"
+            assert page.po_lines.item(1, 7).toolTip() == "Mounting plate"
+            page.po_lines.horizontalHeader().moveSection(7, 0)
+            page.quantity.setValue(3)
+            page.add.click()
+            wait_for(app, lambda: not page.busy)
+            assert page.lines.item(0, 6).text() == "Mounting plate"
+            assert page.po_lines.item(1, 4).text() == "6" and page.invoice.total == 30
+            page.session_restore(json.loads(json.dumps(page.session_draft())))
+            assert page.lines.item(0, 6).toolTip() == "Mounting plate"
+            page.save()
+            wait_for(app, lambda: not page.busy)
+            page.load_invoice(page.invoice.entity_id)
+            wait_for(app, lambda: not page.busy)
+            assert page.lines.item(0, 6).text() == "Mounting plate"
+            page.data.order.line_items[1].revision = "B"
+            page.render()
+            assert page.lines.item(0, 6).text() == ""
+        finally:
+            page.close()
+
+
 def test_unquoted_invoice_uses_build_and_refuses_stale_edits(app, shop, monkeypatch):
     from master_qt.invoice_builder import InvoiceBuilderPage
 

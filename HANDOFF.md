@@ -26,7 +26,15 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Stopping point (2026-12-24):** Shop workflow, Qt and API reviews completed. Before
+- **Stopping point (2026-12-24):** Qt shares PO and invoice line layouts. Edit Characteristic
+  keeps drawing text and numeric limits, with selected ISO fits, engineering symbols, image
+  and PDF location drawers and a reviewed crop scan. Install the updated `master-qt` package
+  on other development PCs for the English OCR model. Upgrade all workbook editors together
+  so old versions do not drop the new fields. In Process filters gauges by known category.
+  For opening or update problems use **Troubleshoot...** on the chooser or Help menu.
+  Before release, test a packaged update through Setup and the next launch, and check OCR
+  in the packaged editor. The current public installer does not contain these changes.
+- **Review work (2026-12-24):** Shop workflow, Qt and API reviews completed. Before
   release, check multi-user saves and planning on a live PostgreSQL test workspace. Update
   the server and desktops together: older v1 servers still support single-line invoicing
   checks but lack batch previews and version-checked Finance scenario saves. No schema
@@ -124,7 +132,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The startup workspace chooser (owner-requested, 2026-12-23) lists workspaces by file name with
   Employee # first; **Open Existing...** carries Create Local and Example under its arrow, and
   right-click removes a list entry. It has no parent window, so it gets its own taskbar button.
-- **Latest validation:** On 2026-12-24 the full parallel suite passed **4,121 of 4,124 tests
+- **Latest validation:** The full suite for the shared columns, inspection editor and
+  troubleshooting changes passed **all 4,204 tests in 26 groups** with `--workers 3`
+  in 8 min 35 s, none skipped. The first run with six workers passed 4,202; the Tk calendar
+  keyboard test failed in the light theme and the Qt document folder refresh timed out.
+  Both files passed together (71 tests) before the full rerun. No test changes were needed.
+  Earlier on 2026-12-24 the full parallel suite passed **4,121 of 4,124 tests
   in 26 groups**. The Tk calendar keyboard test failed for both themes and the Qt document
   folder relocation test timed out. Both files passed on a sequential rerun (71 tests).
   After the Qt Server Accounts window (2026-12-23 evening), the full

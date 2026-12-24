@@ -48,6 +48,7 @@ from .ribbon import MenuRibbon, unavailable_action
 from .server_accounts import ServerAccountsDialog
 from .sidebar import NavigationSidebar
 from .todo import TodoSettingsDialog, TodoWindow
+from .troubleshooting import TroubleshootingDialog
 from .updates import QtModuleUpdates, UpdateChecker
 from .user_guide import open_guided_tour, show_user_guide
 from .users_permissions import UsersPermissionsDialog
@@ -220,7 +221,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.resize(1300, 800)
         self.setMinimumSize(1000, 600)
         self.settings = settings if settings is not None else app_settings()
-        self.update_checker = UpdateChecker(self, self.confirm_close, self.close, QtModuleUpdates())
+        self._update_closing = False
+        self.update_checker = UpdateChecker(self, self.confirm_close, self._close_for_update, QtModuleUpdates())
         self.cpi_startup = CPIStartup(
             self, session.client if session else None, access.employee_name,
             allowed=bool(session and access.allows(ADMIN_PERMISSION)),
@@ -371,11 +373,19 @@ class MasterQtShell(RequestOwner, QMainWindow):
         # A page holding unsaved work (Quality Builder's recorded measurements) may keep the window open.
         return all(getattr(page, "confirm_close", lambda: True)() for page in self.pages.values())
 
+    def _close_for_update(self) -> bool:
+        # Setup was started synchronously after confirm_close; don't ask about the same edits twice.
+        self._update_closing = True
+        try:
+            return self.close()
+        finally:
+            self._update_closing = False
+
     def closeEvent(self, event) -> None:
         if self.local_timeout is not None and self.local_timeout.finishing and not self._timeout_closing:
             event.ignore()
             return
-        if not self._timeout_closing and not self.confirm_close():
+        if not self._timeout_closing and not self._update_closing and not self.confirm_close():
             event.ignore()
             if self.locked and any(request.running for request in self.findChildren(Request)):
                 QTimer.singleShot(50, self.close)
@@ -831,9 +841,16 @@ class MasterQtShell(RequestOwner, QMainWindow):
         menu.addAction("User Guide...").triggered.connect(lambda: show_user_guide(self))
         menu.addAction("Guided Tour...").triggered.connect(lambda: open_guided_tour(self))
         menu.addAction("Check for Updates...").triggered.connect(lambda: self.update_checker.check(manual=True))
+        menu.addAction("Troubleshoot...").triggered.connect(self._troubleshoot)
         menu.addAction("About Open ERP...").triggered.connect(self._show_about)
         menu.addAction("Open Error Log Folder").triggered.connect(self._open_log_folder)
         return menu
+
+    def _troubleshoot(self) -> None:
+        local = self.session if self.session and self.session.local_server is not None else None
+        dialog = TroubleshootingDialog(self, get_database_path() if local else None, local.opening if local else None)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _workspace_location(self) -> str | None:
         if self.session is None:

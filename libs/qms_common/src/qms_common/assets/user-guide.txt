@@ -301,6 +301,20 @@ Not checked, never labeled corrupt. Ready means a SQLite quick check passed, not
 full data audit. A Google Drive file that is still downloading can take a few
 minutes to check.
 
+While opening a local file, Copy Progress copies the current step and timings without
+the file name. A temporary lock, missing file or local service startup problem can retry
+after 3, 10 and 20 seconds. Cancel stops retry waits and read-only checks as soon as
+the current file operation allows. Once database preparation starts, wait for it to finish.
+An out-of-date copy or other computer warning still requires a decision.
+
+Troubleshoot... on the chooser or Help menu works even if the database will not open.
+Check File reads the selected file and looks for newer saves and other computers.
+It cannot confirm cloud sync. Close the other copy and let Drive finish syncing before
+switching PCs. Retry Connection repeats the normal opening checks after a failed attempt.
+Check Update looks up the published release and checks any matching downloaded installer
+without running it. Copy Report leaves out paths, employee details, credentials and raw
+logs. Review it before sharing. Open Logs opens the application's log folder.
+
 Recover Database... is available on the chooser without opening a database:
 choose Yes for an intact SQLite backup (preferred), or No for JSON snapshot exports.
 Choose a new destination filename. Recovery checks the rebuilt database before
@@ -522,10 +536,12 @@ and test a physical label before producing a batch.
 Updates
 Startup checks for a new public installer at most once every 24 hours.
 Help > Check for Updates checks immediately. When a newer release is available, choose
-Yes to update: Open ERP downloads the installer, checks it against the release checksum,
-closes (asking about any unsaved work first), and starts Setup. Cancel the download or
-keep Open ERP open to postpone; nothing installs without your Yes. If the download fails
-you can open the download page instead. Your database, documents and settings are kept.
+Yes to update: Open ERP downloads the installer and checks its size and release checksum.
+Interrupted downloads retry up to three times. Cancel the download or keep Open ERP open
+to postpone. After checking for unsaved work, Open ERP starts Setup and closes. Follow
+the Setup wizard to finish. If the download or launch fails, you can open the download
+page instead. The next installed launch checks whether the new version is running.
+Your database, documents and settings are kept.
 
 The same check also looks at installed measurement modules whose publisher provides
 updates. When a newer version of one is available, Open ERP names the module, its new
@@ -920,7 +936,8 @@ All customers widens the list but does not let you link a different customer's
 build. Choose an active saved build before adding the line.
 PO Lines shows the part description. Hover to read a long description. Drag a
 column heading to move it or drag its edge to resize it. This computer remembers
-your layout. Right-click a heading and choose Reset Columns to start over.
+your layout. Matching columns in Invoice Builder move and resize with these.
+Right-click a heading and choose Reset Columns to reset all three tables.
 
 Blanket orders and releases
 A Blanket is the customer's total commitment, for example 300 pieces over the
@@ -1227,23 +1244,56 @@ Inspection Plan
 - New Plan clears the editor; Load Plan opens a saved plan. Save Plan creates the
   first workbook in the managed revision folder, then updates it in place.
   Loaded legacy plans keep their location. Without a configured document folder,
-  the first save asks for a folder. There is no separate Save As button.
+  the first save asks for a folder. Use Plan > Save Plan As for another copy.
 - Double-click a balloon cell to edit it. Enter keeps a typed value; Esc cancels.
   Inspection Method and Indicator Method open a dropdown in the cell; other cells
   open Edit Characteristic (the older client edits every cell in place).
   Type is direct, indirect, gonogo, visual or twogauge; Units is in or mm.
-  Nominal and positive + Tol / - Tol amounts define numeric limits. Go/no-go
+  For manual entry, use Nominal and positive + Tol / - Tol amounts. Go/no-go
   and visual checks may leave those values blank. Inspection Method uses the shared
   Metrology categories; reopen its dropdown to refresh changes from another PC.
   You can also type a method that is not listed; older methods are kept.
   A twogauge balloon also shows Indicator Method and Reverse Ind. columns.
-- Drawing... groups Scan PDF for Dimensions, Review Extracted Balloons and
-  Set Location.... Scanning reads simple dimensions from selectable PDF text;
+- PDF > Scan PDF reads simple dimensions from selectable PDF text;
   review them before adding selected dimensions or all dimensions to the table.
-- Balloons... groups Refresh Balloons, Add Balloon and Remove Balloon.
-  Refresh reloads the saved list. Add creates a blank row; Remove asks before
+- Balloons groups Refresh Balloons, Add Balloon, Remove Balloon, Set Location,
+  Set Image and Clear Image. Add opens the editor; Remove asks before
   removing selected rows.
-- Image... groups Set Image... and Clear Image for the selected characteristic.
+
+Edit Characteristic (Qt)
+- Enter a Drawing Callout or leave it blank to type the numbers yourself.
+  Verify the units, lower limit, upper limit and total tolerance before saving.
+  The green band is the accepted range; the line marks nominal.
+    1.250 +/- .005        accepts 1.245 through 1.255
+    1.205 +.005/-.000     accepts 1.205 through 1.210
+    1.245 - 1.255         uses 1.250 as the midpoint nominal
+    60 mm H7              hole: 60.000 through 60.030 mm
+    60 mm h7              shaft: 59.970 through 60.000 mm
+- Offline ISO 286 lookup covers sizes above 0 through 500 mm: H, h, JS and js
+  grades 6 to 9, plus G7 and g6. Case matters. If a fit lies entirely above or
+  below nominal, the plan shows signed upper and lower deviations for all rows.
+- Use the symbol button or Ctrl+Space in Drawing Callout or Description.
+  Click a symbol or use the arrows and Enter. It replaces selected text or
+  inserts at the cursor. The six most recent symbols are shown first.
+- Symbols do not interpret GD&T requirements. For unsupported notation, check
+  the drawing, switch on Manual limits and enter verified values. The workbook
+  keeps the drawing text and limits; reopening does not recalculate them.
+  Upgrade all PCs that save these workbooks so older versions do not drop
+  the new fields.
+- Visual checks hide equipment. Only twogauge shows both methods and reversal.
+  Expand PDF Balloon Location to set or clear a box or edit its coordinates.
+  Set Location lets you drag a box on the selected inspection PDF.
+- To read a callout from the drawing, draw the box around just one complete
+  dimension, including both tolerances. Choose Scan Callout before saving.
+  It reads selectable text inside the box or uses local Tesseract OCR for an
+  image. If the PDF text is incomplete, choose Try OCR in the review window.
+  Neither method sends your drawing to an online service.
+- Compare the text with the pictured area. Correct any misread digits, decimal
+  points, symbols or letter case. Use Callout puts the text in Drawing Callout;
+  verify the calculated limits before saving. Cancel leaves the original text
+  and limits alone. PDF > Scan PDF still scans selectable text only.
+- Save applies changes to the plan; Cancel discards the edit, including image
+  and location assignments. Save Plan or Save Job to write the workbook.
 
 Visual and two-gauge checks
 Visual checks use Accept / Reject, recorded as Pass/Fail without equipment or
@@ -1257,15 +1307,14 @@ Upgrade every PC editing these workbooks before using the new types or indicator
 fields: older versions do not recognize them and can discard them when saving.
 
 Characteristic images
-Select one balloon and choose Image > Set Image..., or double-click its Image
-cell, to open the preview:
+Double-click the Image cell to open Edit Characteristic with Characteristic
+Image expanded. Choose Set Image, or use Balloons > Set Image directly:
 - Select Stock Image browses the shared library.
 - Upload Custom Image copies a chosen file into this part revision's INSPECTION
   PLAN folder; Select Custom Image reuses an image already there.
-- Use Image assigns the preview. A method-based suggestion is not assigned
-  automatically. Cancel leaves the assignment unchanged; an explicitly uploaded
-  file remains available even if you cancel.
-- Remove Image in the popup or Image > Clear Image clears only the assignment,
+- Click the preview to enlarge it. A method-based suggestion is not assigned
+  automatically. An explicitly uploaded file remains available even if you cancel.
+- Clear Image in the editor or Balloons > Clear Image clears only the assignment,
   never deletes the file. Save Plan (or Save Job) to keep assignment changes.
 The Image column stays compact. Inspection and In Process show the picture on
 the right inside Current Characteristic; click it to enlarge.
@@ -1489,11 +1538,14 @@ you can pair transmitters without leaving it. A pending capture is
 cancelled when you open equipment setup; capture a new reading afterward.
 
 You can still change the current characteristic's Asset Tag while inspecting.
-On the final Inspection screen, the choices are filtered to tools whose Metrology
-category matches the characteristic's Inspection Method: a height-gauge method
-offers only height gauges. A blank or unmatched method must be corrected before
-recording non-visual checks. A two-gauge balloon also filters its Indicator by
-Indicator Method. In Process keeps the full list for temporary checks. The asset must be
+In Qt, Assign Equipment and the Asset Tag list on both Inspection and In Process
+show only tools matching the Inspection Method's Metrology category. For example,
+Caliper shows only calipers. If none are eligible, the list stays empty. Selecting
+several rows shows only tools that fit all of them. A two-gauge balloon filters
+its indicator separately by Indicator Method.
+For a blank or unrecognized method, In Process still offers all eligible tools.
+Final Inspection requires a matching method before recording non-visual checks.
+The asset must be
 uniquely registered in the selected database, serviceable and not overdue for
 calibration. Different characteristics can use different assets; the selected
 asset remains assigned to that characteristic for subsequent parts.
@@ -1598,6 +1650,11 @@ contact (else the primary contact); both can be edited. If the customer is not
 in Contact Registry, Bill To and Ship To print the name only.
 
 Adding lines and partial shipments
+In Qt, both tables show part descriptions. Purchase Order Lines also shows the
+PO due date. Drag a heading or its edge to move or resize a column. Matching
+columns share their layout with PO Builder on this computer; billing and
+shipping columns stay in their own tables. Right-click a heading and choose
+Reset Columns to restore the default layout in both builders.
 Purchase Order Lines shows each line's Ordered, Already Invoiced and Remaining
 quantities, counting every saved invoice plus lines already on this one. Select
 a line and Qty to Invoice fills with the remaining quantity. Lower it for a

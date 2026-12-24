@@ -1,6 +1,6 @@
 """Invoice snapshots and validation for the connected workspace."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
 from customer_registry.customer_model import Customer
@@ -13,6 +13,8 @@ from job_traveler import po_review
 from job_traveler.scanning import traveler_id_from_scan
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 
+from .order_lines import description_key, line_descriptions
+
 
 @dataclass
 class InvoiceData:
@@ -23,6 +25,7 @@ class InvoiceData:
     closed: set[str]
     closeout: list[CloseoutRow]
     saved: bool
+    descriptions: dict[str, str] = field(default_factory=dict)
 
     def remaining(self, line: PurchaseOrderLineItem) -> int:
         pending = sum(item.quantity_invoiced for item in self.invoice.line_items
@@ -57,7 +60,11 @@ def read_invoice(client: ApiClient, *, invoice_id: str = "", po_id: str = "", li
             invoice.attn = customer.attn_text()
         closeout = []
     billed = client.invoiced_quantities([line.entity_id for line in order.line_items], invoice_id) if order else {}
-    return InvoiceData(invoice, order, customer, billed, closed, closeout, bool(invoice_id))
+    descriptions = {}
+    if order:
+        parts = line_descriptions(client, order)
+        descriptions = {line.entity_id: parts.get(description_key(line), "") for line in order.line_items}
+    return InvoiceData(invoice, order, customer, billed, closed, closeout, bool(invoice_id), descriptions)
 
 
 def read_scan(client: ApiClient, scan: str) -> tuple[InvoiceData, str]:

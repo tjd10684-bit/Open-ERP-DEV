@@ -32,6 +32,7 @@ from ..document_folders import (
     make_ballooned_copy,
 )
 
+from ..modules.drawing_callouts import parse_callout
 from ..modules.general_inspection import get_inspection_filename
 from ..stores import active
 
@@ -263,6 +264,8 @@ class PlanSetupFrame(ttk.Frame):
             "indicator_reversed",
             "indicator_asset_tag",
             "indicator_asset_id",
+            "drawing_callout",
+            "manual_limits",
         )
 
         self.tree = ttk.Treeview(
@@ -434,6 +437,8 @@ class PlanSetupFrame(ttk.Frame):
                     indicator_asset_tag=balloon.get("indicator_asset_tag", ""),
                     indicator_asset_id=balloon.get("indicator_asset_id", ""),
                     indicator_reversed=balloon.get("indicator_reversed", False),
+                    drawing_callout=balloon.get("drawing_callout", ""),
+                    manual_limits=balloon.get("manual_limits", False),
                 )
                 for balloon in self.get_balloons_from_tree()
             ],
@@ -1137,8 +1142,15 @@ class PlanSetupFrame(ttk.Frame):
             nominal = limit(values[1], "Nominal")
             plus_tolerance = limit(values[2], "Plus Tolerance")
             minus_tolerance = limit(values[3], "Minus Tolerance")
+            callout = str(values[16]) if len(values) > 16 else ""
+            manual = len(values) > 17 and values[17] == "Yes"
             if (plus_tolerance or 0) < 0 or (minus_tolerance or 0) < 0:
-                raise ValueError("Enter tolerances as positive amounts")
+                if not callout or manual or plus_tolerance is None or minus_tolerance is None:
+                    raise ValueError("Enter tolerances as positive amounts")
+                fit = parse_callout(callout)
+                if ((fit.plus < 0) != (plus_tolerance < 0) or (fit.minus < 0) != (minus_tolerance < 0)
+                        or plus_tolerance + minus_tolerance < 0):
+                    raise ValueError("Check the signed drawing limits in Qt Quality Builder.")
 
             balloons.append({
 
@@ -1165,6 +1177,8 @@ class PlanSetupFrame(ttk.Frame):
                 "indicator_reversed": len(values) > 13 and values[13] == "Yes",
                 "indicator_asset_tag": values[14] if len(values) > 14 else "",
                 "indicator_asset_id": values[15] if len(values) > 15 else "",
+                "drawing_callout": callout,
+                "manual_limits": manual,
 
                 **self.balloon_locations.get(item, {}),
 
@@ -1281,6 +1295,8 @@ class PlanSetupFrame(ttk.Frame):
                     "Yes" if characteristic.indicator_reversed else "",
                     characteristic.indicator_asset_tag,
                     characteristic.indicator_asset_id,
+                    characteristic.drawing_callout,
+                    "Yes" if characteristic.manual_limits else "",
                 ),
             )
             self.balloon_locations[item] = {
@@ -1316,6 +1332,9 @@ class PlanSetupFrame(ttk.Frame):
         self.close_cell_editor()
         if column_name == "image_label":
             self.set_characteristic_image(selected)
+            return
+        if column_name in ("nominal", "plus_tol", "minus_tol", "units") and self.tree.set(selected, "drawing_callout"):
+            messagebox.showwarning("Drawing Callout", "Edit this drawing callout in Qt Quality Builder.", parent=self)
             return
         self.tree.see(selected)
         self.tree.update_idletasks()

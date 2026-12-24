@@ -1,11 +1,14 @@
 import sqlite3
 from datetime import date, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 
 from openpyxl import Workbook
+import pytest
 
 from inspection_front_end.gui.inspection import is_value_within_tolerance
 from inspection_front_end.modules import lookup_lists, tool_lookup
+from inspection_front_end.modules.drawing_callouts import parse_callout
 from inspection_front_end.modules.excel_storage import MEASUREMENT_HEADERS, _write_summary
 from inspection_front_end.modules.report_generator import _result_status
 
@@ -26,6 +29,38 @@ def test_tolerance_comparison_rounds_binary_float_edges():
 
     assert is_value_within_tolerance(characteristic, 0.300)
     assert not is_value_within_tolerance(characteristic, 0.299999)
+
+
+@pytest.mark.parametrize("callout, lower, upper, units", [
+    ("1.250 +/- .005", "1.245", "1.255", ""),
+    ('Ø1.250 ±.005"', "1.245", "1.255", "in"),
+    ("1.205 +0.005 / -0.000", "1.205", "1.210", ""),
+    ("1.250 +.005/−.002 in", "1.248", "1.255", "in"),
+    ("1.245 - 1.255", "1.245", "1.255", ""),
+    ("⌀50 H7", "50", "50.025", "mm"),
+    ("50.001H7", "50.001", "50.031", "mm"),
+    ("Ø60mm H7", "60", "60.030", "mm"),
+    ("60 h7", "59.970", "60", "mm"),
+    ("80 H7", "80", "80.030", "mm"),
+    ("80.001 H7", "80.001", "80.036", "mm"),
+    ("25 g6", "24.980", "24.993", "mm"),
+    ("25 G7", "25.007", "25.028", "mm"),
+    ("25 JS7", "24.9895", "25.0105", "mm"),
+    ("3 h6", "2.994", "3", "mm"),
+    ("500 H9", "500", "500.155", "mm"),
+])
+def test_drawing_callout_limits(callout, lower, upper, units):
+    result = parse_callout(callout)
+    assert (result.lower, result.upper, result.units) == (Decimal(lower), Decimal(upper), units)
+
+
+@pytest.mark.parametrize("callout", [
+    "60", "60H7/g6", "60 in H7", "0 H7", "501 H7", "60 H99", "1.25 ±", "1.25 ± .01 REF",
+    "⌖ Ø0.1 Ⓜ", "1.25 mm ±.005 in", "1.255 - 1.245", "1.25 ± .0000001",
+])
+def test_drawing_callout_never_guesses_partial_or_unsupported_dimensions(callout):
+    with pytest.raises(ValueError):
+        parse_callout(callout)
 
 
 def test_tool_lookup_uses_selected_database_and_filters_unserviceable_tools(tmp_path, monkeypatch):

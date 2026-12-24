@@ -97,6 +97,16 @@ def test_saving_the_plan_keeps_a_value_still_being_typed(frame):
     assert frame._cell_editor is None
 
 
+def test_legacy_plan_editor_preserves_callouts_and_offset_limits(frame):
+    from inspection_front_end.modules.excel_storage import Characteristic
+
+    editor, _ = frame
+    original = Characteristic(1, nominal=25, plus_tolerance=-.007, minus_tolerance=.020,
+                              drawing_callout="Ø25 g6", units="mm")
+    editor._show_characteristics([original])
+    assert editor.get_current_plan().characteristics == [original]
+
+
 def test_only_attribute_checks_may_leave_nominal_and_tolerances_blank(frame):
     frame, item = frame
     frame.tree.insert("", "end", values=(2, "", "", "", "visual", "Marked GO", "", "", ""))

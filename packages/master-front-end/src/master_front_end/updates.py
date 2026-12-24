@@ -53,6 +53,10 @@ class DownloadCancelled(Exception):
     """The user canceled an update download."""
 
 
+class IncompleteDownload(ValueError):
+    """The connection ended before the advertised number of bytes arrived."""
+
+
 def _user_agent() -> dict[str, str]:
     return {"User-Agent": f"Open-ERP/{__version__}"}
 
@@ -182,7 +186,7 @@ def download_verified(
                 stream.write(chunk)
                 progress(received, size)
         if received != size:
-            raise ValueError(f"The {what} download was incomplete. Try again.")
+            raise IncompleteDownload(f"The {what} download was incomplete. Try again.")
         if digest.hexdigest() != expected:
             raise ValueError(f"The downloaded {what} failed its SHA-256 check and was deleted.")
         os.replace(partial, target)
@@ -197,13 +201,17 @@ def download_installer(
     """Download the release's Setup, rejecting any size or SHA-256 mismatch; return the verified file."""
     if not release.can_install:
         raise ValueError("This release cannot be installed automatically. Use the download page.")
+    logger.info("Fetching installer checksum for %s", release.version)
     expected = fetch_expected_sha256(release.checksums_url, release.installer_name)
     folder = folder or update_folder()
     clear_old_downloads(folder, "OpenERP-Setup-*.exe", "OpenERP-Setup-*.part")
-    return download_verified(
+    logger.info("Downloading %s (%d bytes)", release.installer_name, release.installer_size)
+    installer = download_verified(
         release.installer_url, release.installer_size, expected, folder / release.installer_name,
         progress, cancel, "installer",
     )
+    logger.info("Verified installer size and SHA-256 for %s", release.version)
+    return installer
 
 
 def last_attempt(path: Path) -> datetime | None:

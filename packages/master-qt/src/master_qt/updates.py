@@ -9,33 +9,96 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
-from http.client import HTTPException
+from enum import Enum
+from http.client import HTTPException, IncompleteRead
 import logging
-import os
 from pathlib import Path
 from queue import Empty, Queue
+from socket import gaierror
 from threading import Event, Thread
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
-from PySide6.QtCore import QObject, Qt, QTimer, QUrl
+from PySide6.QtCore import QObject, QProcess, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
 
 from master_front_end import __version__
+from master_front_end.diagnostics import is_packaged
 from master_front_end.module_updates import ModuleUpdate, ModuleUpdates, download_package
 from master_front_end.updates import (
-    REPOSITORY_URL, DownloadCancelled, Release, download_installer, fetch_latest_release, last_attempt,
+    REPOSITORY_URL, DownloadCancelled, IncompleteDownload, Release, download_installer, fetch_latest_release, last_attempt,
     save_attempt, version_key,
 )
 from qms_common.database import get_config_dir
 from qms_common.measurement_modules import current_manager
 
-logger = logging.getLogger(__name__)
+from .app_settings import app_settings
+
+logger = logging.getLogger("open_erp.updates")
 _NETWORK_ERRORS = (OSError, URLError, HTTPException, ValueError)
 STARTUP_DELAY_MS = 2500
 POLL_MS = 150
+DOWNLOAD_RETRIES = (3, 10, 20)
+
+
+class InstallState(Enum):
+    DOWNLOADING = "Download started"
+    VERIFIED = "Download verified"
+    POSTPONED = "Postponed before Setup"
+    BLOCKED = "Setup could not start"
+    STARTED = "Setup started"
+    CONFIRMED = "Installation confirmed"
+    UNCONFIRMED = "Previous version still running"
+    CANCELED = "Download canceled"
+    FAILED = "Download or verification failed"
+
+
+def _record_install(version: str, outcome: InstallState) -> None:
+    logger.info("Open ERP %s: %s", version, outcome.value)
+    settings = app_settings()
+    settings.setValue("updates/target", version)
+    settings.setValue("updates/outcome", outcome.value)
+    settings.setValue("updates/time", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    settings.sync()
+    if settings.status() != QSettings.Status.NoError:
+        logger.warning("Could not save the update result for the next launch.")
+
+
+def check_previous_install(parent: QWidget) -> None:
+    if not is_packaged():
+        return
+    settings = app_settings()
+    previous = settings.value("updates/outcome")
+    if previous not in (InstallState.STARTED.value, InstallState.UNCONFIRMED.value):
+        return
+    target = settings.value("updates/target", "", type=str)
+    try:
+        installed = version_key(__version__) >= version_key(target)
+    except ValueError as error:
+        logger.warning("Cannot verify previous update: %s", error)
+        return
+    if installed:
+        _record_install(target, InstallState.CONFIRMED)
+        return
+    if previous == InstallState.UNCONFIRMED.value:
+        return
+    _record_install(target, InstallState.UNCONFIRMED)
+    QMessageBox.warning(
+        parent, "Open ERP Update",
+        f"Setup for {target} started, but this copy is still {__version__}. "
+        "If Setup is still running, let it finish before reopening. Otherwise use Help > Check for Updates... "
+        "to retry or Troubleshoot... to open the download page.",
+    )
+
+
+def _interrupted(error: Exception) -> bool:
+    if isinstance(error, HTTPError):
+        return error.code in (408, 500, 502, 503, 504)
+    if isinstance(error, URLError):
+        return isinstance(error.reason, (ConnectionError, TimeoutError, gaierror))
+    return isinstance(error, (TimeoutError, ConnectionError, IncompleteRead, IncompleteDownload))
 
 
 def _ask(parent: QWidget | None, title: str, text: str) -> bool:
@@ -56,7 +119,7 @@ class DownloadDialog(QDialog):
         self, parent: QWidget | None, heading: str, total: int,
         download: Callable[[Callable[[int, int], None], Event], Path],
         on_success: Callable[[Path], None], on_failure: Callable[[Exception | None], None],
-        *, title: str = "Downloading Open ERP Update",
+        *, title: str = "Downloading Open ERP Update", retries: tuple[int, ...] = (),
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
@@ -64,6 +127,7 @@ class DownloadDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.on_success = on_success
         self.on_failure = on_failure
+        self.retries = retries
         self.cancel_event = Event()
         self.events: Queue[tuple[str, object]] = Queue()
         layout = QVBoxLayout(self)
@@ -90,14 +154,29 @@ class DownloadDialog(QDialog):
         self.show()
 
     def _work(self, download: Callable[[Callable[[int, int], None], Event], Path]) -> None:
-        try:
-            path = download(lambda done, total: self.events.put(("progress", (done, total))), self.cancel_event)
-        except DownloadCancelled:
-            self.events.put(("cancelled", None))
-        except _NETWORK_ERRORS as error:
-            self.events.put(("failed", error))
-        else:
-            self.events.put(("done", path))
+        def progress(done: int, total: int) -> None:
+            self.events.put(("progress", (done, total)))
+
+        for attempt in range(len(self.retries) + 1):
+            try:
+                path = download(progress, self.cancel_event)
+            except DownloadCancelled:
+                break
+            except _NETWORK_ERRORS as error:
+                if self.cancel_event.is_set():
+                    break
+                if attempt == len(self.retries) or not _interrupted(error):
+                    self.events.put(("failed", error))
+                    return
+                delay = self.retries[attempt]
+                logger.warning("Update interrupted: %s; retry %d in %ds", error, attempt + 1, delay)
+                self.events.put(("retry", f"Interrupted. Retry {attempt + 1} of {len(self.retries)} in {delay}s..."))
+                if self.cancel_event.wait(delay):
+                    break
+            else:
+                self.events.put(("done", path))
+                return
+        self.events.put(("cancelled", None))
 
     def cancel_download(self) -> None:
         self.cancel_event.set()
@@ -124,6 +203,10 @@ class DownloadDialog(QDialog):
                 kind, value = self.events.get_nowait()
             except Empty:
                 return
+            if kind == "retry":
+                self.progress.setValue(0)
+                self.status.setText(str(value))
+                continue
             if kind == "progress":
                 done, total = value  # type: ignore[misc]
                 self.progress.setValue(min(done, self.progress.maximum()))
@@ -132,7 +215,7 @@ class DownloadDialog(QDialog):
             self.timer.stop()
             self.finished_download = True
             self.accept()
-            if kind == "done":
+            if kind == "done" and not self.cancel_event.is_set():
                 self.on_success(value)  # type: ignore[arg-type]
             else:
                 self.on_failure(value if kind == "failed" else None)  # type: ignore[arg-type]
@@ -219,7 +302,7 @@ class UpdateChecker(QObject):
 
     def __init__(
         self, window: QWidget, confirm_close: Callable[[], bool] | None = None,
-        finish_close: Callable[[], None] | None = None, module_updates: ModuleUpdates | None = None,
+        finish_close: Callable[[], bool | None] | None = None, module_updates: ModuleUpdates | None = None,
     ) -> None:
         # No QObject parent: the window refuses to close while its own requests run, but a check must not.
         super().__init__()
@@ -244,7 +327,7 @@ class UpdateChecker(QObject):
         self.startup_timer.start(STARTUP_DELAY_MS)
 
     def check(self, *, manual: bool = False) -> None:
-        if self._stopped:
+        if self._stopped or self.installing:
             return
         if self.running:
             self._manual = self._manual or manual
@@ -268,6 +351,7 @@ class UpdateChecker(QObject):
             logger.warning("Could not save update-check state %s: %s", path, error)
         self._manual = manual
         self.running = True
+        logger.info("Checking for Open ERP updates (installed %s, manual=%s)", __version__, manual)
         Thread(target=self._fetch, name="OpenERP-update-check", daemon=True).start()
         self.timer.start(POLL_MS)
 
@@ -312,12 +396,15 @@ class UpdateChecker(QObject):
                 QMessageBox.information(self.window, "Check for Updates",
                                         "No installer release has been published yet." + modules_note)
         elif version_key(result.version) > version_key(__version__):
+            logger.info("New release %s available; verified download supported: %s", result.version, result.can_install)
             self._offer_update(result)
-        elif self._manual and not pending:
-            QMessageBox.information(
-                self.window, "Check for Updates",
-                f"You are up to date.\nInstalled: {__version__}\nLatest published: {result.version}" + modules_note,
-            )
+        else:
+            logger.info("Open ERP up to date; published version %s", result.version)
+            if self._manual and not pending:
+                QMessageBox.information(
+                    self.window, "Check for Updates",
+                    f"You are up to date.\nInstalled: {__version__}\nLatest published: {result.version}" + modules_note,
+                )
         # An Open ERP update that is installing closes the app, so module updates wait for the next check.
         if pending and isinstance(self._modules, QtModuleUpdates) and not self.installing:
             self._modules.offer(self.window, pending)
@@ -339,52 +426,72 @@ class UpdateChecker(QObject):
         if _ask(
             self.window, "Open ERP Update Available",
             heading + "Update now?\n\n"
-            "Open ERP will download and verify the installer, close (asking about any unsaved work), "
-            "then start Setup. Your database, documents and settings are kept.",
+            "Open ERP will download and verify the installer, ask about unsaved work, then start Setup "
+            "and close. Follow the Setup wizard. Your database, documents and settings are kept.",
         ):
             self.installing = True
+            _record_install(release.version, InstallState.DOWNLOADING)
             DownloadDialog(
                 self.window, f"Downloading Open ERP {release.version}...", release.installer_size,
                 lambda progress, cancel: download_installer(release, progress, cancel),
                 lambda installer: self._downloaded(release, installer),
                 lambda error: self._download_failed(release, error),
+                retries=DOWNLOAD_RETRIES,
             )
+        else:
+            logger.info("Open ERP %s update postponed", release.version)
 
     def _downloaded(self, release: Release, installer: Path) -> None:
-        if self._stopped:
+        try:
+            if not self._stopped:
+                self._start_setup(release, installer)
+        finally:
             self.installing = False
-            return
-        if not self._confirm_close():  # type: ignore[misc]
-            self.installing = False
+
+    def _start_setup(self, release: Release, installer: Path) -> None:
+        if self._confirm_close is None or self._finish_close is None:
+            raise RuntimeError("Installing an update requires the application close checks.")
+        _record_install(release.version, InstallState.VERIFIED)
+        if not self._confirm_close():
+            _record_install(release.version, InstallState.POSTPONED)
             QMessageBox.information(
                 self.window, "Open ERP Update",
                 "The update was not installed because Open ERP stayed open.\n"
                 "Use Help > Check for Updates... when you are ready.",
             )
             return
-        try:
-            os.startfile(str(installer))  # noqa: S606 - verified installer from the approved release.
-        except OSError as error:
-            self.installing = False
-            logger.warning("Could not start update installer %s: %s", installer, error)
-            QMessageBox.critical(
-                self.window, "Open ERP Update",
-                f"Could not start the installer:\n{error}\n\nIt was saved to:\n{installer}",
-            )
+        process = QProcess()
+        process.setProgram(str(installer))
+        result = process.startDetached()
+        # PySide versions differ on whether they also return the process ID.
+        started = result[0] if isinstance(result, tuple) else result
+        if not started:
+            _record_install(release.version, InstallState.BLOCKED)
+            logger.warning("Could not start update installer %s: %s", installer, process.errorString())
+            if _ask(self.window, "Open ERP Update",
+                    f"Could not start the installer:\n{process.errorString()}\n\nIt was saved to:\n{installer}"
+                    "\n\nOpen the download page instead?"):
+                self._open_download_page(release)
             return
-        logger.info("Started Open ERP %s installer %s", release.version, installer)
-        self._finish_close()  # type: ignore[misc]
+        _record_install(release.version, InstallState.STARTED)
+        if self._finish_close() is False:
+            logger.warning("Setup started but the application could not close")
+            QMessageBox.warning(self.window, "Open ERP Update",
+                                "Setup started, but Open ERP is still open. Save your work and close it manually.")
 
     def _download_failed(self, release: Release, error: Exception | None) -> None:
         self.installing = False
         if error is None:
+            _record_install(release.version, InstallState.CANCELED)
             return
+        _record_install(release.version, InstallState.FAILED)
         logger.warning("Update download failed: %s", error)
         if _ask(self.window, "Open ERP Update",
                 f"The update could not be downloaded:\n{error}\n\nOpen the download page instead?"):
             self._open_download_page(release)
 
     def _open_download_page(self, release: Release) -> None:
+        logger.info("Opening manual download page for %s", release.version)
         if not QDesktopServices.openUrl(QUrl(release.url)):
             logger.warning("Browser did not open update download page %s", release.url)
             QMessageBox.critical(self.window, "Update Download", f"Could not open your browser.\nVisit:\n{release.url}")

@@ -4,6 +4,7 @@
 
 from pathlib import Path
 
+import tessdata
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 REPO = Path(SPECPATH).parent
@@ -37,6 +38,8 @@ datas += collect_data_files("tkinterdnd2")
 datas += collect_data_files("docx")
 # QtAwesome loads its icon fonts and their character maps at runtime.
 datas += collect_data_files("qtawesome")
+# PyMuPDF includes Tesseract; the English model lives outside site-packages.
+datas.append((str(Path(tessdata.data_path()) / "eng.traineddata"), "share/tessdata"))
 
 ICON = str(REPO / "packages/master-front-end/src/master_front_end/assets/open_erp.ico")
 

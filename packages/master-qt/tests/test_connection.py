@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 from contextlib import closing
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -21,6 +21,7 @@ from master_qt.connection import (
     StaleCopyDialog, WorkspaceDialog, WorkspaceSession, connect_local, connect_private_server,
 )
 from master_qt.shell import MasterQtShell
+from master_qt.troubleshooting import OpeningProgress, TroubleshootingDialog
 from master_qt import __main__ as qt_main, quality_builder
 from qms_common import database, sync_guard
 from qms_common.database import DatabaseRegistry, create_database_file
@@ -122,7 +123,7 @@ def test_local_connection_checks_access_and_uses_existing_startup(tmp_path, monk
     startup = Mock(return_value=(server, client))
     monkeypatch.setattr("master_qt.connection.start_local_api", startup)
     session = connect_local(path, "42", DatabaseRegistry(tmp_path / "databases.json"))
-    startup.assert_called_once_with(path)
+    startup.assert_called_once_with(path, progress=ANY)
     begin.assert_called_once_with(path)
     assert session.client is client and session.local_server is server
     session.close()
@@ -157,6 +158,96 @@ def test_local_connection_waits_for_a_slow_synced_file_instead_of_refusing_it(tm
     session.close()
 
 
+def test_lock_retry_then_api_retry_rechecks_sync_before_preparing(tmp_path, monkeypatch, chooser_settings):
+    from master_front_end.workspace_startup import LocalApiStartupError
+    from master_qt.connection import SyncConfirmationRequired
+    from qms_common import database_picker
+
+    registry, _ = chooser_settings
+    path = create_database_file(tmp_path / "shop.sqlite3")
+    monkeypatch.setattr(database, "_database_path", None)
+    monkeypatch.setattr("master_qt.connection.RETRY_DELAYS", (0, 0))
+    monkeypatch.setattr(database_picker, "connect_existing",
+                        lambda path, mode, timeout: database.connect_existing(path, mode=mode, timeout=0))
+    stale = sync_guard.StaleCopy(sync_guard.SaveStamp(2, "", "Other PC"), None)
+    monkeypatch.setattr(sync_guard, "check_stale", Mock(side_effect=[None, stale]))
+    start = Mock(side_effect=LocalApiStartupError("startup timeout"))
+    monkeypatch.setattr("master_qt.connection.start_local_api", start)
+    progress = OpeningProgress()
+    wait = progress.wait_for_retry
+    with closing(sqlite3.connect(path)) as lock:
+        lock.execute("BEGIN EXCLUSIVE")
+
+        def release_lock(*args):
+            lock.rollback()
+            wait(*args)
+
+        monkeypatch.setattr(progress, "wait_for_retry", release_lock)
+        with pytest.raises(SyncConfirmationRequired) as warning:
+            connect_local(path, "", registry, progress=progress)
+    assert warning.value.stale == stale and database._database_path is None
+    start.assert_called_once()
+    text, _ = progress.snapshot()
+    assert "Database locked" in text and "Local API unavailable" in text
+
+
+def test_missing_file_retries_are_bounded_and_cancelable(app, monkeypatch, tmp_path, chooser_settings):
+    registry, _ = chooser_settings
+    registry.remember(tmp_path / "missing.sqlite3")
+    dialog = WorkspaceDialog(None)
+    try:
+        monkeypatch.setattr("master_qt.connection.RETRY_DELAYS", (0, 0, 0))
+        dialog.connect()
+        wait_for_request(app, dialog)
+        assert dialog.opening.snapshot()[0].count("Retry ") == 3
+        assert "File unavailable" in dialog.status.text() and dialog.session is None
+        monkeypatch.setattr("master_qt.connection.RETRY_DELAYS", (60,))
+        dialog.connect()
+        deadline = time.monotonic() + 5
+        while "Retry 1" not in dialog.steps.toPlainText():
+            app.processEvents()
+            if time.monotonic() > deadline and "Retry 1" not in dialog.steps.toPlainText():
+                pytest.fail(dialog.steps.toPlainText())
+            time.sleep(0.01)
+        dialog.copy_progress.click()
+        assert "Retry 1" in app.clipboard().text() and "missing.sqlite3" not in app.clipboard().text()
+        dialog.cancel.click()
+        wait_for_request(app, dialog)
+        assert "canceled" in dialog.status.text() and dialog.open_button.isEnabled()
+    finally:
+        dialog.close()
+
+
+def test_corrupt_file_is_not_retried_and_diagnostics_exclude_private_details(
+        app, monkeypatch, tmp_path, chooser_settings):
+    registry, _ = chooser_settings
+    path = tmp_path / "private-name.sqlite3"
+    path.write_bytes(b"not SQLite" * 100)
+    registry.remember(path)
+    dialog = WorkspaceDialog(None)
+    dialog.employee.setText("private-employee")
+    monkeypatch.setattr("master_qt.connection.RETRY_DELAYS", (0, 0))
+    try:
+        dialog.connect()
+        wait_for_request(app, dialog)
+        assert "Corrupt" in dialog.status.text() and "Retry" not in dialog.opening.snapshot()[0]
+        details = TroubleshootingDialog(dialog, path, dialog.opening, retry=True)
+        details.file_button.click()
+        wait_for_request(app, details)
+        monkeypatch.setattr("master_qt.troubleshooting.updates.fetch_latest_release",
+                            Mock(side_effect=TimeoutError("private-url")))
+        details.update_button.click()
+        wait_for_request(app, details)
+        details.copy_report()
+        text = QApplication.clipboard().text()
+        assert "SQLite quick check: Corrupt" in text and "TimeoutError" in text and "private-" not in text
+        assert "Elapsed:" in text and "Cloud sync not confirmed" in text
+        assert path.read_bytes() == b"not SQLite" * 100
+        details.close()
+    finally:
+        dialog.close()
+
+
 def test_stale_copy_requires_confirmation_and_rechecks_changing_warnings(app, monkeypatch, chooser_settings, tmp_path):
     registry, _example = chooser_settings
     path = create_database_file(tmp_path / "workspace.sqlite3")
@@ -174,7 +265,7 @@ def test_stale_copy_requires_confirmation_and_rechecks_changing_warnings(app, mo
     monkeypatch.setattr(sync_guard, "end_session", Mock())
     server, client = Mock(), Mock()
     client.workspace.return_value = {"workspace_id": "c5525fbf-6977-43a8-8465-22dba79477da"}
-    monkeypatch.setattr("master_qt.connection.start_local_api", lambda _path: (server, client))
+    monkeypatch.setattr("master_qt.connection.start_local_api", Mock(return_value=(server, client)))
     stale_prompts, marker_prompts = [], []
 
     def approve_stale(dialog):
@@ -276,7 +367,8 @@ def test_chooser_creates_local_workspace_without_overwriting(app, monkeypatch, c
         wait_for_request(app, dialog)
         assert path.is_file()
         assert registry.load()["default"] == str(path.resolve())
-        connect.assert_called_once_with(path.resolve(), "", registry)
+        connect.assert_called_once_with(path.resolve(), "", registry, accepted_stale=None, accepted_marker=None,
+                                        progress=dialog.opening)
         assert dialog.session is session
         dialog.session = None
         dialog.create_local()
@@ -335,6 +427,8 @@ def test_chooser_creates_and_opens_local_workspace_through_api(app, monkeypatch,
         assert dialog.session is not None, dialog.status.text()
         assert dialog.session.client.health()["status"] == "ok"
         assert dialog.session.client.workspace()["backend"] == "sqlite"
+        report, can_cancel = dialog.session.opening.snapshot()
+        assert "Done: Preparing database tables" in report and not can_cancel
     finally:
         if dialog.session is not None:
             dialog.session.close()
@@ -347,13 +441,16 @@ def test_workspace_preparation_failure_returns_to_chooser(app, monkeypatch, choo
     path = create_database_file(tmp_path / "broken-preparation.sqlite3")
     registry.remember(path)
     monkeypatch.setattr(database, "_database_path", None)
-    monkeypatch.setattr("master_qt.connection.start_local_api", Mock(side_effect=RuntimeError("schema failure")))
+    start = Mock(side_effect=TimeoutError("slow preparation"))
+    monkeypatch.setattr("master_qt.connection.start_local_api", start)
     parent = QWidget()
     dialog = WorkspaceDialog(parent)
     try:
         dialog.connect()
         wait_for_request(app, dialog)
-        assert "schema failure" in dialog.status.text() and "Recover Database" in dialog.status.text()
+        assert "slow preparation" in dialog.status.text() and "Recover Database" not in dialog.status.text()
+        assert "Troubleshoot" in dialog.status.text()
+        start.assert_called_once()
         assert dialog.session is None and dialog.tabs.isEnabled() and dialog.open_button.isEnabled()
         assert database._database_path is None
     finally:
@@ -374,7 +471,7 @@ def test_first_run_and_example_replacement_require_confirmation(app, monkeypatch
             connection.execute("INSERT INTO user_changes VALUES ('keep')")
             connection.commit()
         session = Mock()
-        monkeypatch.setattr("master_qt.connection.connect_local", lambda *_args: session)
+        monkeypatch.setattr("master_qt.connection.connect_local", Mock(return_value=session))
         monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Cancel)
         dialog.open_example()
         with closing(sqlite3.connect(example)) as connection:
@@ -440,7 +537,7 @@ def test_chooser_recovers_sqlite_to_new_file_without_overwriting(app, monkeypatc
     notices = []
     monkeypatch.setattr(QMessageBox, "information", lambda *args: notices.append(args[2]))
     session = Mock()
-    monkeypatch.setattr("master_qt.connection.connect_local", lambda *_args: session)
+    monkeypatch.setattr("master_qt.connection.connect_local", Mock(return_value=session))
     parent = QWidget()
     dialog = WorkspaceDialog(parent)
     try:
@@ -475,7 +572,7 @@ def test_chooser_recovery_reports_old_snapshot_missing_exports(app, monkeypatch,
     monkeypatch.setattr("master_qt.connection.restore_database_from_exports", restore)
     notices = []
     monkeypatch.setattr(QMessageBox, "information", lambda *args: notices.append(args[2]))
-    monkeypatch.setattr("master_qt.connection.connect_local", lambda *_args: Mock())
+    monkeypatch.setattr("master_qt.connection.connect_local", Mock(return_value=Mock()))
     parent = QWidget()
     dialog = WorkspaceDialog(parent)
     try:

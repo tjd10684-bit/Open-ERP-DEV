@@ -232,7 +232,8 @@ def test_ribbon_replicates_tk_menus_and_follows_active_module(app, tmp_path):
         assert {"Agent API...", "Users & Permissions...", "Margin Colors..."} <= set(database_items)
         assert [text for text, enabled in database_items.items() if enabled] == ["Current Database..."]
         assert [text for text, enabled in menu_items(window.help_menu).items() if enabled] == [
-            "User Guide...", "Guided Tour...", "Check for Updates...", "About Open ERP...", "Open Error Log Folder",
+            "User Guide...", "Guided Tour...", "Check for Updates...", "Troubleshoot...", "About Open ERP...",
+            "Open Error Log Folder",
         ]
         assert list(menu_items(window.module_menus["part_builder"])) == [
             "Manage Operation Rates...", "Show obsolete in part search", "Delete Part Build...",

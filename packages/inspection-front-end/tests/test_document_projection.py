@@ -30,7 +30,8 @@ def workbook(tmp_path):
     create_workbook(path, InspectionWorkbook(
         plan=InspectionPlan(
             part_number="PART", revision="A", customer="Customer", inspection_pdf="drawing.pdf",
-            characteristics=[Characteristic(1, description="Width", nominal=1, asset_tag="GAUGE")],
+            characteristics=[Characteristic(1, description="Width", nominal=1, asset_tag="GAUGE",
+                                            drawing_callout="=1 ± .000 REF", manual_limits=True)],
         ),
         batch=Batch("batch", part_number="PART", revision="A", po_number="RELEASE-R01", expected_quantity=2,
                     parts_cut=40, finished_pieces=0),
@@ -74,6 +75,8 @@ def test_inspection_and_packet_share_complete_projection_and_model_types(workboo
     assert isinstance(inspection, InspectionWorkbook)
     assert isinstance(inspection.plan, InspectionPlan)
     assert isinstance(inspection.plan.characteristics[0], Characteristic)
+    width = inspection.plan.characteristics[0]
+    assert (width.drawing_callout, width.manual_limits) == (("", False) if legacy else ("=1 ± .000 REF", True))
     assert isinstance(inspection.batch, Batch)
     assert (inspection.batch.parts_cut, inspection.batch.finished_pieces) == ((None, None) if legacy else (40, 0))
     assert isinstance(inspection.parts[0], Part)
@@ -86,6 +89,7 @@ def test_inspection_and_packet_share_complete_projection_and_model_types(workboo
     if not legacy:
         saved = load_workbook(workbook, data_only=True)
         assert saved["Documents"]["J2"].value == doc.material
+        assert saved["Characteristics"]["U2"].value == width.drawing_callout
         saved.close()
     assert normalized(inspection) == normalized(projection)
     assert excel_storage.linked_pdf_paths(workbook) == packet.linked_pdf_paths(workbook) == [

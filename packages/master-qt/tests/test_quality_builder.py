@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QDate, QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QFormLayout, QGroupBox, QMessageBox, QPushButton,
+    QApplication, QDialog, QFileDialog, QFormLayout, QGroupBox, QMessageBox, QPushButton, QToolButton,
 )
 
 from crystal_ball.persistence import CrystalBallStore
@@ -29,7 +29,9 @@ from inspection_front_end.modules.excel_storage import (
     file_signature, save_workbook_data,
 )
 from inspection_front_end.modules.general_inspection import get_inspection_filename
+from inspection_front_end.modules.pdf_scanner import PdfScanError, scan_callout
 from inspection_front_end.traveler_jobs import sync_traveler_inspection
+from inspection_tools import db as metrology_db
 from inspection_tools.reference_data import ReferenceData
 from job_traveler import po_review
 from job_traveler.scanning import scan_payload
@@ -54,7 +56,7 @@ from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common import database, document_store
-from qms_common.inspection_documents import ProductionCounts
+from qms_common.inspection_documents import ProductionCounts, tolerance_text
 from qms_common.part_stock import part_key
 
 CALIPER = {"id": "A-1", "tag": "CAL-1", "name": "Caliper", "display": "CAL-1 - Caliper", "category": "Caliper"}
@@ -798,6 +800,72 @@ def test_in_process_uses_temporary_copies_and_never_writes_job_workbook(app, sho
         page.close()
 
 
+def test_in_process_filters_assignment_and_live_dropdowns_by_equipment_category(app, shop, messages):
+    ReferenceData().set_categories(["Caliper", "Height Gauge", "Indicator", "Depth Micrometer"])
+    with database.open_connection() as connection:
+        metrology_db.initialize_schema(connection)
+        for tag, category in (
+            ("CAL-1", "Caliper"), ("CAL-2", "Caliper"), ("HG", "Height Gauge"), ("IND", "Indicator"),
+        ):
+            connection.execute(
+                "INSERT INTO inspection_tools (id,name,category,asset_tag,status,created_at,updated_at) "
+                "VALUES (?,?,?,?,'serviceable','2026-01-01','2026-01-01')",
+                (tag, category, category, tag),
+            )
+    plan = InspectionPlan(characteristics=[
+        Characteristic(1, inspection_method=" caliper ", asset_tag="IND"),
+        Characteristic(2, inspection_method="CALIPER"),
+        Characteristic(3, measurement_type=TWO_GAUGE_MEASUREMENT_TYPE,
+                       inspection_method="Height Gauge", indicator_method="Indicator"),
+        Characteristic(4, inspection_method="Depth Micrometer"),
+        Characteristic(5, inspection_method="Custom check"),
+        Characteristic(6),
+    ])
+    with LocalApiServer() as server:
+        page = QualityBuilderPage(ApiClient(server.base_url, server.token))
+        panel = page.in_process.inspection
+        page.in_process.set_job(plan, Batch("TEMP"))
+        dialog = EquipmentSetupDialog(
+            panel, panel.plan.characteristics, requires_category=panel.requires_asset_category,
+            starting=True, save=lambda _: True, configure_devices=panel.configure_devices,
+        )
+        try:
+            def tags(combo):
+                return [combo.itemText(i).split(" - ")[0] for i in range(combo.count())]
+
+            assert tags(dialog.asset_combo) == ["CAL-1", "CAL-2"]
+            assert dialog.tree.topLevelItem(0).text(4) == "Asset not eligible"
+            dialog.tree.topLevelItem(1).setSelected(True)
+            assert tags(dialog.asset_combo) == ["CAL-1", "CAL-2"]
+            dialog.asset_combo.activated.emit(1)
+            assert [item.asset_tag for item in dialog.characteristics[:2]] == ["CAL-2", "CAL-2"]
+            dialog.tree.topLevelItem(2).setSelected(True)
+            assert not dialog.asset_combo.isEnabled() and not tags(dialog.asset_combo)
+            dialog.tree.setCurrentItem(dialog.tree.topLevelItem(3))
+            assert tags(dialog.asset_combo) == ["IND"]
+            dialog.tree.setCurrentItem(dialog.tree.topLevelItem(4))
+            assert not tags(dialog.asset_combo)  # registered category with no eligible tools
+            dialog.reject()
+            panel.activate_job()
+            assert [title for _, title, _ in messages.shown] == ["Zero the Two-Gauge Setup"]
+            assert tags(panel.asset_combo) == ["CAL-1", "CAL-2"]
+            assert "not eligible" in panel.category_hint.text()
+            panel.current_index = 2
+            panel.show_current_characteristic()
+            assert tags(panel.asset_combo) == ["HG"] and tags(panel.indicator_combo) == ["IND"]
+            panel.current_index = 3
+            panel.show_current_characteristic()
+            assert not tags(panel.asset_combo) and "no eligible assets" in panel.category_hint.text()
+            for index in (4, 5):
+                panel.current_index = index
+                panel.show_current_characteristic()
+                assert tags(panel.asset_combo) == ["CAL-1", "CAL-2", "HG", "IND"]
+            assert plan.characteristics[0].asset_tag == "IND"
+        finally:
+            dialog.close()
+            page.close()
+
+
 def test_in_process_stock_check_tracks_selected_plan_without_job_path(app, shop):
     page = QualityBuilderPage(None)
     try:
@@ -933,6 +1001,7 @@ def test_inspection_plan_editor_saves_reusable_plan(app, shop, messages):
         original = editor.selected_characteristic()
         dialog = quality_plan.CharacteristicDialog(editor, original)
         dialog.fields["nominal"].setText("2.5")
+        dialog.dimension.callout.setText("2.500 +.020/-.010 in")
         dialog.accept()
         assert dialog.result is not None
         editor._replace_characteristic(original, dialog.result)
@@ -947,11 +1016,147 @@ def test_inspection_plan_editor_saves_reusable_plan(app, shop, messages):
         assert editor.isEnabled() and editor.current_plan_file == saved
         assert messages.shown[-1] == ("information", "Saved", f"Inspection Plan Saved\n\n{saved}")
         assert plan.customer == "Example Customer"
+        assert plan.characteristics[0].drawing_callout == "2.500 +.020/-.010 in"
         assert [(item.balloon, item.description, item.nominal) for item in plan.characteristics] == [
             (2, "Height", 2.5),
         ]
     finally:
         page.close()
+
+
+def test_characteristic_symbols_insert_at_cursor_and_replace_selection(app):
+    panel = quality_plan.PlanPanel()
+    dialog = quality_plan.CharacteristicDialog(panel)
+    try:
+        dialog.show()
+        field = dialog.dimension.callout
+        field.setText("1.250 .005")
+        field.setCursorPosition(6)
+        field.setFocus()
+        wait_for(app, field.hasFocus)
+        QTest.keyClick(field, Qt.Key.Key_Space, Qt.KeyboardModifier.ControlModifier)
+        menu = app.activePopupWidget()
+        QTest.keyClick(menu.windowHandle(), Qt.Key.Key_Right)
+        QTest.keyClick(menu.windowHandle(), Qt.Key.Key_Return)
+        wait_for(app, field.hasFocus)
+        assert field.text() == "1.250 ±.005" and field.cursorPosition() == 7
+        assert "1.245" in dialog.dimension.limits.text() and "1.255" in dialog.dimension.limits.text()
+        reopened = quality_plan.CharacteristicDialog(panel, dialog.value())
+        assert reopened.units.isEnabled()
+        reopened.units.setCurrentText("in")
+        assert reopened.value().units == "in"
+        reopened.close()
+        description = dialog.fields["description"]
+        description.setText("Bore dia12")
+        description.setSelection(5, 3)
+        button = next(b for b in dialog.findChildren(QToolButton) if b.accessibleName().endswith("in Description"))
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        buttons = app.activePopupWidget().findChildren(QToolButton)
+        assert buttons[0].text() == "±"
+        QTest.mouseClick(next(b for b in buttons if b.text() == "Ø"), Qt.MouseButton.LeftButton)
+        assert description.text() == "Bore Ø12" and dialog.value().description == "Bore Ø12"
+    finally:
+        dialog.close()
+        panel.close()
+
+
+def test_callout_values_round_trip_with_signed_deviations_and_unknowns_need_review(app, tmp_path):
+    panel = quality_plan.PlanPanel()
+    dialog = quality_plan.CharacteristicDialog(panel, Characteristic(1, units="in"))
+    try:
+        dialog.dimension.callout.setText("Ø60 mm H7")
+        bore = dialog.value()
+        assert (bore.nominal, bore.plus_tolerance, bore.minus_tolerance, bore.units) == (60, .03, 0, "mm")
+        assert not dialog.units.isEnabled() and dialog.fields["nominal"].isReadOnly()
+        dialog.dimension.callout.setText("60 g6")
+        shaft = dialog.value()
+        shaft.balloon = 2
+        assert tolerance_text(shaft) == "-0.01 / -0.029"
+        assert quality_inspection.is_value_within_tolerance(shaft, 59.971)
+        assert quality_inspection.is_value_within_tolerance(shaft, 59.990)
+        assert not quality_inspection.is_value_within_tolerance(shaft, 60)
+        panel.display_plan(InspectionPlan(characteristics=[bore, shaft]), None)
+        assert panel.view.headerItem().text(3) == "Lower dev."
+        assert panel.view.topLevelItem(1).text(3) == "-0.029"
+        assert panel.view.topLevelItem(1).toolTip(1) == "60 g6"
+        dialog.dimension.callout.setText("⌖ Ø0.1 Ⓜ")
+        assert not dialog.dimension.limits.text() and not dialog.fields["nominal"].text()
+        dialog.accept()
+        assert not dialog.result and dialog.error.text()
+        dialog.dimension.manual.setChecked(True)
+        assert dialog.units.currentText() == "in"
+        for name, value in (("nominal", "0"), ("plus_tolerance", "0.1"), ("minus_tolerance", "0")):
+            dialog.fields[name].setText(value)
+        manual = dialog.value()
+        manual.balloon = 3
+        assert manual.manual_limits and manual.drawing_callout == "⌖ Ø0.1 Ⓜ"
+        path = job_workbook(tmp_path, bore, shaft, manual)
+        loaded = load_workbook_data(path).plan.characteristics
+        assert loaded == [bore, shaft, manual]
+        # Preserve an approved limit even if the reference data later changes.
+        loaded[0].plus_tolerance = .025
+        for item in loaded:
+            reopened = quality_plan.CharacteristicDialog(panel, item)
+            assert reopened.value() == item
+            reopened.dimension.callout.clear()
+            assert not reopened.fields["nominal"].text()
+            with pytest.raises(ValueError, match="nominal"):
+                reopened.value()
+            reopened.close()
+    finally:
+        dialog.close()
+        panel.close()
+
+
+def test_characteristic_methods_drawers_and_cancel_keep_original_unchanged(app, tmp_path, monkeypatch):
+    image, drawing = tmp_path / "detail.png", tmp_path / "part.pdf"
+    with fitz.open() as document:
+        document.new_page().get_pixmap().save(image)
+        document.save(drawing)
+    original = Characteristic(1, nominal=25, inspection_method="Height Gauge", indicator_method="Indicator")
+    panel = quality_plan.PlanPanel()
+    panel.display_plan(InspectionPlan(inspection_pdf=str(drawing), characteristics=[original]), None)
+    panel.view.setCurrentItem(panel.view.topLevelItem(0))
+    selected = panel.selected_characteristic()
+    monkeypatch.setattr(quality_plan, "stock_image_folder", lambda: tmp_path)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(image), ""))
+    dialog = quality_plan.CharacteristicDialog(panel, selected)
+    try:
+        dialog.show()
+        assert dialog.method.isVisible() and not dialog.indicator.isVisible()
+        dialog.measurement_type.setCurrentText("visual")
+        assert not dialog.method.isVisible()
+        dialog.measurement_type.setCurrentText("twogauge")
+        assert dialog.indicator.isVisible() and dialog.indicator_reversed.isVisible()
+        dialog.indicator_reversed.setChecked(True)
+        dialog._choose_image(quality_plan.STOCK_IMAGE)
+        assert dialog.image.canvas.pixmap is not None
+        assert not dialog.pdf_drawer.expanded
+        dialog.pdf_drawer.set_expanded(True, animate=False)
+
+        def select_box():
+            location = app.activeModalWidget()
+            location.canvas.result = dict(pdf_page=1, pdf_x=4, pdf_y=8, pdf_width=10, pdf_height=16)
+            location._accept()
+
+        QTimer.singleShot(0, select_box)
+        dialog._locate()
+        assert "page 1" in dialog.pdf_drawer.summary.text()
+        dialog.dimension.callout.setText("25 H7")
+        draft = json.loads(json.dumps(dialog.session_draft()))
+        dialog.reject()
+        assert panel.get_current_plan().characteristics == [original]
+        resumed = quality_plan.CharacteristicDialog(panel, selected)
+        resumed.session_restore(draft)
+        result = resumed.value()
+        assert (result.image, result.pdf_x, result.pdf_width, result.drawing_callout) == (str(image), 4, 10, "25 H7")
+        assert result.indicator_method == "Indicator" and result.indicator_reversed
+        resumed.clear_image.click()
+        assert not resumed.value().image and image.is_file()
+        resumed.close()
+    finally:
+        dialog.close()
+        panel.close()
 
 
 def test_inspection_plan_draft_restores_fields_balloons_and_extracted_dimensions(app, shop, messages):
@@ -1009,6 +1214,11 @@ def test_inspection_plan_draft_recovers_open_balloon_editor(app, shop, messages,
 
         QTimer.singleShot(0, capture)
         editor.edit_characteristic() if editing else editor.add_characteristic()
+        if editing:
+            # A pre-callout draft has no drawing metadata on either copy of the balloon.
+            pending = captured[0]["balloon_editor"]
+            for record in (pending["original"], pending["editor"], pending["editor"]["characteristic"]):
+                del record["drawing_callout"], record["manual_limits"]
         restored = restored_page.plan_view
         restored.session_restore(captured[0])
         assert restored.has_unsaved_changes() and restored._pending_balloon is not None
@@ -1331,6 +1541,82 @@ def test_inspection_plan_groups_actions_into_menus_and_part_number_button(app, s
         assert picked == [True]
     finally:
         page.close()
+
+
+def test_scan_callout_clips_the_selected_page_and_reads_image_only_dimensions(tmp_path):
+    path = tmp_path / "callouts.pdf"
+    with fitz.open() as document:
+        page = document.new_page(width=420, height=225)
+        page.insert_text((25, 50), "60 mm H7", fontsize=14)
+        page.insert_text((210, 50), "OUTSIDE 9.999", fontsize=14)
+        page.insert_text((27, 100), "1.205 +0.005 / -0.000", fontsize=14)
+        image = page.get_pixmap(dpi=350)
+        page.set_rotation(90)
+        raster = document.new_page(width=420, height=225)
+        raster.insert_image(raster.rect, pixmap=image)
+        document.save(path)
+
+    native = scan_callout(path, 1, (15, 25, 150, 60))
+    assert native.text == "60 mm H7" and not native.used_ocr
+    preview = fitz.Pixmap(native.preview)
+    assert preview.height > preview.width  # the review shows the displayed rotation
+    scanned = scan_callout(path, 2, (15, 78, 194, 114))
+    assert scanned.used_ocr and scanned.text == "1.205 +0.005 / -0.000"
+    with pytest.raises(PdfScanError, match="No text"):
+        scan_callout(path, 2, (10, 150, 90, 195))
+    with pytest.raises(PdfScanError, match="outside"):
+        scan_callout(path, 1, (500, 10, 600, 20))
+    with pytest.raises(PdfScanError, match="Page 3"):
+        scan_callout(path, 3, (10, 10, 60, 40))
+
+
+def test_scan_callout_reviews_unsaved_location_before_changing_the_dimension(app, tmp_path):
+    path = tmp_path / "bore.pdf"
+    with fitz.open() as document:
+        page = document.new_page(width=300, height=140)
+        page.insert_text((25, 50), "60 mm H7", fontsize=14)
+        page.insert_text((25, 110), "25 g6", fontsize=14)
+        document.save(path)
+    panel = quality_plan.PlanPanel()
+    panel.display_plan(InspectionPlan(inspection_pdf=str(path)), None)
+    dialog = quality_plan.CharacteristicDialog(panel)
+    try:
+        dialog.show()
+        dialog.pdf_drawer.set_expanded(True, animate=False)
+        dialog.dimension.callout.setText("1.250 +/- .005 in")
+        assert not dialog.scan_button.isEnabled()
+        dialog._set_location(dict(pdf_page=1, pdf_x=15, pdf_y=25, pdf_width=135, pdf_height=35))
+        assert dialog.scan_button.isEnabled()
+        seen = []
+
+        def cancel():
+            review = app.activeModalWidget()
+            seen.append(review.text.text())
+            review.reject()
+
+        QTimer.singleShot(0, cancel)
+        dialog.scan_button.click()
+        assert seen == ["60 mm H7"]
+        assert dialog.value().drawing_callout == "1.250 +/- .005 in"
+
+        def correct():
+            review = app.activeModalWidget()
+            review.text.setText("Ø60 mm H7")
+            review.use.click()
+
+        QTimer.singleShot(0, correct)
+        dialog.scan_button.click()
+        result = dialog.value()
+        assert result.drawing_callout == "Ø60 mm H7" and result.pdf_x == 15
+        assert (result.nominal, result.plus_tolerance, result.minus_tolerance, result.units) == (60, .03, 0, "mm")
+        dialog.fields["pdf_page"].setText("3")
+        dialog.scan_button.click()
+        assert "Page 3" in dialog.error.text() and dialog.value().drawing_callout == "Ø60 mm H7"
+        dialog._set_location({})
+        assert not dialog.scan_button.isEnabled()
+    finally:
+        dialog.close()
+        panel.close()
 
 
 def test_pdf_location_transform_round_trips_rotated_pages(tmp_path):

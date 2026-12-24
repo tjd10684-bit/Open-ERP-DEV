@@ -36,6 +36,7 @@ from .document_panel import DocumentList, DocumentSource, DocumentStrip
 from .editing import BuilderPage, RefreshCombo, confirm_discard
 from .date_field import DateField
 from .opening import open_local_or_alert
+from .order_lines import ORDER_COLUMNS, description_key, line_descriptions
 from .part_search import PartCompleter, load_active_part, pick_active_part
 from .requests import RequestOwner, api_context
 from .widgets import PO_CUSTOMER_FILTER, ColumnMemory, ElidedLabel, RecordPicker, hint, menu_button, table
@@ -339,29 +340,6 @@ def read_purchase_order(client: ApiClient, entity_id: str) -> PurchaseOrder:
     return order
 
 
-def description_key(line: PurchaseOrderLineItem) -> str:
-    return line.part_build_id or unlinked_part_key(line.part_number, line.revision)
-
-
-def unlinked_part_key(part_number: str, revision: str) -> str:
-    return f"{part_number.strip().casefold()}\n{revision.strip().casefold()}"
-
-
-def line_descriptions(client: ApiClient, order: PurchaseOrder) -> dict[str, str]:
-    """Each line's part description, from its linked part build or, for older unlinked lines, a matching one."""
-    if not order.line_items:
-        return {}
-    by_key: dict[str, str] = {}
-    customer = order.customer.strip().casefold()
-    for row in client.part_build_summaries(include_obsolete=True):
-        description = row.get("description", "")
-        by_key[row["id"]] = description
-        if row["customer"].strip().casefold() == customer:
-            by_key.setdefault(unlinked_part_key(row["part_number"], row["revision"]), description)
-    keys = {description_key(line) for line in order.line_items}
-    return {key: by_key[key] for key in keys if by_key.get(key)}
-
-
 def save_order(client: ApiClient, draft: PurchaseOrder, baseline: PurchaseOrder | None) -> PurchaseOrder:
     if baseline:
         removed = {line.entity_id for line in baseline.line_items} - {line.entity_id for line in draft.line_items}
@@ -617,7 +595,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
         lines_layout = QVBoxLayout(lines_group)
         lines_layout.setContentsMargins(12, 18, 12, 12)
         self.lines = table(["Part #", "Revision", "Qty", "Unit Price", "Due Date", "Description"], multiple=True)
-        self.line_columns = ColumnMemory(self.lines, "po_builder/lines", (140, 80, 70, 100, 110, 280))
+        self.line_columns = ColumnMemory(self.lines, ORDER_COLUMNS)
         self.lines.itemSelectionChanged.connect(self.update_line_actions)
         self.lines.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.lines.customContextMenuRequested.connect(self.line_menu_at)

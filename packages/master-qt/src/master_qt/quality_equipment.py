@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from inspection_front_end.modules.excel_storage import (
     TWO_GAUGE_MEASUREMENT_TYPE, VISUAL_MEASUREMENT_TYPE, Characteristic,
 )
+from inspection_front_end.modules.lookup_lists import load_inspection_method_options
 from inspection_front_end.modules.tool_lookup import (
     asset_option_matches, asset_options_for_method, load_asset_tag_options,
 )
@@ -40,6 +41,22 @@ def is_two_gauge(characteristic: Characteristic) -> bool:
     return characteristic.measurement_type.strip().casefold() == TWO_GAUGE_MEASUREMENT_TYPE
 
 
+def in_process_categories(options: list[dict], characteristics: list[Characteristic]) -> set[str]:
+    """Recognize categories even when every tool in one is overdue or out of service."""
+    categories = {option.get("category", "").strip().casefold() for option in options}
+    methods = {
+        method.strip().casefold()
+        for item in characteristics if not is_visual(item)
+        for method in (item.inspection_method, item.indicator_method if is_two_gauge(item) else "")
+        if method.strip()
+    }
+    # Most plans only use categories already present in the eligible inventory.
+    if methods - categories:
+        categories.update(name.strip().casefold() for name in load_inspection_method_options())
+    categories.discard("")
+    return categories
+
+
 class EquipmentSetupDialog(QDialog):
     """One row per gauge: a two-gauge balloon also gets a row for its indicator."""
 
@@ -54,6 +71,7 @@ class EquipmentSetupDialog(QDialog):
         self.configure_devices = configure_devices
         self.saved = False
         self.options: list[dict] = []
+        self.categories: set[str] = set()
         self.choices: list[dict] = []
         self.setWindowTitle("Assign Equipment")
         self.resize(900, 560)
@@ -120,12 +138,14 @@ class EquipmentSetupDialog(QDialog):
     def _selected_slots(self) -> list[tuple[QTreeWidgetItem, Characteristic, tuple[str, str, str]]]:
         return [self.slots[item.data(0, SLOT_ROLE)] for item in self.tree.selectedItems()]
 
-    def _options_for(self, slot) -> list[dict]:
+    def _options_for(self, slot, options: list[dict] | None = None) -> list[dict]:
         _item, characteristic, (method, _tag, _id) = slot
         if is_visual(characteristic):
             return []
+        name = getattr(characteristic, method)
         return asset_options_for_method(
-            self.options, getattr(characteristic, method), requires_category=self.requires_category,
+            self.options if options is None else options, name,
+            requires_category=self.requires_category or name.strip().casefold() in self.categories,
         )
 
     def _match(self, slot) -> dict | None:
@@ -145,8 +165,11 @@ class EquipmentSetupDialog(QDialog):
     def refresh_assets(self) -> bool:
         try:
             self.options = load_asset_tag_options()
+            if not self.requires_category:
+                self.categories = in_process_categories(self.options, self.characteristics)
         except (RuntimeError, OSError) as error:
             self.options = []
+            self.categories.clear()
             self._update_rows()
             self.save_button.setEnabled(False)
             self.hint.setText(str(error))
@@ -181,10 +204,11 @@ class EquipmentSetupDialog(QDialog):
 
     def _selection_changed(self) -> None:
         selected = self._selected_slots()
-        self.choices = [
-            option for option in self.options
-            if selected and all(option in self._options_for(slot) for slot in selected)
-        ]
+        self.choices = self.options if selected else []
+        for slot in selected:
+            self.choices = self._options_for(slot, self.choices)
+            if not self.choices:
+                break
         self.asset_combo.blockSignals(True)
         self.asset_combo.clear()
         self.asset_combo.addItems([option["display"] for option in self.choices])

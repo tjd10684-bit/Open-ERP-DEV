@@ -9,7 +9,7 @@ description = "Incremental Qt client migration for Open ERP."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "AGPL-3.0-or-later"
-dependencies = ["master-front-end", "PySide6>=6.8", "QtAwesome>=1.4"]
+dependencies = ["master-front-end", "PySide6>=6.8", "QtAwesome>=1.4", "tessdata.fast-eng==1.0.0"]
 
 [project.scripts]
 open-erp-qt = "master_qt.__main__:main"

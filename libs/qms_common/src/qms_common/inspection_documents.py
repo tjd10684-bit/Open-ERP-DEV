@@ -29,6 +29,7 @@ CHARACTERISTIC_HEADERS = (
     "Balloon", "Description", "Measurement Type", "Nominal", "Plus Tolerance", "Minus Tolerance",
     "Units", "Inspection Method", "PDF Page", "PDF X", "PDF Y", "PDF Width", "PDF Height", "Asset Tag",
     "Asset ID", "Image", "Indicator Method", "Indicator Asset Tag", "Indicator Asset ID", "Reverse Indicator",
+    "Drawing Callout", "Manual Limits",
 )
 VALID_MEASUREMENT_TYPES = ("direct", "indirect", "gonogo", "visual", "twogauge")
 # Pass/fail checks with no reading, so nominal and tolerances are optional.
@@ -162,6 +163,14 @@ def tolerance_limits(characteristic):
     return nominal + plus, nominal - minus
 
 
+def tolerance_text(characteristic) -> str:
+    plus, minus = characteristic.plus_tolerance, characteristic.minus_tolerance
+    if plus is None or minus is None:
+        return "-"
+    # An offset fit can put both deviations on the same side of nominal.
+    return f"{plus:+} / {-minus:+}"
+
+
 def two_gauge_result(height, indicator, reversed_indicator):
     """Return (value, calculation) for a height gauge reading corrected by its indicator."""
     if reversed_indicator:
@@ -243,6 +252,8 @@ def read_characteristics(sheet, *, factory=SimpleNamespace, start=2):
             indicator_method=optional("Indicator Method"), indicator_asset_tag=optional("Indicator Asset Tag"),
             indicator_asset_id=optional("Indicator Asset ID"),
             indicator_reversed=optional("Reverse Indicator").casefold() in ("yes", "true", "1"),
+            drawing_callout=optional("Drawing Callout"),
+            manual_limits=optional("Manual Limits").casefold() in ("yes", "true", "1"),
         ))
     return characteristics
 

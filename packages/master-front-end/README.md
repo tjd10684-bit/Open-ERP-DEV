@@ -143,10 +143,12 @@ thread, at most once every 24 hours per Windows user. No GitHub account/token is
 The request sends no shop records, database paths or documents. It contacts GitHub's public
 release API with an application/version User-Agent.
 
-If a newer published stable version contains its completed `OpenERP-Setup-<version>.exe`
-asset, a prompt offers to open its release/download page. Declining leaves Open ERP running.
-Nothing is downloaded or installed automatically; save your work before running Setup.
-Equal/older releases do not trigger a startup prompt. Drafts and prereleases are not offered.
+For a newer stable release, **Update now** asks before downloading Setup. Open ERP verifies
+the installer size and SHA-256, checks for unsaved work and starts the wizard. Releases
+without a usable checksum link offer the download page instead. Drafts and prereleases are
+not offered. Qt retries interrupted transfers, logs each stage and checks the running version
+on the next installed launch. **Troubleshoot...** on the Qt chooser or Help menu can check
+release details and the cached installer without launching Setup.
 
 The top toolbar's **Help > Check for Updates...** checks immediately, bypassing the daily
 limit, and reports up-to-date/no-release/network-error results. Automatic network failures

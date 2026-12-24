@@ -1,6 +1,10 @@
+import hashlib
+import logging
 import os
 import time
 from concurrent.futures import Future
+from contextlib import closing
+from unittest.mock import Mock
 
 import pytest
 
@@ -11,10 +15,14 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from master_front_end import __version__
+from master_front_end import updates as releases
+from master_front_end.diagnostics import logger as application_log
 from master_front_end.module_updates import ModuleScan, ModuleUpdate
 from master_front_end.updates import DownloadCancelled, Release
 from master_qt import updates
-from master_qt.updates import DownloadDialog, QtModuleUpdates, UpdateChecker
+from master_qt.shell import MasterQtShell
+from master_qt.troubleshooting import TroubleshootingDialog
+from master_qt.updates import DownloadDialog, InstallState, QtModuleUpdates, UpdateChecker
 
 NEWER = "99.0.0"
 
@@ -96,20 +104,27 @@ def test_manual_check_reports_current_version_and_failures(app, window, messages
     checker.stop()
 
 
-def test_accepted_update_downloads_verifies_then_starts_setup_after_closing(
+def test_accepted_update_retries_interruption_then_checks_close_before_starting_setup(
         app, window, messages, tmp_path, monkeypatch):
     installer = tmp_path / f"OpenERP-Setup-{NEWER}.exe"
     installer.write_bytes(b"setup")
 
+    attempts = []
+
     def download(found, progress, _cancel):
         assert found.version == NEWER
+        attempts.append(found)
+        if len(attempts) == 1:
+            raise updates.IncompleteDownload("interrupted")
         progress(10, 10)
         return installer
 
-    started, closed = [], []
+    process, closed = Mock(), []
+    process.startDetached.return_value = True
     monkeypatch.setattr(updates, "fetch_latest_release", lambda: release(NEWER))
     monkeypatch.setattr(updates, "download_installer", download)
-    monkeypatch.setattr(updates.os, "startfile", lambda path: started.append(path), raising=False)
+    monkeypatch.setattr(updates, "DOWNLOAD_RETRIES", (0,))
+    monkeypatch.setattr(updates, "QProcess", lambda: process)
     asked = answer(monkeypatch, True, True)
     stay_open = [True]
     checker = UpdateChecker(window, lambda: not stay_open[0], lambda: closed.append(True))
@@ -118,14 +133,114 @@ def test_accepted_update_downloads_verifies_then_starts_setup_after_closing(
     checker.check(manual=True)
     wait_for(app, lambda: not checker.installing and not checker.running)
     assert f"Open ERP {NEWER} has been released." in asked[0] and "Update now?" in asked[0]
-    assert started == [] and closed == []
+    assert len(attempts) == 2 and closed == []
+    process.startDetached.assert_not_called()
     assert messages[-1][2].startswith("The update was not installed because Open ERP stayed open.")
 
     stay_open[0] = False
     checker.check(manual=True)
     wait_for(app, lambda: closed)
-    assert started == [str(installer)] and closed == [True]
+    process.setProgram.assert_called_once_with(str(installer))
+    process.startDetached.assert_called_once()
+    assert closed == [True] and not checker.installing
     checker.stop()
+
+
+def test_update_closes_real_shell_once_and_confirms_only_the_installed_version(
+        app, window, messages, monkeypatch, tmp_path):
+    shell = MasterQtShell()
+    shell.show()
+    page = Mock()
+    page.confirm_close.side_effect = [True, False]
+    shell.pages["probe"] = page
+    process = Mock()
+    process.startDetached.return_value = (True, 123)
+    monkeypatch.setattr(updates, "QProcess", lambda: process)
+    checker = shell.update_checker
+    checker.installing = True
+    try:
+        checker._downloaded(release(NEWER), tmp_path / "verified.exe")
+        assert not shell.isVisible() and not checker.installing
+        page.confirm_close.assert_called_once()
+    finally:
+        del shell.pages["probe"]
+        shell.close()
+    monkeypatch.setattr(updates, "is_packaged", lambda: True)
+    updates.check_previous_install(window)
+    updates.check_previous_install(window)
+    assert len(messages) == 1 and "still" in messages[0][2]
+    monkeypatch.setattr(updates, "__version__", NEWER)
+    updates.check_previous_install(window)
+    assert updates.app_settings().value("updates/outcome") == InstallState.CONFIRMED.value
+
+
+def test_launch_refusal_logged_and_manual_fallback_does_not_block_retry(
+        window, monkeypatch, tmp_path, messages):
+    finish = Mock(return_value=False)
+    checker = UpdateChecker(window, lambda: True, finish)
+    opened = Mock()
+    monkeypatch.setattr(checker, "_open_download_page", opened)
+    asked = answer(monkeypatch, True, False)
+    log = tmp_path / "primary.log"
+    with closing(logging.FileHandler(log)) as handler:
+        application_log.addHandler(handler)
+        try:
+            checker.installing = True
+            checker._downloaded(release(NEWER), tmp_path / "missing.exe")
+        finally:
+            application_log.removeHandler(handler)
+    assert "Could not start update installer" in log.read_text()
+    assert "download page" in asked[0] and not checker.installing
+    opened.assert_called_once()
+    finish.assert_not_called()
+    process = Mock()
+    process.startDetached.return_value = True
+    monkeypatch.setattr(updates, "QProcess", lambda: process)
+    checker.installing = True
+    checker._downloaded(release(NEWER), tmp_path / "verified.exe")
+    assert not checker.installing and "still open" in messages[-1][2]
+    checker._offer_update(release(NEWER))
+    assert "Update now?" in asked[-1]
+
+
+def test_failed_verification_is_not_retried_and_shows_in_report(app, window, monkeypatch):
+    download = Mock(side_effect=ValueError("SHA-256 mismatch"))
+    monkeypatch.setattr(updates, "download_installer", download)
+    monkeypatch.setattr(updates, "DOWNLOAD_RETRIES", (0, 0))
+    asked = answer(monkeypatch, True, False)
+    checker = UpdateChecker(window, lambda: True, lambda: True)
+    checker._offer_update(release(NEWER))
+    wait_for(app, lambda: not checker.installing)
+    download.assert_called_once()
+    assert "SHA-256" in asked[-1]
+    dialog = TroubleshootingDialog(window, None)
+    try:
+        assert InstallState.FAILED.value in dialog.report.toPlainText()
+        assert not dialog.file_button.isEnabled()
+    finally:
+        dialog.close()
+
+
+def test_diagnostics_check_cached_installer_without_running_or_replacing_it(app, window, monkeypatch, tmp_path):
+    current = release(NEWER)
+    cached = tmp_path / current.installer_name
+    body = b"test setup"
+    cached.write_bytes(body)
+    monkeypatch.setattr(releases, "fetch_latest_release", lambda: current)
+    monkeypatch.setattr(releases, "fetch_expected_sha256", lambda *_: hashlib.sha256(body).hexdigest())
+    monkeypatch.setattr(releases, "update_folder", lambda: tmp_path)
+    dialog = TroubleshootingDialog(window, None)
+    try:
+        dialog.update_button.click()
+        wait_for(app, lambda: not dialog.busy)
+        assert "Cached installer verified" in dialog.report.toPlainText()
+        cached.write_bytes(body[::-1])
+        dialog.update_button.click()
+        wait_for(app, lambda: not dialog.busy)
+        assert "checksum mismatch" in dialog.report.toPlainText()
+        assert cached.read_bytes() == body[::-1]
+    finally:
+        dialog.close()
 
 
 def test_release_without_installer_only_offers_the_download_page(app, window, messages, monkeypatch):

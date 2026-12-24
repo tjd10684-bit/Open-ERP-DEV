@@ -34,7 +34,7 @@ from inspection_front_end.modules.tool_lookup import (
     asset_option_matches, asset_options_for_method, load_asset_tag_options,
 )
 from master_front_end import __version__
-from qms_common.inspection_documents import ProductionCounts
+from qms_common.inspection_documents import ProductionCounts, tolerance_text
 from qms_common.session_core import DraftStore, SessionSaveResult, jsonable
 
 from . import result_colors as colors
@@ -43,7 +43,7 @@ from .measurement_devices import show_measurement_devices
 from .opening import open_document
 from .quality_capture import CaptureControls
 from .quality_drawing import DrawingError, DrawingWindow, plan_pdf_path
-from .quality_equipment import EquipmentSetupDialog
+from .quality_equipment import EquipmentSetupDialog, in_process_categories
 from .quality_image import ImagePanel
 from .toggle_switch import ToggleSwitch
 from .widgets import PageLayout, bold, hint, segmented
@@ -232,6 +232,7 @@ class InspectionPanel(QWidget):
         self.asset_tag_options: list[dict] = []
         self.indicator_tag_options: list[dict] = []
         self._all_asset_options: list[dict] | None = None
+        self._asset_categories: set[str] = set()
         self._chime_results: list[tuple[str, Future[None]]] = []
         self._workbook = None  # the job workbook as last read or queued for writing
         self._workbook_path: Path | None = None
@@ -828,6 +829,7 @@ class InspectionPanel(QWidget):
         self._close_decision_dialog()
         self.pending_job = (plan, batch)
         self.equipment_reviewed = False
+        self._all_asset_options = None
         self.plan = plan
         self.batch = batch
         self.job_path = job_path
@@ -1191,8 +1193,12 @@ class InspectionPanel(QWidget):
         if reload or self._all_asset_options is None:
             try:
                 self._all_asset_options = load_asset_tag_options()
+                if not self.requires_asset_category:
+                    characteristics = self.plan.characteristics if self.plan else self.characteristics
+                    self._asset_categories = in_process_categories(self._all_asset_options, characteristics)
             except (RuntimeError, OSError) as error:
                 self._all_asset_options = None
+                self._asset_categories.clear()
                 self.asset_tag_options = []
                 self.indicator_tag_options = []
                 self.asset_combo.set_options([])
@@ -1205,7 +1211,7 @@ class InspectionPanel(QWidget):
         current = self._current()
         if current is not None and measurement_kind(current) == VISUAL_MEASUREMENT_TYPE:
             self.category_hint.setText("Visual check - no gauge needed.")
-        elif self.requires_asset_category and current is not None:
+        elif current is not None:
             self.asset_tag_options, text = self._eligible_asset_options(
                 all_options, current.inspection_method, current.asset_tag, current.asset_id, "Inspection Method",
             )
@@ -1214,7 +1220,9 @@ class InspectionPanel(QWidget):
                     all_options, current.indicator_method, current.indicator_asset_tag,
                     current.indicator_asset_id, "Indicator Method",
                 )
-                text = f"Height gauge: {text}\nIndicator: {indicator_text}"
+                text = "\n".join(label + message for label, message in (
+                    ("Height gauge: ", text), ("Indicator: ", indicator_text),
+                ) if message)
             self.category_hint.setText(text)
         else:
             self.category_hint.setText("")
@@ -1224,6 +1232,8 @@ class InspectionPanel(QWidget):
     def _eligible_asset_options(self, all_options, method, stored_tag, stored_id, method_label):
         """Assets allowed for a plan category, with the hint shown under the asset dropdowns."""
         method = method.strip()
+        if not self.requires_asset_category and method.casefold() not in self._asset_categories:
+            return all_options, ""
         options = asset_options_for_method(all_options, method)
         text = (
             f"Required category: {method}" + ("" if options else
@@ -1233,7 +1243,8 @@ class InspectionPanel(QWidget):
         if (stored_tag or stored_id) and not any(
             asset_option_matches(option, stored_tag, stored_id) for option in options
         ):
-            text += f" Saved asset {stored_tag} is not eligible; choose a matching asset before Pass/Fail."
+            text += f" Saved asset {stored_tag or stored_id} is not eligible; choose a matching asset"
+            text += " before Pass/Fail." if self.requires_asset_category else "."
         return options, text
 
     def _asset_tag_display_for(self, asset_tag: str, asset_id: str = "", options=None) -> str:
@@ -1556,10 +1567,7 @@ class InspectionPanel(QWidget):
         self._set_value("Balloon", str(characteristic.balloon))
         self._set_value("Description", characteristic.description or "-")
         self._set_value("Nominal", "-" if characteristic.nominal is None else str(characteristic.nominal))
-        self._set_value("Tolerance", (
-            "-" if characteristic.plus_tolerance is None or characteristic.minus_tolerance is None
-            else f"+{characteristic.plus_tolerance} / -{characteristic.minus_tolerance}"
-        ))
+        self._set_value("Tolerance", tolerance_text(characteristic))
         self._set_value("Type", characteristic.measurement_type)
         self.asset_combo.set_display(self._asset_tag_display_for(characteristic.asset_tag, characteristic.asset_id))
         kind = measurement_kind(characteristic)

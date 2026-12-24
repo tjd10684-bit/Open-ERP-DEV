@@ -6,13 +6,13 @@ import logging
 import sqlite3
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMenu, QMessageBox, QPushButton, QTabWidget, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
-from erp_api.access import Access, FULL_ACCESS, sign_in
+from erp_api.access import Access, AccessDenied, FULL_ACCESS, sign_in
 from erp_api.client import ApiClient
 from erp_api.local import LocalApiServer
 from erp_api.recovery import (
@@ -21,17 +21,19 @@ from erp_api.recovery import (
 from master_front_end.example_setup import create_example_database, example_database_path
 from master_front_end.sync_guard_dialog import in_use_message, stale_message
 from master_front_end.workspace_connection import ServerProfiles, ServerSession, connect_server
-from master_front_end.workspace_startup import start_local_api
+from master_front_end.workspace_startup import LocalApiStartupError, start_local_api
 from qms_common import sync_guard
 from qms_common.database import DatabaseRegistry, configure_database, create_database_file
 from qms_common.database_picker import check_database
 from qms_common.session_core import server_draft_folder, use_draft_folder
 
 from .requests import RequestOwner
+from .troubleshooting import OpeningCancelled, OpeningProgress, TroubleshootingDialog
 from .widgets import forget_customer_filters
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("open_erp.connection")
 PATH_ROLE = Qt.ItemDataRole.UserRole
+RETRY_DELAYS = (3, 10, 20)
 
 
 def workspace_names(paths: list[str]) -> list[str]:
@@ -52,6 +54,12 @@ class SyncConfirmationRequired(ValueError):
 
 class WorkspacePreparationError(RuntimeError):
     pass
+
+
+class FileCheckError(ValueError):
+    def __init__(self, state: str, message: str) -> None:
+        self.state = state
+        super().__init__(f"{state}: {message}")
 
 
 class StaleCopyDialog(QDialog):
@@ -96,6 +104,7 @@ class WorkspaceSession:
     label: str
     local_server: LocalApiServer | None = None
     server_session: ServerSession | None = None
+    opening: OpeningProgress | None = None
 
     def close(self) -> None:
         # Choosers remember customers per workspace; the next workspace starts on All customers.
@@ -116,31 +125,87 @@ class WorkspaceSession:
 def connect_local(
     path: Path, employee: str, registry: DatabaseRegistry, *,
     accepted_stale: sync_guard.StaleCopy | None = None, accepted_marker: sync_guard.InUseMarker | None = None,
+    progress: OpeningProgress | None = None,
 ) -> WorkspaceSession:
-    state, message = check_database(path, time_limit=None)
+    progress = progress or OpeningProgress()
+    attempt = 0
+    while True:
+        try:
+            resolved, access, is_example, stale = _preflight(path, employee, accepted_stale, accepted_marker, progress)
+        except (sqlite3.OperationalError, OSError) as error:
+            if isinstance(error, sqlite3.OperationalError):
+                code = getattr(error, "sqlite_errorcode", 0) & 255
+                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANTOPEN):
+                    raise
+                reason = "File unavailable" if code == sqlite3.SQLITE_CANTOPEN else "Database locked"
+            elif isinstance(error, (FileNotFoundError, TimeoutError)) or getattr(error, "winerror", 0) in (32, 33, 362):
+                reason = "File unavailable"
+            else:
+                raise
+            if attempt >= len(RETRY_DELAYS):
+                raise FileCheckError(reason, f"{error}\nCheck drive access and sync. Close any other copy "
+                                     "of Open ERP before retrying.") from error
+        else:
+            try:
+                return _open_local(resolved, access, registry, is_example, stale, progress)
+            except LocalApiStartupError as error:
+                if attempt >= len(RETRY_DELAYS):
+                    raise FileCheckError("Local API unavailable", str(error)) from error
+                reason = "Local API unavailable"
+        progress.wait_for_retry(attempt + 1, RETRY_DELAYS[attempt], reason)
+        attempt += 1
+
+
+def _preflight(
+    path: Path, employee: str,
+    accepted_stale: sync_guard.StaleCopy | None, accepted_marker: sync_guard.InUseMarker | None,
+    progress: OpeningProgress,
+) -> tuple[Path, Access, bool, sync_guard.StaleCopy | None]:
+    progress.step("Locating database file", cancellable=True)
+    path = path.expanduser().resolve(strict=True)
+    progress.step("Checking SQLite integrity", cancellable=True)
+    state, message = check_database(path, time_limit=None, lock_timeout=10,
+                                    cancelled=progress.cancelled.is_set, raise_busy=True)
+    if progress.cancelled.is_set():
+        raise OpeningCancelled()
     if state != "Ready":
-        raise ValueError(f"{state}: {message}")
+        raise FileCheckError(state, message)
     example = example_database_path()
     is_example = example.exists() and example.resolve() == path.resolve()
-    access = FULL_ACCESS if is_example else sign_in(path, employee)
+    access = FULL_ACCESS
     stale = None
     if not is_example:
+        progress.step("Verifying employee access", cancellable=True)
+        access = sign_in(path, employee)
+        progress.step("Checking for newer save stamps", cancellable=True)
         stale = sync_guard.check_stale(path)
         if stale is not None and stale != accepted_stale:
             raise SyncConfirmationRequired(path, stale=stale)
+        progress.step("Checking for another computer", cancellable=True)
         marker = sync_guard.open_elsewhere(path)
         if marker is not None and marker != accepted_marker:
             raise SyncConfirmationRequired(path, marker=marker)
+    return path, access, is_example, stale
+
+
+def _open_local(
+    path: Path, access: Access, registry: DatabaseRegistry, is_example: bool,
+    stale: sync_guard.StaleCopy | None, progress: OpeningProgress,
+) -> WorkspaceSession:
+    progress.step("Starting local API")
     configure_database(path)
     server = None
     try:
         try:
-            server, client = start_local_api(path)
+            server, client = start_local_api(path, progress=progress.step)
+        except LocalApiStartupError:
+            raise
         except (ImportError, OSError, RuntimeError, sqlite3.Error) as error:
             raise WorkspacePreparationError(
-                f"Unable to prepare workspace: {error}\n\n"
-                "The chooser is still open. Use Recover Database... to restore a backup to a new file."
+                f"Unable to prepare workspace: {error}\n\nCheck drive access and sync before retrying. "
+                "Use Troubleshoot... for details."
             ) from error
+        progress.step("Opening workspace")
         identity = client.workspace()
         registry.remember(path, workspace_id=identity["workspace_id"])
         if not is_example:
@@ -148,7 +213,8 @@ def connect_local(
                 sync_guard.begin_session(path, adopt=True)
             else:
                 sync_guard.begin_session(path)
-        return WorkspaceSession(client, access, path.name, local_server=server)
+        progress.finish("Done")
+        return WorkspaceSession(client, access, path.name, local_server=server, opening=progress)
     except BaseException:
         if server is not None:
             server.stop()
@@ -185,12 +251,27 @@ class WorkspaceDialog(RequestOwner, QDialog):
         self.setWindowTitle("Choose Open ERP Workspace")
         self.resize(650, 460)
         self.session: WorkspaceSession | None = None
+        self.opening: OpeningProgress | None = None
+        self.opening_path: Path | None = None
+        self.progress_timer = QTimer(self)
+        self.progress_timer.timeout.connect(self._show_progress)
         self.registry = DatabaseRegistry()
         self.profiles = ServerProfiles()
         layout = QVBoxLayout(self)
-        title = QLabel("Choose an Open ERP workspace")
-        title.setObjectName("pageTitle")
-        layout.addWidget(title)
+        self.title = QLabel("Choose an Open ERP workspace")
+        self.title.setObjectName("pageTitle")
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        self.title.setWordWrap(True)
+        heading = QHBoxLayout()
+        heading.addWidget(self.title, 1)
+        self.troubleshoot = QPushButton("Troubleshoot...")
+        self.troubleshoot.clicked.connect(self.show_diagnostics)
+        heading.addWidget(self.troubleshoot)
+        self.copy_progress = QPushButton("Copy Progress")
+        self.copy_progress.clicked.connect(self._copy_progress)
+        self.copy_progress.hide()
+        heading.addWidget(self.copy_progress)
+        layout.addLayout(heading)
         self.tabs = QTabWidget()
         local = QWidget()
         form = QFormLayout(local)
@@ -230,7 +311,13 @@ class WorkspaceDialog(RequestOwner, QDialog):
         server_form.addRow(QLabel("Uses the same saved server profiles as the Tk application."))
         self.tabs.addTab(remote, "Private Server")
         layout.addWidget(self.tabs)
+        self.steps = QPlainTextEdit()
+        self.steps.setAccessibleName("Workspace opening progress")
+        self.steps.setReadOnly(True)
+        self.steps.hide()
+        layout.addWidget(self.steps)
         self.status = QLabel()
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         buttons = QHBoxLayout()
@@ -256,9 +343,9 @@ class WorkspaceDialog(RequestOwner, QDialog):
         self.open_existing.setMenu(choices)
         buttons.addWidget(self.open_existing)
         buttons.addStretch()
-        cancel = QPushButton("Cancel")
-        cancel.clicked.connect(self.reject)
-        buttons.addWidget(cancel)
+        self.cancel = QPushButton("Cancel")
+        self.cancel.clicked.connect(self.reject)
+        buttons.addWidget(self.cancel)
         layout.addLayout(buttons)
         self.tabs.currentChanged.connect(self._tab_changed)
         for field in (self.employee, self.username, self.password):
@@ -278,8 +365,38 @@ class WorkspaceDialog(RequestOwner, QDialog):
         self.employee.setFocus()
 
     def _set_busy(self, busy: bool) -> None:
-        for widget in (self.tabs, self.open_button, self.recover_button, self.open_existing):
+        for widget in (self.tabs, self.open_button, self.recover_button, self.open_existing, self.troubleshoot):
             widget.setEnabled(not busy)
+        if not busy:
+            self.progress_timer.stop()
+            self.title.setText("Choose an Open ERP workspace")
+            self.copy_progress.hide()
+            self.troubleshoot.show()
+            self.steps.hide()
+            self.tabs.show()
+            self.cancel.setEnabled(True)
+
+    def show_diagnostics(self) -> None:
+        path = self.selected_path() if self.tabs.currentIndex() == 0 else None
+        opening = self.opening if path == self.opening_path else None
+        dialog = TroubleshootingDialog(self, path, opening, retry=opening is not None)
+        result = dialog.exec()
+        dialog.deleteLater()
+        if result == QDialog.DialogCode.Accepted:
+            self.connect()
+
+    def _show_progress(self) -> None:
+        if self.opening is not None:
+            text, can_cancel = self.opening.snapshot()
+            self.steps.setPlainText(text)
+            scroll = self.steps.verticalScrollBar()
+            scroll.setValue(scroll.maximum())
+            self.cancel.setEnabled(can_cancel)
+
+    def _copy_progress(self) -> None:
+        if self.opening is not None:
+            QApplication.clipboard().setText(self.opening.snapshot()[0])
+            self.status.setText("Opening steps and times copied. The workspace path is excluded.")
 
     def _tab_changed(self, index: int) -> None:
         self.recover_button.setVisible(index == 0)
@@ -466,7 +583,7 @@ class WorkspaceDialog(RequestOwner, QDialog):
             if path is None:
                 self.status.setText("Select a workspace from the list, or use Open Existing... to find one.")
                 return
-            self._connect_local(path.expanduser().resolve(), self.employee.text())
+            self._connect_local(path, self.employee.text())
             return
         else:
             url, username, password = self.url.currentText(), self.username.text(), self.password.text()
@@ -482,28 +599,49 @@ class WorkspaceDialog(RequestOwner, QDialog):
             "folder can take a few minutes while it downloads."
         )
         self._set_busy(True)
+        progress = self.opening = OpeningProgress()
+        self.opening_path = path
+        self.title.setText(f"Opening {path.name}")
+        self.troubleshoot.hide()
+        self.copy_progress.show()
+        self.tabs.hide()
+        self.steps.show()
+        self._show_progress()
+        self.progress_timer.start(200)
         registry = self.registry
-        options = {}
-        if stale is not None:
-            options["accepted_stale"] = stale
-        if marker is not None:
-            options["accepted_marker"] = marker
 
         def attempt():
             try:
-                return connect_local(path, employee, registry, **options)
-            except SyncConfirmationRequired as confirmation:
+                return connect_local(path, employee, registry, accepted_stale=stale, accepted_marker=marker,
+                                     progress=progress)
+            except (SyncConfirmationRequired, OpeningCancelled) as confirmation:
                 return confirmation
 
         def completed(result):
-            if isinstance(result, SyncConfirmationRequired):
+            self.progress_timer.stop()
+            if isinstance(result, Exception):
                 self._local_failed(result, path, employee, stale, marker)
             else:
                 self.connected(result)
 
-        self.launch(attempt, completed, self.failed)
+        self.launch(attempt, completed, lambda error: self._local_failed(error, path, employee, stale, marker))
 
     def _local_failed(self, error: Exception, path: Path, employee: str, stale, marker) -> None:
+        if self.opening is not None:
+            if isinstance(error, SyncConfirmationRequired):
+                result = "Newer copy detected" if error.stale else "Other computer detected"
+            elif isinstance(error, OpeningCancelled):
+                result = "Canceled"
+            elif isinstance(error, FileCheckError):
+                result = error.state
+            elif isinstance(error, AccessDenied):
+                result = "Access denied"
+            else:
+                cause = error
+                while cause.__cause__ is not None:
+                    cause = cause.__cause__
+                result = f"Failed ({type(cause).__name__})"
+            self.opening.finish(result)
         self.failed(error)
         if not isinstance(error, SyncConfirmationRequired):
             return
@@ -534,6 +672,12 @@ class WorkspaceDialog(RequestOwner, QDialog):
 
     def reject(self) -> None:
         if self.busy:
+            if self.progress_timer.isActive() and self.opening is not None:
+                self.opening.cancel()
+                if self.opening.cancelled.is_set():
+                    self.status.setText("Canceling after the current file operation finishes...")
+                    self._show_progress()
+                    return
             self.status.setText("Wait for the workspace request to finish before closing.")
             return
         super().reject()

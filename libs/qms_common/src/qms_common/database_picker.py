@@ -28,19 +28,24 @@ from .gui_helpers import center_window
 DATABASE_EXTENSIONS = frozenset({".db", ".sqlite", ".sqlite3"})
 
 
-def check_database(path: Path, *, time_limit: float | None = 10) -> tuple[str, str]:
+def check_database(
+    path: Path, *, time_limit: float | None = 10, lock_timeout: float = 1,
+    cancelled: Callable[[], bool] | None = None, raise_busy: bool = False,
+) -> tuple[str, str]:
     """Read-only health check; only SQLite corruption codes mean corrupt.
 
     time_limit keeps a background status check from waiting on a slow drive; pass None when the
     user is opening the file, so a cloud-synced copy that is still downloading is not refused.
     """
     try:
-        connection = connect_existing(path, mode="ro", timeout=1)
+        connection = connect_existing(path, mode="ro", timeout=lock_timeout)
         try:
             connection.execute("PRAGMA query_only=ON")
             if time_limit is not None:
                 deadline = time.monotonic() + time_limit
                 connection.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+            elif cancelled is not None:
+                connection.set_progress_handler(cancelled, 1000)
             results = connection.execute("PRAGMA quick_check").fetchall()
             if results != [("ok",)]:
                 return "Corrupt", "; ".join(str(row[0]) for row in results)
@@ -51,6 +56,8 @@ def check_database(path: Path, *, time_limit: float | None = 10) -> tuple[str, s
         return "Unavailable", str(error)
     except sqlite3.Error as error:
         code = getattr(error, "sqlite_errorcode", 0) & 255
+        if raise_busy and code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANTOPEN):
+            raise
         if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
             return "Corrupt", str(error)
         if code in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_PERM, sqlite3.SQLITE_IOERR):

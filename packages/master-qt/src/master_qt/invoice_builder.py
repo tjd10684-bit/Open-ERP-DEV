@@ -24,8 +24,9 @@ from .editing import add_buttons, button, confirm_discard
 from .date_field import DateField, ISO_DATE_FORMAT
 from .flow_layout import flow_row, labelled
 from .invoice_data import InvoiceData, line_price, read_invoice, read_scan, save_invoice
+from .order_lines import ORDER_COLUMNS
 from .requests import RequestOwner, api_context
-from .widgets import PO_CUSTOMER_FILTER, PageLayout, RecordPicker, hint, table
+from .widgets import PO_CUSTOMER_FILTER, ColumnMemory, PageLayout, RecordPicker, hint, table
 
 
 def choose_price(parent: QWidget, basis: PricingBasis, increment: float, quantity: int) -> float | None:
@@ -104,7 +105,9 @@ def fill(view: QTableWidget, rows: list[tuple]) -> None:
     view.setRowCount(len(rows))
     for i, row in enumerate(rows):
         for j, value in enumerate(row):
-            view.setItem(i, j, QTableWidgetItem(str(value)))
+            item = QTableWidgetItem(str(value))
+            item.setToolTip(item.text())
+            view.setItem(i, j, item)
 
 
 class InvoiceBuilderPage(RequestOwner, QScrollArea):
@@ -158,7 +161,10 @@ class InvoiceBuilderPage(RequestOwner, QScrollArea):
         layout.addWidget(header)
         self.po_group = QGroupBox("Purchase Order Lines")
         po_layout = QVBoxLayout(self.po_group)
-        self.po_lines = table(["Part #", "Revision", "Ordered", "Invoiced", "Remaining", "Unit $"])
+        self.po_lines = table([
+            "Part #", "Revision", "Ordered", "Invoiced", "Remaining", "Unit $", "Due Date", "Description",
+        ])
+        self.po_columns = ColumnMemory(self.po_lines, ORDER_COLUMNS)
         po_layout.addWidget(self.po_lines)
         self.quantity = QSpinBox()
         self.quantity.setRange(0, 0)
@@ -167,7 +173,10 @@ class InvoiceBuilderPage(RequestOwner, QScrollArea):
         layout.addWidget(self.po_group)
         lines = QGroupBox("Invoice Lines")
         line_layout = QVBoxLayout(lines)
-        self.lines = table(["Part #", "Revision", "Qty Invoiced", "Qty Shipped", "Price Each", "Ext Price"])
+        self.lines = table([
+            "Part #", "Revision", "Qty Invoiced", "Qty Shipped", "Price Each", "Ext Price", "Description",
+        ])
+        self.line_columns = ColumnMemory(self.lines, ORDER_COLUMNS)
         line_layout.addWidget(self.lines)
         self.total = QLabel()
         self.edit_price = button("Edit Price Each...", self.change_price)
@@ -249,6 +258,7 @@ class InvoiceBuilderPage(RequestOwner, QScrollArea):
         data = InvoiceData(
             invoice, order, customer, dict(values["billed"]), set(values["closed"]),
             [CloseoutRow(**row) for row in values["closeout"]], values["saved"],
+            dict(values.get("descriptions", {})),
         )
         if invoice.entity_id != baseline.entity_id:
             raise ValueError("The invoice draft has inconsistent record identifiers.")
@@ -410,15 +420,23 @@ class InvoiceBuilderPage(RequestOwner, QScrollArea):
         fill(self.po_lines, [
             (line.part_number, line.revision, line.quantity, data.billed[line.entity_id],
              "Closed" if line.entity_id in data.closed else data.remaining(line),
-             "" if line.unit_price is None else f"{line.unit_price:,.2f}") for line in order_lines
+             "" if line.unit_price is None else f"{line.unit_price:,.2f}", line.due_date,
+             data.descriptions.get(line.entity_id, "")) for line in order_lines
         ])
         for i, line in enumerate(order_lines):
             if line.entity_id == line_id:
                 self.po_lines.selectRow(i)
                 break
+        # A saved invoice can retain a revision that has since changed on the PO.
+        descriptions = {
+            (line.entity_id, line.part_number, line.revision): data.descriptions.get(line.entity_id, "")
+            for line in order_lines
+        }
         fill(self.lines, [
             (line.part_number, line.revision, line.quantity_invoiced, line.quantity_shipped,
-             f"{line.price_each:,.2f}", f"{line.extended_price:,.2f}") for line in self.invoice.line_items
+             f"{line.price_each:,.2f}", f"{line.extended_price:,.2f}",
+             descriptions.get((line.purchase_order_line_item_id, line.part_number, line.revision), ""))
+            for line in self.invoice.line_items
         ])
         self.total.setText(f"Total: ${self.invoice.total:,.2f}")
         self.selection()
