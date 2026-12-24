@@ -8,7 +8,7 @@ Results tabs).
 Includes a **View -> Dark Mode** toggle. The choice is saved per workstation (in the local user
 config folder), so each location can keep its preferred light/dark setting independently.
 
-The 0.4.4 standard release opens the Qt client. Back up the database and document folder before
+The 0.4.5 standard release opens the Qt client. Back up the database and document folder before
 updating, and upgrade all PCs sharing inspection workbooks together. Tk is frozen for new
 features and remains available for rollback until the cutover is complete.
 

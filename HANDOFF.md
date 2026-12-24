@@ -34,9 +34,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   For opening or update problems use **Troubleshoot...** on the chooser or Help menu.
   Before release, test a packaged update through Setup and the next launch, and check OCR
   in the packaged editor. The current public installer does not contain these changes.
-- **Review work (2026-12-24):** Shop workflow, Qt and API reviews completed. Before
-  release, check multi-user saves and planning on a live PostgreSQL test workspace. Update
-  the server and desktops together: older v1 servers still support single-line invoicing
+- **Review work (2026-12-24):** Shop workflow, Qt and API reviews completed. Update
+  the server first and desktops to match: older v1 servers still support single-line invoicing
   checks but lack batch previews and version-checked Finance scenario saves. No schema
   migration is needed. Local shutdown waits for active requests before switching databases.
   JSON recovery now rejects unsupported or incomplete table groups. The first full run
@@ -56,8 +55,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   [guide](./docs/linux-server-install.md), the move of the shared sign-in, module-list and
   restore code into `erp_api`, and the Qt **Server Accounts** window (Open work, server-move
   item 10), so the owner can add everyone from a PC after the first administrator. Nothing has
-  run on the real server yet, and no release contains the kit. Next: the server/desktop version
-  check (item 11), then release 0.4.5 with both before installing on the real server. Also
+  run on the real server yet. The 0.4.5 source includes the kit. The server/desktop version
+  check (item 11) is still planned, not part of this tester release. Also
   pending: the snapshot-rename retry (see Earlier test-run flakiness).
 - **Quality Builder shop fixes (2026-12-24):** scanning a traveler with no inspection and
   confirming Create Job failed with "The inspection workbook changed. Reload it before saving."
@@ -93,7 +92,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   [Linux server install guide](./docs/linux-server-install.md) were written on 2026-12-23. A
   clean install into a server-only environment on Windows pulled in no desktop packages and
   passed the API tests; `tests/test_linux_server_kit.py` keeps the kit in step with the code.
-  None of it has run on the real server yet, and no release contains it (v0.4.4 predates it).
+  None of it has run on the real server yet. Use v0.4.5 or newer for the kit.
   The guide's "Known limits" lists what it does not cover yet.
 - **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.4)
   to every tester; 0.3.0 (Tk) stays available for rollback. Tk stays frozen until removal.
@@ -132,7 +131,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The startup workspace chooser (owner-requested, 2026-12-23) lists workspaces by file name with
   Employee # first; **Open Existing...** carries Create Local and Example under its arrow, and
   right-click removes a list entry. It has no parent window, so it gets its own taskbar button.
-- **Latest validation:** The full suite for the shared columns, inspection editor and
+- **Latest validation:** The 0.4.5 release suite passed **all 4,204 tests in 25 groups**
+  with `--workers 3` in 9 min 25 s, none skipped. A separate run passed 20 API tests on a
+  disposable PostgreSQL 17 cluster prepared with all 33 server schema steps, including
+  concurrent PO and invoice saves, Finance scenarios, planning, shop progress and accounts.
+  The full suite for the shared columns, inspection editor and
   troubleshooting changes passed **all 4,204 tests in 26 groups** with `--workers 3`
   in 8 min 35 s, none skipped. The first run with six workers passed 4,202; the Tk calendar
   keyboard test failed in the light theme and the Qt document folder refresh timed out.
@@ -481,8 +484,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
       stay on the server PC. New routes: `PUT /v1/auth/accounts/{id}/role` and `/employee`; the
       account list now includes role and employee (`erp_api.accounts.change_role`,
       `change_employee`, `reset_password`). Setup-only administrators still cannot hand out
-      access. Not yet run against a live server.
-  11. **Server/desktop version check (owner-requested 2026-12-23), with the 0.4.5 release.** The
+      access. Tested on a disposable PostgreSQL 17 cluster, not the shop server.
+  11. **Server/desktop version check (owner-requested 2026-12-23), after 0.4.5.** The
       handshake already compares `API_VERSION` (`erp_api/app.py`) with the desktop's
       (`master_front_end/workspace_connection.py`, `workspace_startup.py`), but it has been `"1"`
       since the start and never changes, so a mismatched server and PC fail midway instead of

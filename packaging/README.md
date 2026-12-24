@@ -31,7 +31,7 @@ selection. Validate each packaged build separately.
 ## Building a release
 
 1. Bump the version in `packages/master-front-end/src/master_front_end/__init__.py`
-   (for example, `__version__ = "0.4.4"`). That one value feeds the window title, Help >
+   (for example, `__version__ = "0.4.5"`). That one value feeds the window title, Help >
    About, the exe's file properties and the installer name.
 2. Run the full test suite, then **commit** (the source zip below is made from the last commit,
    so it must be the commit you are releasing).
@@ -72,6 +72,36 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 `collect_submodules("reportlab.graphics.barcode")`) and rebuild.
 
 ## Giving it to a coworker
+
+### Version 0.4.5
+
+**Back up the database and document folder, close Open ERP, and update every PC sharing a
+workspace together.** Older editors can discard the new drawing callout fields when saving an
+inspection workbook. If an older updater does not start Setup, download `OpenERP-Setup-0.4.5.exe`
+from the [release page](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.5)
+and run it manually. The updater fixes take effect once 0.4.5 is installed.
+
+- **Workspace and update help.** Opening a local or Google Drive workspace shows timed steps
+  and retries temporary connection problems. Use **Troubleshoot...** on the chooser or Help
+  menu to check the file or update, open logs and copy a report. This does not confirm that
+  Drive has finished syncing. Wait for sync and use only one PC at a time for a shared file.
+  Updates retry interrupted transfers, avoid a second close prompt and check the installed
+  version on the next launch.
+- **Quality Builder.** Edit Characteristic keeps the drawing text, shows limits for common
+  tolerances and selected ISO fits, and has a symbol picker and image and PDF controls.
+  **Scan Callout...** reads just the selected box, using offline OCR for image-only drawings.
+  Verify digits, signs, units and limits against the drawing before accepting. In Process
+  filters gauges by known equipment category.
+- **Order and job workflows.** PO and invoice tables share column layouts and show part
+  descriptions. Job Builder previews a whole PO in **Batch Travelers + PDFs...**. The saw
+  can record production and material before QC adds the first plan. Quality Builder's
+  **Save Job** preserves that work. Planning, traveler reviews and simultaneous saves have
+  additional consistency checks.
+- **Private server pilot, not for production.** The source archive includes the Linux install
+  kit. Administrators can manage **Server Accounts...** from a desktop. Update the server
+  first, then all desktops to the same version before using them together. The desktop does
+  not yet warn about every mismatch.
+- The 0.4.2 known limitations and rollback guidance below still apply.
 
 ### Version 0.4.4
 
