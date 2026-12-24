@@ -563,7 +563,8 @@ class JobInfoPanel(RequestOwner, QWidget):
             signature, workbook = self._job_for_edit(path, expected, original_counts)
             batch = workbook.batch
             count = positive_whole_number(quantity, "Quantity")
-            if count < len(workbook.parts):
+            # An overrun (more parts inspected than ordered) must not block saving other details.
+            if count != batch.expected_quantity and count < len(workbook.parts):
                 raise ValueError("Quantity cannot be below the number of recorded parts.")
             batch.expected_quantity = count
             batch.inspector = inspector

@@ -1756,6 +1756,30 @@ def test_inspection_date_picker_saves_to_the_loaded_job(app, shop, messages, mon
             page.close()
 
 
+def test_an_overrun_job_saves_details_and_only_a_changed_quantity_is_checked(app, shop, messages, monkeypatch):
+    _order, _traveler, path = linked_inspection(shop.build)
+    workbook = load_workbook_data(path)
+    workbook.batch.expected_quantity = 2
+    workbook.parts = [Part(f"P{n}", workbook.batch.batch_id, status="PASS") for n in range(3)]
+    save_workbook_data(path, workbook)
+    with LocalApiServer() as server:
+        page = QualityBuilderPage(ApiClient(server.base_url, server.token), "Pat Inspector")
+        try:
+            load(page, path, monkeypatch)
+            info = page.job_info
+            info.save_details("Pat", "2027-01-05", "2")
+            wait_for(app, lambda: not info.busy)
+            saved = load_workbook_data(path)
+            assert (saved.batch.inspection_date, saved.batch.expected_quantity) == ("2027-01-05", 2), messages.shown
+
+            info.save_details("Pat", "2027-01-05", "1")
+            wait_for(app, lambda: not info.busy)
+            assert "below the number of recorded parts" in messages.shown[-1][2]
+            assert load_workbook_data(path).batch.expected_quantity == 2
+        finally:
+            page.close()
+
+
 def test_job_info_shows_job_and_material_side_by_side_and_stacks_when_narrow(app):
     info = quality_builder.JobInfoPanel(None, "Pat Inspector")
     try:
