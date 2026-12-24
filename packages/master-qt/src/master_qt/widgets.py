@@ -327,6 +327,12 @@ class RecordPicker(QDialog):
     def _selection_changed(self) -> None:
         self.open_button.setEnabled(bool(self.table.selectionModel().selectedRows()))
 
+    def choose(self) -> str | None:
+        try:
+            return self.selected_id if self.exec() == QDialog.DialogCode.Accepted else None
+        finally:
+            self.deleteLater()
+
     def open_selected(self) -> None:
         rows = self.table.selectionModel().selectedRows()
         if rows:

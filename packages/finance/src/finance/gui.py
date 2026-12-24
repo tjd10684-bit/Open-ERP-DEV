@@ -855,7 +855,7 @@ class FinanceFrame(ttk.Frame):
         if not self.confirm_discard():
             return
         scenario = replace(
-            self.scenario, entity_id=str(uuid4()), name="New Scenario",
+            self.scenario, entity_id=str(uuid4()), name="New Scenario", updated_at="",
             budgets=[replace(b, entity_id=str(uuid4())) for b in self.scenario.budgets],
             adjustments=[replace(a, entity_id=str(uuid4())) for a in self.scenario.adjustments],
         )

@@ -16,11 +16,13 @@ from po_builder.persistence import historical_unit_prices
 from qms_common.customer_links import current_customer_names
 from qms_common.database import (
     DatabaseError,
+    StaleRecordError,
     begin_write,
     initialize_database,
     open_connection,
     run_script,
     schema_setup,
+    stamp_after,
 )
 from qms_common.database_adapter import PostgreSQLConnection
 from ledger.persistence import TABLES as LEDGER_TABLES
@@ -102,18 +104,23 @@ def ensure_schema(connection: sqlite3.Connection, *, seed: bool = True) -> None:
     ensure_bank_schema(connection)
 
 
-def _save(connection: sqlite3.Connection, scenario: Scenario) -> None:
+def _save(connection: sqlite3.Connection, scenario: Scenario) -> str:
     scenario.validate()
+    current = connection.execute(
+        "SELECT updated_at FROM finance_scenarios WHERE id=?", (scenario.entity_id,),
+    ).fetchone()
     duplicate = connection.execute(
         "SELECT 1 FROM finance_scenarios WHERE LOWER(name)=LOWER(?) AND id<>?",
         (scenario.name.strip(), scenario.entity_id),
     ).fetchone()
     if duplicate:
         raise ValueError("A scenario with that name already exists.")
+    if (current["updated_at"] if current else "") != scenario.updated_at:
+        raise StaleRecordError("This scenario changed on another computer. Refresh before saving.")
     for budget in scenario.budgets:
         if not connection.execute("SELECT 1 FROM expense_categories WHERE id=?", (budget.category_id,)).fetchone():
             raise ValueError(f"Budget {budget.name!r} has an unknown expense category.")
-    now = datetime.now(timezone.utc).isoformat()
+    now = stamp_after(scenario.updated_at or None, datetime.now(timezone.utc))
     connection.execute(
         """INSERT INTO finance_scenarios
         (id,name,year,start_month,tax_percent,monthly_revenue,monthly_purchases,include_schedule,created_at,updated_at)
@@ -140,6 +147,7 @@ def _save(connection: sqlite3.Connection, scenario: Scenario) -> None:
             "INSERT INTO finance_adjustments VALUES (?,?,?,?,?,?,?)",
             (item.entity_id, scenario.entity_id, position, item.name.strip(), item.month, item.kind, str(item.amount)),
         )
+    return now
 
 
 class ScenarioStore:
@@ -165,7 +173,8 @@ class ScenarioStore:
                 "SELECT * FROM finance_adjustments WHERE scenario_id=? ORDER BY position", (entity_id,)
             ).fetchall()
         return Scenario(
-            entity_id=row["id"], name=row["name"], year=row["year"], start_month=row["start_month"],
+            entity_id=row["id"], updated_at=row["updated_at"], name=row["name"], year=row["year"],
+            start_month=row["start_month"],
             tax_percent=Decimal(row["tax_percent"]), monthly_revenue=Decimal(row["monthly_revenue"]),
             monthly_purchases=Decimal(row["monthly_purchases"]), include_schedule=bool(row["include_schedule"]),
             budgets=[BudgetItem(
@@ -185,7 +194,8 @@ class ScenarioStore:
             ensure_schema(connection)
             connection.commit()
             begin_write(connection)
-            _save(connection, scenario)
+            updated_at = _save(connection, scenario)
+        scenario.updated_at = updated_at
 
 
 def load_data() -> FinanceData:

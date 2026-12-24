@@ -79,7 +79,6 @@ class TrendChart(ChartView):
         padding = max((high - low) * .1, abs(high) * .02, .01 if by != QUANTITY else 1.0)
         low = max(0.0, low - padding) if low >= 0 else low - padding
         high += padding
-        panel.y_limits = (low, high)
         span = high - low
         left, right, top, bottom = min(110, width * .25), 24, 20, 30
         first, last = min(trend.years[0], current_year), trend.future_years[-1]
@@ -145,7 +144,6 @@ class RankingTrendPanel(QWidget):
         self.notes_text = ""
         self.base_year: int | None = None
         self.base_error = ""
-        self.y_limits = (0.0, 1.0)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 0)
         self.start_year = QComboBox()

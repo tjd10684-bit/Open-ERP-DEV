@@ -11,9 +11,10 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QDate, QMimeData, QPoint, QSettings, Qt, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
-    QTableWidget,
+    QStackedWidget, QTableWidget,
 )
 
 from crystal_ball.persistence import CrystalBallStore
@@ -36,7 +37,9 @@ from master_qt.blanket_dialogs import BlanketCloseoutDialog, BlanketTravelerDial
 from master_qt.connection import WorkspaceSession
 from master_qt.generated_files import GeneratedFilesDialog
 from master_qt.kanban_board import DRAWINGS, NO_TRAVELER, REVIEW_ROUTE
-from master_qt.master_schedule import SCHEDULE_IDS, MasterSchedulePage, ShopBoardPage, colors_for, tree_items
+from master_qt.master_schedule import (
+    SCHEDULE_IDS, MasterSchedulePage, ScheduleSnapshot, ShopBoardPage, colors_for, read_schedule, tree_items,
+)
 from master_qt.shell import MasterQtShell
 from master_schedule.board_model import BoardCard, STAGES
 from master_schedule import blanket_traveler
@@ -111,6 +114,35 @@ def add_blanket_build():
     blanket.line_items[0].part_build_id = build.entity_id
     PurchaseOrderStore.save(blanket)
     return blanket
+
+
+def test_schedule_and_board_share_rows_and_board_failure_keeps_schedule(shop, monkeypatch):
+    from master_schedule.board_store import BoardStore
+    from master_schedule.persistence import ScheduleStore
+
+    load = ScheduleStore.load_rows
+    calls = []
+
+    def tracked(**kwargs):
+        calls.append(True)
+        return load(**kwargs)
+
+    def unavailable(*args, **kwargs):
+        raise ValueError("Board unavailable")
+
+    monkeypatch.setattr(ScheduleStore, "load_rows", tracked)
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        for refresh in (lambda: read_schedule(client, blankets_and_quotes=False), lambda: kanban_board.read_board(client)):
+            calls.clear()
+            result = refresh()
+            rows, board = (result.rows, result.board) if isinstance(result, ScheduleSnapshot) else result
+            assert len(calls) == 1
+            by_id = {row.line_id: row for row in rows}
+            assert board[1] and all(card.row == by_id[card.row.line_id] for card in board[1])
+        monkeypatch.setattr(BoardStore, "load_state", unavailable)
+        fallback = read_schedule(client, blankets_and_quotes=False)
+        assert fallback.rows == rows and fallback.board is None and fallback.board_error
 
 
 def test_machine_capacity_editor_saves_validates_and_removes(app, shop, monkeypatch):
@@ -320,7 +352,8 @@ def test_blanket_closeout_cancel_existing_and_inspection_warning(app, shop, monk
             page.close()
 
 
-def test_blanket_closeout_sync_failure_reports_saved_invoice(app, shop, monkeypatch):
+@pytest.mark.parametrize("problem", ["Inspection setup failed", "Inspection plan needed: CAP-2."])
+def test_blanket_closeout_sync_failure_reports_saved_invoice(app, shop, monkeypatch, problem):
     blanket = add_blanket_build()
     started, release = threading.Event(), threading.Event()
     opened, warnings = [], []
@@ -332,7 +365,9 @@ def test_blanket_closeout_sync_failure_reports_saved_invoice(app, shop, monkeypa
         started.set()
         if not release.wait(5):
             raise RuntimeError("Inspection test timed out")
-        raise RuntimeError("Inspection setup failed")
+        if problem.startswith("Inspection plan needed"):
+            return Path("assembly.xlsx"), f"Inspection job updated.\nComponent inspections ready: 0 of 1. {problem}"
+        raise RuntimeError(problem)
 
     monkeypatch.setattr(module_registry, "_sync_traveler_inspection", fail_sync)
     with LocalApiServer() as server:
@@ -350,7 +385,7 @@ def test_blanket_closeout_sync_failure_reports_saved_invoice(app, shop, monkeypa
             invoice_id, _ = InvoiceStore.closeout_invoices()[blanket.entity_id]
             assert page.window().isEnabled()
             assert opened == [(blanket.entity_id, "", invoice_id)]
-            assert "were saved" in warnings[0][1] and "Inspection setup failed" in warnings[0][1]
+            assert "were saved" in warnings[0][1] and problem in warnings[0][1]
         finally:
             release.set()
             page.close()
@@ -906,6 +941,54 @@ def schedule_item(page, line_id):
     return next(item for item in tree_items(page.schedule_tree) if item.data(0, Qt.ItemDataRole.UserRole) == line_id)
 
 
+def test_search_coalesces_typing_and_only_rebuilds_visible_planning_views(app, monkeypatch):
+    stack = QStackedWidget()
+    schedule = MasterSchedulePage()
+    shop = ShopBoardPage(workspace=schedule.workspace)
+    stack.addWidget(schedule)
+    stack.addWidget(shop)
+    stack.show()
+    try:
+        rows = [ScheduleRow(key, key, key, "Example", key, "A", 2, "2026-12-01") for key in ("BRACKET", "PIN")]
+        board = (STAGES, [BoardCard(row) for row in rows], [])
+        schedule.workspace._loaded(ScheduleSnapshot(rows, board=board))
+        schedule.schedule_tree.setCurrentItem(schedule_item(schedule, "PIN"))
+        renders = []
+        for owner, method in ((shop.board, "render"), (schedule, "_populate_schedule"), (schedule, "render_calendar")):
+            original = getattr(owner, method)
+
+            def record(*args, name=method, render=original):
+                renders.append(name)
+                return render(*args)
+
+            monkeypatch.setattr(owner, method, record)
+
+        QTest.keyClicks(schedule.search, "BRAC")
+        assert not renders and not schedule.schedule_tree.isEnabled()
+        wait_for(app, lambda: schedule.schedule_tree.isEnabled())
+        assert renders == ["_populate_schedule"] and schedule.selected_schedule_row() is None
+        schedule.search.clear()
+        assert schedule.schedule_tree.topLevelItemCount() == 2
+        schedule.schedule_tree.setCurrentItem(schedule_item(schedule, "PIN"))
+        stack.setCurrentWidget(shop)
+        renders.clear()
+        QTest.keyClicks(shop.search, "PIN")
+        assert not renders and not shop.board.isEnabled()
+        wait_for(app, shop.board.isEnabled)
+        assert renders == ["render"] and shop.board.card_by_id("BRACKET") is None
+        renders.clear()
+        schedule.workspace._board_data(([rows[1]], (STAGES, [board[1][1]], [])))
+        assert renders == ["render"]
+        stack.setCurrentWidget(schedule)
+        assert renders == ["render", "_populate_schedule"]
+        assert schedule.schedule_tree.topLevelItemCount() == 1 and schedule.selected_schedule_row() == rows[1]
+        schedule.tabs.setCurrentIndex(3)
+        assert renders[-1] == "render_calendar"
+        assert shop.search.text() == "PIN" and not schedule.search.text()
+    finally:
+        stack.close()
+
+
 def test_opening_schedule_during_board_move_keeps_progress_and_independent_filters(app, shop):
     line = shop.line_items[0].entity_id
     with LocalApiServer() as server:
@@ -1229,6 +1312,32 @@ def test_board_to_invoice_partial_shipment_payment_and_pdf(app, shop, tmp_path, 
         finally:
             monkeypatch.setattr(QMessageBox, "warning", lambda *args: QMessageBox.StandardButton.Discard)
             window.close()
+
+
+def test_invoice_uses_one_fresh_quantity_lookup_per_open_and_save(shop, monkeypatch):
+    from master_qt.invoice_data import read_invoice, save_invoice
+
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        requests = []
+        request = client._request
+
+        def track(method, path, **kwargs):
+            if path.startswith("/v1/invoices/invoiced-quantit"):
+                requests.append(path)
+            return request(method, path, **kwargs)
+
+        monkeypatch.setattr(client, "_request", track)
+        data = read_invoice(client, po_id=shop.entity_id)
+        assert requests == ["/v1/invoices/invoiced-quantities"]
+        for line in shop.line_items:
+            data.invoice.add_line_item(line.entity_id, "P-1", "A", quantity_invoiced=line.quantity, price_each=10)
+        other = Invoice(invoice_number="EX-1", purchase_order_id=shop.entity_id, customer=shop.customer)
+        other.add_line_item(shop.line_items[1].entity_id, "P-1", "A", quantity_invoiced=1, price_each=10)
+        InvoiceStore.save(other, as_new=True)
+        with pytest.raises(ValueError, match="would exceed"):
+            save_invoice(client, data.invoice, "EX", baseline=None, allow_paid=False)
+        assert requests == ["/v1/invoices/invoiced-quantities"] * 2
 
 
 def test_unquoted_invoice_uses_build_and_refuses_stale_edits(app, shop, monkeypatch):

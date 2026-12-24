@@ -191,6 +191,9 @@ def test_pilot_schedule_enforces_grants_and_projects_prices_on_the_server(
     assert machine in capacity.load()
     capacity.delete(machine.entity_id)
     remote_board = RemoteBoardStore(shop)
+    snapshot_rows, (_, snapshot_cards, _) = remote_board.load_snapshot()
+    assert snapshot_rows == shop.master_schedule_rows()
+    assert snapshot_cards and snapshot_cards[0].row == snapshot_rows[0]
     remote_board.add_station("Audit Test")
     card = BoardCard(row=shop.master_schedule_rows()[0])
     with monkeypatch.context() as patch:

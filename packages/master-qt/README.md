@@ -190,6 +190,7 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   operation steps and assembly components. **Job Info** and **Assembly Components** fold to
   one-line summaries and remember their open state locally. **Batch Travelers + PDFs...**
   previews Create, Update, PDF only or Skip with reasons for every line, regardless of stock.
+  One API call reviews the whole PO. Each line is version-checked again before saving or printing.
   Run replaces traveler and component PDFs in job folders, copies them to Downloads and
   reports skipped lines and inspection or output problems. Previews do not save. Create or update a traveler
   after review, relink a build, edit component due dates or Received status, and update stock
@@ -226,7 +227,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   open the linked job, invoice, payment or quote follow-up.
 - **Planning & Reports > Shop Board:** open the Kanban board directly with existing Master Schedule
   access. It shares production data, moves and Undo with Master Schedule, but keeps its own search,
-  customer, production and billing filters. Shop-floor users do not see the billing filter.
+  customer, production and billing filters. Both pages apply search after a brief typing pause
+  and refresh hidden views when reopened. An open Shop-floor Display continues to receive updates.
+  Shop-floor users do not see the billing filter.
   Work-center columns (click a header to collapse it) show here/upcoming
   hours and a capacity bar; cards show part, PO, customer, due date (late in red), current
   operation and machine, a route strip, the comment and route warnings, with a stripe in the

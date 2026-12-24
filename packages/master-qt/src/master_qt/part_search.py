@@ -4,7 +4,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, QModelIndex, QObject, Qt
 from PySide6.QtGui import QAction, QKeyEvent, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QCompleter, QDialog, QLabel, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCompleter, QLabel, QLineEdit, QVBoxLayout, QWidget
 
 from part_builder.part_model import PartBuild
 from qms_common.record_search import ranked_search
@@ -77,11 +77,6 @@ class PartPicker(RecordPicker):
         self.match_hint.setText(message)
         self.match_hint.setVisible(bool(message))
         return matches
-
-    def choose(self) -> str | None:
-        accepted = self.exec() == QDialog.DialogCode.Accepted
-        self.deleteLater()
-        return self.selected_id if accepted else None
 
 
 class PartCompleter(RequestOwner, QCompleter):

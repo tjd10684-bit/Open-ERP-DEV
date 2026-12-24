@@ -698,7 +698,9 @@ Initial seeding requires the canonical OFFICE, RENTS and PAYROLL expense categor
 
 Finance owns `finance_scenarios`, `finance_budget_items` and `finance_adjustments`.
 Amounts are stored as decimal text; budgets reference Expense Tracker category UUIDs.
-Saves replace a scenario's child rows atomically.
+Saves check the scenario's `updated_at` version and replace its child rows in the same
+transaction. If another workstation saved first, refresh before reapplying your edits.
+A new copy starts without a saved version.
 
 All three tables are included in readable JSON recovery exports. Restore loads expense
 categories before budget references and does not preseed conflicting planning IDs.

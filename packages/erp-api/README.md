@@ -299,7 +299,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/auth/sessions` | Administrator only. Lists active sessions with account, start, expiry, and current-session details; never returns bearer tokens. |
 | DELETE | `/v1/auth/sessions/{id}` | Administrator only. Revokes another active session; revoking the current administrator session returns 409. |
 | GET | `/v1/auth/audit` | Administrator only. Returns the latest 100 account, company-profile, backup-policy, backup-snapshot, session, Master Schedule, Shop Board and shared business-route changes with server-recorded UTC times and actor identity. Passwords, bearer tokens, company-profile contents, comment contents and other record contents are never recorded; shared business-route entries name the route and the record path. Trusted-host operations have a `trusted_host` actor rather than a user identity. |
-| GET | `/health` | Confirms the API is running and reports `api_version`. |
+| GET | `/health` | Confirms the API is running and reports `api_version` and `features`. Older v1 servers omit `features`: the desktop uses single-line invoice checks and requires a server update for batch previews and version-checked Finance saves. |
 | GET | `/v1/workspace` | Returns the stable workspace UUID, backend, and API version. |
 | GET | `/v1/setup/documents` | Server pilot administrator only. Reports whether the host can find the shared folder, without returning its full path. |
 | POST | `/v1/workspace/prepare` | Runs workspace schema preparation on the API host. The local desktop supplies its host callback; standalone API hosts must configure one. |
@@ -315,12 +315,13 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET, PUT, POST | `/v1/documents/*` | Inbox, job and calibration lookups, folder links, moves, reminders and cleanup checks. In server mode the cleanup reminder and cleanup routes are Admin role only, and calibration lookups are not served. |
 | GET, PUT | `/v1/backups/policy` | Host backup settings and retention. Setup administrator only in server mode. |
 | GET, POST | `/v1/backups/snapshots` | List or create host snapshots. In server mode setup administrators can create one; listing is not served. |
-| POST | `/v1/backups/restore` | Restore a host JSON export to a new database (requires the desktop recovery package on the host). Not served in server mode; restore on the server PC. |
+| POST | `/v1/backups/restore` | Restore a host JSON export to a new database. Rejects unsupported manifest modules, unknown tables, malformed records and incomplete required table groups. Not served in server mode; restore on the server PC. |
 | GET, POST | `/v1/agent/target`, `/v1/agent/read` | Verify the database and resolve permitted assistant queries and action targets. |
 | GET | `/v1/invoices/status` | Invoice payment status. Optional query: `as_of=YYYY-MM-DD`, `number=<invoice number>`, `open_only=true`. |
 | GET | `/v1/invoices` | Invoice summaries used by Invoicing. |
 | GET | `/v1/invoices/next-number` | Assigns the next number for `customer_code`; optionally pass `invoice_date=YYYY-MM-DD`. |
 | GET | `/v1/invoices/invoiced-quantity` | Returns the quantity invoiced for `line_id`; optionally exclude `exclude_invoice_id`. |
+| POST | `/v1/invoices/invoiced-quantities` | Returns totals keyed by `line_ids`, including zero for unbilled lines. Pass `exclude_invoice_id` when editing; request fresh totals before saving. |
 | POST | `/v1/invoices/payments` | Records a payment for the selected invoices. 409 `conflict` if a payment changed since it was displayed. |
 | GET | `/v1/invoices/{id}` | One invoice and its frozen lines; 404 when it does not exist. |
 | GET | `/v1/invoices/{id}/closeout-rows` | Printed blanket closeout history for an invoice. |
@@ -331,6 +332,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | PUT | `/v1/invoices/{id}` | Legacy save without a baseline check. 409 `paid` if the invoice is paid and `allow_paid` is not set; 400 `invalid` for validation errors. |
 | PUT | `/v1/invoices/{id}/paid-date` | Sets or clears the payment date. 409 `stale` if another user changed the payment; 404 if the invoice does not exist. |
 | GET | `/v1/master-schedule/rows` | Complete Master Schedule row snapshot, including closed lines and component jobs. |
+| GET | `/v1/shop-board` | Stages, cards and machines. With `include_rows=true`, also returns the complete role-filtered schedule used for the cards, including closed lines. If board loading fails, the desktop can still show the schedule alone. |
 | PUT | `/v1/master-schedule/rows/{line_id}/comment` | Saves a schedule-line comment. |
 | PUT | `/v1/master-schedule/rows/{line_id}/manual-status` | Sets `manual_status` to `BLANKET` on an eligible Standard line or `""` for automatic. Requires the displayed `expected` manual status; 409 `stale` if it changed or the line was closed, put on cancellation hold, or cancelled. |
 | POST | `/v1/master-schedule/close` | Closes one or more confirmed `line_ids`. Rechecks eligibility inside the write transaction; 409 `stale` closes none if any line is no longer eligible. |
@@ -391,6 +393,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/purchase-orders/{id}/actions` | Audit history, newest first. Available even after a PO is deleted. |
 | GET | `/v1/job-review/orders` | Lists open production POs, including billed blanket closeouts. |
 | GET | `/v1/job-review/orders/{po_id}` | Returns the production PO and its saved/out-of-sync line IDs. Optional `target_id` resolves a PO line or a saved component job to its parent line. |
+| POST | `/v1/job-review/orders/{po_id}/batch-preview` | Returns one current production PO and an ordered `lines` list of create, update, PDF-only or skip decisions. Eligible lines carry a source version for execution. Does not save travelers or write PDFs. |
 | POST | `/v1/job-review/orders/{po_id}/lines/{line_id}/preview` | Returns the reviewed line, saved traveler choices, and an unsaved job tree. Carries component date/receipt overrides and an optional selected traveler ID. Returns an opaque `version` for saving or refreshing the preview. |
 | POST | `/v1/job-review/orders/{po_id}/lines/{line_id}/save` | Creates or updates the reviewed job tree in one transaction. Requires `reviewed_version`; rejects stale reviews and cancellation holds. |
 | PUT | `/v1/job-review/orders/{po_id}/lines/{line_id}/build-link` | Repairs a missing or mismatched part-build link using `build_id` and `reviewed_version`. Does not update the saved traveler. |
@@ -438,7 +441,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET/PUT | `/v1/expenses/references/{kind}` | Lists or saves suppliers/payees or categories. |
 | GET / POST | `/v1/expenses/supplier-choices`, `/v1/expenses/supplier-choices/resolve` | Lists active expense and Contact Registry suppliers, or resolves a selection into an accounting payee. |
 | GET | `/v1/finance/data`, `/v1/finance/accounts-payable` | Loads Finance report data and accounts-payable aging. |
-| GET/PUT | `/v1/finance/scenarios` | Lists, loads by ID, or saves planning scenarios. |
+| GET/PUT | `/v1/finance/scenarios` | Lists scenarios. Load by ID and send back the scenario's `updated_at` when editing (empty for a new scenario). PUT returns `id` and the new `updated_at`; 409 `stale` leaves the scenario and its budgets and adjustments unchanged. |
 | GET/PUT | `/v1/finance/tax-report`, `/v1/finance/tax-mapping` | Loads the accountant-preparation report or saves an expense-category mapping. |
 | POST | `/v1/finance/reconciliation/action` | Executes an allowlisted reconciliation-store read or write operation. |
 | POST | `/v1/finance/reconciliation/import`, `/v1/finance/reconciliation/attach-files` | Uploads bank originals for API-host import or attachment; verified files are stored in the API host's configured Document Folder. |

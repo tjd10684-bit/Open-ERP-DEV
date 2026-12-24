@@ -239,8 +239,7 @@ def drop_choices(card: BoardCard, station: str) -> tuple[list[Move], str]:
 
 
 def read_board(client: ApiClient) -> tuple[list[ScheduleRow], Board]:
-    rows = client.master_schedule_rows()
-    return rows, RemoteBoardStore(client).load_state(rows)
+    return RemoteBoardStore(client).load_snapshot()
 
 
 def fresh_card(store: RemoteBoardStore, line_id: str) -> BoardCard:
@@ -1252,7 +1251,7 @@ class KanbanBoard(RequestOwner, QWidget):
     # -- data --
 
     def set_data(self, stages: tuple[str, ...], cards: list[BoardCard], machines: list,
-                 orders: dict[str, OrderProgress] | None = None) -> None:
+                 orders: dict[str, OrderProgress] | None = None, *, defer_render: bool = False) -> None:
         """``orders`` gives each PO's line progress for group headers; by default it counts the cards."""
         self.stages, self.cards, self.machines = tuple(stages), list(cards), list(machines)
         if orders is None:
@@ -1262,6 +1261,12 @@ class KanbanBoard(RequestOwner, QWidget):
             orders = {order: OrderProgress.from_lines(rows) for order, rows in lines.items()}
         self.orders = orders
         self.order = {card.row.line_id: index for index, card in enumerate(self.cards)}
+        if defer_render:
+            # The independent Shop-floor Display can be visible while this board is hidden.
+            today = date.today()
+            self.shown = [card for card in self.cards if card_matches(card, self.filter, today)]
+            self.displayChanged.emit()
+            return
         self.render()
 
     def card_by_id(self, line_id: str | None) -> BoardCard | None:
@@ -1323,8 +1328,8 @@ class KanbanBoard(RequestOwner, QWidget):
         self._update_actions()
         self.displayChanged.emit()
 
-    def show_unavailable(self, text: str) -> None:
-        self.set_data((), [], [])
+    def show_unavailable(self, text: str, *, defer_render: bool = False) -> None:
+        self.set_data((), [], [], defer_render=defer_render)
         self.notice.setText(text)
 
     def _card_widget(self, card: BoardCard, today: date) -> CardWidget:

@@ -7,10 +7,11 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from zipfile import BadZipFile
 
 from part_builder.folders import ensure_part_build_folder
 from qms_common.document_store import current_document_root, INSPECTION_PLAN_FOLDER, rename_no_overwrite
-from qms_common.inspection_documents import ProductionCounts
+from qms_common.inspection_documents import PLAN_NEEDED, ExcelStorageError, ProductionCounts
 from qms_common.part_stock import part_key
 from job_traveler.job_model import Job, JobTraveler
 
@@ -18,11 +19,10 @@ from .document_folders import find_inspection_job, inspection_filename, inspecti
 from .stores import ProductionLookups, active
 from .modules.excel_storage import (
     Batch, InspectionPlan, InspectionWorkbook, create_workbook, file_signature, load_plan_workbook,
-    load_workbook_data, save_workbook_data, wait_for_background_save, write_erp_link, write_production_counts,
+    load_workbook_data, wait_for_background_save, write_erp_link, write_plan_sheets, write_production_counts,
 )
 from .modules.general_inspection import get_inspection_filename
 
-PLAN_NEEDED = "Inspection plan needed"
 MEASURE_AFTER_PLAN = "QC must save an inspection plan before parts can be measured."
 
 
@@ -194,6 +194,8 @@ def _same(first: str, second: str) -> bool:
 
 def adopt_plan(path: Path, plan: InspectionPlan) -> bool:
     """Give a job created before QC saved its plan that plan. Jobs that already have one are never changed."""
+    from openpyxl import load_workbook
+
     wait_for_background_save(path)
     signature = file_signature(path)
     inspection = load_workbook_data(path)
@@ -203,10 +205,12 @@ def adopt_plan(path: Path, plan: InspectionPlan) -> bool:
         and _same(inspection.plan.customer, plan.customer)
     ):
         return False
-    inspection.plan = plan
-    if file_signature(path) != signature:
-        raise ValueError("The inspection workbook changed. Reload it before saving.")
-    save_workbook_data(path, inspection)
+    workbook = load_workbook(path)
+    try:
+        write_plan_sheets(workbook, path, plan)
+        _replace_job(path, workbook, signature)
+    finally:
+        workbook.close()
     return True
 
 
@@ -240,6 +244,7 @@ def fill_waiting_jobs(folder: Path, plan: InspectionPlan) -> tuple[list[Path], l
         try:
             if adopt_plan(path, plan):
                 filled.append(path)
-        except (OSError, ValueError) as error:
+        except (BadZipFile, ExcelStorageError, KeyError, OSError, SyntaxError, ValueError) as error:
+            # Missing archive entries raise KeyError; both ElementTree and lxml parse errors are SyntaxErrors.
             problems.append(f"{path.name}: {error}")
     return filled, problems

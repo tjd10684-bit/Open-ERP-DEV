@@ -236,7 +236,7 @@ def test_legacy_recovery_links_names_before_fusion_uniqueness_checks(selected_da
     assert all(machine.station == "" and machine.weekly_hours == 0 for machine in MachineStore.load())
 
 
-@pytest.mark.parametrize("damage", ["missing_aliases", "missing_machines", "dangling_alias", "bad_version"])
+@pytest.mark.parametrize("damage", ["missing_aliases", "missing_machines", "empty_registry", "dangling_alias", "bad_version"])
 def test_incomplete_or_invalid_machine_exports_fail_without_leaving_a_target(selected_database, tmp_path, damage):
     machine = Machine("Old CNC", "Mill")
     CapacityStore.save(machine)
@@ -248,6 +248,8 @@ def test_incomplete_or_invalid_machine_exports_fail_without_leaving_a_target(sel
         exported["tables"].pop(ALIAS_TABLE)
     elif damage == "missing_machines":
         exported["tables"].pop("shop_board_machines")
+    elif damage == "empty_registry":
+        exported["tables"].clear()
     elif damage == "bad_version":
         exported["machine_registry_version"] = "bad"
     else:

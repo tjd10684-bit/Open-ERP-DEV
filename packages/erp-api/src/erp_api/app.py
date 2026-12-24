@@ -3,6 +3,7 @@
 import base64
 import binascii
 import logging
+import math
 import secrets
 import sqlite3
 import tempfile
@@ -18,11 +19,13 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import AfterValidator, BaseModel, Field, StrictInt
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from customer_registry.customer_model import Contact, Customer
-from customer_registry.persistence import CustomerInUseError, CustomerStore, StaleCustomerError
+from customer_registry.persistence import (
+    CustomerInUseError, CustomerStore, StaleCustomerError, ensure_schema as ensure_customer_schema,
+)
 from crystal_ball.persistence import CrystalBallStore
 from crystal_ball.pricing import load_analysis as load_crystal_ball_analysis
 from crystal_ball.revisions import combine_revisions as combine_crystal_ball_revisions_impl
@@ -50,7 +53,7 @@ from material_certificates.persistence import (
 from master_schedule.board_model import BoardCard, BoardStep
 from master_schedule.board_store import BoardStore
 from master_schedule.capacity import CapacityStore, Machine
-from master_schedule.persistence import ScheduleStore
+from master_schedule.persistence import ScheduleStore, ensure_schema as ensure_schedule_schema
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 from material_planner.model import plan_from_dict, plan_to_dict
 from material_planner.persistence import (
@@ -93,6 +96,7 @@ from tooling_library.fusion import FusionTool, apply_import as apply_tooling_imp
 from tooling_library.model import SupplierPrice, ToolItem, assembly_from_dict
 from tooling_library.persistence import ToolingStore
 from qms_common.machines import MachineStore
+from .money import decimal_text as _decimal_text, quote_amounts as _quote_amounts
 
 API_VERSION = "1"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
@@ -130,27 +134,13 @@ class InvoiceStatusList(BaseModel):
     invoices: list[InvoiceStatusOut]
 
 
-def _decimal_text(value: float) -> str:
-    return format(Decimal(str(value)), "f")
-
-
-_QUOTE_AMOUNT_FIELDS = {
-    "part_cost_snapshot", "value_add_cost_snapshot", "non_value_add_cost_snapshot",
-    "price_each", "extended_price", "calculated_price_each", "min_charge", "min_cost",
-    "value_add_cost", "other_cost", "total_cost", "rounding_increment",
-}
-
-
-def _quote_amounts(value: object, convert) -> object:
-    if isinstance(value, dict):
-        return {
-            key: convert(item) if key in _QUOTE_AMOUNT_FIELDS and item is not None
-            else _quote_amounts(item, convert)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_quote_amounts(item, convert) for item in value]
+def _finite_amount(value: str) -> str:
+    if not math.isfinite(float(value)):
+        raise ValueError("Enter a finite decimal amount.")
     return value
+
+
+AmountText = Annotated[str, AfterValidator(_finite_amount)]
 
 
 class ScheduleInvoiceOut(BaseModel):
@@ -313,6 +303,28 @@ class BoardSnapshotOut(BaseModel):
     stages: list[str]
     cards: list[BoardCardModel]
     machines: list[MachineModel]
+    rows: list[ScheduleRowOut] | None = None
+
+
+def _board_snapshot(*, include_rows: bool, full: bool = True) -> BoardSnapshotOut:
+    with open_connection() as connection:
+        if database_backend() != "postgresql":
+            ensure_schedule_schema(connection)
+            ensure_customer_schema(connection)
+            connection.commit()
+        connection.execute("BEGIN")
+        rows = ScheduleStore.load_rows(
+            include_closed=True, include_components=True, connection=connection, prepare=False,
+            include_financials=full, include_comments=full, include_invoice_quantities=full,
+        )
+        stages, cards, machines = BoardStore.load_state(rows, snapshot_connection=connection)
+    result = BoardSnapshotOut(
+        stages=list(stages), cards=[BoardCardModel.from_card(card) for card in cards],
+        machines=[MachineModel.from_machine(machine) for machine in machines],
+    )
+    if include_rows:
+        result.rows = [ScheduleRowOut.from_row(row) for row in rows]
+    return result
 
 
 class BoardProposalOut(BaseModel):
@@ -805,7 +817,7 @@ class PurchaseOrderLineModel(BaseModel):
     quantity: int = 1
     due_date: str = ""
     part_build_id: str = ""
-    unit_price: str | None = None
+    unit_price: AmountText | None = None
 
     @classmethod
     def from_line(cls, line: PurchaseOrderLineItem) -> "PurchaseOrderLineModel":
@@ -844,6 +856,11 @@ class PurchaseOrderModel(BaseModel):
 
 class PurchaseOrderList(BaseModel):
     purchase_orders: list[dict[str, object]]
+
+
+class JobBatchReviewOut(BaseModel):
+    order: PurchaseOrderModel
+    lines: list[po_review.BatchLine]
 
 
 class JobOrderReviewOut(BaseModel):
@@ -1152,8 +1169,8 @@ class InvoiceLineModel(BaseModel):
     revision: str = ""
     quantity_invoiced: int = 1
     quantity_shipped: int = 0
-    price_each: str = "0"
-    extended_price: str = "0"
+    price_each: AmountText = "0"
+    extended_price: AmountText = "0"
 
     @classmethod
     def from_line(cls, line: InvoiceLineItem) -> "InvoiceLineModel":
@@ -1226,6 +1243,11 @@ class CloseoutRowList(BaseModel):
 class PaidDateIn(BaseModel):
     paid_date: str
     expected: tuple[str, str, str] | None = None
+
+
+class InvoicedQuantitiesIn(BaseModel):
+    line_ids: list[Annotated[str, Field(min_length=1, max_length=128)]]
+    exclude_invoice_id: str = Field(default="", max_length=128)
 
 
 class PaymentIn(BaseModel):
@@ -1515,8 +1537,11 @@ def create_app(
     from . import auth
 
     @app.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "api_version": API_VERSION}
+    def health() -> dict[str, object]:
+        return {
+            "status": "ok", "api_version": API_VERSION,
+            "features": ["invoiced-quantities", "batch-preview", "scenario-versions"],
+        }
 
     @app.get("/v1/workspace")
     def workspace() -> dict[str, str]:
@@ -1609,6 +1634,10 @@ def create_app(
         exclude_invoice_id: Annotated[str, Query(max_length=128)] = "",
     ) -> dict[str, int]:
         return {"quantity": InvoiceStore.quantity_invoiced_for_line(line_id, exclude_invoice_id)}
+
+    @app.post("/v1/invoices/invoiced-quantities")
+    def invoiced_quantities(payload: InvoicedQuantitiesIn) -> dict[str, int]:
+        return InvoiceStore.quantities_invoiced_for_lines(payload.line_ids, payload.exclude_invoice_id)
 
     @app.post("/v1/invoices/payments", status_code=204)
     def record_invoice_payment(payload: PaymentIn) -> None:
@@ -1713,22 +1742,9 @@ def create_app(
         )
         return ScheduleRowsOut(rows=[ScheduleRowOut.from_row(row) for row in rows])
 
-    @app.get("/v1/shop-board")
-    def shop_board_snapshot() -> BoardSnapshotOut:
-        def load():
-            rows = ScheduleStore.load_rows(
-                include_closed=True,
-                include_components=True,
-                prepare=database_backend() != "postgresql",
-            )
-            stages, cards, machines = BoardStore.load_state(rows)
-            return BoardSnapshotOut(
-                stages=list(stages),
-                cards=[BoardCardModel.from_card(card) for card in cards],
-                machines=[MachineModel.from_machine(machine) for machine in machines],
-            )
-
-        return _board_call(load)
+    @app.get("/v1/shop-board", response_model_exclude_unset=True)
+    def shop_board_snapshot(include_rows: bool = False) -> BoardSnapshotOut:
+        return _board_call(lambda: _board_snapshot(include_rows=include_rows))
 
     @app.post("/v1/shop-board/proposal")
     def shop_board_proposal(payload: BoardActionIn) -> BoardProposalOut:
@@ -2361,6 +2377,14 @@ def create_app(
             selected_line_id=review.selected_line_id, component_job_id=review.component_job_id,
         )
 
+    @app.post("/v1/job-review/orders/{po_id}/batch-preview")
+    def job_batch_review(po_id: customer_id) -> JobBatchReviewOut:
+        try:
+            plan = po_review.review_batch(po_id)
+        except ValueError as error:
+            raise HTTPException(409, {"error": "invalid", "message": str(error)}) from error
+        return JobBatchReviewOut(order=PurchaseOrderModel.from_purchase_order(plan.order), lines=plan.lines)
+
     @app.post("/v1/job-review/orders/{po_id}/lines/{line_id}/preview")
     def job_line_review(po_id: customer_id, line_id: customer_id, payload: JobPreviewIn) -> JobLineReviewOut:
         try:
@@ -2669,10 +2693,15 @@ def create_app(
     @app.put("/v1/finance/scenarios")
     def put_finance_scenario(payload: FinanceScenarioIn) -> dict[str, str]:
         with _finance_operation():
-            scenario = scenario_from_dict(payload.scenario)
-            scenario.validate()
-            ScenarioStore.save(scenario)
-            return {"id": scenario.entity_id}
+            try:
+                scenario = scenario_from_dict(payload.scenario)
+            except (KeyError, TypeError, InvalidOperation) as error:
+                raise ValueError("Invalid Finance scenario data.") from error
+            try:
+                ScenarioStore.save(scenario)
+            except StaleRecordError as error:
+                raise HTTPException(409, {"error": "stale", "message": str(error)}) from error
+            return {"id": scenario.entity_id, "updated_at": scenario.updated_at}
 
     @app.get("/v1/finance/document-root")
     def finance_document_root() -> dict | None:

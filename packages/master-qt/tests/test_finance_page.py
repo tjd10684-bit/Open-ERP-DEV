@@ -265,7 +265,16 @@ def test_pl_receivables_history_and_double_click(app, workspace, monkeypatch):
         assert page.period.currentText() == "January"
         assert "in selected period: $0.00" in page.receivable_summary.text()
         page.tabs.setCurrentWidget(page.overview_tab)
+        calculations = []
+        period_detail = page._period_detail
+
+        def calculate():
+            calculations.append(page.view.currentText())
+            return period_detail()
+
+        monkeypatch.setattr(page, "_period_detail", calculate)
         page.receivables_button.click()
+        assert calculations == ["Receivables"]
         assert page.tabs.currentWidget() == page.breakdown_tab
         assert page.view.currentText() == "Receivables"
         assert {page.detail_table.item(i, 2).text() for i in range(page.detail_table.rowCount())} == {"A", "B"}
@@ -397,6 +406,28 @@ def test_pl_cash_notices_follow_period_and_future_ytd_is_empty(app, workspace, m
         assert page.comparison_chart.labels == page.net_chart.labels == []
         assert page.tax_page.pnl_net == 0
         assert not page.timing_exclusions_button.isEnabled()
+    finally:
+        page.close()
+
+
+def test_saved_scenario_stays_clean_when_list_refresh_fails(app, workspace, monkeypatch):
+    page = FinancePage(workspace)
+    try:
+        wait_for_finance_children(app, page)
+        page.new_scenario()
+        page.scenario_name.setText("New shop plan")
+
+        def unavailable():
+            raise OSError("List offline")
+
+        monkeypatch.setattr(page.store, "list_scenarios", unavailable)
+        page.save_scenario()
+        wait_for(app, page)
+        assert "Scenario saved" in page.status.text() and "List offline" in page.status.text()
+        assert not page.dirty
+        saved = page.store.load_scenario(page.scenario_choice.currentData())
+        assert saved.name == "New shop plan"
+        assert saved.entity_id == page.scenario.entity_id == page._original_scenario.entity_id
     finally:
         page.close()
 

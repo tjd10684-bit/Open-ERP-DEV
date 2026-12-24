@@ -1,9 +1,13 @@
 import sqlite3
 from datetime import date
 from decimal import Decimal
+from http.client import IncompleteRead
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import Mock
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
+from uuid import uuid4
 
 import pytest
 
@@ -82,6 +86,131 @@ def test_client_reads_invoice_status_through_the_local_api(server, sample_invoic
     assert (status.due_date, status.aging, status.days_overdue) == ("2026-10-01", "1-30 Days", 14)
 
 
+def test_invoice_quantities_include_unbilled_lines_and_exclude_edited_invoice(server, sample_invoice):
+    client = ApiClient(server.base_url, server.token)
+    line = client.invoice(sample_invoice).line_items[0].purchase_order_line_item_id
+    keys = [f"unbilled-{i}" for i in range(900)] + [line, line]
+    assert client.invoiced_quantities(keys) == {**dict.fromkeys(keys, 0), line: 8}
+    assert client.invoiced_quantities(keys, sample_invoice) == dict.fromkeys(keys, 0)
+
+
+def test_older_server_keeps_invoice_checks_and_explains_unavailable_batch(monkeypatch):
+    client = ApiClient("http://localhost")
+    calls = []
+    amounts = iter([2, 5])
+
+    def request(method, path, **kwargs):
+        calls.append(path)
+        if path == "/health":
+            return {"status": "ok", "api_version": "1"}
+        if path == "/v1/invoices/invoiced-quantities":
+            raise ApiError("Method not allowed", status=405)
+        assert path == "/v1/invoices/invoiced-quantity"
+        assert kwargs["params"] == {"line_id": "line", "exclude_invoice_id": "editing"}
+        return {"quantity": next(amounts)}
+
+    monkeypatch.setattr(client, "_request", request)
+    assert client.invoiced_quantities(["line", "line"], "editing") == {"line": 2}
+    assert client.invoiced_quantities(["line"], "editing") == {"line": 5}
+    assert calls.count("/v1/invoices/invoiced-quantities") == 1
+    with pytest.raises(ApiError, match="Update the Open ERP server"):
+        RemoteJobReviewStore(client).review_batch("po")
+    with pytest.raises(ApiError, match="Update the Open ERP server"):
+        RemoteFinanceStore(client).save_scenario(Scenario())
+
+
+def test_quantity_lookup_does_not_fall_back_on_server_error(monkeypatch):
+    client = ApiClient("http://localhost")
+    request = Mock(side_effect=ApiError("Unavailable", status=503))
+    monkeypatch.setattr(client, "_request", request)
+    with pytest.raises(ApiError, match="Unavailable"):
+        client.invoiced_quantities(["line"])
+    assert request.call_count == 1
+
+
+@pytest.mark.parametrize(("route", "field", "value"), [
+    ("invoices", "price_each", "eleven"),
+    ("invoices", "extended_price", "NaN"),
+    ("purchase-orders", "unit_price", "1e999"),
+])
+def test_invalid_money_is_rejected_in_new_and_checked_saves(server, route, field, value, monkeypatch):
+    client = ApiClient(server.base_url, server.token)
+    store = InvoiceStore if route == "invoices" else PurchaseOrderStore
+    save = Mock()
+    monkeypatch.setattr(store, "save", save)
+    invalid = {"entity_id": "id", "line_items": [{"entity_id": "line", field: value}]}
+    valid = {"entity_id": "id", "line_items": [{"entity_id": "line"}]}
+    key = "invoice" if route == "invoices" else "order"
+    for suffix, body in [("", invalid), ("/id/checked", {key: valid, "baseline": invalid})]:
+        with pytest.raises(ApiError) as raised:
+            client._request("POST", f"/v1/{route}{suffix}", payload=body)
+        assert raised.value.status == 422
+        assert raised.value.detail[0]["loc"][-1] == field
+    save.assert_not_called()
+
+
+@pytest.mark.parametrize(("action", "traveler", "stamp"), [
+    ("Create traveler", "existing", "a" * 64), ("Update traveler", None, "a" * 64),
+    ("PDF only", None, "a" * 64), ("Create traveler", None, ""), ("Unknown", None, "a" * 64),
+])
+def test_batch_rejects_contradictory_decisions(monkeypatch, action, traveler, stamp):
+    client = ApiClient("http://localhost")
+    answer = {
+        "order": {"entity_id": "po", "line_items": [{"entity_id": "line", "unit_price": None}]},
+        "lines": [{"line_id": "line", "label": "P", "reason": "", "action": action,
+                   "version": stamp, "traveler_id": traveler}],
+    }
+    monkeypatch.setattr(client, "_request", Mock(return_value=answer))
+    with pytest.raises(ApiError, match="invalid Job Builder batch preview"):
+        RemoteJobReviewStore(client).review_batch("po")
+
+
+def test_bad_or_interrupted_response_is_an_api_error_without_retry(monkeypatch):
+    client = ApiClient("http://localhost")
+    for data in (b"not json", b"\xff", IncompleteRead(b"{", 1)):
+        response = BytesIO(data if isinstance(data, bytes) else b"")
+        response.status = 200
+        if isinstance(data, IncompleteRead):
+            response.read = Mock(side_effect=data)
+        send = Mock(return_value=response)
+        monkeypatch.setattr("erp_api.client.urlopen", send)
+        with pytest.raises(ApiError) as raised:
+            client._request("POST", "/save")
+        assert raised.value.status == 200 and send.call_count == 1
+    error = HTTPError(client.base_url, 409, "Conflict", {}, BytesIO())
+    error.read = Mock(side_effect=IncompleteRead(b"{", 1))
+    monkeypatch.setattr("erp_api.client.urlopen", Mock(side_effect=error))
+    with pytest.raises(ApiError) as raised:
+        client._request("POST", "/save")
+    assert raised.value.status == 409
+
+
+def test_calibration_and_bank_uploads_limit_before_sending(tmp_path, monkeypatch):
+    monkeypatch.setattr("erp_api.client.MAX_UPLOAD_BYTES", 6)
+    client = ApiClient("http://localhost")
+    send = Mock(return_value={})
+    monkeypatch.setattr(client, "_request", send)
+    store = RemoteMetrologyStore(client)
+    monkeypatch.setattr(store, "_event", lambda data: data)
+    path = tmp_path / "sample.pdf"
+    path.write_bytes(b"123456")
+    store.record_calibration_event(uuid4(), {}, path)
+    store.attach_calibration_certificate(uuid4(), path)
+    assert send.call_count == 2
+    assert RemoteReconciliationStore._upload_data(path) == (path.name, "MTIzNDU2")
+    with pytest.raises(ValueError, match="SHA256"):
+        RemoteReconciliationStore._upload_data(path, "wrong")
+    send.reset_mock()
+    path.write_bytes(b"1234567")
+    with pytest.raises(ValueError, match="50 MB"):
+        store.record_calibration_event(uuid4(), {}, path)
+    with pytest.raises(ValueError, match="50 MB"):
+        store.attach_calibration_certificate(uuid4(), path)
+    with pytest.raises(ValueError, match="50 MB"):
+        RemoteReconciliationStore._upload_data(path)
+    send.assert_not_called()
+
+
 def test_client_schedule_rows_match_the_direct_store(server, sample_invoice):
     expected = ScheduleStore.load_rows(include_closed=True, include_components=True)
 
@@ -137,7 +266,6 @@ def test_workspace_preparation_requires_host_setup(server):
 
 
 def test_shared_settings_and_document_identity_use_host_database(server, sample_invoice, tmp_path, monkeypatch):
-    from io import BytesIO
     from threading import get_ident
 
     from PIL import Image
@@ -295,6 +423,21 @@ def test_remote_expense_reference_choices_and_validation(server, tmp_path, monke
     with pytest.raises(ApiError) as error:
         RemoteExpenseStore(ApiClient(server.base_url, "x" * 32)).all_purchases()
     assert error.value.status == 401
+
+
+def test_finance_scenario_version_guards_children_and_refreshes_after_save(server, sample_invoice):
+    a, b = (RemoteFinanceStore(ApiClient(server.base_url, server.token)) for _ in range(2))
+    identity = a.list_scenarios()[0]["id"]
+    first, second = a.load_scenario(identity), b.load_scenario(identity)
+    first.budgets[0].amount = Decimal("125")
+    a.save_scenario(first)
+    second.monthly_purchases = Decimal("23")
+    with pytest.raises(StaleRecordError, match="changed on another computer"):
+        b.save_scenario(second)
+    assert b.load_scenario(identity) == first
+    first.monthly_revenue = Decimal("900")
+    a.save_scenario(first)
+    assert b.load_scenario(identity) == first
 
 
 def test_remote_finance_report_scenarios_tax_and_payables_match_local(server, sample_invoice):
@@ -722,7 +865,7 @@ def test_remote_schedule_rechecks_single_and_bulk_closures_before_writing(server
     assert not PurchaseOrderStore.closed_line_ids()
     with suite_database.open_connection() as connection:
         connection.execute("INSERT INTO shop_board_cards VALUES (?, 'Delivered', 1, '', 'x')", (extra.entity_id,))
-    assert all(item.can_close for item in client.master_schedule_rows())
+    assert {item.line_id: item.can_close for item in client.master_schedule_rows()} == dict.fromkeys(ids, True)
     InvoiceStore.set_paid_date(sample_invoice, "")
     with pytest.raises(StaleRecordError, match="No lines were closed"):
         schedule.set_line_closed(row.line_id, True)
@@ -738,7 +881,10 @@ def test_remote_schedule_rechecks_single_and_bulk_closures_before_writing(server
     with pytest.raises(ValueError, match="at least one"):
         schedule.close_confirmed_lines([])
     schedule.set_line_closed(row.line_id, True)
-    assert all(item.closed for item in client.master_schedule_rows())
+    assert {item.line_id: item.closed for item in client.master_schedule_rows()} == dict.fromkeys(ids, True)
+    rows, (_, cards, _) = RemoteBoardStore(client).load_snapshot()
+    assert {item.line_id: item.closed for item in rows} == dict.fromkeys(ids, True)
+    assert not cards
 
 
 def test_schedule_screen_records_payment_through_api_without_changing_production(server, sample_invoice, monkeypatch):

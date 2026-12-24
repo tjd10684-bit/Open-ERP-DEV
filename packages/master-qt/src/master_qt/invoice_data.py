@@ -56,8 +56,7 @@ def read_invoice(client: ApiClient, *, invoice_id: str = "", po_id: str = "", li
             invoice.terms = customer.default_terms or invoice.terms
             invoice.attn = customer.attn_text()
         closeout = []
-    billed = {line.entity_id: client.invoiced_quantity(line.entity_id, invoice_id)
-              for line in order.line_items} if order else {}
+    billed = client.invoiced_quantities([line.entity_id for line in order.line_items], invoice_id) if order else {}
     return InvoiceData(invoice, order, customer, billed, closed, closeout, bool(invoice_id))
 
 
@@ -121,9 +120,9 @@ def save_invoice(
         wanted[key] = wanted.get(key, 0) + item.quantity_invoiced
     if any(item.purchase_order_line_item_id in closed for item in original.values()):
         raise ValueError("Reopen the closed PO line before removing it from the invoice.")
+    billed = client.invoiced_quantities(list(wanted), "" if new else draft.entity_id)
     for key, quantity in wanted.items():
-        billed = client.invoiced_quantity(key, "" if new else draft.entity_id)
-        if billed + quantity > ordered[key].quantity:
+        if billed[key] + quantity > ordered[key].quantity:
             raise ValueError("This would exceed the ordered quantity. Reload the order or reduce the quantity.")
     code = code or fallback_customer_code(draft.customer)
     if new or not draft.invoice_number:

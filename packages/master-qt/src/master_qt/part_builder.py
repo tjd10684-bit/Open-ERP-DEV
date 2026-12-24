@@ -291,7 +291,6 @@ class PartBuilderPage(BuilderPage):
         drawings = DocumentStrip(client, DRAWINGS)
         self.drawing_panel = drawings.panel
         self.actions.update(self.drawing_panel.buttons)
-        self.rate_book: RateBook | None = None
         self.approvals: set[tuple[str, str]] = set()
         self.expense_keys: list[int | None] = []
 
@@ -722,7 +721,6 @@ class PartBuilderPage(BuilderPage):
 
         def opened(loaded) -> None:
             if open_rates(self, client, loaded):
-                self.rate_book = None
                 dirty = self.dirty
                 self.recalculate(self.draft(), keep_dirty=dirty)
 

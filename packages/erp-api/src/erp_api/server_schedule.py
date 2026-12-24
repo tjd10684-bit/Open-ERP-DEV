@@ -13,10 +13,10 @@ from . import accounts, audit, auth
 
 def register(app: FastAPI) -> None:
     from .app import (
-        BoardActionIn, BoardAdvanceIn, BoardAssignmentsIn, BoardCardModel, BoardProposalOut,
+        BoardActionIn, BoardAdvanceIn, BoardAssignmentsIn, BoardProposalOut,
         BoardRelocateIn, BoardReviewIn, BoardSnapshotOut, BoardStationIn, BoardStepModel, MachineModel,
         ScheduleCloseIn, ScheduleCommentIn, ScheduleRowOut, ScheduleRowsOut, ScheduleStatusIn,
-        ScheduleAutoCloseOut, StaleRecordError, _board_call, database_backend,
+        ScheduleAutoCloseOut, StaleRecordError, _board_call, _board_snapshot, database_backend,
     )
 
     @app.get("/v1/master-schedule/rows")
@@ -34,31 +34,12 @@ def register(app: FastAPI) -> None:
         response.headers["Cache-Control"] = "no-store"
         return ScheduleRowsOut(rows=[ScheduleRowOut.from_row(row) for row in rows])
 
-    def _board_rows(role: accounts.AccessRole):
-        return ScheduleStore.load_rows(
-            include_closed=True,
-            include_components=True,
-            prepare=database_backend() != "postgresql",
-            include_financials=role.schedule_full,
-            include_comments=role.schedule_full,
-            include_invoice_quantities=role.schedule_full,
-        )
-
-    @app.get("/v1/shop-board")
+    @app.get("/v1/shop-board", response_model_exclude_unset=True)
     def shop_board_snapshot(
-        response: Response, role: Annotated[accounts.AccessRole, Depends(auth.require_role)],
+        response: Response, role: Annotated[accounts.AccessRole, Depends(auth.require_role)], include_rows: bool = False,
     ) -> BoardSnapshotOut:
-        def load():
-            rows = _board_rows(role)
-            stages, cards, machines = BoardStore.load_state(rows)
-            return BoardSnapshotOut(
-                stages=list(stages),
-                cards=[BoardCardModel.from_card(card) for card in cards],
-                machines=[MachineModel.from_machine(machine) for machine in machines],
-            )
-
         response.headers["Cache-Control"] = "no-store"
-        return _board_call(load)
+        return _board_call(lambda: _board_snapshot(include_rows=include_rows, full=role.schedule_full))
 
     @app.post("/v1/shop-board/proposal")
     def shop_board_proposal(

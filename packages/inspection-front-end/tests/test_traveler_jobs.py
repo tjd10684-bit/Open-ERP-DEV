@@ -1,7 +1,8 @@
 from dataclasses import replace
+from zipfile import ZipFile
 
 import pytest
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
@@ -81,6 +82,54 @@ def test_saved_plan_fills_only_jobs_still_waiting_for_one(setup):
     assert [item.balloon for item in load_workbook_data(waiting).plan.characteristics] == [1]
     assert planned.read_bytes() == before
     assert fill_waiting_jobs(folder, plan) == ([], [])
+
+
+def test_plan_adoption_preserves_counts_saved_while_the_replacement_is_staged(setup, monkeypatch):
+    job, traveler, folder, plan, _ = setup
+    path, _ = sync_traveler_inspection(job, traveler)
+    original_save = Workbook.save
+
+    def save_with_concurrent_count(workbook, target):
+        original_save(workbook, target)
+        monkeypatch.setattr(Workbook, "save", original_save)
+        update_production_counts(path, ProductionCounts(5), expected_signature=file_signature(path))
+
+    monkeypatch.setattr(Workbook, "save", save_with_concurrent_count)
+    filled, problems = fill_waiting_jobs(folder, plan)
+    assert not filled and len(problems) == 1 and "workbook changed" in problems[0]
+    waiting = load_workbook_data(path)
+    assert waiting.batch.parts_cut == 5 and not waiting.plan.characteristics
+    assert set(folder.glob("*.xlsx")) == {path}
+
+    workbook = load_workbook(path)
+    workbook["Batch"]["M2"] = "Operator note"
+    workbook.save(path)
+    workbook.close()
+    assert fill_waiting_jobs(folder, plan) == ([path], [])
+    assert load_workbook_data(path).batch.parts_cut == 5
+    workbook = load_workbook(path)
+    assert workbook["Batch"]["M2"].value == "Operator note"
+    workbook.close()
+
+
+def test_plan_adoption_reports_damaged_files_and_continues_with_later_jobs(setup):
+    job, traveler, folder, plan, _ = setup
+    waiting, _ = sync_traveler_inspection(job, traveler)
+    incomplete = create_plan_workbook(folder / "A INSPECTION PO 1.xlsx", plan)
+    broken = folder / "B INSPECTION PO 2.xlsx"
+    broken.write_bytes(b"not a workbook")
+    missing_entry = folder / "C INSPECTION PO 3.xlsx"
+    with ZipFile(missing_entry, "w") as archive:
+        archive.writestr("other.xml", "<other/>")
+    invalid_xml = folder / "D INSPECTION PO 4.xlsx"
+    with ZipFile(invalid_xml, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types>")
+    filled, problems = fill_waiting_jobs(folder, plan)
+    assert filled == [waiting]
+    assert [problem.split(":")[0] for problem in problems] == [
+        incomplete.name, broken.name, missing_entry.name, invalid_xml.name,
+    ]
+    assert load_workbook_data(waiting).plan.characteristics[0].balloon == 1
 
 
 def test_opening_a_waiting_job_adds_the_plan_saved_since(setup):

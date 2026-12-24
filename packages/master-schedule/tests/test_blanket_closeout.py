@@ -475,12 +475,15 @@ def test_closeout_creates_components_at_the_closeout_quantity(blanket):
     assert po_review.require_current(traveler.entity_id) == (child, traveler)
 
 
-def test_inspection_setup_failure_keeps_saved_closeout_and_jobs(blanket, root, monkeypatch):
+@pytest.mark.parametrize("problem", ["Document folder is offline", "Inspection plan needed"])
+def test_inspection_setup_failure_keeps_saved_closeout_and_jobs(blanket, root, monkeypatch, problem):
     opened, warnings = [], []
     screen = MasterScheduleFrame(root, on_open_invoice=opened.append)
 
     def fail_inspection(job, traveler):
-        raise OSError("Document folder is offline")
+        if problem == "Inspection plan needed":
+            return Path("waiting.xlsx"), f"{problem}: inspection job created without a plan."
+        raise OSError(problem)
 
     screen.on_traveler_saved = fail_inspection
     monkeypatch.setattr(gui.messagebox, "showwarning", lambda *args, **kwargs: warnings.append(args))
@@ -490,7 +493,7 @@ def test_inspection_setup_failure_keeps_saved_closeout_and_jobs(blanket, root, m
     screen._close_out_blanket()
     assert len(opened) == 1 and len(JobStore.list_for_purchase_order(blanket.order.entity_id)) == 2
     assert len(warnings) == 1 and "and its jobs were saved" in warnings[0][1]
-    assert "Document folder is offline" in warnings[0][1] and "Update Traveler" in warnings[0][1]
+    assert problem in warnings[0][1] and "Update Traveler" in warnings[0][1]
 
 
 def test_closeout_inspection_and_materials_gather_without_release_documents(blanket, root, tmp_path, monkeypatch):

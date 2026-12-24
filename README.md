@@ -237,11 +237,15 @@ Existing cert files can be registered in place. Internal IDs distinguish repeate
 numbers. Database snapshots include registry metadata; back up the Document Folder separately
 for the PDFs themselves.
 
+For private-server workspaces, update the server and desktops together. Older v1 servers
+still support invoice quantity checks, but batch traveler previews and conflict-checked
+Finance scenario saves require an updated server.
+
 In Qt Job Builder, **Batch Travelers + PDFs...** previews the open PO and generates traveler
 PDFs for ready lines and manufactured components. Creating or updating a traveler also prepares
 its inspection job. If QC has not finished the plan, production can still record material and
 counts. Saving the plan or reopening the waiting job adds the first matching plan without
-replacing an existing plan or measurements. Inspection
+replacing an existing plan, measurements or production counts. Inspection
 workbooks and new traveler folders use part + PO/release names, not quantity/due date, with
 stable internal IDs preventing collisions. See [Quality Builder](./packages/inspection-front-end/README.md).
 

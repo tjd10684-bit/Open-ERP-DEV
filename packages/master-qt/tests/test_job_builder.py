@@ -880,15 +880,12 @@ def test_choose_po_opens_picked_order(app, shop, monkeypatch):
     PurchaseOrderStore.save(other)
     shown = []
 
-    class Picker:
-        def __init__(self, _parent, summaries, **_options):
-            shown.extend(summaries)
-            self.selected_id = shop.entity_id
+    def choose(picker):
+        shown.extend(picker.summaries)
+        picker.selected_id = shop.entity_id
+        return QDialog.DialogCode.Accepted
 
-        def exec(self):
-            return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(job_builder, "RecordPicker", Picker)
+    monkeypatch.setattr(job_builder.RecordPicker, "exec", choose)
     with LocalApiServer() as server:
         page = JobBuilderPage(ApiClient(server.base_url, server.token))
         try:
@@ -898,6 +895,7 @@ def test_choose_po_opens_picked_order(app, shop, monkeypatch):
             wait_for(app, lambda: not page.busy and page.order.entity_id == shop.entity_id)
             assert {summary["display_number"] for summary in shown} == {"PO-1", "PO-2"}
             assert page.po_lines.rowCount() == 2
+            assert not page.findChildren(job_builder.RecordPicker)
         finally:
             page.close()
 
@@ -962,13 +960,12 @@ def test_job_builder_layout_fits_minimum_shell_width(app, tmp_path):
 def test_batch_creates_updates_and_prints_every_ready_line_then_replaces_pdfs(app, shop, documents, monkeypatch):
     import fitz
 
-    shop.line_items[0].quantity = 6
-    shop.add_line_item("LOOSE-1", "A", 3, "2026-11-22")
-    PurchaseOrderStore.save(shop)
     monkeypatch.setattr(QMessageBox, "question", lambda *_args: pytest.fail("The batch must not stop to ask"))
     plans = []
+    previews = []
 
     def run_all(dialog):
+        previews.append((dialog.windowTitle(), dialog.lines.item(0, 0).text()))
         plans.append([(dialog.lines.item(row, 1).text(), dialog.lines.item(row, 2).text())
                       for row in range(dialog.lines.rowCount())])
         return QDialog.DialogCode.Accepted
@@ -982,8 +979,14 @@ def test_batch_creates_updates_and_prints_every_ready_line_then_replaces_pdfs(ap
         page = JobBuilderPage(ApiClient(server.base_url, server.token), initial_line=(shop.entity_id, ""))
         try:
             wait_for(app, lambda: not page.busy)
+            # Another station edits the PO after this page was loaded.
+            shop.po_number = "PO-NEW"
+            shop.line_items[0].quantity = 6
+            shop.add_line_item("LOOSE-1", "A", 3, "2026-11-22")
+            PurchaseOrderStore.save(shop)
             page.batch_button.click()
             wait_for(app, lambda: not page.busy)
+            assert "PO-NEW" in previews[0][0] and "x6 " in previews[0][1]
             assert [action for action, _reason in plans[0]] == [
                 batch_travelers.UPDATE, batch_travelers.CREATE, batch_travelers.SKIP,
             ]
@@ -997,6 +1000,7 @@ def test_batch_creates_updates_and_prints_every_ready_line_then_replaces_pdfs(ap
             assert second.job is not None and not second.changes
             pdfs = sorted(documents.rglob("*.pdf"))
             assert len(pdfs) == 2
+            assert all("PO-NEW" in pdf.name for pdf in pdfs)
             assert len(list((documents.parent / "Downloads" / "Open ERP - Travelers").glob("*.pdf"))) == 2
             assert [row(page.po_lines, index)[-1] for index in range(2)] == ["Saved traveler"] * 2
 
@@ -1008,7 +1012,8 @@ def test_batch_creates_updates_and_prints_every_ready_line_then_replaces_pdfs(ap
             assert page.notice.text().startswith("Created 0, updated 0, already up to date 2, skipped 1")
             for pdf in pdfs:
                 with fitz.open(pdf) as document:
-                    assert "Mill the profile" in document[0].get_text()
+                    text = document[0].get_text()
+                    assert "Mill the profile" in text and "PO-NEW" in text
         finally:
             page.close()
 
@@ -1027,10 +1032,181 @@ def test_batch_skips_lines_whose_part_changed_or_use_obsolete_builds(app, shop):
     PurchaseOrderStore.save(shop)
     with LocalApiServer() as server:
         client = ApiClient(server.base_url, server.token)
-        plan = batch_travelers.plan_batch(RemoteJobReviewStore(client), client, PurchaseOrderStore.load(shop.entity_id))
+        plan = RemoteJobReviewStore(client).review_batch(shop.entity_id).lines
     assert [item.action for item in plan] == [batch_travelers.SKIP] * 2
     assert plan[0].reason.startswith("Part, revision or part build changed")
     assert plan[1].reason == "Uses obsolete P-1 Rev A - create it by hand."
+
+
+def test_batch_preview_uses_one_request_and_one_sync_scan(shop, monkeypatch):
+    template = shop.line_items[0]
+    for quantity in (3, 4):
+        shop.add_line_item(template.part_number, template.revision, quantity, "2026-11-22", template.part_build_id)
+    PurchaseOrderStore.save(shop)
+    second = shop.line_items[1].entity_id
+    _, traveler = po_review.save_reviewed(
+        shop.entity_id, second, reviewed_version=po_review.source_version(shop.entity_id, second),
+    )
+    with database.open_connection() as connection:
+        connection.execute("DELETE FROM job_travelers WHERE id=?", (traveler.entity_id,))
+    scans = []
+    sync = po_review._sync_issues
+    job_scans = []
+    list_jobs = po_review.JobStore.list_for_purchase_order
+
+    def count_jobs(po_id):
+        job_scans.append(po_id)
+        return list_jobs(po_id)
+
+    def count_scan(connection, po_id):
+        scans.append(po_id)
+        return sync(connection, po_id)
+
+    monkeypatch.setattr(po_review, "_sync_issues", count_scan)
+    monkeypatch.setattr(po_review.JobStore, "list_for_purchase_order", count_jobs)
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        calls = []
+        request = client._request
+
+        def count_request(*args, **kwargs):
+            response = request(*args, **kwargs)
+            calls.append(response)
+            return response
+
+        monkeypatch.setattr(client, "_request", count_request)
+        plan = RemoteJobReviewStore(client).review_batch(shop.entity_id)
+        assert [item.action for item in plan.lines] == [
+            batch_travelers.PDF_ONLY, batch_travelers.SKIP, batch_travelers.CREATE, batch_travelers.CREATE,
+        ]
+        assert "no traveler" in plan.lines[1].reason
+        assert scans == job_scans == [shop.entity_id] and len(calls) == 1
+        assert len(calls[0]["order"]["line_items"]) == 4
+        assert all("order" not in item and "tree" not in item for item in calls[0]["lines"])
+
+
+def test_batch_rejects_po_changes_during_preview_and_before_pdf_only(shop, documents, monkeypatch):
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        store = RemoteJobReviewStore(client)
+        plan = store.review_batch(shop.entity_id)
+        assert plan.lines[0].action == batch_travelers.PDF_ONLY
+        shop.po_number = "PO-REVISED"
+        PurchaseOrderStore.save(shop)
+        result = batch_travelers.run_line(store, client, plan, 0)
+        assert "changed since preview" in result.error and not list(documents.rglob("*.pdf"))
+
+        original = po_review.load_production_order
+
+        def change_during_preview(order_id):
+            order = original(order_id)
+            shop.po_number = "PO-CHANGED-AGAIN"
+            PurchaseOrderStore.save(shop)
+            return order
+
+        monkeypatch.setattr(po_review, "load_production_order", change_during_preview)
+        mixed = store.review_batch(shop.entity_id)
+        assert len(mixed.lines) == 2
+        assert all(item.action == batch_travelers.SKIP and "PO changed" in item.reason for item in mixed.lines)
+
+
+def test_batch_allows_inherited_changes_but_not_removal_of_received_parts(shop):
+    line = add_assembly_components(shop)
+    review = po_review.review_line(shop.entity_id, line.entity_id)
+    item = review.tree.purchased_requirements[0]
+    po_review.save_reviewed(
+        shop.entity_id, line.entity_id, review.traveler.entity_id, reviewed_version=review.version,
+        received_overrides={(item.source_expense_id,): True},
+    )
+    line.quantity, line.due_date = 8, "2026-12-21"
+    PurchaseOrderStore.save(shop)
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        store = RemoteJobReviewStore(client)
+        plan = store.review_batch(shop.entity_id).lines
+        assert plan[0].action == batch_travelers.UPDATE
+        assembly = PartBuildStore.load(line.part_build_id)
+        assembly.expense_lines = [expense for expense in assembly.expense_lines if expense.is_sub_component]
+        PartBuildStore.save(assembly)
+        plan = store.review_batch(shop.entity_id).lines
+        assert plan[0].action == batch_travelers.SKIP and "components changed" in plan[0].reason
+        assert JobStore.purchased_requirements(review.job.entity_id)[0].received
+
+
+def test_batch_skips_new_obsolete_child_in_nested_assembly(shop):
+    line = add_assembly_components(shop)
+    child = po_review.review_line(shop.entity_id, line.entity_id).tree.children[0].job
+    build = PartBuildStore.load(child.part_build_id)
+    leaf = PartBuild(customer=shop.customer, part_number="PLUG", revision="A")
+    PartBuildStore.save(leaf)
+    step = OperationLine(op_type="Sub Component", description="Fit plug")
+    build.operation_lines.append(step)
+    build.expense_lines.append(ExpenseLine(
+        name="Plug", component_build_id=leaf.entity_id, component_quantity=1, linked_operation_id=step.entity_id,
+    ))
+    PartBuildStore.save(build)
+    PartBuildStore.set_status(leaf.entity_id, "Obsolete", "Replaced")
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        plan = RemoteJobReviewStore(client).review_batch(shop.entity_id).lines
+    assert plan[0].action == batch_travelers.SKIP and "components changed" in plan[0].reason
+
+
+def test_cancel_batch_after_discard_restores_component_readiness(app, shop, monkeypatch):
+    line = add_assembly_components(shop)
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(batch_travelers.BatchPlanDialog, "exec", lambda _: QDialog.DialogCode.Rejected)
+    with LocalApiServer() as server:
+        page = JobBuilderPage(ApiClient(server.base_url, server.token), initial_line=(shop.entity_id, line.entity_id))
+        try:
+            wait_for(app, lambda: not page.busy)
+            purchased = next(item for item in tree_items(page.components) if item.text(0) == "Purchased")
+            page.edit_component(purchased, 5)
+            assert "Ready: 1 of 2" in page.component_readiness.text()
+            page.batch_button.click()
+            wait_for(app, lambda: not page.busy)
+            purchased = next(item for item in tree_items(page.components) if item.text(0) == "Purchased")
+            assert purchased.text(5) == "Needed" and "Ready: 0 of 2" in page.component_readiness.text()
+            assert not page.has_unsaved_changes() and page.actions["Generate PDF"].isEnabled()
+        finally:
+            page.close()
+
+
+def test_batch_continues_after_layout_error_and_reports_problems_when_downloads_fail(
+    app, shop, documents, monkeypatch,
+):
+    from reportlab.platypus import LayoutError, SimpleDocTemplate
+
+    build = SimpleDocTemplate.build
+    calls = []
+
+    def fail_first(document, *args, **kwargs):
+        calls.append(document.filename)
+        if len(calls) == 1:
+            raise LayoutError("Oversized instruction")
+        return build(document, *args, **kwargs)
+
+    def unavailable(*args):
+        raise OSError("Downloads offline")
+
+    reports, errors = [], []
+    monkeypatch.setattr(SimpleDocTemplate, "build", fail_first)
+    monkeypatch.setattr(generated_files, "copy_into_folder", unavailable)
+    monkeypatch.setattr(batch_travelers.BatchPlanDialog, "exec", lambda _: QDialog.DialogCode.Accepted)
+    monkeypatch.setattr(QMessageBox, "information", lambda _parent, _title, text: reports.append(text))
+    monkeypatch.setattr(QMessageBox, "critical", lambda _parent, _title, text: errors.append(text))
+    with LocalApiServer() as server:
+        page = JobBuilderPage(ApiClient(server.base_url, server.token), initial_line=(shop.entity_id, ""))
+        try:
+            wait_for(app, lambda: not page.busy)
+            page.batch_button.click()
+            wait_for(app, lambda: not page.busy)
+            assert len(calls) == 2 and Path(calls[1]).is_file()
+            assert "Downloads offline" in errors[0]
+            assert "PDFs written: 1" in reports[0] and "could not fit" in reports[0]
+            assert "Inspection plan needed" in reports[0]
+        finally:
+            page.close()
 
 
 def test_job_builder_drawers_remember_whether_they_are_open(app):

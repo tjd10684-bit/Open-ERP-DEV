@@ -26,12 +26,21 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Stopping point (2026-12-24):** Next session: review this batch of shop changes before
-  release. Qt PO Lines shows descriptions and remembers column order and widths. Job Builder
+- **Stopping point (2026-12-24):** Shop workflow, Qt and API reviews completed. Before
+  release, check multi-user saves and planning on a live PostgreSQL test workspace. Update
+  the server and desktops together: older v1 servers still support single-line invoicing
+  checks but lack batch previews and version-checked Finance scenario saves. No schema
+  migration is needed. Local shutdown waits for active requests before switching databases.
+  JSON recovery now rejects unsupported or incomplete table groups. The first full run
+  caught a legacy restore regression: machine names can live only in tooling assemblies.
+  After the fix and an added current-registry check, all 4,159 tests passed.
+  Qt PO Lines shows descriptions and remembers column order and widths. Job Builder
   folds Job Info and Assembly Components into drawers and previews a whole PO before batch
   traveler saves and PDF replacement. Quality Builder's Save Job settles pending writes and
   checks the workbook. A missing plan no longer blocks saw work: the linked workbook accepts
   material and counts. Saving the plan or reopening a waiting job adds its first matching plan.
+  Plan adoption preserves the current workbook's production records. The schedule and board
+  now share one snapshot, and hidden planning views defer rendering until needed.
   During development the Quality Builder test process stopped with Windows `0xC0000374`
   at the plan-editor save after 25 tests. Removing a redundant workbook read on open let
   the full file pass (62 tests); the underlying native cause is unconfirmed.
@@ -554,7 +563,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - **Dialogs** are centred with `qms_common.gui_helpers.center_window`. The main window's menu is a
   themed in-window ribbon; don't go back to a native menu bar (it ignores dark mode).
 - **New module tables** must be added to `qms_common/database.py`'s `_export_module_tables()` and
-  `erp_api/recovery.py`'s `_MODULE_FILES`, or they won't survive a restore.
+  `erp_api/recovery.py`'s `_RESTORE_TABLES`. Check required table groups and legacy exports too.
 - **Reconciliation** periods with blank opening and closing balances are interim (unknown, not
   zero); use `is_interim` and `balance_summary`.
 - **Workflow:** during a session, keep a list of changes and run targeted tests. Before committing

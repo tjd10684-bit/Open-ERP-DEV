@@ -67,6 +67,7 @@ def generate_report(
         from reportlab.lib.units import inch
         from reportlab.platypus import (
             HRFlowable,
+            LayoutError,
             Paragraph,
             SimpleDocTemplate,
             Spacer,
@@ -255,7 +256,10 @@ def generate_report(
     ]))
     story.append(table)
 
-    document.build(story)
+    try:
+        document.build(story)
+    except LayoutError as error:
+        raise ValueError("The traveler could not fit on the page. Check for unusually long entries.") from error
     return destination
 
 

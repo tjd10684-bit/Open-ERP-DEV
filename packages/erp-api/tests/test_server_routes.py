@@ -139,6 +139,7 @@ def test_shop_floor_reads_jobs_and_board_details_without_prices_or_contact_detai
         "order": ("GET", f"/v1/purchase-orders/{order.entity_id}", None),
         "build": ("GET", f"/v1/part-builds/{priced_order.build.entity_id}", None),
         "review": ("GET", f"/v1/job-review/orders/{order.entity_id}", None),
+        "batch": ("POST", f"/v1/job-review/orders/{order.entity_id}/batch-preview", None),
         "preview": ("POST", f"/v1/job-review/orders/{order.entity_id}/lines/{line.entity_id}/preview", {}),
         "contact": ("GET", "/v1/customers/lookup?name=Sampleton", None),
     }
@@ -155,7 +156,8 @@ def test_shop_floor_reads_jobs_and_board_details_without_prices_or_contact_detai
     assert full["build"]["tooling_churn"][0]["lines"][0]["unit_cost"] == 30
     assert full["contact"]["city"] == "Toledo" and full["contact"]["contacts"][0]["name"] == "Pat Buyer"
     expected = json.loads(json.dumps(full))
-    for answer in (expected["order"], expected["review"]["order"], expected["preview"]["order"]):
+    for answer in (expected["order"], expected["review"]["order"], expected["preview"]["order"],
+                   expected["batch"]["order"]):
         answer["line_items"][0]["unit_price"] = None
     for answer in (expected["build"], expected["preview"]["build"]):
         assert answer["operation_lines"][0]["line_charge"] != "0" and answer["expense_lines"][0]["cost"] != "0"

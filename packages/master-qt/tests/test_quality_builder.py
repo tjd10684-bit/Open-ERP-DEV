@@ -692,6 +692,13 @@ def test_inspection_draft_stays_in_store_on_recovery_error(app, shop, messages, 
 
 
 def test_load_job_fills_job_info_plan_inspection_and_results(app, shop, messages, monkeypatch):
+    reads = []
+
+    def read_results(path):
+        reads.append(path)
+        return load_workbook_data(path)
+
+    monkeypatch.setattr("master_qt.quality_results.load_workbook_data", read_results)
     (shop.tmp / "jobs").mkdir()
     (shop.tmp / "jobs" / "b2.png").write_bytes(b"not checked here")
     path = job_workbook(
@@ -727,6 +734,10 @@ def test_load_job_fills_job_info_plan_inspection_and_results(app, shop, messages
         assert page.inspection.job_path == path and page.inspection.batch.inspector == "Pat Inspector"
         assert page.results.source.text() == str(path)
         assert page.results.summary.topLevelItemCount() == 2
+        assert reads == []
+        page.tabs.setCurrentWidget(page.results)
+        assert reads == [path]
+        page.tabs.setCurrentIndex(0)
 
         messages.answers.append(QMessageBox.StandardButton.No)
         info.new_job()
@@ -736,6 +747,7 @@ def test_load_job_fills_job_info_plan_inspection_and_results(app, shop, messages
         assert info.current_job_path is None and info.po_number.text() == ""
         assert info.inspector.text() == "Pat Inspector"
         assert page.inspection.job_path is None and page.results.source.text() == NO_JOB
+        assert page.results.summary.topLevelItemCount() == 0
         assert page.plan_view.plan is not None  # New Job keeps the plan on view, as in Tk.
     finally:
         page.close()

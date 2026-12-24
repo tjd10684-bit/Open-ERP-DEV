@@ -720,19 +720,30 @@ class InvoiceStore:
         own not-yet-resaved lines aren't counted against themselves when recomputing how much of
         a PO line is still unshipped.
         """
-        query = (
-            "SELECT COALESCE(SUM(l.quantity_invoiced), 0) AS total "
-            "FROM invoice_line_items l JOIN invoices i ON i.id = l.invoice_id "
-            "WHERE l.purchase_order_line_item_id = ?"
-        )
-        params: list[str] = [purchase_order_line_item_id]
-        if exclude_invoice_id:
-            query += " AND i.id != ?"
-            params.append(exclude_invoice_id)
+        return InvoiceStore.quantities_invoiced_for_lines(
+            [purchase_order_line_item_id], exclude_invoice_id,
+        )[purchase_order_line_item_id]
+
+    @staticmethod
+    def quantities_invoiced_for_lines(line_ids: list[str], exclude_invoice_id: str = "") -> dict[str, int]:
+        totals = dict.fromkeys(line_ids, 0)
+        keys = list(totals)
         with open_connection() as connection:
             ensure_schema(connection)
-            row = connection.execute(query, params).fetchone()
-        return int(row["total"]) if row else 0
+            for offset in range(0, len(keys), 900):
+                chunk = keys[offset:offset + 900]
+                placeholders = ",".join("?" for _ in chunk)
+                query = (
+                    "SELECT l.purchase_order_line_item_id, SUM(l.quantity_invoiced) AS total "
+                    "FROM invoice_line_items l JOIN invoices i ON i.id = l.invoice_id "
+                    f"WHERE l.purchase_order_line_item_id IN ({placeholders})"
+                )
+                if exclude_invoice_id:
+                    query += " AND i.id != ?"
+                    chunk.append(exclude_invoice_id)
+                for row in connection.execute(query + " GROUP BY l.purchase_order_line_item_id", chunk):
+                    totals[row["purchase_order_line_item_id"]] = int(row["total"])
+        return totals
 
     @staticmethod
     def next_invoice_number(customer_code: str, today: date | None = None) -> str:

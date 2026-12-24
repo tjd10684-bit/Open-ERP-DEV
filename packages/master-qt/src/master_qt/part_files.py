@@ -16,7 +16,7 @@ from qms_common.document_store import (
 from qms_common.documents import add_documents, describe_added
 from qms_common.record_folders import PART_BUILD, move_record_folder, planned_move
 
-from .document_panel import DocumentList, DocumentSource, file_documents
+from .document_panel import DocumentList, DocumentSource
 from .requests import api_context
 
 NO_ROOT = "Set up the document folder (Database > Document Folder...) to keep drawings."
@@ -50,11 +50,6 @@ DRAWINGS = DocumentSource(
     ),
     misplaced="The selected drawing is no longer a file in this part's DRAWINGS folder.",
 )
-
-
-def add_drawings(client: ApiClient, build_id: str, files: list[Path]) -> str:
-    """Copy files into the DRAWINGS folder; the text lists any that were not added, else is empty."""
-    return file_documents(client, DRAWINGS, build_id, files)[1]
 
 
 def part_folder(client: ApiClient, build_id: str) -> Path:

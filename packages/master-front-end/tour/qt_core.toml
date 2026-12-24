@@ -265,7 +265,7 @@ what = "Expand Job Info to check the read-only PO details and shelf stock."
 kind = "button"
 target = "Batch Travelers + PDFs..."
 label = "Batch travelers and PDFs"
-what = "Preview the whole PO before running. Check which travelers will be created or updated, which only need PDFs and which lines need manual review. Existing traveler PDFs are replaced."
+what = "Preview the whole PO. Check which travelers will be created or updated, which only need PDFs and which need manual review. Run replaces existing PDFs. If records changed after preview, refresh and review them again."
 [[page.hotspots]]
 kind = "button"
 target = "Choose PO..."

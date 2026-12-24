@@ -163,6 +163,7 @@ class Scenario:
     budgets: list[BudgetItem] = field(default_factory=list)
     adjustments: list[Adjustment] = field(default_factory=list)
     entity_id: str = field(default_factory=lambda: str(uuid4()))
+    updated_at: str = field(default="", compare=False)
 
     def validate(self) -> None:
         if not self.name.strip():

@@ -892,7 +892,7 @@ class QualityBuilderPage(QScrollArea):
         self.plan_view.display_plan(inspection.plan, path)
         self.inspection.set_job(inspection.plan, inspection.batch, path)
         self.in_process.set_job(inspection.plan, inspection.batch, path)
-        self.results.set_job(path)
+        self.results.set_job(path, inspection)
 
     def _before_job_change(self) -> bool:
         return self.inspection.confirm_close() and self.in_process.inspection.confirm_close()
@@ -928,7 +928,7 @@ class QualityBuilderPage(QScrollArea):
         # Like Tk, New Job keeps the plan on view and clears the job's inspection and results.
         self.inspection.clear_job()
         self.in_process.clear_job()
-        self.results.set_job(None)
+        self.results.set_job(None, None)
 
     def _plan_changed(self) -> None:
         if self.inspection.plan is not None and not self.plan_view.has_unsaved_changes():

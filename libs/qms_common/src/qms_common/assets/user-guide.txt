@@ -304,7 +304,10 @@ minutes to check.
 Recover Database... is available on the chooser without opening a database:
 choose Yes for an intact SQLite backup (preferred), or No for JSON snapshot exports.
 Choose a new destination filename. Recovery checks the rebuilt database before
-opening; the damaged original and backup stay untouched. A later startup failure
+opening; the damaged original and backup stay untouched. If recovery reports
+missing tables, try an intact backup. If it reports an unsupported module or
+table, check that Open ERP is at least as new as the copy that made the backup.
+A later startup failure
 returns you to the chooser so you can choose another file or recover.
 
 Database > Create Recovery Snapshot Now creates a SQLite backup and readable JSON
@@ -1044,8 +1047,9 @@ Traveler for one line, or use Batch Travelers + PDFs... for the open PO.
 Batch Travelers + PDFs...
 Check the preview before clicking Run. Each line shows Create traveler, Update
 traveler, PDF only or Skip, with a reason. Stock does not exclude a line.
-Review skipped lines individually, for example if the part revision changed
-or the update would remove component jobs. Run replaces the traveler PDFs in
+Review skipped lines individually, for example if the part revision or
+assembly components changed. If a record changed after preview, refresh
+and review the new details before trying again. Run replaces the traveler PDFs in
 their job folders, including manufactured component PDFs, and copies them to
 Downloads. Check the report for skipped lines, missing plans and file errors.
 A failed PDF does not undo a saved traveler. Traveler Packet stays separate.
@@ -2698,6 +2702,12 @@ purchases and expenses paid from the owner's personal funds are excluded.
 
 FINANCE
 Review financial reports and planning scenarios.
+
+Planning scenarios
+Save Scenario saves the settings, budgets and adjustments together. If another
+computer saved first, note your edits, reload the latest scenario and reapply
+them. If the scenario was saved but the list could not refresh, the save
+succeeded. Refresh the list rather than creating another copy.
 
 General Ledger
 Choose a report and date range, then Refresh. View the trial balance, cash-basis

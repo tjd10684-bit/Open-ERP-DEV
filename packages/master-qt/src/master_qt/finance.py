@@ -5,7 +5,7 @@ from __future__ import annotations
 import calendar
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from getpass import getuser
@@ -87,7 +87,6 @@ class FinancePage(RequestOwner, QWidget):
         self.can_reopen_periods = can_reopen_periods
         self.open_source_callback = open_source
         self.store = RemoteFinanceStore(client) if client is not None else None
-        self.reconciliation_store = RemoteReconciliationStore(client) if client is not None else None
         self.data: FinanceData | None = None
         self.overview: Overview | None = None
         self.scenario = Scenario()
@@ -323,7 +322,6 @@ class FinancePage(RequestOwner, QWidget):
         self.show_all_button.clicked.connect(lambda: self._render_breakdown(show_all=True))
         self.open_source_button.setEnabled(False)
         self._selected_group = ""
-        self._detail_rows: list[Detail] = []
         self._visible_detail_rows: list[Detail] = []
         self._groups: list[tuple[str, list[Detail]]] = []
         self._change_view()
@@ -506,8 +504,10 @@ class FinancePage(RequestOwner, QWidget):
         self.data, self._summaries, scenario, report = result
         self.overview = report
         self._loaded = True
-        if self._original_scenario is None or not self.dirty:
+        if not self.dirty:
             self._set_scenario(scenario)
+            if not self._summaries:
+                self._original_scenario = None
         self._render_overview(report)
         self._selected_group = ""
         self.group_table.clearSelection()
@@ -610,10 +610,6 @@ class FinancePage(RequestOwner, QWidget):
         with QSignalBlocker(self.view):
             self.view.setCurrentText(view)
         self._change_view()
-        with QSignalBlocker(self.group_by):
-            self.group_by.setCurrentText("Category" if view == "Expenses" else "Customer")
-        self.group_table.clearSelection()
-        self._render_breakdown(show_all=True)
         self.tabs.setCurrentWidget(self.breakdown_tab)
 
     def _period_detail(self) -> list[Detail]:
@@ -632,9 +628,7 @@ class FinancePage(RequestOwner, QWidget):
         with QSignalBlocker(self.group_by):
             self.group_by.clear()
             self.group_by.addItems(options)
-        self._selected_group = ""
-        self.group_table.clearSelection()
-        self._render_breakdown()
+        self._render_breakdown(show_all=True)
 
     def _change_group(self, *_args) -> None:
         self._selected_group = ""
@@ -652,7 +646,6 @@ class FinancePage(RequestOwner, QWidget):
             self.breakdown_hint.setText(str(error))
             return
         self._groups = grouped_rows
-        self._detail_rows = rows
         total = sum((row.amount for row in rows), ZERO)
         self.group_table.setRowCount(len(grouped_rows))
         for index, (name, group_rows) in enumerate(self._groups):
@@ -925,11 +918,12 @@ class FinancePage(RequestOwner, QWidget):
         ) != QMessageBox.StandardButton.Discard:
             return
         scenario = replace(
-            self.scenario, entity_id=str(uuid4()), name="New Scenario",
+            self.scenario, entity_id=str(uuid4()), name="New Scenario", updated_at="",
             budgets=[replace(item, entity_id=str(uuid4())) for item in self.scenario.budgets],
             adjustments=[replace(item, entity_id=str(uuid4())) for item in self.scenario.adjustments],
         )
         self._set_scenario(scenario)
+        self._original_scenario = None
         self._dirty = True
         self._render_scenario()
 
@@ -942,24 +936,25 @@ class FinancePage(RequestOwner, QWidget):
             self.status.setText(str(error))
             return
         store = self.store
-        original = deepcopy(self._original_scenario)
 
-        def save():
-            if original is not None and original.entity_id == candidate.entity_id:
-                current = store.load_scenario(original.entity_id)
-                if asdict(current) != asdict(original):
-                    raise ValueError("This scenario changed on another computer. Refresh before saving.")
-            return store.save_scenario(candidate)
+        def refreshed(summaries):
+            self._summaries = summaries
+            self._populate_scenario_choices()
 
         def saved(identity):
             candidate.entity_id = identity
-            self.scenario = candidate
-            self._summaries = store.list_scenarios()
+            self._summaries = [row for row in self._summaries if row["id"] != identity]
+            self._summaries.append({"id": identity, "name": candidate.name})
             self._set_scenario(candidate)
             self._render_scenario()
             self.status.setText("Scenario assumptions saved.")
+            self.launch(
+                store.list_scenarios, refreshed,
+                lambda error: self.status.setText(f"Scenario saved, but the scenario list could not refresh: {error}"),
+                freeze=True,
+            )
 
-        self._run(save, saved)
+        self._run(lambda: store.save_scenario(candidate), saved)
 
     def edit_budget(self, *, new: bool = False) -> None:
         if self.data is None:

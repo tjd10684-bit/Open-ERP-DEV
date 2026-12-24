@@ -17,8 +17,8 @@ from master_qt import part_dialogs
 from master_qt.part_builder import DUPLICATE_MESSAGE, PartBuilderPage, calculate_part
 from master_qt.part_churn import PartChurnDialog
 from master_qt.part_dialogs import ExpenseDialog, RateBook, SaveAsDialog, StepDialog, SubComponentDialog
-from master_qt.document_panel import DocumentPanel
-from master_qt.part_files import DRAWINGS, add_drawings
+from master_qt.document_panel import DocumentPanel, file_documents
+from master_qt.part_files import DRAWINGS
 from master_qt.part_rates import OperationRateDialog, RatesDialog, load_rates
 from master_qt.part_search import PartPicker
 from master_qt.shell import MasterQtShell
@@ -1020,8 +1020,8 @@ def test_drawings_panel_ignores_stale_listings_and_queues_clicks(app, shop, tmp_
         path.write_bytes(b"%PDF-1.4")
     with LocalApiServer() as server:
         client = ApiClient(server.base_url, server.token)
-        add_drawings(client, first.entity_id, [files["a.pdf"]])
-        add_drawings(client, second.entity_id, [files["b.pdf"]])
+        assert file_documents(client, DRAWINGS, first.entity_id, [files["a.pdf"]]) == ([], "")
+        assert file_documents(client, DRAWINGS, second.entity_id, [files["b.pdf"]]) == ([], "")
         panel = DocumentPanel(client, DRAWINGS)
         panel.set_record(first.entity_id)
         panel.set_record(second.entity_id)

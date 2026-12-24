@@ -92,7 +92,9 @@ files are retained. The date-override flag, hierarchy and receipts are included 
      inspection edits first. Standalone Job Traveler keeps its independent workflow.
    - In Qt, **Batch Travelers + PDFs...** previews all lines of the open PO. Run creates
      missing travelers, updates eligible ones and regenerates PDFs even for current travelers.
-     It includes lines covered by stock. Review skipped lines individually. Existing traveler
+     It includes lines covered by stock. Review skipped lines individually, including changes
+     to manufactured or purchased components. If a line changes after preview, refresh and
+     review it again before saving or printing. Existing traveler
      PDFs are replaced in the respective job folders, including manufactured component PDFs.
      Check the report for inspection or file problems; these do not undo a saved traveler.
 6. **Generate PDF** saves a fresh standalone traveler PDF automatically in the ERP job folder,

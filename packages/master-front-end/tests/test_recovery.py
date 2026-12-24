@@ -290,6 +290,26 @@ def test_missing_manifested_suite_export_is_rejected(tmp_path):
     assert not target.exists()
 
 
+@pytest.mark.parametrize(("module", "tables", "expected"), [
+    ("po_builder", {"purchase_orders": [{"id": "order"}]}, "purchase_order_line_items"),
+    ("po_builder", {"purchase_orders": [], "purchase_order_line_items": [], "new_lines": []}, "new_lines"),
+    ("future_module", {"new_table": []}, "future_module"),
+    ("expense_tracker", {"expense_purchases": None}, "expense_purchases"),
+    ("tooling_library", {"tooling_assemblies": None}, "tooling_assemblies"),
+])
+def test_restore_rejects_incomplete_or_unsupported_exports(tmp_path, module, tables, expected):
+    (tmp_path / "manifest.json").write_text(json.dumps({
+        "format": "open-erp-recovery-manifest-v1", "modules": [module],
+    }), encoding="utf-8")
+    (tmp_path / f"{module}.json").write_text(json.dumps({
+        "format": "open-erp-module-export-v1", "module": module, "tables": tables,
+    }), encoding="utf-8")
+    target = tmp_path / "restored.sqlite3"
+    with pytest.raises(DatabaseError, match=expected):
+        restore_database_from_exports(target, tmp_path)
+    assert not target.exists()
+
+
 @pytest.mark.parametrize("damage", ["missing-table", "invalid-identity", "root-mismatch", "invalid-audit"])
 def test_invalid_suite_export_removes_failed_restore(tmp_path, damage):
     from qms_common.document_store import DocumentRootSetting, write_root_setting

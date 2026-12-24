@@ -1,4 +1,4 @@
-"""Client for the Open ERP API using only the standard library, so screens never import FastAPI.
+"""Client for the Open ERP API, so screens never import FastAPI.
 
 The same client talks to the local API (single-user) or the shop server (multi-user); only the
 base URL and token differ.
@@ -10,10 +10,12 @@ import base64
 import hashlib
 import json
 import logging
+import re
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from http.client import IncompleteRead
 from pathlib import Path, PurePosixPath
 from ssl import SSLCertVerificationError
 from typing import Any, Mapping
@@ -21,6 +23,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, OpenerDirector, Request, build_opener, urlopen
 from uuid import UUID
+
+from pydantic import TypeAdapter
 
 from crystal_ball.pricing import CostRow, PricingAnalysis, PricingOrder, PricingYear
 from crystal_ball.projection_model import HistoryEntry, OrderRecord, PartRecord
@@ -42,7 +46,7 @@ from inspection_tools.models import CalibrationEvent, InspectionTool
 from invoicing.invoice_model import CloseoutRow, Invoice, InvoiceLineItem
 from invoicing.persistence import MissingInvoiceError, PaidInvoiceError, PaymentConflictError, StalePaymentError
 from job_traveler.job_model import Job, JobTraveler, JobTree, PurchasedComponentRequirement, TravelerOperationStep
-from job_traveler.po_review import LineReview, OrderReview
+from job_traveler.po_review import CREATE, PDF_ONLY, SKIP, UPDATE, BatchLine, BatchPlan, LineReview, OrderReview
 from ledger.persistence import JournalLine
 from master_schedule.board_model import BoardCard, BoardStep
 from master_schedule.capacity import Machine
@@ -78,6 +82,7 @@ from tooling_library.model import (
 )
 from qms_common.machines import Machine as SharedMachine
 from qms_common.session_core import jsonable
+from .money import decimal_text as _decimal_text, quote_amounts as _quote_amounts
 
 # A child of the desktop's "open_erp" logger, so failures land in open-erp.log.
 logger = logging.getLogger("open_erp.api")
@@ -236,12 +241,21 @@ class PilotScheduleRow:
         )
 
 
+def _read_upload(path: Path, message: str) -> bytes:
+    with path.open("rb") as stream:
+        data = stream.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise ValueError(message)
+    return data
+
+
 class ApiClient:
     def __init__(self, base_url: str, token: str = "", *, timeout: float = 10.0) -> None:
         self.base_url = base_url.rstrip("/")
         self._token = token
         self.timeout = timeout
         self._opener: OpenerDirector | None = None
+        self._features: frozenset[str] | None = None
 
     @classmethod
     def for_server(cls, url: str, *, timeout: float = 10.0) -> ApiClient:
@@ -269,8 +283,14 @@ class ApiClient:
         try:
             open_request = self._opener.open if self._opener is not None else urlopen
             with open_request(request, timeout=self.timeout if timeout is None else timeout) as response:
-                body = response.read()
-                return json.loads(body.decode("utf-8")) if body else None
+                try:
+                    body = response.read()
+                    return json.loads(body.decode("utf-8")) if body else None
+                except (IncompleteRead, UnicodeDecodeError, json.JSONDecodeError) as error:
+                    raise ApiError(
+                        "The Open ERP API returned an incomplete or invalid response. "
+                        "Refresh to check any changes before retrying.", status=response.status,
+                    ) from error
         except HTTPError as error:
             if error.code == 401:
                 raise ApiError("The Open ERP API rejected this credential or token.", status=401) from error
@@ -279,7 +299,7 @@ class ApiClient:
                                status=error.code) from error
             try:
                 detail = json.loads(error.read().decode("utf-8")).get("detail")
-            except (OSError, ValueError, AttributeError):
+            except (OSError, IncompleteRead, ValueError, AttributeError):
                 detail = None
             raise ApiError(
                 f"The Open ERP API returned an error ({error.code}).", status=error.code, detail=detail,
@@ -307,7 +327,22 @@ class ApiClient:
             raise ApiError("The Open ERP API returned an unexpected response.")
 
     def health(self) -> dict:
-        return self._get("/health")
+        data = self._get("/health")
+        if not isinstance(data, dict) or data.get("status") != "ok" or data.get("api_version") != "1":
+            raise ApiError("The Open ERP API did not report a healthy status.")
+        features = data.get("features", [])
+        if not isinstance(features, list) or not all(isinstance(item, str) for item in features):
+            raise ApiError("The Open ERP API returned an invalid feature list.")
+        self._features = frozenset(features)
+        return data
+
+    def _supports(self, feature: str, *, optimistic: bool = False) -> bool:
+        # Desktop startup already checked health. Standalone clients can try read-only routes first.
+        if optimistic and self._features is None:
+            return True
+        if self._features is None:
+            self.health()
+        return self._features is not None and feature in self._features
 
     def login(self, username: str, password: str) -> dict[str, Any]:
         data = self._request("POST", "/v1/auth/login", payload={"username": username, "password": password})
@@ -539,18 +574,7 @@ class ApiClient:
         """Load the same complete schedule snapshot used by the Master Schedule screen."""
         try:
             payload = self._get("/v1/master-schedule/rows")
-            rows = []
-            for item in payload["rows"]:
-                values = dict(item)
-                values["invoices"] = [
-                    InvoiceRef(**{**invoice, "price_each": float(invoice["price_each"])})
-                    for invoice in values["invoices"]
-                ]
-                for field in ("quoted_price", "po_unit_price"):
-                    if values[field] is not None:
-                        values[field] = float(values[field])
-                rows.append(ScheduleRow(**values))
-            return rows
+            return [_schedule_row_from_json(item) for item in payload["rows"]]
         except (KeyError, TypeError, ValueError) as error:
             raise ApiError("The Open ERP API returned an invalid Master Schedule response.") from error
 
@@ -1392,9 +1416,7 @@ class ApiClient:
         source = Path(source)
         if source.suffix.lower() != ".pdf" or not source.is_file():
             raise ValueError("Select an existing PDF certificate.")
-        if source.stat().st_size > MAX_UPLOAD_BYTES:
-            raise ValueError("Certificate PDFs must be 50 MB or smaller.")
-        data = source.read_bytes()
+        data = _read_upload(source, "Certificate PDFs must be 50 MB or smaller.")
         body: dict[str, Any] = {
             "certificate": asdict(record), "filename": source.name,
             "sha256": hashlib.sha256(data).hexdigest(), "separate_material": separate_material,
@@ -1671,11 +1693,36 @@ class ApiClient:
 
     def invoiced_quantity(self, purchase_order_line_item_id: str, exclude_invoice_id: str = "") -> int:
         try:
-            return int(self._get("/v1/invoices/invoiced-quantity", {
+            quantity = self._get("/v1/invoices/invoiced-quantity", {
                 "line_id": purchase_order_line_item_id, "exclude_invoice_id": exclude_invoice_id,
-            })["quantity"])
+            })["quantity"]
+            if type(quantity) is not int:
+                raise ValueError("Invalid quantity.")
+            return quantity
         except (KeyError, TypeError, ValueError) as error:
             raise ApiError("The Open ERP API returned an invalid invoiced quantity.") from error
+
+    def invoiced_quantities(self, line_ids: list[str], exclude_invoice_id: str = "") -> dict[str, int]:
+        if not line_ids:
+            return {}
+        def legacy_totals() -> dict[str, int]:
+            return {key: self.invoiced_quantity(key, exclude_invoice_id) for key in dict.fromkeys(line_ids)}
+
+        if not self._supports("invoiced-quantities", optimistic=True):
+            return legacy_totals()
+        try:
+            result = self._request("POST", "/v1/invoices/invoiced-quantities", payload={
+                "line_ids": line_ids, "exclude_invoice_id": exclude_invoice_id,
+            })
+        except ApiError as error:
+            if error.status in (404, 405) and not self._supports("invoiced-quantities"):
+                return legacy_totals()
+            raise
+        if not isinstance(result, dict) or result.keys() != set(line_ids) or any(
+            type(quantity) is not int for quantity in result.values()
+        ):
+            raise ApiError("The Open ERP API returned invalid invoiced quantities.")
+        return result
 
     def next_invoice_number(self, customer_code: str, invoice_date: date | None = None) -> str:
         params = {"customer_code": customer_code}
@@ -1793,8 +1840,21 @@ class RemoteBoardStore:
             raise
 
     def load_state(self, _rows: list[ScheduleRow]) -> tuple[tuple[str, ...], list[BoardCard], list[Machine]]:
+        return self._board(self._client._get("/v1/shop-board"))
+
+    def load_snapshot(self) -> tuple[list[ScheduleRow], tuple[tuple[str, ...], list[BoardCard], list[Machine]]]:
+        payload = self._client._get("/v1/shop-board", {"include_rows": "true"})
+        board = self._board(payload)
+        if "rows" not in payload:  # Older v1 servers ignore include_rows.
+            return self._client.master_schedule_rows(), board
         try:
-            payload = self._client._get("/v1/shop-board")
+            return [_schedule_row_from_json(item) for item in payload["rows"]], board
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid Master Schedule response.") from error
+
+    @staticmethod
+    def _board(payload: dict) -> tuple[tuple[str, ...], list[BoardCard], list[Machine]]:
+        try:
             return (
                 tuple(payload["stages"]),
                 [_board_card_from_json(card) for card in payload["cards"]],
@@ -2116,9 +2176,7 @@ class RemoteReconciliationStore:
 
     @staticmethod
     def _upload_data(path: Path, expected_hash: str | None = None) -> tuple[str, str]:
-        contents = Path(path).read_bytes()
-        if len(contents) > MAX_UPLOAD_BYTES:
-            raise ValueError("The bank file exceeds the 50 MB upload limit.")
+        contents = _read_upload(path, "The bank file exceeds the 50 MB upload limit.")
         if expected_hash is not None and hashlib.sha256(contents).hexdigest() != expected_hash:
             raise ValueError(f"{Path(path).name} does not match the saved or previewed SHA256.")
         return Path(path).name, base64.b64encode(contents).decode("ascii")
@@ -2231,6 +2289,8 @@ class RemoteFinanceStore:
         try:
             return self._client._request(method, f"/v1/finance/{path}", payload=payload, params=params)
         except ApiError as error:
+            if error.status == 409 and _error_kind(error) == "stale":
+                raise StaleRecordError(_error_message(error)) from error
             if error.status == 400 and _error_kind(error) == "invalid":
                 raise ValueError(_error_message(error)) from error
             raise
@@ -2286,7 +2346,14 @@ class RemoteFinanceStore:
 
     def save_scenario(self, scenario: Scenario) -> str:
         scenario.validate()
-        return self._request("PUT", "scenarios", payload={"scenario": jsonable(scenario)})["id"]
+        if not self._client._supports("scenario-versions"):
+            raise ApiError("Update the Open ERP server before saving Finance scenarios.")
+        result = self._request("PUT", "scenarios", payload={"scenario": jsonable(scenario)})
+        if (not isinstance(result, dict) or result.get("id") != scenario.entity_id
+                or not isinstance(result.get("updated_at"), str) or not result["updated_at"]):
+            raise ApiError("The Open ERP API returned an invalid Finance save response.")
+        scenario.updated_at = result["updated_at"]
+        return scenario.entity_id
 
     def document_root(self) -> Path:
         setting = self._request("GET", "document-root")
@@ -2800,9 +2867,10 @@ class RemoteJobReviewStore:
 
     def _request(
         self, method: str, path: str, payload: dict[str, object] | None = None, *, params: dict[str, str] | None = None,
+        timeout: float | None = None,
     ) -> Any:
         try:
-            return self._client._request(method, path, payload=payload, params=params)
+            return self._client._request(method, path, payload=payload, params=params, timeout=timeout)
         except ApiError as error:
             if error.status in (400, 409) and _error_kind(error) == "invalid":
                 raise ValueError(_error_message(error)) from error
@@ -2829,6 +2897,49 @@ class RemoteJobReviewStore:
             )
         except (KeyError, TypeError, ValueError) as error:
             raise ApiError("The Open ERP API returned an invalid Job Builder PO review.") from error
+
+    def review_batch(self, po_id: str) -> BatchPlan:
+        upgrade = "Update the Open ERP server to use Batch Travelers + PDFs."
+        if not self._client._supports("batch-preview", optimistic=True):
+            raise ApiError(upgrade)
+        try:
+            result = self._request(
+                "POST", f"{self._order_path(po_id)}/batch-preview", timeout=max(self._client.timeout, 120.0),
+            )
+        except ApiError as error:
+            if error.status in (404, 405) and not self._client._supports("batch-preview"):
+                raise ApiError(upgrade, status=error.status) from error
+            raise
+        try:
+            order = _purchase_order_from_json(result["order"])
+            lines = TypeAdapter(list[BatchLine]).validate_python(result["lines"])
+            if order.entity_id != po_id or [item.line_id for item in lines] != [
+                line.entity_id for line in order.line_items
+            ]:
+                raise ValueError("The batch lines do not match the purchase order.")
+            for item in lines:
+                if item.action not in (CREATE, UPDATE, PDF_ONLY, SKIP):
+                    raise ValueError("Unknown batch action.")
+                if item.action == SKIP:
+                    if item.version:
+                        raise ValueError("A skipped line must not authorize execution.")
+                elif not re.fullmatch(r"[0-9a-f]{64}", item.version):
+                    raise ValueError("Missing or invalid review version.")
+                if item.action == UPDATE:
+                    if not item.traveler_id or not item.traveler_id.strip():
+                        raise ValueError("A traveler update needs a saved traveler.")
+                elif item.traveler_id is not None:
+                    raise ValueError("Only updates may select a saved traveler.")
+                if (item.action == PDF_ONLY) != (item.job is not None):
+                    raise ValueError("Only PDF-only lines must supply a saved job.")
+                if item.job is not None and (
+                    not item.job.entity_id.strip() or item.job.purchase_order_id != po_id
+                    or item.job.purchase_order_line_item_id != item.line_id
+                ):
+                    raise ValueError("The saved job does not match the batch line.")
+            return BatchPlan(order, lines)
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiError("The Open ERP API returned an invalid Job Builder batch preview.") from error
 
     def review_line(
         self, po_id: str, line_id: str, traveler_id: str | None = None, *,
@@ -3114,20 +3225,16 @@ class RemoteMetrologyStore:
             for key, value in values.items()
         }
         if certificate_source:
-            try:
-                payload["certificate_base64"] = base64.b64encode(Path(certificate_source).read_bytes()).decode("ascii")
-            except OSError:
-                raise
+            data = _read_upload(Path(certificate_source), "The PDF exceeds the 50 MB upload limit.")
+            payload["certificate_base64"] = base64.b64encode(data).decode("ascii")
         result = self._request(
             "POST", f"/v1/metrology/tools/{quote(str(tool_id), safe='')}/calibrations", payload=payload,
         )
         return self._event(result)
 
     def attach_calibration_certificate(self, event_id: UUID, source: str | Path) -> CalibrationEvent:
-        try:
-            encoded = base64.b64encode(Path(source).read_bytes()).decode("ascii")
-        except OSError:
-            raise
+        data = _read_upload(Path(source), "The PDF exceeds the 50 MB upload limit.")
+        encoded = base64.b64encode(data).decode("ascii")
         result = self._request(
             "PUT", f"/v1/metrology/calibrations/{quote(str(event_id), safe='')}/certificate",
             payload={"pdf_base64": encoded},
@@ -3357,29 +3464,6 @@ def _certificate_error(error: ApiError) -> Exception:
     if error.status == 409 and kind == "document":
         return DocumentStoreError(_error_message(error))
     return error
-
-
-def _decimal_text(value: float) -> str:
-    return format(Decimal(str(value)), "f")
-
-
-_QUOTE_AMOUNT_FIELDS = {
-    "part_cost_snapshot", "value_add_cost_snapshot", "non_value_add_cost_snapshot",
-    "price_each", "extended_price", "calculated_price_each", "min_charge", "min_cost",
-    "value_add_cost", "other_cost", "total_cost", "rounding_increment",
-}
-
-
-def _quote_amounts(value: Any, convert) -> Any:
-    if isinstance(value, dict):
-        return {
-            key: convert(item) if key in _QUOTE_AMOUNT_FIELDS and item is not None
-            else _quote_amounts(item, convert)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_quote_amounts(item, convert) for item in value]
-    return value
 
 
 def _quote_to_json(quote_record: Quote) -> dict[str, Any]:

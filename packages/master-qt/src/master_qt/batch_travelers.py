@@ -1,6 +1,6 @@
 """Create or update every ready traveler on a PO and write the traveler PDFs, skipping lines that need a person.
 
-Planning and running hold no widgets, so another client could reuse them; `BatchPlanDialog` is the Qt preview.
+The server plans the batch; `BatchPlanDialog` is the Qt preview.
 """
 
 from dataclasses import dataclass, field
@@ -11,28 +11,19 @@ from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QTableWidgetIte
 from erp_api.client import ApiClient, RemoteProductionLookups
 from job_traveler.folders import ensure_job_folder_by_id
 from job_traveler.job_model import Job, JobTraveler
-from job_traveler.po_review import LineReview, ReviewStore, needs_rebuild
+from job_traveler.po_review import CREATE, PDF_ONLY, SKIP, UPDATE, BatchLine, BatchPlan, ReviewStore
 from job_traveler.report_generator import default_report_filename, generate_report, report_component_context
 from part_builder.part_model import PartBuild
 from po_builder.po_model import PurchaseOrder
 from qms_common.database import DatabaseError
 from qms_common.document_store import DocumentStoreError
+from qms_common.inspection_documents import inspection_ready
 
 from .generated_files import resolve_destination
 from .requests import api_context
 from .widgets import hint, table
 
-CREATE, UPDATE, PDF_ONLY, SKIP = "Create traveler", "Update traveler", "PDF only", "Skip"
 FAILURES = (DatabaseError, DocumentStoreError, OSError, RuntimeError, ValueError)
-
-
-@dataclass
-class BatchLine:
-    line_id: str
-    label: str
-    action: str
-    reason: str = ""
-    review: LineReview | None = None
 
 
 @dataclass
@@ -65,58 +56,15 @@ def sync_inspection(client: ApiClient, job: Job, traveler: JobTraveler, inspecti
     """
     if inspection_open:
         return "Inspection open. Close the job and Update Traveler to sync inspection.", False
-    from inspection_front_end.traveler_jobs import PLAN_NEEDED
     from master_front_end import module_registry
 
     try:
         with api_context(client):
             module_registry.set_api_client(client)
             path, note = module_registry._sync_traveler_inspection(job, traveler)
-        return note, path is not None and PLAN_NEEDED not in note
+        return note, inspection_ready(path, note)
     except (RuntimeError, ValueError, OSError) as error:
         return f"Inspection not synced: {error}", False
-
-
-def plan_line(client: ApiClient, review: LineReview, line_id: str, label: str) -> BatchLine:
-    """What the batch may do with one reviewed line without a person deciding anything."""
-    def skip(reason: str) -> BatchLine:
-        return BatchLine(line_id, label, SKIP, reason, review)
-
-    line = next(item for item in review.order.line_items if item.entity_id == line_id)
-    if review.job is None and len(review.choices) > 1:
-        return skip("Several saved travelers - choose one in Job Builder.")
-    if review.build is None or review.tree is None:
-        return skip("No usable part build - open the line and use Relink Part Build.")
-    if review.traveler is None:
-        obsolete = obsolete_builds(client, review.build.entity_id)
-        if obsolete:
-            parts = ", ".join(f"{build.part_number} Rev {build.revision or '-'}" for build in obsolete)
-            return skip(f"Uses obsolete {parts} - create it by hand.")
-        return BatchLine(line_id, label, CREATE, "No traveler yet.", review)
-    if not review.changes:
-        return BatchLine(line_id, label, PDF_ONLY, "Traveler matches the PO.", review)
-    if review.job is None or needs_rebuild(line, review.job, review.traveler):
-        return skip("Part, revision or part build changed - review and update it by hand.")
-    nodes, removed = [review.tree], False
-    while nodes and not removed:
-        node = nodes.pop()
-        removed = bool(node.removed_job_ids)
-        nodes.extend(node.children)
-    if removed:
-        return skip("The BOM removes component jobs - review and update it by hand.")
-    return BatchLine(line_id, label, UPDATE, "Out of sync: " + ", ".join(review.changes) + ".", review)
-
-
-def plan_batch(store: ReviewStore, client: ApiClient, order: PurchaseOrder) -> list[BatchLine]:
-    plan = []
-    for line in order.line_items:
-        label = f"{line.part_number} Rev {line.revision or '-'}  x{line.quantity}  due {line.due_date}"
-        try:
-            review = store.review_line(order.entity_id, line.entity_id)
-            plan.append(plan_line(client, review, line.entity_id, label))
-        except FAILURES as error:
-            plan.append(BatchLine(line.entity_id, label, SKIP, str(error)))
-    return plan
 
 
 def write_pdfs(client: ApiClient, job: Job, reference: str) -> tuple[list[Path], list[str]]:
@@ -158,24 +106,29 @@ def write_pdfs(client: ApiClient, job: Job, reference: str) -> tuple[list[Path],
 
 
 def run_line(
-    store: ReviewStore, client: ApiClient, order: PurchaseOrder, item: BatchLine, *, inspection_open: bool = False,
+    store: ReviewStore, client: ApiClient, plan: BatchPlan, index: int, *, inspection_open: bool = False,
 ) -> BatchResult:
     """Save the planned traveler, sync its inspection and write its PDFs; failures are reported, not raised."""
+    order, item = plan.order, plan.lines[index]
     result = BatchResult(item.label)
-    review = item.review
     try:
+        if not item.version or item.action == SKIP:
+            raise ValueError("Review the line before running it.")
         if item.action in (CREATE, UPDATE):
             job, traveler = store.save_reviewed(
-                order.entity_id, item.line_id, review.traveler.entity_id if review.traveler else None,
-                reviewed_version=review.version,
+                order.entity_id, item.line_id, item.traveler_id, reviewed_version=item.version,
             )
             result.done = "Created" if item.action == CREATE else "Updated"
             note, synced = sync_inspection(client, job, traveler, inspection_open)
             if not synced:
                 result.problems.append(note)
-        else:
-            job = review.job
+        elif item.action == PDF_ONLY and item.job is not None:
+            if RemoteProductionLookups(client).source_version(order.entity_id, item.line_id) != item.version:
+                raise ValueError("The PO, part build or traveler changed since preview. Refresh before printing.")
+            job = item.job
             result.done = "Up to date"
+        else:
+            raise ValueError("No reviewed traveler is available for this line.")
         result.pdfs, problems = write_pdfs(client, job, order.display_number)
         result.problems.extend(problems)
     except FAILURES as error:

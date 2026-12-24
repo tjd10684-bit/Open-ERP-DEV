@@ -64,31 +64,83 @@ FINANCE_EXPORT_TABLES = (
     "gl_accounting_periods", "gl_period_events",
 )
 
-_MODULE_FILES = {
-    "suite": "suite.json",
-    "part_builder": "part_builder.json",
-    "quote_builder": "quote_builder.json",
-    "po_builder": "po_builder.json",
-    "job_traveler": "job_traveler.json",
-    "customer_registry": "customer_registry.json",
-    "employee_registry": "employee_registry.json",
-    "time_tracker": "time_tracker.json",
-    "material_certificates": "material_certificates.json",
-    "material_planner": "material_planner.json",
-    "tooling_library": "tooling_library.json",
-    "invoicing": "invoicing.json",
-    "master_schedule": "master_schedule.json",
-    "crystal_ball": "crystal_ball.json",
-    "expense_tracker": "expense_tracker.json",
-    "finance": "finance.json",
-    "metrology_library": "metrology_library.json",
-    "documents": "documents.json",
-    "company_profile": "company_profile.json",
-    "inflation": "inflation.json",
-    "access": "access.json",
+# Restore in dependency order. Some older workspaces only initialized part of a module.
+_RESTORE_TABLES = {
+    "suite": ("suite_metadata", "historical_import_batches"),
+    "part_builder": ("part_builds", "part_build_steps", "part_build_expenses",
+                     "operation_rate_settings", "operation_rates"),
+    "employee_registry": ("employees",),
+    "time_tracker": ("work_sessions",),
+    "quote_builder": ("quotes", "quote_quantity_tiers", "quote_service_operations", "quote_line_items",
+                      "quote_builder_settings", "historical_quote_lines", "quote_follow_ups"),
+    "po_builder": ("purchase_orders", "purchase_order_line_items", "purchase_order_line_closures",
+                   "historical_order_line_prices", "purchase_order_date_changes",
+                   "purchase_order_quantity_changes", "purchase_order_actions"),
+    "job_traveler": ("jobs", "job_travelers", "job_traveler_operation_steps", "job_purchased_component_requirements"),
+    "customer_registry": ("customers", "customer_contacts"),
+    "material_certificates": ("material_classes", "material_certificates", "job_material_certificates"),
+    "material_planner": ("material_plans", "material_plan_lines", "material_plan_bar_overrides",
+                         "material_planner_part_materials"),
+    "master_schedule": ("master_schedule_line_notes", *BOARD_TABLES, "shop_board_machines",
+                        ALIAS_TABLE, ASSIGNMENT_TABLE),
+    "tooling_library": ("tooling_items", "tooling_item_suppliers", "tooling_assemblies",
+                        "tooling_assembly_components", "tooling_churn_profiles", "tooling_churn_lines",
+                        "tooling_types", "tooling_series"),
+    "invoicing": ("invoices", "invoice_line_items", "blanket_closeout_rows"),
+    "crystal_ball": ("crystal_ball_parts", "crystal_ball_history"),
+    "expense_tracker": ("expense_suppliers", "expense_categories", "expense_purchases", "expense_lines",
+                        "expense_credit_allocations"),
+    "finance": FINANCE_EXPORT_TABLES,
+    "metrology_library": ("inspection_tools", "calibration_events", LOOKUP_TABLE, *TAG_TABLES),
+    "documents": ("record_folders", "deleted_part_folders", "document_cleanup_reminders"),
+    "company_profile": ("company_profile",),
+    "inflation": CPI_TABLES,
+    "access": ACCESS_TABLES,
 }
+_MODULE_FILES = {module: f"{module}.json" for module in _RESTORE_TABLES}
+_REQUIRED_TABLES = {
+    "employee_registry": ("employees",),
+    "quote_builder": ("quotes", "quote_quantity_tiers", "quote_service_operations", "quote_line_items"),
+    "po_builder": ("purchase_orders", "purchase_order_line_items"),
+    "job_traveler": ("jobs", "job_travelers", "job_traveler_operation_steps"),
+    "customer_registry": ("customers", "customer_contacts"),
+    "material_certificates": ("material_certificates",),
+    "material_planner": ("material_plans", "material_plan_lines"),
+    "invoicing": ("invoices", "invoice_line_items"),
+    "crystal_ball": ("crystal_ball_parts",),
+    "company_profile": ("company_profile",),
+    "inflation": CPI_TABLES,
+    "access": ACCESS_TABLES,
+}
+_INDEPENDENT_GROUPS = (
+    ("part_builds", "part_build_steps", "part_build_expenses"),
+    ("operation_rate_settings", "operation_rates"),
+    ("tooling_items", "tooling_assemblies", "tooling_assembly_components"),
+    ("tooling_churn_profiles", "tooling_churn_lines"),
+    ("inspection_tools", "calibration_events"),
+    ("deleted_part_folders", "document_cleanup_reminders"),
+)
 
 _MANIFEST_FILE = "manifest.json"
+
+
+def _validate_tables(module: str, tables: dict[str, object]) -> None:
+    unsupported = tables.keys() - set(_RESTORE_TABLES[module])
+    if unsupported:
+        raise DatabaseError(f"{module} export contains unsupported tables: {', '.join(sorted(unsupported))}.")
+    for name, records in tables.items():
+        if not isinstance(records, list) or not all(isinstance(row, dict) and row for row in records):
+            raise DatabaseError(f"Export table {name} must be a list of nonempty records.")
+    required = set(_REQUIRED_TABLES.get(module, ()))
+    for group in _INDEPENDENT_GROUPS:
+        if not tables.keys().isdisjoint(group):
+            required.update(group)
+    missing = required - tables.keys()
+    if missing:
+        raise DatabaseError(f"{module} export is missing required tables: {', '.join(sorted(missing))}.")
+    # Legacy Metrology can predate the lookup lists and tools. Schedule depends on Tooling below.
+    if not tables and module not in ("metrology_library", "master_schedule"):
+        raise DatabaseError(f"{module} export is missing required tables.")
 
 
 def restore_database_from_sqlite(target: Path, source: Path) -> Path:
@@ -178,11 +230,10 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
             ):
                 raise DatabaseError(f"{_MANIFEST_FILE} contains an invalid document folder setting.")
             document_root = raw_root
-        expected_files = [
-            _MODULE_FILES[module]
-            for module in manifest["modules"]
-            if module in _MODULE_FILES
-        ]
+        unsupported = set(manifest["modules"]) - _MODULE_FILES.keys()
+        if unsupported:
+            raise DatabaseError(f"Unsupported recovery modules: {', '.join(sorted(unsupported))}.")
+        expected_files = [_MODULE_FILES[module] for module in manifest["modules"]]
         missing_files = [
             filename for filename in expected_files if not (export_folder / filename).exists()
         ]
@@ -209,6 +260,7 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
             or not isinstance(content.get("tables"), dict)
         ):
             raise DatabaseError(f"{filename} is not a supported Open ERP module export.")
+        _validate_tables(module, content["tables"])
         exports[module] = content["tables"]
         if module == "master_schedule":
             version = content.get(EXPORT_VERSION_KEY)
@@ -219,7 +271,16 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
     if not exports:
         raise DatabaseError("No supported Open ERP module export files were found.")
 
-    created = False
+    board_export = exports.get("master_schedule", {})
+    assemblies = exports.get("tooling_library", {}).get("tooling_assemblies", [])
+    shared_machines = shared_machine_export or any("machine_id" in row for row in assemblies)
+    if shared_machines and not {"shop_board_machines", ALIAS_TABLE}.issubset(board_export):
+        raise DatabaseError("Shared machine registry export is missing required machine or alias tables.")
+    # Before the registry, machine names could live only in tooling assemblies.
+    if "master_schedule" in exports and not board_export and not any(row.get("machine") for row in assemblies):
+        raise DatabaseError("master_schedule export is missing required tables.")
+
+    created = complete = False
     recovered_gl_entry_ids: list[str] = []
     recovered_period_records: dict[str, list[dict]] = {}
     try:
@@ -347,13 +408,6 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
                         "INSERT INTO schema_migrations(module,version,applied_at) VALUES ('finance',1,CURRENT_TIMESTAMP)"
                     )
 
-            board_export = exports.get("master_schedule", {})
-            shared_machines = shared_machine_export or any(
-                isinstance(row, dict) and "machine_id" in row
-                for row in exports.get("tooling_library", {}).get("tooling_assemblies", [])
-            )
-            if shared_machines and not {"shop_board_machines", ALIAS_TABLE}.issubset(board_export):
-                raise DatabaseError("Shared machine registry export is missing required machine or alias tables.")
             if any(table in board_export for table in BOARD_TABLES):
                 if not all(table in board_export for table in BOARD_TABLES):
                     raise DatabaseError("Master Schedule export is missing shop board tables.")
@@ -361,65 +415,14 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
                     raise DatabaseError("Shop board export is missing its columns.")
                 connection.execute("DELETE FROM shop_board_stages")
 
-            for module, table_names in (
-                ("suite", tuple(table for table in ("suite_metadata", "historical_import_batches")
-                                if table in suite_tables)),
-                (
-                    "part_builder",
-                    (
-                        "part_builds",
-                        "part_build_steps",
-                        "part_build_expenses",
-                        "operation_rate_settings",
-                        "operation_rates",
-                    ),
-                ),
-                ("employee_registry", ("employees",)),
-                ("time_tracker", ("work_sessions",)),
-                ("quote_builder", ("quotes", "quote_quantity_tiers", "quote_service_operations",
-                                   "quote_line_items", "quote_builder_settings", "historical_quote_lines",
-                                   "quote_follow_ups")),
-                (
-                    "po_builder",
-                    ("purchase_orders", "purchase_order_line_items", "purchase_order_line_closures",
-                     "historical_order_line_prices", "purchase_order_date_changes",
-                     "purchase_order_quantity_changes", "purchase_order_actions"),
-                ),
-                (
-                    "job_traveler",
-                    ("jobs", "job_travelers", "job_traveler_operation_steps",
-                     "job_purchased_component_requirements"),
-                ),
-                ("customer_registry", ("customers", "customer_contacts")),
-                ("material_certificates", ("material_classes", "material_certificates",
-                                           "job_material_certificates")),
-                ("material_planner", ("material_plans", "material_plan_lines", "material_plan_bar_overrides",
-                                      "material_planner_part_materials")),
-                ("master_schedule", ("master_schedule_line_notes", *BOARD_TABLES, "shop_board_machines",
-                                     ALIAS_TABLE, ASSIGNMENT_TABLE)),
-                ("tooling_library", ("tooling_items", "tooling_item_suppliers", "tooling_assemblies",
-                                     "tooling_assembly_components", "tooling_churn_profiles", "tooling_churn_lines",
-                                     "tooling_types", "tooling_series")),
-                ("invoicing", ("invoices", "invoice_line_items", "blanket_closeout_rows")),
-                ("crystal_ball", ("crystal_ball_parts", "crystal_ball_history")),
-                ("expense_tracker", ("expense_suppliers", "expense_categories", "expense_purchases", "expense_lines",
-                                     "expense_credit_allocations")),
-                ("finance", FINANCE_EXPORT_TABLES),
-                ("metrology_library", ("inspection_tools", "calibration_events", LOOKUP_TABLE, *TAG_TABLES)),
-                ("documents", ("record_folders", "deleted_part_folders", "document_cleanup_reminders")),
-                ("company_profile", ("company_profile",)),
-                ("inflation", CPI_TABLES),
-                ("access", ACCESS_TABLES),
-            ):
+            for module, table_names in _RESTORE_TABLES.items():
                 module_tables = exports.get(module, {})
-                if not isinstance(module_tables, dict):
-                    raise DatabaseError(f"{module} export contains an invalid tables object.")
                 for table in table_names:
-                    if table == "material_classes" and table in module_tables:
+                    if table not in module_tables:
+                        continue
+                    if table == "material_classes":
                         connection.execute("DELETE FROM material_classes")
-                    records = module_tables.get(table, [])
-                    if not isinstance(records, list):
-                        raise DatabaseError(f"Export table {table} must be a list of records.")
+                    records = module_tables[table]
                     if table in ("gl_accounting_periods", "gl_period_events"):
                         columns = {
                             row["name"]
@@ -571,10 +574,10 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
                 raise DatabaseError(
                     f"Restored database integrity check failed: {integrity[0] if integrity else 'no result'}"
                 )
+        complete = True
         return target
-    except (OSError, sqlite3.Error, DatabaseError) as error:
-        if created:
-            target.unlink(missing_ok=True)
-        if isinstance(error, DatabaseError):
-            raise
+    except (OSError, sqlite3.Error) as error:
         raise DatabaseError(f"Could not restore database from exports: {error}") from error
+    finally:
+        if created and not complete:
+            target.unlink(missing_ok=True)

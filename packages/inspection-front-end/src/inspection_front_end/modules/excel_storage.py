@@ -314,11 +314,22 @@ def load_plan_workbook(path: str | Path) -> InspectionPlan:
 
 def save_plan_workbook(path: str | Path, plan: InspectionPlan) -> Path:
     """Save reusable plan data while preserving unrelated workbook sheets."""
-    _, load_workbook, Table, TableStyleInfo = _openpyxl()
+    _, load_workbook, _, _ = _openpyxl()
     workbook_path = Path(path)
     if not workbook_path.is_file():
         return create_plan_workbook(workbook_path, plan)
     workbook = load_workbook(workbook_path)
+    try:
+        write_plan_sheets(workbook, workbook_path, plan)
+        workbook.save(workbook_path)
+    finally:
+        workbook.close()
+    return workbook_path
+
+
+def write_plan_sheets(workbook: Any, workbook_path: Path, plan: InspectionPlan) -> None:
+    """Update only the plan and characteristics, leaving job data untouched."""
+    _, _, Table, TableStyleInfo = _openpyxl()
     if SHEET_PLAN not in workbook.sheetnames:
         workbook.create_sheet(SHEET_PLAN)
     if SHEET_CHARACTERISTICS not in workbook.sheetnames:
@@ -331,8 +342,6 @@ def save_plan_workbook(path: str | Path, plan: InspectionPlan) -> Path:
         Table,
         TableStyleInfo,
     )
-    workbook.save(workbook_path)
-    return workbook_path
 
 
 # Saving a large job workbook takes about a second, so Inspection writes in the background. One

@@ -948,7 +948,7 @@ never create invoices or expenses. Shown: the example Base Plan.
 """
 [page.items]
 "button:New Scenario..." = { what = "Start another scenario (for example best case and worst case)." }
-"button:Save Scenario" = { what = "Save this scenario's settings, budgets and adjustments." }
+"button:Save Scenario" = { what = "Save the settings, budgets and adjustments together. If someone else saved first, reload the scenario and reapply your edits." }
 "check:Include remaining priced scheduled releases by due month" = { what = "Count open Master Schedule quantities that have a price, in the month they are due. Unpriced, blanket-balance and undated work is left out.", links = "Master Schedule and PO prices." }
 "button:Preview Changes" = { what = "Recalculate with the values entered, without saving." }
 "list:Month" = { label = "Projection", what = "Each month: actual or projected source, revenue, scheduled work, added revenue, purchases, remaining overhead, total expenses and net." }

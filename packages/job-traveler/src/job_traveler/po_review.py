@@ -17,7 +17,7 @@ from po_builder.persistence import PurchaseOrderStore, closeout_line_quantities,
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import open_connection, begin_write, table_names
 
-from .job_model import Job, JobTraveler, JobTree
+from .job_model import Job, JobTraveler, JobTree, PurchasedComponentRequirement
 from .traveler_factory import build_job_tree, validate_due_date
 from .persistence import (
     JobStore, JobTravelerStore, ensure_schema,
@@ -49,10 +49,31 @@ class LineReview:
     changes: list[str] = field(default_factory=list)
 
 
+CREATE, UPDATE, PDF_ONLY, SKIP = "Create traveler", "Update traveler", "PDF only", "Skip"
+
+
+@dataclass
+class BatchLine:
+    line_id: str
+    label: str
+    action: str
+    reason: str
+    version: str = ""
+    traveler_id: str | None = None
+    job: Job | None = None
+
+
+@dataclass
+class BatchPlan:
+    order: PurchaseOrder
+    lines: list[BatchLine]
+
+
 class ReviewStore(Protocol):
     def production_order_summaries(self) -> list[dict[str, str]]: ...
     def newest_order_id(self) -> str | None: ...
     def review_order(self, po_id: str, *, target_id: str = "") -> OrderReview: ...
+    def review_batch(self, po_id: str) -> BatchPlan: ...
     def review_line(
         self, po_id: str, line_id: str, traveler_id: str | None = None, *,
         reviewed_version: str | None = None, due_date_overrides: dict[tuple[str, ...], str] | None = None,
@@ -406,11 +427,15 @@ def build_review_tree(
 
 
 def tree_changes(po_id: str, line_id: str) -> list[str]:
+    return _order_tree_changes(po_id).get(line_id, [])
+
+
+def _order_tree_changes(po_id: str) -> dict[str, list[str]]:
     with open_connection() as connection:
         ensure_schema(connection)
         connection.commit()
         connection.execute("BEGIN")
-        return _sync_issues(connection, po_id).get(line_id, [])
+        return _sync_issues(connection, po_id)
 
 
 def source_version(po_id: str, line_id: str) -> tuple:
@@ -449,13 +474,27 @@ def review_line(
     if reviewed_version is not None and version != reviewed_version:
         raise ValueError("The PO, part build or traveler changed since review. Refresh and review it again.")
     po, line = load_line(po_id, line_id)
+    result = _review_details(po, line, version, traveler_id, due_date_overrides, received_overrides)
+    if source_version(po_id, line_id) != before:
+        raise ValueError("Records changed while loading. Refresh to review the latest data.")
+    return result
+
+
+def _review_details(
+    po: PurchaseOrder, line: PurchaseOrderLineItem, version: str, traveler_id: str | None = None,
+    due_date_overrides: dict[tuple[str, ...], str] | None = None,
+    received_overrides: dict[tuple[str, ...], bool] | None = None, *, batch_changes: list[str] | None = None,
+    job_lines: set[str] | None = None,
+) -> LineReview:
+    po_id, line_id = po.entity_id, line.entity_id
     try:
         build = build_for_line(line)
     except ValueError:
         # A missing or mismatched build can be repaired from the review screen.
         build = None
     choices = JobTravelerStore.list_for_po_line(po_id, line_id)
-    result = LineReview(po, version, build, choices, matching_builds(line) if build is None else [])
+    candidates = matching_builds(line) if build is None and batch_changes is None else []
+    result = LineReview(po, version, build, choices, candidates)
     if traveler_id is None and len(choices) == 1:
         traveler_id = str(choices[0]["id"])
     if traveler_id is not None:
@@ -466,9 +505,12 @@ def review_line(
         if traveler is None or job is None:
             raise ValueError("The saved job/traveler is no longer available.")
         result.job, result.traveler = job, traveler
-        result.changes = sorted(set(differences(po, line, job, traveler) + tree_changes(po_id, line_id)))
-    elif not choices and any(
-        row["purchase_order_line_item_id"] == line_id for row in JobStore.list_for_purchase_order(po_id)
+        changes = tree_changes(po_id, line_id) if batch_changes is None else batch_changes
+        result.changes = sorted(set(differences(po, line, job, traveler) + changes))
+    elif not choices and (
+        line_id in job_lines if job_lines is not None else any(
+            row["purchase_order_line_item_id"] == line_id for row in JobStore.list_for_purchase_order(po_id)
+        )
     ):
         raise ValueError("This line has a saved job but no traveler. Repair the record before creating another job.")
     if build is not None and (not choices or result.job is not None):
@@ -476,9 +518,91 @@ def review_line(
             po, line, build, existing_job=result.job, existing_traveler=result.traveler,
             due_date_overrides=due_date_overrides, received_overrides=received_overrides,
         )
-    if source_version(po_id, line_id) != before:
-        raise ValueError("Records changed while loading. Refresh to review the latest data.")
     return result
+
+
+def _component_structure_changed(tree: JobTree) -> bool:
+    """Compare per-assembly requirements, not totals or dates inherited from the PO."""
+    def manufactured(job: Job) -> tuple:
+        return job.entity_id, job.part_build_id, job.part_number, job.revision, job.quantity_per_parent
+
+    def purchased(item: PurchasedComponentRequirement) -> tuple:
+        return item.source_expense_id, item.name, item.quantity_per_parent
+
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if node.removed_job_ids:
+            return True
+        children = JobStore.children(node.job.entity_id)
+        if sorted(map(manufactured, children)) != sorted(manufactured(child.job) for child in node.children):
+            return True
+        requirements = JobStore.purchased_requirements(node.job.entity_id)
+        if sorted(map(purchased, requirements)) != sorted(map(purchased, node.purchased_requirements)):
+            return True
+        pending.extend(node.children)
+    return False
+
+
+def _batch_line(line: PurchaseOrderLineItem, label: str, review: LineReview) -> BatchLine:
+    def skip(reason: str) -> BatchLine:
+        return BatchLine(line.entity_id, label, SKIP, reason)
+
+    if review.job is None and len(review.choices) > 1:
+        return skip("Several saved travelers - choose one in Job Builder.")
+    if review.build is None or review.tree is None:
+        return skip("No usable part build - open the line and use Relink Part Build.")
+    if review.traveler is None:
+        obsolete = [build for build, _ in review.build.component_requirements() if build.is_obsolete]
+        if obsolete:
+            parts = ", ".join(f"{build.part_number} Rev {build.revision or '-'}" for build in obsolete)
+            return skip(f"Uses obsolete {parts} - create it by hand.")
+        return BatchLine(line.entity_id, label, CREATE, "No traveler yet.", review.version)
+    if not review.changes:
+        return BatchLine(line.entity_id, label, PDF_ONLY, "Traveler matches the PO.", review.version, job=review.job)
+    if review.job is None or needs_rebuild(line, review.job, review.traveler):
+        return skip("Part, revision or part build changed - review and update it by hand.")
+    if _component_structure_changed(review.tree):
+        return skip("Manufactured or purchased components changed - review and update it by hand.")
+    return BatchLine(line.entity_id, label, UPDATE, "Out of sync: " + ", ".join(review.changes) + ".",
+                     review.version, review.traveler.entity_id)
+
+
+def review_batch(po_id: str) -> BatchPlan:
+    """Bracket the shared sync scan and each line decision with the same source checks as manual review."""
+    order = load_production_order(po_id)
+    versions: dict[str, str] = {}
+    unavailable: dict[str, str] = {}
+    for line in order.line_items:
+        try:
+            versions[line.entity_id] = review_stamp(source_version(po_id, line.entity_id))
+        except (OSError, RuntimeError, ValueError) as error:
+            unavailable[line.entity_id] = str(error)
+    changes = _order_tree_changes(po_id)
+    job_lines = {row["purchase_order_line_item_id"] for row in JobStore.list_for_purchase_order(po_id)}
+    plan = []
+    for line in order.line_items:
+        key = line.entity_id
+        label = f"{line.part_number} Rev {line.revision or '-'}  x{line.quantity}  due {line.due_date}"
+        if key in unavailable:
+            plan.append(BatchLine(key, label, SKIP, unavailable[key]))
+            continue
+        try:
+            with open_connection() as connection:
+                require_active_line(connection, key)
+            review = _review_details(
+                order, line, versions[key], batch_changes=changes.get(key, []), job_lines=job_lines,
+            )
+            item = _batch_line(line, label, review)
+            if review_stamp(source_version(po_id, key)) != versions[key]:
+                raise ValueError("Records changed while loading. Refresh to review the latest data.")
+        except (OSError, RuntimeError, ValueError) as error:
+            item = BatchLine(key, label, SKIP, str(error))
+        plan.append(item)
+    if load_production_order(po_id) != order:
+        reason = "The PO changed during preview. Refresh and run the batch again."
+        plan = [BatchLine(item.line_id, item.label, SKIP, reason) for item in plan]
+    return BatchPlan(order, plan)
 
 
 def save_reviewed(

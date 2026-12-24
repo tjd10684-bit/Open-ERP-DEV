@@ -70,7 +70,6 @@ class ExpenseTrackerPage(RequestOwner, QWidget):
         self._categories: list[dict] = []
         self._purchases: list[Purchase] = []
         self._receipt_source = None
-        self._busy = False
         root = QVBoxLayout(self)
         title = QLabel("Expense Tracker")
         title.setObjectName("pageTitle")

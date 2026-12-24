@@ -466,7 +466,6 @@ class PurchaseOrderBuilderPage(BuilderPage):
         self.part_description = ""
         self.line_descriptions: dict[str, str] = {}
         self.purchase_order: PurchaseOrder | None = None
-        self.picker: RecordPicker | None = None
         self.delete_action: QAction | None = None
         self.obsolete_part_approvals: set[tuple[str, str]] = set()
         self.actions: dict[str, QPushButton | QAction] = {}
@@ -1737,12 +1736,12 @@ class PurchaseOrderBuilderPage(BuilderPage):
     def show_picker(self, summaries: list[dict[str, object]]) -> None:
         self.actions["Open..."].setEnabled(True)
         self.notice.clear()
-        self.picker = RecordPicker(self, summaries, title="Open Purchase Order", columns=(
+        selected = RecordPicker(self, summaries, title="Open Purchase Order", columns=(
             ("PO #", "display_number"), ("Customer", "customer"), ("Date Received", "date_received"),
             ("Order Type", "order_type"),
-        ), **PO_CUSTOMER_FILTER)
-        if self.picker.exec() == QDialog.DialogCode.Accepted and self.picker.selected_id is not None:
-            self.load_purchase_order(self.picker.selected_id)
+        ), **PO_CUSTOMER_FILTER).choose()
+        if selected is not None:
+            self.load_purchase_order(selected)
 
     def load_purchase_order(self, entity_id: str) -> None:
         if self.client is None or not self.confirm_close():

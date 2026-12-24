@@ -7,6 +7,7 @@ import json
 import math
 import sqlite3
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Protocol
@@ -536,14 +537,16 @@ class BoardStore:
         return stages, cards
 
     @staticmethod
-    def load_state(rows: list[ScheduleRow]) -> tuple[tuple[str, ...], list[BoardCard], list[Machine]]:
-        """Read cards and capacity in one refresh transaction, not two schema setups."""
-        with _connection() as connection:
+    def load_state(
+        rows: list[ScheduleRow], *, snapshot_connection: Connection | None = None,
+    ) -> tuple[tuple[str, ...], list[BoardCard], list[Machine]]:
+        """A supplied schedule snapshot already includes its role-filtered component rows."""
+        with nullcontext(snapshot_connection) if snapshot_connection is not None else _connection() as connection:
             active_rows = [
                 row for row in rows
                 if not row.closed and not row.cancellation_state and not row.is_blanket_balance and not row.is_component_job
             ]
-            component_rows = component_schedule_rows(connection, active_rows)
+            component_rows = component_schedule_rows(connection, active_rows) if snapshot_connection is None else []
             all_rows = list({row.line_id: row for row in [
                 *active_rows, *(row for row in rows if row.is_component_job and not row.closed
                                 and not row.cancellation_state), *component_rows,

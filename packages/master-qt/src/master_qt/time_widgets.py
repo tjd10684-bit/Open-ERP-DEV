@@ -105,6 +105,7 @@ class MonthGrid(QWidget):
         today = date.today()
         # Hours share the day number's line when a row is too short to stack them.
         stacked = height >= 2 * self.fontMetrics().height() + 8
+        labels, totals = self.week_labels(), self.week_totals()
         for row, week in enumerate(self.weeks):
             y = HEADER_HEIGHT + row * height
             for column, day in enumerate(week):
@@ -131,9 +132,8 @@ class MonthGrid(QWidget):
             painter.setPen(pen(colors["border"]))
             painter.drawRect(rect)
             middle = y + height / 2
-            text(painter, rect.center().x(), middle - 1, week_text(week[0], self.month.year), colors["hint"], "s")
-            text(painter, rect.center().x(), middle + 1, hours_text(sum(self.totals.get(d, 0) for d in week)),
-                 colors["fg"], "n")
+            text(painter, rect.center().x(), middle - 1, labels[row], colors["hint"], "s")
+            text(painter, rect.center().x(), middle + 1, totals[row], colors["fg"], "n")
         painter.end()
 
 

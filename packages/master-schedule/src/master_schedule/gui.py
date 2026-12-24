@@ -28,6 +28,7 @@ from qms_common.document_records import job_summaries
 from qms_common.folder_actions import open_record_folder
 from qms_common.generated_files import show_generated_files
 from qms_common.gui_helpers import center_window
+from qms_common.inspection_documents import inspection_ready
 from qms_common.pill_switch import PillSwitch
 from qms_common.report_widgets import refit_scroll_area
 from qms_common.search_field import SearchField, SearchResult, matching_records
@@ -1000,7 +1001,7 @@ class MasterScheduleFrame(ttk.Frame):
                 job, traveler = planned.tree.job, planned.tree.traveler
                 try:
                     path, note = self.on_traveler_saved(job, traveler)
-                    if path is None or "setup needed" in note.casefold():
+                    if not inspection_ready(path, note):
                         inspection_notes.append(f"{job.part_number}: {note}")
                 except (DatabaseError, RuntimeError, OSError, ValueError) as error:
                     inspection_notes.append(f"{job.part_number}: {error}")

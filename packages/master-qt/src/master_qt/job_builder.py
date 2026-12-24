@@ -17,7 +17,9 @@ from erp_api.client import ApiClient, RemoteCrystalBallStore, RemoteJobReviewSto
 from job_traveler.document_gathering import collect_documents
 from job_traveler.folders import ensure_job_folder_by_id, job_target
 from job_traveler.job_model import Job, JobTraveler, JobTree
-from job_traveler.po_review import LineReview, OrderReview, ReviewStore, expected_header, needs_rebuild, review_stamp
+from job_traveler.po_review import (
+    BatchPlan, LineReview, OrderReview, ReviewStore, expected_header, needs_rebuild, review_stamp,
+)
 from job_traveler.report_generator import default_report_filename, generate_report, report_component_context
 from job_traveler.stock_check import stock_status
 from job_traveler.traveler_factory import validate_due_date
@@ -35,7 +37,7 @@ from qms_common.record_folders import JOB, move_record_folder, planned_move
 from qms_common.session_core import DraftRecord, DraftStore, SessionSaveResult
 
 from .date_field import date_input_dialog
-from .batch_travelers import SKIP, BatchPlanDialog, obsolete_builds, plan_batch, run_line, summary_text, sync_inspection
+from .batch_travelers import SKIP, BatchPlanDialog, obsolete_builds, run_line, summary_text, sync_inspection
 from .document_panel import DocumentList, DocumentSource, DocumentStrip
 from .editing import button
 from .generated_files import (
@@ -183,7 +185,6 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         self.inspection_open = lambda: False
         self.store = RemoteJobReviewStore(client) if client is not None else None
         self.stock_store = RemoteCrystalBallStore(client) if client is not None else None
-        self.picker: RecordPicker | None = None
         self.order: PurchaseOrder | None = None
         self.line_id = ""
         self.line_review: LineReview | None = None
@@ -386,12 +387,12 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         self._set_summaries(summaries)
         self._set_busy(False)
         self.set_status("Choose a PO to review its lines.", "hint")
-        self.picker = RecordPicker(self, summaries, title="Choose PO for Traveler Review", columns=(
+        selected = RecordPicker(self, summaries, title="Choose PO for Traveler Review", columns=(
             ("PO / Release", "display_number"), ("Customer", "customer"), ("Received", "date_received"),
             ("Type", "order_type"),
-        ), **PO_CUSTOMER_FILTER)
-        if self.picker.exec() == QDialog.DialogCode.Accepted and self.picker.selected_id is not None:
-            self.load_order(self.picker.selected_id)
+        ), **PO_CUSTOMER_FILTER).choose()
+        if selected is not None:
+            self.load_order(selected)
 
     def refresh(self) -> None:
         if self.order is None:
@@ -626,29 +627,29 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         if self.has_unsaved_changes():
             if not self._confirm_discard_component_edits():
                 return
-            self._clear_component_edits()
+            self._show_components(self._selected_component_id())
+            self._update_output_actions()
         self._start(
-            "Checking every line on this PO...", lambda: plan_batch(store, client, order),
-            lambda plan: self._batch_planned(order, plan),
+            "Checking every line on this PO...", lambda: store.review_batch(order.entity_id), self._batch_planned,
         )
 
-    def _batch_planned(self, order: PurchaseOrder, plan) -> None:
+    def _batch_planned(self, plan: BatchPlan) -> None:
         self._set_busy(False)
         store, client = self.store, self.client
         if store is None or client is None:
             return
-        if BatchPlanDialog(self, order, plan).exec() != QDialog.DialogCode.Accepted:
+        if BatchPlanDialog(self, plan.order, plan.lines).exec() != QDialog.DialogCode.Accepted:
             self._restore_component_status()
             return
-        work = [item for item in plan if item.action != SKIP]
+        work = [i for i, item in enumerate(plan.lines) if item.action != SKIP]
         results = []
         inspection_open = self.inspection_open()
 
         def step(index: int) -> None:
             if index == len(work):
-                self._batch_finished(order, plan, results)
+                self._batch_finished(plan.order, plan.lines, results)
                 return
-            item = work[index]
+            line_index = work[index]
 
             def done(result) -> None:
                 results.append(result)
@@ -656,8 +657,8 @@ class JobBuilderPage(RequestOwner, QScrollArea):
                 step(index + 1)
 
             self._start(
-                f"Batch {index + 1} of {len(work)}: {item.label}...",
-                lambda: run_line(store, client, order, item, inspection_open=inspection_open), done,
+                f"Batch {index + 1} of {len(work)}: {plan.lines[line_index].label}...",
+                lambda: run_line(store, client, plan, line_index, inspection_open=inspection_open), done,
             )
 
         step(0)
@@ -667,15 +668,17 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         self.notice.setText(text.splitlines()[0])
         if any(result.done in ("Created", "Updated") for result in results):
             self.changed.emit()
-        self.load_order(order.entity_id, self.line_id)
+        selected = self.line_id if any(line.entity_id == self.line_id for line in order.line_items) else ""
+        self.load_order(order.entity_id, selected)
         pdfs = [path for result in results for path in result.pdfs]
         if pdfs:
-            complete_generated_files(
+            copies = complete_generated_files(
                 self, "Batch Travelers + PDFs", pdfs, downloads_subfolder="Open ERP - Travelers",
                 erp_message="ERP copies were saved in each job's folder.", details=text,
             )
-        else:
-            QMessageBox.information(self, "Batch Travelers + PDFs", text)
+            if copies is not None:
+                return
+        QMessageBox.information(self, "Batch Travelers + PDFs", text)
 
     def _confirm_obsolete_part_use(self, builds: list[PartBuild]) -> bool:
         for build in builds:
@@ -1271,14 +1274,14 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         self.set_status(
             "Older duplicate travelers exist for this PO line. Choose one; no copies will be deleted.", "hint",
         )
-        self.picker = RecordPicker(
+        selected = RecordPicker(
             self, [{key: str(choice.get(key, "")) for key in ("id", "quantity", "due_date", "updated_at")}
                    for choice in review.choices],
             title="Choose Saved Traveler",
             columns=(("Traveler ID", "id"), ("Qty", "quantity"), ("Due Date", "due_date"), ("Last Saved", "updated_at")),
-        )
-        if self.picker.exec() == QDialog.DialogCode.Accepted and self.picker.selected_id is not None:
-            self.review_line(line_id, self.picker.selected_id, review.version)
+        ).choose()
+        if selected is not None:
+            self.review_line(line_id, selected, review.version)
         else:
             self.set_status("Double-click the line or Refresh to choose a saved traveler.", "hint")
 

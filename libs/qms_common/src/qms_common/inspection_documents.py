@@ -10,6 +10,7 @@ from .number_input import whole_number
 from .workbook_reader import open_workbook, text
 
 
+PLAN_NEEDED = "Inspection plan needed"
 SHEET_PLAN = "Inspection Plan"
 SHEET_CHARACTERISTICS = "Characteristics"
 SHEET_BATCH = "Batch"
@@ -75,6 +76,11 @@ DEFAULT_TYPES = SimpleNamespace(**{
         "InspectionPlan", "Characteristic", "Batch", "Part", "Measurement", "Document", "InspectionWorkbook",
     )
 })
+
+
+def inspection_ready(path: Path | None, note: str) -> bool:
+    """A linked workbook can still be waiting for its own plan or a component's plan."""
+    return path is not None and PLAN_NEEDED not in note and "setup needed" not in note.casefold()
 
 
 class ExcelStorageError(RuntimeError):

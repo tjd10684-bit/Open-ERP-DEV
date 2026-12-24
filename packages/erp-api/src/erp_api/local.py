@@ -60,7 +60,8 @@ class LocalApiServer:
     def stop(self) -> None:
         self._server.should_exit = True
         if self._thread.is_alive():
-            self._thread.join(timeout=5)
+            # The next workspace replaces the process-wide database target. Drain handlers first.
+            self._thread.join()
         self._socket.close()
 
     def __enter__(self) -> LocalApiServer:

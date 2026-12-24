@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from erp_api.client import ApiClient
 from inspection_front_end.modules.asset_report import default_asset_report_path, generate_asset_report
 from inspection_front_end.modules.excel_storage import (
-    ExcelStorageError, attribute_result_text, input_labels, load_workbook_data, tolerance_limits,
+    ExcelStorageError, InspectionWorkbook, attribute_result_text, input_labels, load_workbook_data, tolerance_limits,
 )
 from inspection_front_end.modules.report_generator import (
     default_report_path, default_summary_report_path, generate_report, generate_summary_report,
@@ -148,10 +148,12 @@ class ResultsPanel(RequestOwner, QWidget):
         layout.addWidget(self.status)
         self._set_part_buttons()
 
-    def set_job(self, job_path) -> None:
-        self.job_path = Path(job_path) if job_path else None
+    def set_job(self, job_path: Path | None, workbook: InspectionWorkbook | None) -> None:
+        self.job_path = job_path
         self.source.setText(str(self.job_path) if self.job_path else NO_JOB)
-        self.refresh()
+        self._clear_results()
+        if workbook is not None:
+            self._show_results(workbook)
 
     def _wait_for_writes(self) -> None:
         if self.before_read is not None:
@@ -159,7 +161,7 @@ class ResultsPanel(RequestOwner, QWidget):
 
     # -- display -------------------------------------------------------------------------
 
-    def refresh(self) -> None:
+    def _clear_results(self) -> None:
         self.summary.clear()
         self.detail.clear()
         self.part_ids = []
@@ -168,8 +170,11 @@ class ResultsPanel(RequestOwner, QWidget):
         self._characteristics = []
         self.part_label.setText("Part Number: -")
         self._set_part_buttons()
+        self.status.setText("Load or create a job to view results.")
+
+    def refresh(self) -> None:
+        self._clear_results()
         if not self.job_path:
-            self.status.setText("Load or create a job to view results.")
             return
         self._wait_for_writes()
         try:
@@ -178,7 +183,9 @@ class ResultsPanel(RequestOwner, QWidget):
             self.status.setText("Unable to load results.")
             QMessageBox.critical(self, "Results Error", str(error))
             return
+        self._show_results(workbook)
 
+    def _show_results(self, workbook: InspectionWorkbook) -> None:
         by_balloon: dict[int, list[float]] = {}
         for measurement in workbook.measurements:
             if measurement.final_measurement is not None:

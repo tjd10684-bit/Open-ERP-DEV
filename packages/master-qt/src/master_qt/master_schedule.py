@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 
-from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 import qtawesome  # after PySide6, so QtAwesome's qtpy layer binds to the same Qt
 
-from erp_api.client import ApiClient, RemoteBoardStore, RemoteCrystalBallStore, RemoteQuoteFollowUpStore
+from erp_api.client import ApiClient, RemoteCrystalBallStore, RemoteQuoteFollowUpStore
 from erp_api.blankets import RemoteBlanketActions
 from master_front_end import module_registry
 from master_schedule.blanket_traveler import save_to_downloads
@@ -33,6 +33,7 @@ from master_schedule.schedule_model import (
     OrderProgress, ScheduleRow, apply_stock, blanket_lines, filter_rows, highest_priority_tag,
     manual_status_choices, sort_key, summarize, summarize_blankets,
 )
+from qms_common.inspection_documents import inspection_ready
 from qms_common.part_stock import StockCounts
 
 from .flow_layout import flow_row, labelled
@@ -120,9 +121,12 @@ def read_schedule(
         except (RuntimeError, OSError, ValueError) as error:
             auto_close_error = str(error)
     # Closed rows are always loaded: closed releases still count on the Blankets tab.
-    snapshot = ScheduleSnapshot(
-        client.master_schedule_rows(), auto_closed=auto_closed, auto_close_error=auto_close_error,
-    )
+    try:
+        rows, board = read_board(client)
+        snapshot = ScheduleSnapshot(rows, board=board)
+    except (RuntimeError, OSError, ValueError) as error:
+        snapshot = ScheduleSnapshot(client.master_schedule_rows(), board_error=str(error))
+    snapshot.auto_closed, snapshot.auto_close_error = auto_closed, auto_close_error
     if blankets_and_quotes:
         try:
             snapshot.stock = RemoteCrystalBallStore(client).stock_counts()
@@ -134,10 +138,6 @@ def read_schedule(
             )
         except (RuntimeError, OSError, ValueError) as error:
             snapshot.quote_error = str(error)
-    try:
-        snapshot.board = RemoteBoardStore(client).load_state(snapshot.rows)
-    except (RuntimeError, OSError, ValueError) as error:
-        snapshot.board_error = str(error)
     return snapshot
 
 
@@ -321,6 +321,7 @@ class _PlanningPage(QScrollArea):
         self.board.open_invoice = self.open_invoice
         self.board.open_job = self.open_job
         self.rows: list[ScheduleRow] = []
+        self._pending_render = False
         self.setWidgetResizable(True)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
 
@@ -354,7 +355,11 @@ class _PlanningPage(QScrollArea):
             self.billing_label.hide()
             self.billing.hide()
         layout.addWidget(flow_row(*filters, self.refresh_button))
-        self.search.textChanged.connect(self.populate)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(150)
+        self._search_timer.timeout.connect(self.populate)
+        self.search.textChanged.connect(self._search_changed)
         for combo in (self.customer, self.production, self.billing):
             combo.currentTextChanged.connect(self.populate)
 
@@ -380,7 +385,33 @@ class _PlanningPage(QScrollArea):
     def _build_content(self, layout: PageLayout) -> None:
         raise NotImplementedError
 
+    def _search_changed(self, text: str) -> None:
+        if not text or not self.search.isModified():
+            self.populate()
+            return
+        # Keep typing responsive without allowing actions on the previous search's rows.
+        self._results().setEnabled(False)
+        self._search_timer.start()
+
+    def _results(self) -> QWidget:
+        return self.tabs if self.is_schedule else self.board
+
+    def showEvent(self, event) -> None:
+        if self._pending_render:
+            self.populate()
+        super().showEvent(event)
+
     def populate(self) -> None:
+        self._search_timer.stop()
+        self._results().setEnabled(True)
+        if self.snapshot is None:
+            return
+        # Only defer inactive pages in a running shell, not standalone or pre-show initialization.
+        self._pending_render = self.window().isVisible() and not self.isVisible()
+        self._update_customer_choices()
+        self._populate_content()
+
+    def _populate_content(self) -> None:
         raise NotImplementedError
 
     def changeEvent(self, event: QEvent) -> None:
@@ -484,6 +515,7 @@ class MasterSchedulePage(_PlanningPage):
         self.calendar_mode = PO_DUE
         self.month = date.today().replace(day=1)
         self._populating = False
+        self._dirty_tabs: set[int] = set()
         self._expanded: set[str] = set()
         self._alert_icon: tuple[str, QIcon] | None = None
         layout.parentWidget().setMinimumHeight(560)
@@ -504,7 +536,7 @@ class MasterSchedulePage(_PlanningPage):
         if self.limited:
             self.tabs.setTabVisible(0, False)
             self.tabs.setCurrentIndex(3)
-        self.tabs.currentChanged.connect(lambda _index: self._write_summary())
+        self.tabs.currentChanged.connect(self._show_tab)
         layout.addWidget(self.tabs, 1)
         self.board.messageShown.connect(self._board_message)
         self.render_calendar()
@@ -757,18 +789,27 @@ class MasterSchedulePage(_PlanningPage):
         records = self.snapshot.quotes if self.snapshot is not None else []
         return filter_quotes(records, status=status, customer=self._choice(self.customer), search=self.search.text())
 
-    def populate(self) -> None:
-        if self.snapshot is None or self._populating:
+    def _populate_content(self) -> None:
+        self._dirty_tabs = set(range(self.tabs.count()))
+        if not self._pending_render:
+            self._show_tab(self.tabs.currentIndex())
+
+    def _show_tab(self, index: int) -> None:
+        if self.snapshot is None or self._populating or self._pending_render:
             return
         self._populating = True
         try:
-            self._update_customer_choices()
-            rows = self.visible_rows()
-            self._populate_schedule(rows)
-            self._populate_blankets()
-            self._populate_quotes()
-            self.render_calendar()
-            self._update_schedule_actions()
+            if index in self._dirty_tabs:
+                self._dirty_tabs.remove(index)
+                if index == 0:
+                    self._populate_schedule(self.visible_rows())
+                elif index == 1:
+                    self._populate_blankets()
+                elif index == 2:
+                    self.visible_rows()
+                    self._populate_quotes()
+                elif index == 3:
+                    self.render_calendar()
             self._write_summary()
         finally:
             self._populating = False
@@ -861,9 +902,10 @@ class MasterSchedulePage(_PlanningPage):
                 self._schedule_item(view, row, today)
         view.setSortingEnabled(True)
         # Keep the selection across reloads, so a Set Status result stays in view.
-        for item in tree_items(view):
-            if item.data(0, Qt.ItemDataRole.UserRole) in selected:
-                item.setSelected(True)
+        if selected:
+            for item in tree_items(view):
+                if item.data(0, Qt.ItemDataRole.UserRole) in selected:
+                    item.setSelected(True)
         self._update_schedule_actions()
 
     def selected_schedule_row(self) -> ScheduleRow | None:
@@ -1100,7 +1142,7 @@ class MasterSchedulePage(_PlanningPage):
                 view.setCurrentItem(item)
         view.setSortingEnabled(True)
         self._update_blanket_actions()
-        if self.tabs.currentIndex() == 1:
+        if self.tabs.currentIndex() == 1 and not self._populating:
             self._write_summary()
 
     def selected_blanket(self) -> BlanketLine | None:
@@ -1243,7 +1285,7 @@ class MasterSchedulePage(_PlanningPage):
                     job, traveler = planned.tree.job, planned.tree.traveler
                     try:
                         path, note = module_registry._sync_traveler_inspection(job, traveler)
-                        if path is None or "setup needed" in note.casefold():
+                        if not inspection_ready(path, note):
                             notes.append(f"{job.part_number}: {note}")
                     except (RuntimeError, OSError, ValueError) as error:
                         notes.append(f"{job.part_number}: {error}")
@@ -1289,6 +1331,7 @@ class MasterSchedulePage(_PlanningPage):
     def _populate_quotes(self) -> None:
         today = date.today()
         view = self.quote_tree
+        selected = {item.data(0, Qt.ItemDataRole.UserRole) for item in view.selectedItems()}
         columns = [column for column, *_ in QUOTE_COLUMNS]
         view.setSortingEnabled(False)
         view.clear()
@@ -1303,6 +1346,8 @@ class MasterSchedulePage(_PlanningPage):
             sort_values["when"] = sort_values["due"]
             item = SortItem(view, columns, values, sort_values)
             item.setData(0, Qt.ItemDataRole.UserRole, record["quote_id"])
+            if record["quote_id"] in selected:
+                view.setCurrentItem(item)
             self._color(item, QUOTE_COLOR_ROLES.get(quote_tag(record, today)), len(columns))
         view.setSortingEnabled(True)
         total = len(self.snapshot.quotes) if self.snapshot is not None else 0
@@ -1449,12 +1494,9 @@ class ShopBoardPage(_PlanningPage):
                          and card.row.root_line_id in visible_ids and card.row.line_id not in visible_ids)
         return cards
 
-    def populate(self) -> None:
-        if self.snapshot is None:
-            return
-        self._update_customer_choices()
+    def _populate_content(self) -> None:
         if self.snapshot.board is None:
-            self.board.show_unavailable("The board is not available right now.")
+            self.board.show_unavailable("The board is not available right now.", defer_render=self._pending_render)
             return
         stages, _cards, machines = self.snapshot.board
         lines: dict[str, list[ScheduleRow]] = {}
@@ -1462,4 +1504,4 @@ class ShopBoardPage(_PlanningPage):
             lines.setdefault(row.purchase_order_id, []).append(row)
         # Whole-PO progress, as in By PO, even when only some cards pass the filters.
         orders = {order: OrderProgress.from_lines(rows) for order, rows in lines.items()}
-        self.board.set_data(stages, self.board_cards(), machines, orders)
+        self.board.set_data(stages, self.board_cards(), machines, orders, defer_render=self._pending_render)

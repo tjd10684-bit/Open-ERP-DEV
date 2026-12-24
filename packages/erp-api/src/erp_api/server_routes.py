@@ -166,6 +166,7 @@ SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     ("POST", "/v1/invoices"): _on(INVOICES),
     ("GET", "/v1/invoices/next-number"): _on(INVOICES),
     ("GET", "/v1/invoices/invoiced-quantity"): _on(INVOICES),
+    ("POST", "/v1/invoices/invoiced-quantities"): _on(INVOICES),
     ("POST", "/v1/invoices/payments"): _on(INVOICES),
     ("GET", _INVOICE): _on(INVOICES),
     ("PUT", _INVOICE): _on(INVOICES),
@@ -177,6 +178,7 @@ SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     # Job Builder
     ("GET", "/v1/job-review/orders"): _on(JOBS),
     ("GET", "/v1/job-review/orders/{po_id}"): _on(JOBS),
+    ("POST", "/v1/job-review/orders/{po_id}/batch-preview"): _on(JOBS),
     ("POST", _JOB_LINE + "/preview"): _on(JOBS, QUALITY),
     ("POST", _JOB_LINE + "/save"): _on(JOBS),
     ("PUT", _JOB_LINE + "/build-link"): _on(JOBS),
@@ -360,6 +362,7 @@ SHOP_FLOOR_VIEWS: dict[tuple[str, str], dict[str, object]] = {
     ("GET", "/v1/part-builds/{entity_id}"): _BUILD_COSTS,
     ("GET", _PO): _ORDER_PRICES,
     ("GET", "/v1/job-review/orders/{po_id}"): _under("order", _ORDER_PRICES),
+    ("POST", "/v1/job-review/orders/{po_id}/batch-preview"): _under("order", _ORDER_PRICES),
     ("POST", _JOB_LINE + "/preview"): {**_under("order", _ORDER_PRICES), **_under("build", _BUILD_COSTS)},
     ("GET", "/v1/quality/orders/{po_id}/lines/{line_id}"): _ORDER_PRICES,
     # Checked: nothing to hide.

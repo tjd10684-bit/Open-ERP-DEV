@@ -313,9 +313,9 @@ def _sync_traveler_inspection(job, traveler):
             pending.append((child, travelers[0]))
     _, path, note = results[0]
     if len(results) > 1:
-        from inspection_front_end.traveler_jobs import PLAN_NEEDED
+        from qms_common.inspection_documents import PLAN_NEEDED, inspection_ready
 
-        waiting = [part for part, path, part_note in results[1:] if path is None or part_note.startswith(PLAN_NEEDED)]
+        waiting = [part for part, path, part_note in results[1:] if not inspection_ready(path, part_note)]
         note += f"\nComponent inspections ready: {len(results) - 1 - len(waiting)} of {len(results) - 1}."
         if waiting:
             note += f" {PLAN_NEEDED}: " + ", ".join(waiting) + "."
