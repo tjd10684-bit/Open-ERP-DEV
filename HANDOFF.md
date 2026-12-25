@@ -26,14 +26,15 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Stopping point (2026-12-24):** Qt shares PO and invoice line layouts. Edit Characteristic
+- **Stopping point (2026-12-24):** Published 0.4.5 for testers. Qt shares PO and invoice
+  line layouts. Edit Characteristic
   keeps drawing text and numeric limits, with selected ISO fits, engineering symbols, image
   and PDF location drawers and a reviewed crop scan. Install the updated `master-qt` package
   on other development PCs for the English OCR model. Upgrade all workbook editors together
   so old versions do not drop the new fields. In Process filters gauges by known category.
   For opening or update problems use **Troubleshoot...** on the chooser or Help menu.
-  Before release, test a packaged update through Setup and the next launch, and check OCR
-  in the packaged editor. The current public installer does not contain these changes.
+  If an older updater does not launch Setup, run the [0.4.5 installer](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/download/v0.4.5/OpenERP-Setup-0.4.5.exe)
+  manually once. The updater fixes take effect after installation.
 - **Review work (2026-12-24):** Shop workflow, Qt and API reviews completed. Update
   the server first and desktops to match: older v1 servers still support single-line invoicing
   checks but lack batch previews and version-checked Finance scenario saves. No schema
@@ -94,7 +95,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   passed the API tests; `tests/test_linux_server_kit.py` keeps the kit in step with the code.
   None of it has run on the real server yet. Use v0.4.5 or newer for the kit.
   The guide's "Known limits" lists what it does not cover yet.
-- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.4)
+- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.5)
   to every tester; 0.3.0 (Tk) stays available for rollback. Tk stays frozen until removal.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
   publishing. The workspace chooser remains available, so select a training
@@ -199,17 +200,19 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Certificate saves and new POs now get strictly increasing timestamps
   (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
   sorting correct. The live dashboard retries while the open page is reading its snapshot.
-- Latest tester release: **0.4.4**, published as the standard release on 2026-12-23 and verified
-  as the Downloads repository's stable Latest; the update-check endpoint and the app's own
-  checker return `v0.4.4` (installable, checksum found). It adds PO Change Quantity (PO Builder
-  schema 10, which 0.4.3 ignores, so every PC sharing a workspace must update together), the
-  reworked Choose Workspace window with its own taskbar button, and the server pilot's
-  peer sign-in, connection and workspace-move commands. Setup, source archive and
-  `SHA256SUMS.txt` were uploaded, downloaded anonymously and their hashes verified. The source is
-  commit `c43e452`, tagged `v0.4.4` in this repository. The packaged legacy self-test passed all
-  18 modules; the packaged Qt layout passed an offscreen startup smoke test, and a normal start
-  with isolated settings showed the Choose Open ERP Workspace window as an unowned window (its
-  own taskbar button); neither opened a workspace. **0.4.3**, **0.4.2** and **0.4.1** remain
+- Latest tester release: **[0.4.5](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.5)**,
+  published as the standard Latest on 2026-12-24 (local time) from `0e91790`, tagged `v0.4.5`
+  here. Both 0.4.4 and 0.4.5 update checkers found the installable release. The 0.4.4
+  downloader verified Setup anonymously; the public source zip and `SHA256SUMS.txt` also
+  matched the local files. The packaged legacy self-test passed all 18 modules.
+  In a separate temporary install, Setup upgraded 0.4.4 to 0.4.5 without changing the example
+  database or workspace list. The installed app confirmed the update on restart. All 1,052
+  application files matched the build. Installed Qt code opened the old example, ran file
+  diagnostics, synchronized order columns, and read `60 mm H7` from an image-only drawing
+  with offline OCR. The approved callout reopened at 60.000 to 60.030 mm in the workbook.
+  A simulator module installed, opened setup and returned 1.25 mm. The temporary installation
+  and test files were removed. Real measuring hardware and the shop server remain untested.
+  **0.4.4**, **0.4.3**, **0.4.2** and **0.4.1** remain
   available; **0.4.0** stays a manual-download pre-release; **0.3.0** (2026-12-16, Tk) is the
   rollback. The version lives in
   `packages/master-front-end/src/master_front_end/__init__.py`.
