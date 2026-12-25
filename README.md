@@ -251,6 +251,11 @@ replacing an existing plan, measurements or production counts. Inspection
 workbooks and new traveler folders use part + PO/release names, not quantity/due date, with
 stable internal IDs preventing collisions. See [Quality Builder](./packages/inspection-front-end/README.md).
 
+In Qt [Invoice Builder](./packages/invoicing/README.md), **Gather Documents...** lets you
+check whole categories or individual PDFs. **Combine and Open** saves a new version in the
+ERP Document Folder and opens a verified copy in Downloads. Use **Saved Packets...** on the
+invoice to resend the exact PDF without rebuilding it from today's files.
+
 **Close Blanket...** also creates jobs/travelers for the quantities billed on the final closeout,
 including assembly components, in the same transaction as its invoice. Use **Open Closeout Job...**
 in Invoice Builder to print travelers, then attach material certificates and save inspection

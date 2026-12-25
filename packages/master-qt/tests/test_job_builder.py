@@ -10,8 +10,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QMimeData, Qt, QUrl
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QGroupBox, QInputDialog, QListWidget, QMessageBox, QPushButton, QTextBrowser,
-    QWidget,
+    QApplication, QDialog, QFileDialog, QGroupBox, QInputDialog, QMessageBox, QPushButton, QTextBrowser,
+    QTreeWidget, QWidget,
 )
 
 from customer_registry.customer_model import Customer
@@ -34,8 +34,6 @@ from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common import database, document_store
 from qms_common.document_gathering import GatheredDocuments
-from qms_common.document_store import file_sha256
-from qms_common.pdf_packet import PdfDocument
 from qms_common.part_stock import part_key as stock_key
 from job_traveler.folders import ensure_job_folder_by_id
 from qms_common.session_core import DraftStore
@@ -752,12 +750,11 @@ def test_packet_warns_for_missing_traveler_and_revalidates_after_selection(app, 
 
     def choose(dialog):
         warnings = dialog.findChild(QTextBrowser)
-        listing = dialog.findChild(QListWidget)
+        files = [item for item in tree_items(dialog.findChild(QTreeWidget)) if item.parent() is not None]
         prompts.append(warnings.toPlainText() if warnings else "")
-        for index in range(listing.count()):
-            item = listing.item(index)
-            if "customer.pdf" in item.text() and listing.count() > 1:
-                item.setCheckState(Qt.CheckState.Unchecked)
+        for item in files:
+            if item.text(0) == "customer.pdf" and len(files) > 1:
+                item.setCheckState(0, Qt.CheckState.Unchecked)
         return QDialog.DialogCode.Accepted
 
     def save(_parent, _title, path, _filter):
@@ -803,38 +800,64 @@ def test_packet_warns_for_missing_traveler_and_revalidates_after_selection(app, 
             page.close()
 
 
-def test_packet_select_all_and_delete_selected_documents(app, tmp_path, monkeypatch):
+def test_packet_groups_toggle_files_but_only_highlighted_documents_are_deleted(app, tmp_path, monkeypatch):
     from master_qt.pdf_packet import choose_packet
 
     first = tmp_path / "first.pdf"
     second = tmp_path / "second.pdf"
+    duplicate = tmp_path / "duplicate.pdf"
+    other = tmp_path / "other.pdf"
     first.write_bytes(b"first PDF")
     second.write_bytes(b"second PDF")
-    documents = [
-        PdfDocument(path, file_sha256(path), (path,))
-        for path in (first, second)
-    ]
+    duplicate.write_bytes(first.read_bytes())
+    other.write_bytes(b"other PO")
     found = GatheredDocuments(
-        paths=[first, second],
-        categories={first: "Job Documents", second: "Job Documents"},
+        paths=[second, other, first, duplicate],
+        categories={first: "Travelers", second: "Travelers", duplicate: "Other Documents",
+                    other: "Other PO Documents - B"},
+        initially_excluded_paths={other},
     )
 
     def run_dialog(dialog):
-        listing = dialog.findChild(QListWidget)
+        listing = dialog.findChild(QTreeWidget)
+        travelers, excluded = listing.topLevelItem(0), listing.topLevelItem(1)
+        assert travelers.text(0) == "Travelers  (2)" and excluded.text(0) == "Other PO Documents - B  (1)"
+        assert not travelers.flags() & Qt.ItemFlag.ItemIsSelectable
+        assert excluded.checkState(0) == Qt.CheckState.Unchecked
+        assert travelers.child(0).text(0) == first.name and travelers.child(0).toolTip(0) == str(first)
+        travelers.child(0).setCheckState(0, Qt.CheckState.Unchecked)
+        assert travelers.checkState(0) == Qt.CheckState.PartiallyChecked
+        controls = {b.text(): b for b in dialog.findChildren(QPushButton)}
+        delete = dialog.findChild(QPushButton, "deleteSelectedDocuments")
+        assert not delete.isEnabled()
         dialog.findChild(QPushButton, "selectNone").click()
+        assert not controls["Combine and Open"].isEnabled()
         dialog.findChild(QPushButton, "selectAll").click()
-        listing.item(0).setSelected(True)
-        dialog.findChild(QPushButton, "deleteSelectedDocuments").click()
-        assert listing.count() == 1
+        assert excluded.child(0).checkState(0) == Qt.CheckState.Checked
+        excluded.setCheckState(0, Qt.CheckState.Unchecked)
+        assert excluded.child(0).checkState(0) == Qt.CheckState.Unchecked
+        controls["Expand All"].click()
+        assert travelers.isExpanded() and excluded.isExpanded()
+        travelers.child(0).setCheckState(0, Qt.CheckState.Unchecked)
+        travelers.child(0).setSelected(True)
+        assert delete.isEnabled()
+        controls["Collapse All"].click()
+        assert not travelers.isExpanded() and not delete.isEnabled()
+        controls["Expand All"].click()
+        delete.click()
+        groups = {item.text(0): item for item in tree_items(listing) if item.parent() is None}
+        assert groups["Travelers  (1)"].isExpanded() and not delete.isEnabled()
+        promoted = groups["Other Documents  (1)"].child(0)
+        assert promoted.text(0) == duplicate.name and promoted.checkState(0) == Qt.CheckState.Unchecked
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(QDialog, "exec", run_dialog)
     monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
     target = tmp_path / "packet.pdf"
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args: (str(target), "PDF (*.pdf)"))
-    selected, output = choose_packet(QWidget(), "Traveler Packet", found, documents, target)
+    selected, output = choose_packet(QWidget(), "Traveler Packet", found, found.unique_documents(), target)
     assert not first.exists()
-    assert second.exists()
+    assert second.exists() and duplicate.exists() and other.exists()
     assert [document.path for document in selected] == [second]
     assert output == target
 

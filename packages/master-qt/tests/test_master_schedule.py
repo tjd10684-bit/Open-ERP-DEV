@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QDate, QMimeData, QPoint, QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
+    QApplication, QDialog, QDialogButtonBox, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
     QStackedWidget, QTableWidget,
 )
 
@@ -1277,13 +1277,15 @@ def test_board_to_invoice_partial_shipment_payment_and_pdf(app, shop, tmp_path, 
             page.labels.click()
             ready()
             assert list((tmp_path / "Downloads").rglob("Label 001.png"))
-            packet = tmp_path / "packet.pdf"
             monkeypatch.setattr(QDialog, "exec", lambda dialog: QDialog.DialogCode.Accepted)
-            monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(packet), "PDF"))
             page.gather.click()
             ready()
-            with fitz.open(packet) as combined:
-                assert combined.page_count >= 2
+            packet, = (tmp_path / "Documents").rglob("* DOCUMENTS.pdf")
+            report, = (tmp_path / "Documents").rglob("INVOICE *.pdf")
+            labels, = (tmp_path / "Documents").rglob("PACKING LABELS *.pdf")
+            with fitz.open(packet) as combined, fitz.open(labels) as slips, fitz.open(report) as invoice:
+                assert len(combined) == len(slips) + len(invoice)
+                assert combined[len(slips)].get_text() == invoice[0].get_text()
             page.record_payment("2026-12-15", "Cash", "")
             ready()
             assert client.invoice(key).payment_method == "Cash"
@@ -1312,6 +1314,75 @@ def test_board_to_invoice_partial_shipment_payment_and_pdf(app, shop, tmp_path, 
         finally:
             monkeypatch.setattr(QMessageBox, "warning", lambda *args: QMessageBox.StandardButton.Discard)
             window.close()
+
+
+def test_invoice_packets_keep_versions_and_reopen_without_the_source_files(app, shop, tmp_path, monkeypatch):
+    from master_qt import generated_files
+    from master_qt.invoice_builder import InvoiceBuilderPage
+    from master_qt.widgets import RecordPicker
+
+    root = document_store.setup_document_root(tmp_path / "ERP")
+    source = ensure_part_build_folder_by_id(root, shop.line_items[0].part_build_id) / "drawing.pdf"
+    invoice = Invoice(invoice_number="EX-1", purchase_order_id=shop.entity_id, customer=shop.customer)
+    invoice.add_line_item(shop.line_items[0].entity_id, "P-1", "A", 1, 10)
+    InvoiceStore.save(invoice, as_new=True)
+    downloads = tmp_path / "Downloads"
+    opened, dialogs = [], []
+    monkeypatch.setattr(generated_files, "downloads_folder", lambda: downloads)
+    monkeypatch.setattr(generated_files, "open_file", opened.append)
+    monkeypatch.setattr(GeneratedFilesDialog, "show", lambda dialog: dialogs.append(dialog))
+    monkeypatch.setattr(QDialog, "exec", lambda dialog: QDialog.DialogCode.Accepted)
+
+    with LocalApiServer() as server:
+        page = InvoiceBuilderPage(ApiClient(server.base_url, server.token))
+
+        def ready():
+            wait_for(app, lambda: not page.busy)
+
+        try:
+            assert not page.packets.isEnabled()
+            page.load_invoice(invoice.entity_id)
+            ready()
+            page.packets.click()
+            ready()
+            assert "No saved packets" in page.notice.text()
+            for label in ("First issue", "Corrected drawing"):
+                with fitz.open() as pdf:
+                    pdf.new_page().insert_text((72, 72), label)
+                    pdf.save(source)
+                page.gather.click()
+                ready()
+                assert opened[-1].parent == dialogs[-1].folder == downloads / "Open ERP - Document Packets"
+                with fitz.open(opened[-1]) as packet:
+                    assert len(packet) == 1 and packet[0].get_text().strip() == label
+            first, second = opened
+            assert first != second and len(list(downloads.rglob("*.pdf"))) == 2
+            original = first.read_bytes()
+            source.unlink()
+            first.unlink()
+            page.new()
+            assert not page.packets.isEnabled()
+            page.load_invoice(invoice.entity_id)
+            ready()
+            page.attn.setText("Unsaved change")
+            assert page.packets.isEnabled() and not page.gather.isEnabled()
+            listed = []
+
+            def pick_first_issue(picker):
+                assert picker.table.currentIndex().row() == 0
+                listed.extend(picker.table.model().index(i, 1).data() for i in range(picker.model.rowCount()))
+                picker.table.selectRow(1)
+                picker.open_selected()
+                return picker.result()
+
+            monkeypatch.setattr(RecordPicker, "exec", pick_first_issue)
+            page.packets.click()
+            ready()
+            assert listed == [second.name, first.name]
+            assert len(opened) == 3 and opened[-1].read_bytes() == original
+            assert not source.exists() and page.attn.text() == "Unsaved change"
+        finally:
+            page.close()
 
 
 def test_invoice_uses_one_fresh_quantity_lookup_per_open_and_save(shop, monkeypatch):

@@ -6,9 +6,9 @@ section = "Getting Started"
 prepare = "part"
 intro = """
 Open ERP 0.4.5 opens in the Qt desktop client. The sidebar groups the workflow screens, and the
-ribbon holds workspace, appearance, module and help commands. The Job Pipeline pages below follow
-a part build from quoting and ordering through traveler review and inspection. This first tour
-refresh covers that pipeline and Quality Builder; pages still being refreshed are marked Legacy Tk.
+ribbon holds workspace, appearance, module and help commands. Follow a part build from quoting
+and ordering through traveler review, inspection and invoicing. Pages that still show the
+earlier interface are marked Legacy Tk.
 Use a disposable example workspace for practice, not production records.
 """
 [[page.hotspots]]
@@ -271,6 +271,12 @@ kind = "button"
 target = "Choose PO..."
 label = "Choose a purchase order"
 what = "Search saved purchase orders and select a PO line for traveler review."
+[[page.hotspots]]
+kind = "button"
+target = "Traveler Packet..."
+label = "Traveler packet"
+what = "Expand a category to check individual PDFs, or check the whole group. Combine and Open asks where to save the packet, then opens a verified copy in Downloads. Generate the traveler PDF first if it is missing."
+
 [[page]]
 replace = "Job Builder: Assembly Components"
 module = "job_traveler"
@@ -438,3 +444,66 @@ kind = "button"
 target = "Generate Report"
 label = "Generate inspection report"
 what = "Create a report from the saved inspection results."
+
+[[page]]
+replace = "Invoice Builder"
+module = "invoicing"
+title = "Invoice Builder"
+section = "Billing"
+prepare = "invoice"
+intro = """
+Bill a shipment, prepare the customer's documents and record payment. To resend a packet,
+open the saved invoice and use Saved Packets instead of gathering the documents again.
+Shown: fictional example EX-INV-003.
+"""
+[[page.hotspots]]
+kind = "button"
+target = "Open..."
+label = "Open an invoice"
+what = "Find a saved invoice by number, customer or purchase order."
+[[page.hotspots]]
+kind = "button"
+target = "Select PO..."
+label = "Start from a PO"
+what = "Choose a standard order or blanket release. You can also scan a traveler and select Use Traveler to load its exact PO line."
+[[page.hotspots]]
+kind = "group"
+target = "Purchase Order Lines"
+label = "Bill a shipment"
+what = "Select a line, enter up to the remaining quantity and choose Add to Invoice. Column widths and order are shared with PO Builder."
+[[page.hotspots]]
+kind = "group"
+target = "Invoice Lines"
+label = "Review invoice lines"
+what = "Check quantities invoiced and shipped, price and total before saving. Saving an invoice does not move the shop board card."
+[[page.hotspots]]
+kind = "button"
+target = "Save"
+label = "Save the invoice"
+what = "Save assigns the invoice number and checks the quantities against the PO. Confirming a correction to a paid invoice keeps its payment."
+[[page.hotspots]]
+kind = "button"
+target = "Generate Invoice"
+label = "Invoice PDF"
+what = "Save the invoice, packing slip and signature page in one PDF in the customer's invoice folder, with a copy in Downloads."
+[[page.hotspots]]
+kind = "button"
+target = "Packing Labels..."
+label = "Packing labels"
+what = "Create PNG labels and a matching PDF. Gather Documents lists the saved label PDF under Packing Slips."
+[[page.hotspots]]
+kind = "button"
+target = "Gather Documents..."
+label = "Assemble a packet"
+what = "Review warnings, then check categories or individual PDFs. Other orders start unchecked. Combine and Open saves a new version in ERP and opens a verified copy in Downloads. Delete Selected Documents permanently removes highlighted files after confirmation."
+links = "Quality Builder > Results for missing inspection reports; Saved Packets for another copy."
+[[page.hotspots]]
+kind = "button"
+target = "Saved Packets..."
+label = "Get another copy"
+what = "Versions are listed newest first. Double-click a packet or choose Open a Copy to retrieve that exact PDF, even if the source documents have changed."
+[[page.hotspots]]
+kind = "button"
+target = "Mark Paid..."
+label = "Record payment"
+what = "Enter the payment date, method and optional document. Clear Paid removes the payment link after confirmation but keeps the file."

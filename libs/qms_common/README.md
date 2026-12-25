@@ -85,9 +85,12 @@ numbered filenames. Copy failures identify the saved originals and never show su
 link that opens the actual Downloads folder. Temporary stock labels and blanket travelers
 remain Downloads-only. CSV exports, backups and editable Sales notes retain explicit Save As.
 
-Combined packets are saved in the selected record's `DOCUMENT PACKETS` subfolder and copied
-to `Downloads\Open ERP - Document Packets`. Only the combined PDF is copied, not its sources.
+Combined packets use the selected record's `DOCUMENT PACKETS` subfolder and a verified copy in
+`Downloads\Open ERP - Document Packets`. Only the combined PDF is copied, not its sources.
 Document collection skips generated packet subfolders so packets do not contain old packets.
+Qt Invoice Builder opts into `combine_pdfs(..., keep_versions=True)`: `publish_new_version`
+uses `rename_no_overwrite` to claim the original name or the next numbered name without
+replacing a previous packet. Other callers keep the default replacement behavior.
 
 Gather Documents includes **Delete Selected Documents** for highlighted rows (Ctrl/Shift
 selection), independently of packet inclusion checkboxes. Confirmation lists full displayed
@@ -344,13 +347,14 @@ resolves the folder (creating it on first use) and opens the window. Sources are
 copied, never moved. `register_file_drop(..., with_position=True)` passes the drop's screen
 position to the handler.
 
-`qms_common.pdf_packet` provides the shared **Gather Documents** checklist and PDF combiner.
+`qms_common.pdf_packet` provides the legacy **Gather Documents** checklist and shared PDF
+combiner. `master_qt.pdf_packet` groups the Qt invoice and traveler checklists by category.
 Callers supply discovered PDFs; identical SHA-256 contents are collapsed into one row while
-retaining all source paths for overwrite protection. Users can preview, select all/none, and
-save/open selected PDFs as one document using PyMuPDF. Combining verifies the sources have not
+retaining all source paths for overwrite protection. Both clients combine checked PDFs using
+PyMuPDF; the legacy checklist also offers source preview. Combining verifies the sources have not
 changed and writes through a temporary file, so an unreadable PDF cannot replace an existing
-packet with partial output. The original PDFs are never modified. Invoice Builder owns the
-part/PO/job/quote discovery shared with Master Schedule.
+packet with partial output. Combining never modifies the original PDFs. Job Traveler owns
+the shared part/PO/job/quote discovery; Invoicing adds invoice and packing-label PDFs.
 
 ## Conventions
 

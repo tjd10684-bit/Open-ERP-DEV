@@ -1,4 +1,4 @@
-"""Refresh the Job Pipeline and Quality Builder pages using offscreen Qt screenshots.
+"""Refresh the current desktop pages using offscreen Qt screenshots.
 
 The remaining tour pages and checklist are kept, but marked as legacy until later refreshes.
 This builder only renders widgets in Qt's offscreen platform; it never captures the desktop.
@@ -122,6 +122,9 @@ class QtHarvester:
                 page.load_order(summary["id"], order.line_items[0].entity_id)
             else:
                 page.load_purchase_order(summary["id"])
+        elif name == "invoice":
+            invoice = next(row for row in self.client.invoice_summaries() if row["invoice_number"] == "EX-INV-003")
+            page.load_invoice(invoice["id"])
         elif name == "inspection":
             from master_qt.quality_builder import read_job
 

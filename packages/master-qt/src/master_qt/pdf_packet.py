@@ -3,75 +3,132 @@
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QListWidget, QListWidgetItem,
-    QMessageBox, QPushButton, QTextBrowser, QWidget,
+    QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QMessageBox, QPushButton,
+    QTextBrowser, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from qms_common.document_gathering import GatheredDocuments
 from qms_common.document_store import DocumentStoreError, file_sha256
 from qms_common.pdf_packet import PdfDocument
 
-from .editing import add_buttons
+from .editing import button
+from .flow_layout import flow_row
+from .widgets import hint, tree
 
 
-def choose_packet(
-    parent: QWidget, title: str, found: GatheredDocuments, documents: list[PdfDocument], destination: Path,
-) -> tuple[list[PdfDocument], Path] | None:
+def choose_documents(
+    parent: QWidget, title: str, found: GatheredDocuments, documents: list[PdfDocument],
+) -> list[PdfDocument]:
     if not documents:
         QMessageBox.warning(parent, title, "No PDFs found.\n" + "\n".join(found.warnings))
-        return None
+        return []
     dialog = QDialog(parent)
     dialog.setWindowTitle(title)
-    dialog.resize(720, 450)
-    form = QFormLayout(dialog)
+    dialog.resize(820, 520)
+    layout = QVBoxLayout(dialog)
     if found.warnings:
         warnings = QTextBrowser()
         warnings.setPlainText("\n".join(found.warnings))
-        form.addRow(warnings)
-    listing = QListWidget()
+        warnings.setAccessibleName("Document warnings")
+        warnings.setMaximumHeight(110)
+        layout.addWidget(warnings)
+    listing = tree((("name", "Documents", 600),), flat=False)
+    listing.setHeaderHidden(True)
+    listing.setAccessibleName("Documents by category")
+    listing.header().setStretchLastSection(True)
+    listing.setSortingEnabled(False)
     listing.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+    groups: dict[str, QTreeWidgetItem] = {}
+    rows: list[tuple[PdfDocument, QTreeWidgetItem]] = []
+    count = hint()
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+    combine = buttons.addButton("Combine and Open", QDialogButtonBox.ButtonRole.AcceptRole)
+    combine.setDefault(True)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
 
-    def populate() -> None:
-        listing.clear()
+    def checked() -> list[PdfDocument]:
+        return [doc for doc, row in rows if row.checkState(0) == Qt.CheckState.Checked]
+
+    def highlighted() -> list[PdfDocument]:
+        return [doc for doc, row in rows if row.isSelected() and row.parent().isExpanded()]
+
+    def update_delete() -> None:
+        delete_selected.setEnabled(bool(highlighted()))
+
+    def update_count() -> None:
+        total = len(checked())
+        count.setText(f"{total} of {len(rows)} PDFs checked")
+        combine.setEnabled(total > 0)
+
+    def populate(included: set[str] | None = None) -> None:
+        expanded = {name for name, group in groups.items() if group.isExpanded()}
+        by_category: dict[str, list[PdfDocument]] = {}
         for document in documents:
-            path = document.path.resolve()
-            item = QListWidgetItem(f"{found.categories.get(path, 'Other')}  |  {path.name}", listing)
-            item.setToolTip(str(path))
-            item.setCheckState(
-                Qt.CheckState.Unchecked if path in found.initially_excluded_paths else Qt.CheckState.Checked
-            )
+            category = found.categories.get(document.path, "Other Documents")
+            by_category.setdefault(category, []).append(document)
+        with QSignalBlocker(listing):
+            listing.clear()
+            groups.clear()
+            rows.clear()
+            for name, files in by_category.items():
+                group = QTreeWidgetItem(listing, [f"{name}  ({len(files)})"])
+                group.setFlags(
+                    Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsAutoTristate
+                )
+                font = group.font(0)
+                font.setBold(True)
+                group.setFont(0, font)
+                groups[name] = group
+                for document in files:
+                    path = document.path
+                    item = QTreeWidgetItem(group, [path.name])
+                    item.setToolTip(0, str(path))
+                    include = (path not in found.initially_excluded_paths if included is None
+                               else document.sha256 in included)
+                    item.setCheckState(0, Qt.CheckState.Checked if include else Qt.CheckState.Unchecked)
+                    rows.append((document, item))
+                group.setExpanded(name in expanded or len(by_category) == 1)
+        update_count()
+        update_delete()
 
-    populate()
-    form.addRow(listing)
-    actions = QHBoxLayout()
+    def set_checked(state: Qt.CheckState) -> None:
+        with QSignalBlocker(listing):
+            for group in groups.values():
+                group.setCheckState(0, state)
+        update_count()
+
     select_all = QPushButton("Select All")
     select_all.setObjectName("selectAll")
+    select_all.clicked.connect(lambda: set_checked(Qt.CheckState.Checked))
     select_none = QPushButton("Select None")
     select_none.setObjectName("selectNone")
+    select_none.clicked.connect(lambda: set_checked(Qt.CheckState.Unchecked))
+    layout.addWidget(flow_row(
+        select_all, select_none, button("Expand All", listing.expandAll), button("Collapse All", listing.collapseAll),
+    ))
+    layout.addWidget(listing, 1)
+    listing.itemChanged.connect(update_count)
+    listing.itemSelectionChanged.connect(update_delete)
+    listing.itemCollapsed.connect(update_delete)
+    listing.itemExpanded.connect(update_delete)
+    actions = QHBoxLayout()
     delete_selected = QPushButton("Delete Selected Documents")
     delete_selected.setObjectName("deleteSelectedDocuments")
-    actions.addWidget(select_all)
-    actions.addWidget(select_none)
+    delete_selected.setAutoDefault(False)
+    delete_selected.setToolTip("Permanently delete highlighted files from disk, not the checked packet contents.")
     actions.addWidget(delete_selected)
-    actions.addStretch()
-    form.addRow(actions)
-
-    def set_checked(include: bool) -> None:
-        state = Qt.CheckState.Checked if include else Qt.CheckState.Unchecked
-        for index in range(listing.count()):
-            listing.item(index).setCheckState(state)
-
-    select_all.clicked.connect(lambda: set_checked(True))
-    select_none.clicked.connect(lambda: set_checked(False))
+    actions.addWidget(count, 1)
+    actions.addWidget(buttons)
+    layout.addLayout(actions)
 
     def remove_selected() -> None:
-        indexes = sorted({listing.row(item) for item in listing.selectedItems()})
-        if not indexes:
+        targets = highlighted()
+        if not targets:
             QMessageBox.information(dialog, title, "Highlight the document rows to delete first.")
             return
-        targets = [documents[index] for index in indexes]
         paths = [document.path for document in targets]
         if QMessageBox.question(
             dialog, "Delete Selected Documents",
@@ -94,11 +151,7 @@ def choose_packet(
             QMessageBox.critical(dialog, "Delete Documents", str(error))
             return
 
-        included = {
-            documents[index].sha256
-            for index in range(listing.count())
-            if listing.item(index).checkState() == Qt.CheckState.Checked
-        }
+        included = {document.sha256 for document in checked()}
         deleted: set[Path] = set()
         errors: list[str] = []
         for document in targets:
@@ -113,12 +166,7 @@ def choose_packet(
             if copies:
                 remaining.append(replace(document, path=copies[0], copies=copies))
         documents[:] = remaining
-        populate()
-        for index, document in enumerate(documents):
-            if document.sha256 in included:
-                listing.item(index).setCheckState(Qt.CheckState.Checked)
-            else:
-                listing.item(index).setCheckState(Qt.CheckState.Unchecked)
+        populate(included)
         if errors:
             QMessageBox.critical(
                 dialog, "Delete Documents",
@@ -126,15 +174,18 @@ def choose_packet(
             )
 
     delete_selected.clicked.connect(remove_selected)
-    add_buttons(dialog, form)
+    populate()
     try:
-        if not dialog.exec():
-            return None
-        selected = [doc for i, doc in enumerate(documents) if listing.item(i).checkState() == Qt.CheckState.Checked]
+        return checked() if dialog.exec() else []
     finally:
         dialog.deleteLater()
+
+
+def choose_packet(
+    parent: QWidget, title: str, found: GatheredDocuments, documents: list[PdfDocument], destination: Path,
+) -> tuple[list[PdfDocument], Path] | None:
+    selected = choose_documents(parent, title, found, documents)
     if not selected:
-        QMessageBox.warning(parent, title, "Select at least one PDF.")
         return None
     target, _ = QFileDialog.getSaveFileName(parent, "Save Packet", str(destination), "PDF (*.pdf)")
     return (selected, Path(target)) if target else None

@@ -398,8 +398,9 @@ Ctrl+N for the next completed part. The guide explains pedal setup, focus and pr
 
 **Help > Guided Tour** opens the bundled, offline
 [picture tour](src/master_front_end/assets/guided-tour.html), including a shortcut reference and
-tester checklist. The Qt refresh is staged: 16 pages across Getting Started, Job Pipeline and
-Quality Builder have current screenshots; the other pages and checklist are labeled Legacy Tk.
+tester checklist. The Qt refresh is staged: 17 pages across Getting Started, Job Pipeline,
+Quality Builder and the Invoice Builder overview have current screenshots. The other pages
+and checklist are labeled Legacy Tk.
 To refresh the current Qt section, edit [tour/qt_core.toml](tour/qt_core.toml) and run from the
 repository root:
 

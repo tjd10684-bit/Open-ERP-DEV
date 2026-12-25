@@ -126,9 +126,10 @@ class InvoiceBuilderPage(RequestOwner, QScrollArea):
         self.generate = button("Generate Invoice", self.report)
         self.labels = button("Packing Labels...", lambda: self.report(labels=True))
         self.gather = button("Gather Documents...", self.gather_documents)
+        self.packets = button("Saved Packets...", self.open_packets)
         layout.addWidget(flow_row(
             button("New Invoice", self.new), button("Open...", self.open_invoices),
-            self.save_button, self.generate, self.labels, self.gather,
+            self.save_button, self.generate, self.labels, self.gather, self.packets,
         ))
         self.notice = hint()
         layout.addWidget(self.notice)
@@ -413,6 +414,7 @@ class InvoiceBuilderPage(RequestOwner, QScrollArea):
         self.generate.setEnabled(printable)
         self.labels.setEnabled(printable and bool(invoice.line_items))
         self.gather.setEnabled(printable and bool(invoice.line_items))
+        self.packets.setEnabled(self.data.saved and bool(self.baseline.invoice_number))
 
     def render(self, line_id: str = "") -> None:
         data = self.data
@@ -595,3 +597,8 @@ class InvoiceBuilderPage(RequestOwner, QScrollArea):
         from .invoice_documents import gather
 
         gather(self)
+
+    def open_packets(self) -> None:
+        from .invoice_documents import open_packets
+
+        open_packets(self)

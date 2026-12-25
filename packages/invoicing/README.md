@@ -102,8 +102,8 @@ module's schema follows.
   Shared scanning/types live in `qms_common.document_gathering`; Job Traveler owns the
   saved-record/packet adapters. Inspection and gathering share the read-only workbook,
   certificate and naming contract in `qms_common.inspection_documents`.
-  Invoicing only adds saved invoice/packing-label PDFs and
-  opens the checklist, so standalone Traveler Packet does not depend on Invoicing.
+  Invoicing adds saved invoice/packing-label PDFs and manages invoice packet history.
+  Standalone Traveler Packet does not depend on Invoicing.
 - **Calibration Records in Gather Documents** - saved batch asset-list PDFs and calibration
   certificates referenced by actual Pass/Fail measurements are also offered (the Full report
   already contains them; uncheck duplicates as needed). A missing separate asset list is
@@ -170,13 +170,14 @@ module's schema follows.
   Board's **Print Job Tag...** (cards in Complete through Paid, not component jobs) asks for
   the quantity, prefilled with the line quantity, and saves `Label 001.png` and a PDF under
   **Downloads / Open ERP - Job Tags** as `JOB TAG <PO> LINE <n> <part>`. A reprint replaces it.
-- **Gather Documents...** - opens the same PDF checklist used by Master Schedule, for every
-  part/revision actually on this invoice (not every line on its PO). It finds PDFs throughout
+- **Gather Documents...** - in Qt, save the invoice with at least one line first. The checklist
+  covers only parts/revisions on this invoice (not every line on its PO). It finds PDFs throughout
   those revision folders, including drawings, ballooned drawings, saved inspection reports,
   and legacy job subfolders. With an invoice PO selected, documents identifiable as belonging
   to another PO are grouped by PO under **Other PO Documents** and start unchecked; untagged
   inspection reports and legacy job documents with unknown PO are also grouped there as
-  **Unmatched PO** and start unchecked. Use **Show documents from other POs** to review them.
+  **Unmatched PO** and start unchecked. Expand the group to review those files in Qt
+  (**Show documents from other POs** in the legacy client).
   Shared drawings remain included. Inspection workbook links bring in material certificates
   and attached PDFs stored within the ERP document folder; outside links are reported and
   excluded. Moved, tagged part/job folders are supported. Related PO-folder PDFs,
@@ -188,25 +189,29 @@ module's schema follows.
   it. Use Generate Invoice again if a saved invoice PDF needs updating.
   Different revisions/customers are not substituted.
   Identical PDF contents appear once even if shared by several parts or saved with different
-  names; different documents with the same filename remain separate. Check/uncheck documents,
-  preview a row with **Open Selected PDF**, and use **Combine and Open...** to save one PDF
-  in `DOCUMENT PACKETS` under the invoice folder (one invoice), selected PO folder (multiple
-  or no invoices), or customer folder (no selected PO). A verified finished-packet copy goes
-  to `Downloads\Open ERP - Document Packets` and opens in your PDF viewer. The confirmation
-  links to its folder. Source documents are not duplicated; generated packets are excluded
-  from later gathering. All documents start checked and combine in the displayed
-  order. The checklist has expandable groups: Manufacturing Drawings, PO Attachments,
-  Travelers, Inspection Drawings, Inspection Reports, Material Certificates, Quotes,
-  Other Documents, and Invoice (last). Files are sorted by name within each group.
+  names; different documents with the same filename remain separate. Qt shows counts and
+  checkboxes for each category. Check a group or expand it to change individual files.
+  **Select All** includes other orders too. **Expand All** and **Collapse All** leave
+  the selection alone. The checked PDFs combine in displayed order.
   System/working files and TEMP/TMP/Temporary subfolders are excluded, including workbook
   links to those files; numbered ballooned drawings are retained, not assumed temporary.
   Missing folders/attachments and unreadable workbooks are explicitly reported.
   A missing, changed, corrupt, or password-protected selected PDF prevents combining rather
   than silently dropping it. Source documents cannot be overwritten.
-  Packets default to `300 FINANCE/DOCUMENT PACKETS` so they are not rediscovered in the part
-  folders next time. This gathers existing PDFs; it does not generate inspection/traveler/quote
-  reports that have not yet been exported, search arbitrary external folders, or print
-  spreadsheets/CAD/program files.
+  Gathering does not generate missing reports or search arbitrary external folders.
+- **Combine and Open** (Qt) saves a separate version each time under the customer's
+  `INVOICES/<year>/DOCUMENT PACKETS/<invoice number> - <invoice ID>` folder. The first file
+  is `<invoice number> DOCUMENTS.pdf`; subsequent packets get `-02`, `-03`, etc. The ID
+  keeps new versions separate if an invoice number is later reused. Previous packet folders
+  are excluded from gathering. Only the finished PDF is copied to
+  `Downloads\Open ERP - Document Packets`, verified and opened. If copying fails the ERP
+  original remains available. An explicit **Save As** outside ERP creates no history entry.
+- **Saved Packets...** (Qt) lists versions for the open invoice, newest first. Double-click
+  a row or use **Open a Copy** to retrieve the saved PDF without rebuilding it or saving
+  current edits. The search includes earlier invoice years after a date correction and the
+  previous standard filename directly under `DOCUMENT PACKETS`. Those older files are matched
+  by customer and invoice number only. Custom Save As locations are not tracked.
+  Back up the Document Folder separately from the database.
 - **Due / Paid** - the header shows the invoice due date (Date + the day count in Terms:
   `NET30` -> +30 days, "Due on Receipt"/COD -> same day, otherwise `?`; not printed on the PDF).
   The NET number wins over other numbers, so `2/10 NET 30` is due in 30 days.
@@ -291,7 +296,8 @@ use the API. PDF and label generation and gathering the files remain on the desk
 - `src/invoicing/gui.py` - `InvoicingFrame` (the screen), plus the shared `_DatePicker` and
   searchable `_RecordPicker` dialogs.
 - `src/invoicing/report_generator.py` - builds the 3-section PDF.
-- `src/invoicing/document_packet.py` - shared part/PO/job/quote PDF discovery and checklist workflow.
+- `src/invoicing/document_packet.py` - legacy checklist using the shared PDF discovery workflow.
+- `src/invoicing/packet_files.py` - managed packet names, version folders and history lookup.
 - `src/invoicing/app.py` - `build_content`/`add_menu`, used by the master front end to embed
   this module, and by `__main__.py` to launch it standalone.
 - `tests/` - pytest test suite for this module.

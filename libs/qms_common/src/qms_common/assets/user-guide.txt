@@ -11,9 +11,11 @@ Right-click the Logo area in Company Profile for help on that topic.
 New to the program? In the suite, Help > Guided Tour opens a picture tour of the job pipeline in your web browser:
 hover a highlighted button to see what it does. It ends with a tester checklist.
 
-Qt evaluation: this guide and the picture tour describe the Tk client. Qt screens
-and commands can differ; some commands are not available yet. In a local Qt
-workspace, the idle-timeout warning appears two minutes before closing. Supported
+The tour shows the Qt desktop for the job pipeline, Quality Builder and Invoice
+Builder. Pages marked Legacy Tk, the tester checklist and some parts of this
+guide still describe the earlier interface.
+
+In a local Qt workspace, the idle-timeout warning appears two minutes before closing. Supported
 unfinished work is kept as drafts; Tooling Library work and unsupported dialogs
 may be lost. If a draft or automatic snapshot fails, Qt stays open and reports it.
 Automatic snapshots are skipped when disabled in Backup Settings.
@@ -1192,15 +1194,16 @@ Traveler packet and job documents
 Traveler Packet... opens the Gather Documents checklist with the saved traveler
 and the part revision's PDFs (drawings, inspection reports and
 linked certificates), job PDFs, quotes and the PO's attachments (and the parent
-blanket's, for a release). All files start checked. Uncheck what you do not
-need, preview with Open Selected PDF, then Combine and Open... to save one PDF
-in the job's DOCUMENT PACKETS subfolder and copy it to Downloads > Open ERP -
-Document Packets. Print it from your PDF viewer or click the confirmation's
-Downloads path to open its folder. Only the combined packet is copied; source
-files stay unchanged. Old packet folders are excluded from future gathering.
-Warnings list missing or unreadable files.
-Delete Selected Documents permanently deletes the highlighted saved files after
-confirming.
+blanket's, for a release). In Qt, expand a category to check individual files
+or use its checkbox for the whole group. Other PO Documents start unchecked.
+Review any missing or unreadable file warnings. Combine and Open asks where to
+save the packet; the suggested location is the job's DOCUMENT PACKETS folder.
+Only the finished PDF is copied to Downloads > Open ERP - Document Packets.
+Print from your PDF viewer or click the confirmation's path to open the folder.
+Combining leaves sources unchanged and skips previously saved packet folders.
+Delete Selected Documents permanently deletes highlighted files after confirmation.
+To leave a PDF out of the packet without deleting it, just uncheck it.
+
 Once the traveler is saved, drop files anywhere on Job Builder to open Job
 Documents and copy them into the job folder,
 ...\PARTS\<part #>\REV x\JOBS\<part> PO <order or release>. Folders need
@@ -1752,23 +1755,36 @@ Documents... to assemble the final packet. Other-release documents remain
 unchecked under Other PO Documents unless you deliberately include them.
 
 Gathering documents
-Gather Documents... (add a line first) opens the checklist for every
-part/revision on this invoice: drawings, PO attachments, travelers, inspection
-reports and calibration records, material certificates, quotes, saved packing
-labels and this invoice's PDF (last). Nothing is generated, so make missing
-reports and the invoice PDF first. Uncheck what the packet should not include,
-preview with Open Selected PDF, and use Combine and Open... to save one packet,
-in DOCUMENT PACKETS under the customer's invoice folder (one invoice), the PO
-folder (multiple or no invoices), or customer folder (no PO). A verified packet
-copy goes to Downloads > Open ERP - Document Packets; click its path to open
-the folder. Sources stay unchanged, and old packet folders are not gathered again.
-When the invoice has a PO, documents that belong to a different PO of the same part
-(for example older orders' travelers and reports) are listed under Other PO Documents,
-unchecked, and documents whose PO cannot be told appear under Unmatched PO, also
-unchecked. Tick Show documents from other POs to review them; shared drawings stay
-in the main list.
-See Gathering calibration evidence
-under QUALITY BUILDER.
+In Qt, save the invoice with at least one line, then choose Gather Documents...
+It finds saved PDFs for the parts and revisions on this invoice: drawings, PO
+attachments, travelers, inspection reports and calibration records, material
+certificates, quotes, packing labels and the invoice PDF. Generate missing or
+outdated reports first. See Gathering calibration evidence under QUALITY BUILDER.
+
+Review the warnings. Each heading shows the number of PDFs in that category.
+Check a heading to include the whole group, or expand it and check individual
+files. Expand All and Collapse All do not change what is checked. Shared drawings
+start checked; other or unmatched orders start unchecked under Other PO Documents.
+Select All includes those orders too. Identical files appear once.
+Uncheck a file to leave it out. Delete Selected Documents permanently removes
+the highlighted files from disk after confirmation, regardless of checkboxes.
+
+Combine and Open saves a new PDF in DOCUMENT PACKETS under the customer's
+invoice folder. A verified copy opens from Downloads > Open ERP - Document Packets.
+Click the path in the confirmation to open the folder. Combining never
+replaces an earlier packet, changes the sources or includes old packet folders.
+If the Downloads copy fails, the saved packet remains in ERP.
+
+Getting another copy
+Open the invoice and choose Saved Packets... next to Gather Documents...
+The newest version is first. Double-click a row or choose Open a Copy to get
+that exact PDF in Downloads, even if the original drawings or reports have
+changed or been removed. You do not need to save current edits or gather again.
+Older packets saved with the standard invoice filename in DOCUMENT PACKETS
+also appear. Older custom filenames and files saved outside ERP are not found
+automatically. If you use Save As because the ERP packet folder cannot be
+used, keep that external file yourself. Back up the ERP Document Folder too;
+database snapshots do not contain the PDFs.
 
 Packing labels
 Packing Labels... creates PNG images, one per invoice line, plus a matching PDF.

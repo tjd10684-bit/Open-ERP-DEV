@@ -125,9 +125,11 @@ files are retained. The date-override flag, hierarchy and receipts are included 
    Recorded calibration certificates and saved batch asset lists are also offered, with
    missing/stale-file warnings. This works standalone without importing Invoice Builder or
    Inspection's UI/report modules; gathering reads the saved workbook/document contract only.
-   Select the applicable files in the Gather Documents checklist, then open a source PDF or
-   combine/open the selection and print in your PDF viewer. Combined packets go in the job's
-   `DOCUMENT PACKETS` subfolder with a verified copy in `Downloads\Open ERP - Document Packets`.
+   In Qt each heading shows the file count. Check a category or expand it to choose individual
+   PDFs. Other or unmatched PO files start unchecked; **Select All** includes them too.
+   **Combine and Open** asks where to save the packet, suggesting the job's `DOCUMENT PACKETS`
+   subfolder, and opens a verified copy in `Downloads\Open ERP - Document Packets`.
+   Unlike Invoice Builder, Traveler Packet still uses a save dialog rather than version history.
    Only the finished packet is copied; existing source files are unchanged. Generated packet
    folders are excluded from later gathering. Gathering warnings are shown;
    identical contents appear only once. If the selected traveler's PDF is missing, use

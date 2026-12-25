@@ -26,7 +26,13 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Stopping point (2026-12-24):** Published 0.4.5 for testers. Qt shares PO and invoice
+- **Stopping point (2026-12-24, after 0.4.5):** Qt Invoice Builder and Job Builder group
+  packet PDFs by category. Invoice Builder keeps each combined PDF under the customer's
+  `INVOICES/<year>/DOCUMENT PACKETS/<number> - <invoice ID>` folder and opens a verified
+  Downloads copy. **Saved Packets...** finds versions newest first across date corrections
+  and recognizes the old standard filename, not arbitrary Save As paths. Job Builder still
+  asks for a destination. No schema change or new release.
+- **Published 0.4.5 for testers (2026-12-24):** Qt shares PO and invoice
   line layouts. Edit Characteristic
   keeps drawing text and numeric limits, with selected ISO fits, engineering symbols, image
   and PDF location drawers and a reviewed crop scan. Install the updated `master-qt` package
@@ -132,7 +138,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The startup workspace chooser (owner-requested, 2026-12-23) lists workspaces by file name with
   Employee # first; **Open Existing...** carries Create Local and Example under its arrow, and
   right-click removes a list entry. It has no parent window, so it gets its own taskbar button.
-- **Latest validation:** The 0.4.5 release suite passed **all 4,204 tests in 25 groups**
+- **Latest validation:** After the grouped document checklist, invoice packet history and
+  tour refresh, the full suite passed **all 4,207 tests in 26 groups** with `--workers 3`
+  in 8 min 30 s, none skipped.
+  The 0.4.5 release suite passed **all 4,204 tests in 25 groups**
   with `--workers 3` in 9 min 25 s, none skipped. A separate run passed 20 API tests on a
   disposable PostgreSQL 17 cluster prepared with all 33 server schema steps, including
   concurrent PO and invoice saves, Finance scenarios, planning, shop progress and accounts.
@@ -219,8 +228,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
-- **Guided Tour refresh (in progress):** 16 Qt pages across
-  Getting Started, Job Pipeline and Quality Builder. The remaining 33 pages and tester checklist
+- **Guided Tour refresh (in progress):** 17 Qt pages across Getting Started, Job Pipeline,
+  Quality Builder and the Invoice Builder overview. The remaining 32 pages and tester checklist
   are marked Legacy Tk. The Qt generator uses an offscreen window and disposable example workspace;
   the old Tk capture builder requires `--legacy`. Do not describe this as a complete tour cutover.
 - **0.3.0 milestone:** The loopback API is now the default in source runs and installed builds

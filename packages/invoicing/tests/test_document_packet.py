@@ -77,6 +77,27 @@ def requests(records):
     ]
 
 
+def test_saved_packets_find_legacy_output_and_only_this_invoice_across_date_changes(records):
+    from invoicing.packet_files import ensure_packet_folder, saved_packets
+
+    invoice = Invoice(customer="Acme", invoice_number="AC-1", date="2025-12-31")
+    older = ensure_invoices_folder(records.root, invoice.customer, invoice.date) / "DOCUMENT PACKETS"
+    legacy = pdf(older / "AC-1 DOCUMENTS.pdf", "Old standard name")
+    pdf(older / "AC-10 DOCUMENTS.pdf", "Different invoice")
+    reissued = Invoice(customer="Acme", invoice_number="AC-1", date=invoice.date)
+    pdf(ensure_packet_folder(records.root, reissued) / legacy.name, "Same number, different ID")
+    folder = ensure_packet_folder(records.root, invoice)
+    saved = pdf(folder / legacy.name, "Saved packet")
+    second = pdf(folder / "AC-1 DOCUMENTS-02.pdf", "Second packet")
+    pdf(folder / ".open-erp-packet-pending.pdf", "Still being written")
+    (folder / "notes.txt").write_text("Not a packet")
+    os.utime(legacy, (1_700_000_000, 1_700_000_000))
+    os.utime(second, ns=(saved.stat().st_atime_ns, saved.stat().st_mtime_ns))
+    invoice.date = "2026-01-01"
+    assert [path for path, _ in saved_packets(records.root, invoice)] == [second, saved, legacy]
+    assert not (older.parent.parent / "2026").exists()
+
+
 def test_asset_list_and_exact_calibration_certificates_gather_under_one_heading(records):
     from inspection_front_end.modules.asset_report import generate_asset_report
     from qms_common.company_profile import CompanyProfile

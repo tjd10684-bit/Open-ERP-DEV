@@ -60,6 +60,25 @@ def test_selected_subset_and_output_overwrite_are_atomic(tmp_path):
     assert not list(tmp_path.glob(".open-erp-packet-*"))
 
 
+def test_versioned_packets_keep_every_successful_selection(tmp_path):
+    first = make_pdf(tmp_path / "first.pdf", "FIRST")
+    second = make_pdf(tmp_path / "second.pdf", "SECOND")
+    documents = pdf_packet.unique_pdfs([first, second])
+    target = tmp_path / "packet.pdf"
+    original = pdf_packet.combine_pdfs(documents, target, keep_versions=True)
+    before = original.read_bytes()
+    subset = pdf_packet.combine_pdfs(documents[1:], target, keep_versions=True)
+    repeated = pdf_packet.combine_pdfs(documents[1:], target, keep_versions=True)
+    second.write_bytes(b"changed since gathering")
+    with pytest.raises(DocumentStoreError, match="changed after gathering"):
+        pdf_packet.combine_pdfs(documents, target, keep_versions=True)
+    assert sorted(tmp_path.glob("packet*.pdf")) == sorted([original, subset, repeated])
+    assert original == target and original.read_bytes() == before
+    assert texts(original) == ["FIRST", "SECOND"]
+    assert texts(subset) == texts(repeated) == ["SECOND"]
+    assert not list(tmp_path.glob(".open-erp-packet-*"))
+
+
 @pytest.mark.parametrize("copy", [False, True])
 def test_cannot_overwrite_deselected_source_or_duplicate(tmp_path, copy):
     first = make_pdf(tmp_path / "first.pdf", "FIRST")

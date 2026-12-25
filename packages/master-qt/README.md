@@ -57,9 +57,10 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
 - **Help:** User Guide... opens the same bundled guide as Tk in a read-only window: type in
   Search to highlight every match, Enter/Next and Shift+Enter/Previous step through them, and
   Copy All or Ctrl+C copies text. Guided Tour... opens the bundled picture tour in the web
-  browser. The tour refresh is staged: Getting Started, Job Pipeline and Quality Builder pages show
-  Qt; the other pages and tester checklist are labeled Legacy Tk. Check for Updates... uses Tk's
-  release checks and verified downloads; an automatic check runs at most once a day at start-up.
+  browser. The tour refresh is staged: Getting Started, Job Pipeline, Quality Builder and the
+  Invoice Builder overview show Qt. The other pages and tester checklist are labeled Legacy Tk.
+  Check for Updates... uses Tk's release checks and verified downloads; an automatic check
+  runs at most once a day at start-up.
   Interrupted installer downloads retry after 3, 10 and 20 seconds. On approval, Qt checks for
   unsaved work once, starts the verified Setup process and closes. The next installed launch
   compares its version with the requested update. Setup starting is not proof of installation.
@@ -220,18 +221,24 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   After an update, Job Builder offers to move the job folder if PO details changed its target.
   **Generate PDF** prints the saved instructions and QR to the job folder and Downloads.
   Select a manufactured component for **Component PDF...** with its own QR and parent assembly.
-  **Traveler Packet...** offers Select All / Select None and deletion of highlighted source files,
-  then combines the checked saved PDFs without changing remaining originals; it warns if the
-  traveler PDF is missing. Refresh and review any changed records before printing.
+  **Traveler Packet...** shares the invoice checklist's expandable categories and checkboxes.
+  It warns if the traveler PDF is missing. Choose where to save the combined PDF and Qt
+  opens the verified Downloads copy. Refresh and review any changed records before printing.
   Updating a traveler does not replace its PDF; use Generate PDF again for a fresh copy.
 - **Invoice Builder:** open a saved invoice, select a PO or scan a traveler. Both line tables
   show Part Build descriptions; Purchase Order Lines also shows the PO due date. Drag a heading
   or its edge to move or resize matching columns in both builders. Review the remaining
   quantity and add partial or full shipments. Pricing uses the PO price, a matching quote, or a
   pricing preview from a quote or build. Edit prices, shipped quantities and header details;
-  Save assigns the invoice number. Generate PDFs and packing labels, gather document packets,
-  record or clear payment and link a payment document. Deletion checks references and requires
-  typed confirmation and a recovery snapshot.
+  Save assigns the invoice number. Generate PDFs and packing labels, record or clear payment
+  and link a payment document. Deletion checks references and requires typed confirmation
+  and a recovery snapshot.
+  **Gather Documents...** lists saved PDFs by category with file counts. Check the group or
+  expand it to pick individual files. Other orders start unchecked. Delete Selected Documents
+  requires confirmation and targets highlighted files in expanded groups, not checkboxes.
+  **Combine and Open** keeps each version in ERP and opens a verified Downloads copy.
+  **Saved Packets...** lists [previous versions](../invoicing/README.md) newest first.
+  Double-click or choose **Open a Copy** to retrieve one without gathering again.
 - **Master Schedule:** four tabs with shared filters
   (search, customer, production, billing, Show closed) and Tk's summary line. Schedule: By Job
   list or By PO tree with order progress, sortable/reorderable columns and Tk's colour legend.
@@ -538,9 +545,9 @@ The Tk equivalent is named where the label differs.
 
 1. [x] **User Guide...** - searchable bundled guide, with topic jumps (Company Profile's logo
    help uses one).
-2. [x] **Guided Tour...** - opens the bundled tour. Getting Started, Job Pipeline and Quality
-   Builder pages now show Qt screenshots; other pages and the tester checklist remain marked
-   Legacy Tk.
+2. [x] **Guided Tour...** - opens the bundled tour. Getting Started, Job Pipeline, Quality
+   Builder and the Invoice Builder overview now show Qt screenshots; other pages and the
+   tester checklist remain marked Legacy Tk.
    - [ ] Refresh remaining pages and the tester checklist from the Qt client.
 3. [x] **Check for Updates...** - manual check, plus the automatic check at start-up. Testers
    get new versions this way.

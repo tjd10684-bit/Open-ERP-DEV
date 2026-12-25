@@ -13,7 +13,7 @@ from tkinter import messagebox, ttk
 
 import fitz
 
-from .document_store import DocumentStoreError, ensure_folder, file_sha256
+from .document_store import DocumentStoreError, ensure_folder, file_sha256, publish_new_version
 from .documents import open_file
 from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
 from .gui_helpers import center_window
@@ -46,11 +46,14 @@ def unique_pdfs(paths: Iterable[Path]) -> list[PdfDocument]:
 
 def combine_pdfs(
     documents: Iterable[PdfDocument], destination: Path, *, protected_paths: Iterable[Path] = (),
+    keep_versions: bool = False,
 ) -> Path:
+    """Combine verified sources and return the published path, numbering rather than replacing if requested."""
     selected = list(documents)
     if not selected:
         raise DocumentStoreError("Select at least one PDF.")
-    target = Path(destination).resolve()
+    target = Path(destination)
+    target = target.parent.resolve() / target.name if keep_versions else target.resolve()
     sources = {Path(path).resolve() for path in protected_paths}
     sources.update(path for document in selected for path in document.copies)
     if target in sources or (
@@ -73,12 +76,14 @@ def combine_pdfs(
                     packet.insert_pdf(source)
             except (OSError, RuntimeError, ValueError) as error:
                 raise DocumentStoreError(f"Could not combine {document.path}:\n{error}") from error
-        # Write beside the destination and replace only after every source has been read.
+        # Publish beside the destination only after every source has been read.
         descriptor, name = tempfile.mkstemp(prefix=".open-erp-packet-", suffix=".pdf", dir=target.parent)
         os.close(descriptor)
         temporary = Path(name)
         try:
             packet.save(temporary, garbage=4, deflate=True)
+            if keep_versions:
+                return publish_new_version(temporary, target)
             os.replace(temporary, target)
         finally:
             temporary.unlink(missing_ok=True)
