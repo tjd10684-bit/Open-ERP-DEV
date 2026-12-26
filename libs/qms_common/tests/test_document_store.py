@@ -324,6 +324,37 @@ def test_list_documents_skips_system_and_housekeeping_files(tmp_path):
     assert [path.name for path in ds.list_documents(folder, recursive=False)] == ["a.pdf"]
     assert ds.list_documents(tmp_path / "missing") == []
 
+
+def test_recycle_keeps_deleted_items_with_a_record_and_purges_after_the_keep_period(tmp_path):
+    from datetime import datetime, timezone
+
+    root = _make_root(tmp_path, "ERP")
+    drawings = ds.ensure_folder(root, "100 CUSTOMERS/SMT/PARTS/P1/REV A/DRAWINGS")
+    (drawings / "P1.pdf").write_bytes(b"drawing")
+    old = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+
+    file_entry = ds.move_to_recycle(root, "100 CUSTOMERS/SMT/PARTS/P1/REV A/DRAWINGS/P1.pdf", reason="deleted",
+                                    by="Pat", now=old)
+    folder_entry = ds.move_to_recycle(root, "100 CUSTOMERS/SMT/PARTS/P1", reason="deleted")
+
+    recycle = root / ds.RECYCLE_FOLDER_NAME
+    assert file_entry.startswith("2026-01-02/030405-")
+    assert (recycle / file_entry / "P1.pdf").read_bytes() == b"drawing"
+    record = json.loads((recycle / file_entry / ds.RECYCLE_RECORD_NAME).read_text(encoding="utf-8"))
+    assert record == {"path": "100 CUSTOMERS/SMT/PARTS/P1/REV A/DRAWINGS/P1.pdf", "kind": "file",
+                      "reason": "deleted", "by": "Pat", "at": "2026-01-02T03:04:05+00:00"}
+    assert (recycle / folder_entry / "P1" / "REV A" / "DRAWINGS").is_dir()
+    assert not (root / "100 CUSTOMERS" / "SMT" / "PARTS" / "P1").exists()
+    assert ds.is_system_file(ds.RECYCLE_FOLDER_NAME) and ds.is_system_file(ds.RECYCLE_RECORD_NAME)
+    assert ds.list_documents(root) == []
+    with pytest.raises(ds.DocumentStoreError, match="does not exist"):
+        ds.move_to_recycle(root, "100 CUSTOMERS/SMT/missing.pdf", reason="deleted")
+
+    assert ds.purge_recycle(root, today=date(2026, 4, 2)) == 0
+    assert ds.purge_recycle(root, today=date(2026, 4, 3)) == 1
+    assert not (recycle / "2026-01-02").exists()
+    assert (recycle / folder_entry).is_dir()
+
 # ---------------------------------------------------------------------------
 # Database setting, setup and locating
 # ---------------------------------------------------------------------------

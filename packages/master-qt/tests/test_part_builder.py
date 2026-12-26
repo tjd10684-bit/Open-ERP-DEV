@@ -1027,12 +1027,12 @@ def test_drawings_panel_ignores_stale_listings_and_queues_clicks(app, shop, tmp_
         panel.set_record(second.entity_id)
         assert panel.list.rowCount() == 0
         wait_for(app, lambda: not panel.busy and panel.list.rowCount() == 1)
-        assert [path.name for path in panel.paths] == ["b.pdf"]
+        assert [entry.name for entry in panel.entries] == ["b.pdf"]
         panel.refresh()
         panel.add([files["c.pdf"]])
         assert panel.busy
         wait_for(app, lambda: not panel.busy and panel.list.rowCount() == 2)
-        assert sorted(path.name for path in panel.paths) == ["b.pdf", "c.pdf"]
+        assert sorted(entry.name for entry in panel.entries) == ["b.pdf", "c.pdf"]
         panel.deleteLater()
 
 

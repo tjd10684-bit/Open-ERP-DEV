@@ -84,6 +84,10 @@ that module, so they give the same answer.
    verifies workspace identity and uses account sessions. It exposes role-protected Schedule,
    Calendar, and Board views with server-side field and action checks; other business routes
    stay disabled until they have matching authorization.
+   Since 2026-12-26 the API also serves the document folder itself (`/v1/files`,
+   [ADR 0029](./0029-api-serves-document-files.md)): the Qt record file lists (Part Builder
+   drawings, PO customer documents, job documents and employee files) list, add, open and send
+   back files through it in both modes; the other document actions follow in later phases.
    From 0.3.0 the desktop uses the local API by default; `OPEN_ERP_API=0` falls back to the
    existing direct database access. Shared writes take `qms_common.database.begin_write`, which uses a transaction
    advisory lock on PostgreSQL.

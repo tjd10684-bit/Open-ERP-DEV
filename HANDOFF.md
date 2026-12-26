@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -26,6 +26,19 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Stopping point (2026-12-26, the API serves document files):** Owner decision
+  ([ADR 0029](./docs/adr/0029-api-serves-document-files.md)): screens reach the document folder
+  through the API in both modes, not a network share. Phases 1 and 2 of 5 are built. The API's
+  `/v1/files` routes (`erp_api.files`) list, download, add, send back (sha256 `If-Match`), move
+  and delete files and find or make a record's folder. Each area follows its screens' roles;
+  deletes and replaced versions go to a 90-day `.open-erp-recycle` area; changes are audited, and
+  downloads only for finance and employee files. The Qt record file lists (Part Builder drawings,
+  PO customer documents, job documents and employee files) use it through `ApiClient`: **Open**
+  downloads a private copy (`master_qt.opened_files`) and changed copies are offered back.
+  Opening a job no longer makes its folder; the first added file does. Not yet run on the shop
+  server, which still has `47d36fc` and needs this commit before its file lists work (an older
+  server makes them say "... are unavailable"). Next: update the server, then phase 3
+  (generated documents); see Open work, move item 8.
 - **Stopping point (2026-12-25, shop server install):** The shop server ran all 15 steps of the
   [Linux server install guide](./docs/linux-server-install.md) with a **training copy** of the
   workspace: Ubuntu 24.04.5 with the HWE kernel, PostgreSQL 17 with peer sign-in, Open ERP at
@@ -40,7 +53,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   the board's network ports, a check for a minimized install, matching a source-run desktop's
   commit, linking the first administrator to an employee, copying only the document root marker
   for a trial, Windows' own HTTPS tools refusing the certificate, and signing out before the
-  restart test. Next: step 9C on the other PCs and the server follow-ups (Open work).
+  restart test. On 2026-12-26 the second PC connected too (step 9C done). Next: merge that PC's
+  guide notes and the server follow-ups (Open work).
 - **Stopping point (2026-12-24, after 0.4.5):** Qt Invoice Builder and Job Builder group
   packet PDFs by category. Invoice Builder keeps each combined PDF under the customer's
   `INVOICES/<year>/DOCUMENT PACKETS/<number> - <invoice ID>` folder and opens a verified
@@ -421,11 +435,14 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Open work
 
-- [ ] **Trust the shop server's certificate on the other PCs (step 9C, 2026-12-25).** The shop
+- [x] **Trust the shop server's certificate on the other PCs (step 9C, 2026-12-25).**
+  **Done (2026-12-26):** the second PC also trusts the shop certificate authority and connects
+  to the server from the **Private Server** tab; no Open ERP or API changes were needed. Its
+  notes for the guide's troubleshooting and PC connection steps are still on that PC, to be
+  pushed and merged. The shop
   server now runs a **training copy** of the workspace at `https://192.168.68.73:8443` (all 15
   steps of the [Linux guide](./docs/linux-server-install.md) done on 2026-12-25; the live
-  workspace is still the Google Drive SQLite file). The shop PC already trusts the shop
-  certificate authority. Do this once on each other PC that will use the server
+  workspace is still the Google Drive SQLite file). For any further PC, do this once
   ([step 9](./docs/linux-server-install.md#9-make-the-https-certificate)):
   1. In PowerShell, copy the certificate and show its fingerprint:
 
@@ -449,8 +466,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      (`HasNotPermittedNameConstraint` on the authority's name constraints; browsers weren't
      tried), while Open ERP's Python client accepts it. The guide now says so; the fix is in the
      server follow-ups below.
-  4. Don't attach or save documents while trying the server: the training copy points at the
-     shop's real document folder (the server's own folder holds only its root marker).
+  4. Don't use the other document actions while trying the server: the training copy points at
+     the shop's real document folder for them. Since 2026-12-26 the four record file lists use
+     the server's own folder through the API instead (on the training copy it holds only the
+     root marker, so they start empty).
 - [ ] **Shop server follow-ups (from the first install, 2026-12-25).**
   1. **Windows refuses the server certificate.** `curl.exe` fails with `SEC_E_WRONG_PRINCIPAL`
      and .NET reports `HasNotPermittedNameConstraint` on the shop authority, while OpenSSL and
@@ -519,7 +538,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      open the workspace in the app.
   4. **Copy the documents.** The database already sits inside the document root, so the server
      gets the same tree: the whole root, with its hidden `.open-erp-root` marker and folder tags,
-     goes in a server folder shared on the shop network. Mark the Drive folder "Available
+     goes in the server's document folder, which the API serves to the PCs
+     ([ADR 0029](./docs/adr/0029-api-serves-document-files.md)). Mark the Drive folder "Available
      offline" and pre-copy a week ahead; copy only new and changed files on cutover day. Verify
      each file's SHA-256, that every record link in the migrated database resolves, and that
      certificate PDFs match their stored hashes. The root ID travels with the database and the
@@ -537,11 +557,26 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      document root. SQLite backups are archived with the old file; finish or discard drafts
      before cutover (PostgreSQL drafts are per user on each PC).
   7. **Back up together.** Schedule server backups of PostgreSQL and the documents together;
-     restore drills test both. The kit's nightly timer backs up the database only.
-  8. **Decide file security.** On a network share (Samba on the Linux server), anyone with share
-     access can open every file, including employee files and pay. Either restrict the share's
-     permissions for the first cutover, or serve files through the API (needed later for phones
-     and remote access). Until then the PCs keep using their Drive copy, even during a trial.
+     restore drills test both. The kit's nightly timer backs up the database only. Since
+     2026-12-26 files added through the file lists are written on the server, so add this before
+     real use.
+  8. **Decided (2026-12-26): the API serves the files**
+     ([ADR 0029](./docs/adr/0029-api-serves-document-files.md)), not a Samba share, so employee
+     and finance files keep their roles and audit and phones can use the same routes later.
+     Phases: 1 the file service and 2 the Qt record file lists are **done**; 3 generated
+     documents (quotes, invoices, travelers, packets, reports); 4 the rest (certificates,
+     finance files, the inbox, folder cleanup, Crystal Ball, Quality Builder workbooks, PO
+     supporting files, Part Builder's Save As drawing copy, the board's drawing lookup and folder
+     moves after renames); 5 copy the Drive tree, check every hash, retire the Drive copy. Until
+     phase 4 the other actions use the PC's folder, even on a server. Follow-ups found while
+     building it: Shop Floor can't list the folder's top level (it counts as office files); the PC
+     checks the 500 MB limit before sending, but a server with a lower limit would refuse while
+     the upload is still arriving, which may show as a connection error; putting back a recycled
+     file is done
+     by hand; changed copies left from an earlier run of the program stay in
+     `%LOCALAPPDATA%\Open ERP\Opened files` but are not offered again; tests leave about 25
+     temporary roots in the PC's `document_roots.json`; and `test_auth`'s audit-order test can
+     fail when two entries share a time stamp (sorted by random ID).
   9. **Longest pole.** Every module needs role-checked, audited server routes before production
      can move. Shared routes are written once; server mode adds the role check and the audit
      entry (`erp_api/server_routes.py`). Done: batch A (order to ship), batch B (Quality

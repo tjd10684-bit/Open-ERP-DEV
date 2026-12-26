@@ -108,6 +108,13 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   `flow_layout.flow_row` wraps a row of buttons; `flow_layout.columns` puts group boxes in
   equal-width columns that stack only when the window is too narrow (Quality Builder Job Info).
   `editing.RefreshCombo` reloads registry choices each time its list opens (customer fields).
+  `document_panel` is a record's stored-files list for any screen: describe it with a
+  `DocumentSource` (title, record type, folder, wording) and use `DocumentPanel` or the
+  `DocumentFlyout` drawer. It lists, adds, opens and removes files through the API's file routes
+  in both modes, so it works the same on a server. **Open** goes through `opened_files`, which
+  downloads a private copy (`%LOCALAPPDATA%\Open ERP\Opened files`, or `OPEN_ERP_OPENED_FILES`),
+  offers changed copies back when the user returns to Open ERP (`tracker().check`), sends them
+  with the version they started from, and asks before a workspace closes with unsent changes.
   `part_search.PartPicker` is the shared saved-build search for Part Builder, Sub Components,
   Quote and PO Builder, Job Builder relinking and Inspection Plan. It starts with the current
   customer; choose **All customers** to widen the list. The **Part #** fields in Part, Quote and
@@ -155,8 +162,10 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
     **Apply Profile Copy**; costs follow the build's summed minutes.
   - **Manage Operation Rates...:** shop rate and each op type's ratio, markup, minimum,
     standard time, work center and order, saved to the workspace immediately.
-  - **Manufacturing Drawings & Documents:** add (drag and drop too), open, reveal or remove
-    stored drawings; **Documents...** opens the part's folder in the file manager.
+  - **Manufacturing Drawings & Documents:** add (drag and drop too), open, send back changes or
+    remove stored drawings through the API (`document_panel`); removed drawings stay in the
+    recycle area for 90 days. **Show in Explorer** and **Documents...** open the part's folder
+    when it is on this PC.
 - **Quote Builder:** start a draft or open a saved quote. Choose an active customer and contact
   or type a one-off name, select a salesperson, load a part and save with **Ctrl+S**. Settings
   controls workspace rounding and closing messages. **Part Build** and **Quantity & Pricing**
@@ -198,6 +207,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   prices, and changes all selected lines or none.
   Saving checks release-number suffixes, warns for unregistered customers and obsolete parts,
   prevents direct due-date edits, and offers to move an existing document folder when PO details change.
+  **Customer Documents** holds the customer's PO files: files dropped before the first save are
+  filed through the API on Save, and a saved PO's files are listed, added, opened, sent back and
+  removed through it.
   Permanently delete a PO from the module menu after checking references; deletion requires an
   employee, a reason and typed confirmation, creates a recovery snapshot, and keeps document folders.
 - **Job Builder:** PO-driven traveler review. Opens the newest open PO on entry, or another one
@@ -211,7 +223,8 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   reports skipped lines and inspection or output problems. Previews do not save. Create or update a traveler
   after review, relink a build, edit component due dates or Received status, and update stock
   with Crystal Ball access (leave the count blank to clear it). **Job Documents** accepts file
-  drops anywhere on the page and lets you add, open, reveal or remove stored files.
+  drops anywhere on the page and lets you add, open, send back changes or remove stored files
+  through the API. Opening a job no longer makes its folder; the first added file does.
   Component edits stay staged until Create / Update Traveler; output
   is disabled while edits are pending, and changing lines asks before discarding them. Save a
   local recovery draft on close or session timeout, then use Job Builder > Resume Draft... to
@@ -373,7 +386,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   into Employee, Contact (Work beside Personal), Emergency Contact, Pay and Notes boxes. The
   **Files** tab on the right edge slides a drawer of the employee's files over the profile
   (`document_panel.DocumentFlyout` on `side_flyout.SideFlyout`); files dropped on the profile
-  are added. It finds the employee's tagged folder, so files stay linked after a rename.
+  are added. It finds the employee's tagged folder through the API, so files stay linked after
+  a rename; on a server only roles with Employee Registry see them, and each download is
+  recorded.
 - **Time Tracker:** record and review manual time sessions through the API. Its Sunday-first month
   grid shows worked hours and Sunday-Saturday weekly totals, including adjacent-month and overnight
   hours. The session editor uses a 12-hour clock picker, independent Set Current Time buttons and
@@ -475,8 +490,10 @@ The [cutover checklist](#cutover-checklist) lists them in working order.
 
 Local startup uses the same preparation routine as Tk, which can upgrade schemas and refresh
 workspace data. **Saves affect the connected workspace.** Use a disposable training copy and
-document folder for migration evaluation. The editors use existing API routes. Inspection
-results, plans and document files remain in the shared document folder.
+document folder for migration evaluation. The editors use existing API routes. The four record
+file lists (Part Builder drawings, PO customer documents, Job Documents and Employee Files) use
+the API's file routes; inspection results, plans and other document files remain in the shared
+document folder.
 
 Out-of-date or possibly already-open local copies require explicit confirmation before opening.
 Opening an out-of-date copy anyway can overwrite newer work. Server setup/admin screens remain
@@ -495,7 +512,9 @@ served now. The Database menu follows the role: Session Timeout, To Do Settings,
 Folder Cleanup and the CPI update need the Admin role; Create Recovery Snapshot Now and Backup
 Settings need a server setup administrator; Browse and Restore Host Snapshots and Users &
 Permissions stay greyed out because those are done on the server PC. Each greyed-out command's
-tooltip says why. Document Folder only finds the folder the server PC set up. Drafts are kept on
+tooltip says why. Document Folder only finds the folder the server PC set up. The record file
+lists show the server's own document folder ([Document files](../erp-api/README.md#document-files));
+other document actions still use the folder on this PC. Drafts are kept on
 this PC per server workspace and account, and the idle lock uses the server's timeout, read at
 sign-in.
 
@@ -513,7 +532,8 @@ python -m pytest .\packages\master-qt\tests -q
 
 Tests use offscreen Qt, disposable data, and real local API reads and writes. They cover
 navigation/access, the folding sidebar and accordion groups, themes, workspace helpers, the shared
-date field and formatting/opening helpers, Part Builder Save As, lifecycle, steps, expenses, rates,
+date field and formatting/opening helpers, the record file lists and opened copies (send back,
+conflicts and the close guard), Part Builder Save As, lifecycle, steps, expenses, rates,
 tooling churn and drawings, quote tiers, history, PDFs, follow-ups and stable pricing layout, Part
 through Quote, PO, traveler and Invoice creation, partial billing, payments, invoice documents and
 deletion, material plan imports, stock refresh, bar overrides, certificates, cut sheets and stale

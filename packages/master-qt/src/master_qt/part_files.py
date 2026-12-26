@@ -16,39 +16,16 @@ from qms_common.document_store import (
 from qms_common.documents import add_documents, describe_added
 from qms_common.record_folders import PART_BUILD, move_record_folder, planned_move
 
-from .document_panel import DocumentList, DocumentSource
+from .document_panel import RECYCLED, DocumentSource
 from .requests import api_context
-
-NO_ROOT = "Set up the document folder (Database > Document Folder...) to keep drawings."
-
-
-def list_drawings(client: ApiClient, build_id: str) -> DocumentList:
-    if not build_id:
-        return DocumentList([], "Save the part build, then drop or add the clean manufacturing drawing(s).")
-    try:
-        with api_context(client):
-            drawings = customer_drawings(current_document_root(), build_id)
-    except (DocumentStoreError, DatabaseError, OSError):
-        return DocumentList([], NO_ROOT)
-    if drawings:
-        return DocumentList(drawings, f"{len(drawings)} clean drawing(s) in {drawings[0].parent}")
-    return DocumentList([], "No manufacturing drawing on file - drop the clean drawing(s) here.", True)
-
-
-def drawings_folder(client: ApiClient, build_id: str) -> Path:
-    with api_context(client):
-        return ensure_part_build_folder_by_id(current_document_root(), build_id) / DRAWINGS_FOLDER
-
 
 DRAWINGS = DocumentSource(
     title="Manufacturing Drawings", noun="drawing", add_label="Add Drawings...",
-    save_first="Save the part build first.", listing=list_drawings, folder=drawings_folder,
-    remove_question="Permanently delete these stored drawing copies from this part revision?",
-    remove_note=(
-        "This cannot be undone and affects the shared document folder on all computers. "
-        "Original source files and Inspection Plan working copies are left untouched."
-    ),
-    misplaced="The selected drawing is no longer a file in this part's DRAWINGS folder.",
+    save_first="Save the part build first.", record_type=PART_BUILD, subfolder=DRAWINGS_FOLDER,
+    unsaved="Save the part build, then drop or add the clean manufacturing drawing(s).",
+    empty="No manufacturing drawing on file - drop the clean drawing(s) here.",
+    remove_question="Remove these drawings from this part revision?",
+    remove_note=f"{RECYCLED} Original source files and Inspection Plan working copies are left untouched.",
 )
 
 

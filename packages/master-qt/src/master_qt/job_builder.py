@@ -29,7 +29,7 @@ from qms_common.database import DatabaseError
 from qms_common.document_gathering import DocumentPart
 from qms_common.document_store import (
     DOCUMENT_PACKETS_FOLDER, DocumentRootNotConfigured, DocumentRootUnavailable, DocumentStoreError,
-    current_document_root, ensure_folder, is_system_file, sanitize_component,
+    current_document_root, ensure_folder, sanitize_component,
 )
 from qms_common.part_stock import StockCounts, part_key as stock_key
 from qms_common.pdf_packet import combine_pdfs
@@ -38,7 +38,7 @@ from qms_common.session_core import DraftRecord, DraftStore, SessionSaveResult
 
 from .date_field import date_input_dialog
 from .batch_travelers import SKIP, BatchPlanDialog, obsolete_builds, run_line, summary_text, sync_inspection
-from .document_panel import DocumentList, DocumentSource, DocumentStrip
+from .document_panel import DocumentSource, DocumentStrip
 from .editing import button
 from .generated_files import (
     choose_destination, complete_generated_files, confirm_generated_replacement, resolve_destination,
@@ -109,41 +109,12 @@ def plan_job_folder_move(client: ApiClient, job: Job) -> JobFolderPlan:
         return JobFolderPlan(error=str(error))
 
 
-def list_job_documents(client: ApiClient, job_id: str) -> DocumentList:
-    if not job_id:
-        return DocumentList([], "Save the traveler first, then add or drop job documents.")
-    try:
-        with api_context(client):
-            folder = ensure_job_folder_by_id(current_document_root(), job_id)
-        paths = sorted(
-            (path for path in folder.iterdir() if path.is_file() and not is_system_file(path.name)),
-            key=lambda path: path.name.casefold(),
-        )
-    except DocumentRootNotConfigured:
-        return DocumentList(
-            [], "Set up the document folder (Database > Document Folder...) to keep job documents.", True,
-        )
-    except (DocumentRootUnavailable, DocumentStoreError, DatabaseError, OSError) as error:
-        return DocumentList([], f"Job documents are unavailable: {error}", True)
-    if paths:
-        return DocumentList(paths, f"{len(paths)} document(s) in {folder}")
-    return DocumentList([], "No job documents on file - drop or add files here.", True)
-
-
-def job_documents_folder(client: ApiClient, job_id: str) -> Path:
-    with api_context(client):
-        return ensure_job_folder_by_id(current_document_root(), job_id)
-
-
 JOB_DOCUMENTS = DocumentSource(
     title="Job Documents", noun="document", add_label="Add Documents...",
-    save_first="Save the traveler first.", listing=list_job_documents, folder=job_documents_folder,
-    remove_question="Permanently delete these stored document copies from this job?",
-    remove_note=(
-        "This cannot be undone and affects the shared document folder on all computers. "
-        "Original source files are left untouched."
-    ),
-    misplaced="The selected document is no longer a file in this job's folder.",
+    save_first="Save the traveler first.", record_type=JOB,
+    unsaved="Save the traveler first, then add or drop job documents.",
+    empty="No job documents on file - drop or add files here.",
+    remove_question="Remove these documents from this job?",
 )
 
 

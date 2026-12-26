@@ -3,7 +3,6 @@ import os
 import threading
 import time
 from copy import deepcopy
-from dataclasses import replace
 
 import pytest
 
@@ -16,11 +15,12 @@ from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QGroupBox, QIn
 
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
-from erp_api.client import ApiClient, RemotePurchaseOrderStore
+from erp_api.client import ApiClient, FileEntry, RemotePurchaseOrderStore
 from erp_api.local import LocalApiServer
 from invoicing.invoice_model import Invoice
 from invoicing.persistence import InvoiceStore
 from erp_api.access import FULL_ACCESS
+from master_qt import document_panel
 from master_qt.app_settings import SETTINGS_FILE_ENV
 from master_qt.connection import WorkspaceSession
 from master_qt.document_panel import DocumentList, DocumentPanel, DocumentSource
@@ -52,6 +52,11 @@ def wait_for(app, condition):
             pytest.fail("PO request did not finish")
         time.sleep(0.01)
     app.processEvents()
+
+
+def stored_bytes(tmp_path, entry: FileEntry) -> bytes:
+    """A listed file's stored content, read from the test's document folder."""
+    return (tmp_path / "Documents").joinpath(*entry.path.split("/")).read_bytes()
 
 
 def test_po_entry_choices_preserve_customer_and_select_parent(app, monkeypatch):
@@ -611,15 +616,16 @@ def test_save_offers_to_move_existing_po_folder_after_rename(app, tmp_path, monk
         reading, release = threading.Event(), threading.Event()
         try:
             wait_for(app, lambda: not page.busy and page.baseline is not None and not page.documents.busy)
-            source = page.documents.source
+            listing = document_panel.list_record_files
 
-            def slow_listing(listing_client, key):
+            def slow_listing(listing_client, listing_source, key):
                 # Saving refreshes the file list; hold that read open, as a slow drive would.
-                reading.set()
-                release.wait(10)
-                return source.listing(listing_client, key)
+                if key:
+                    reading.set()
+                    release.wait(10)
+                return listing(listing_client, listing_source, key)
 
-            page.documents.source = replace(source, listing=slow_listing)
+            monkeypatch.setattr(document_panel, "list_record_files", slow_listing)
             page.po_number.setText("PO-914-renamed")
             page.actions["Save"].click()
             wait_for(app, lambda: not page.busy and reading.is_set())
@@ -741,8 +747,8 @@ def test_customer_documents_are_held_until_the_first_save_then_filed(app, tmp_pa
             page.actions["Save"].click()
             wait_for(app, lambda: "Saved PO" in page.notice.text() and not documents.busy)
             assert documents.key == page.purchase_order.entity_id and documents.pending == []
-            assert [path.name for path in documents.paths] == ["customer po.pdf"]
-            assert documents.paths[0].read_bytes() == b"%PDF-1.4" and source.exists()
+            assert [entry.name for entry in documents.entries] == ["customer po.pdf"]
+            assert stored_bytes(tmp_path, documents.entries[0]) == b"%PDF-1.4" and source.exists()
             documents.list.selectRow(0)
             monkeypatch.setattr(QMessageBox, "question", lambda *_a: QMessageBox.StandardButton.Yes)
             documents.remove_selected()
@@ -753,27 +759,27 @@ def test_customer_documents_are_held_until_the_first_save_then_filed(app, tmp_pa
 
 
 def test_cancelling_stored_document_removal_keeps_selected_pending_files(app, tmp_path, monkeypatch):
-    stored = tmp_path / "stored.pdf"
     pending = tmp_path / "pending.pdf"
-    stored.write_bytes(b"%PDF-1.4")
     pending.write_bytes(b"%PDF-1.4")
     source = DocumentSource(
         title="Documents",
         noun="document",
         add_label="Add",
         save_first="Save first",
-        listing=lambda _client, _key: DocumentList([], ""),
-        folder=lambda _client, _key: tmp_path,
+        record_type="purchase_order",
+        unsaved="Not saved.",
+        empty="Nothing on file.",
         remove_question="Remove these files?",
-        remove_note="Only the displayed copies will be deleted.",
-        misplaced="Not in the record folder.",
         pending=True,
         pending_message="{count} pending.",
     )
+    deleted = []
+    monkeypatch.setattr(document_panel, "delete_documents", lambda _client, selected: deleted.extend(selected) or [])
     panel = DocumentPanel(None, source)
     panel.client = object()
     panel.key = "record"
-    panel.listing = DocumentList([stored], "")
+    stored = FileEntry("Orders/PO/stored.pdf", "stored.pdf", "file", 8, "2027-01-05T12:00:00+00:00")
+    panel.listing = DocumentList([stored], "", folder="Orders/PO")
     panel.pending = [pending]
     panel.render()
     selection = panel.list.selectionModel()
@@ -790,7 +796,7 @@ def test_cancelling_stored_document_removal_keeps_selected_pending_files(app, tm
     panel.remove_selected()
 
     assert panel.pending == [pending]
-    assert stored.exists()
+    assert deleted == []
     assert panel.list.rowCount() == 2
     panel.close()
 
@@ -929,7 +935,7 @@ def test_cancel_review_line_holds_then_finalizes_with_supporting_file(app, tmp_p
             assert "Finalize cancellation only after reviewing work, material and billing." in prompts[-2]
             assert notices[-1] == "Cancelled remaining quantity: 4."
             wait_for(app, lambda: not page.documents.busy and page.documents.list.rowCount() == 1)
-            assert page.documents.paths[0].read_bytes() == supporting_file.read_bytes()
+            assert stored_bytes(tmp_path, page.documents.entries[0]) == supporting_file.read_bytes()
         finally:
             page.close()
 
@@ -1002,7 +1008,7 @@ def test_due_date_dialog_shows_history_attaches_files_and_reports_skips(app, tmp
             assert history[0].old_date == "2027-02-10" and history[0].new_date == "2027-03-01"
             assert not page.dirty and len(selection.selectedRows()) == 3
             wait_for(app, lambda: not page.documents.busy and page.documents.list.rowCount() == 1)
-            assert page.documents.paths[0].name == "reschedule-notice.pdf"
+            assert page.documents.entries[0].name == "reschedule-notice.pdf"
         finally:
             page.close()
 
@@ -1084,6 +1090,6 @@ def test_quantity_dialog_changes_several_lines_with_history_and_keeps_prices(app
             assert [(item.old_quantity, item.new_quantity, item.documents) for item in history] == [
                 (10, 12, ["revised-po.pdf"])]
             wait_for(app, lambda: not page.documents.busy and page.documents.list.rowCount() == 2)
-            assert sorted(path.name for path in page.documents.paths) == ["first-notice.pdf", "revised-po.pdf"]
+            assert sorted(entry.name for entry in page.documents.entries) == ["first-notice.pdf", "revised-po.pdf"]
         finally:
             page.close()

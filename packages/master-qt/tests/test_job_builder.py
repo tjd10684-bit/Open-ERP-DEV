@@ -216,8 +216,9 @@ def test_job_documents_accept_dropped_files(app, shop, documents, tmp_path):
             QApplication.sendEvent(page.widget(), drop)
             assert drop.isAccepted()
             wait_for(app, lambda: not page.documents.busy)
-            assert [path.name for path in page.documents.paths] == [source.name]
-            assert page.documents.paths[0].read_bytes() == source.read_bytes()
+            assert [entry.name for entry in page.documents.entries] == [source.name]
+            stored = documents.joinpath(*page.documents.entries[0].path.split("/"))
+            assert stored.read_bytes() == source.read_bytes()
         finally:
             page.close()
 

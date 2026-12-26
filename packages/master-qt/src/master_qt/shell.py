@@ -35,7 +35,7 @@ from .app_settings import app_settings
 from .backups import BackupSettingsDialog, HostSnapshotsDialog, restored_message
 from .connection import WorkspaceSession
 from .cpi import CPIStartup
-from . import folder_cleanup
+from . import folder_cleanup, opened_files
 from .document_folder import DocumentFolderDialog
 from .document_inbox import DocumentInboxDialog
 from .drafts import DraftsDialog, RestoreResult
@@ -366,10 +366,16 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.close()
 
     def confirm_close(self) -> bool:
-        """True when the window may close; pages holding unsaved work may ask first."""
+        """True when the window may close; pages holding unsaved work and opened copies holding unsent
+        changes may ask first."""
         if any(request.running for request in self.findChildren(Request)):
             self.statusBar().showMessage("Wait for the workspace request to finish before closing.")
             return False
+        copies = opened_files.existing_tracker()
+        # An expired session cannot send anything back; the copies stay on this computer.
+        if copies is not None and self.session is not None and not self.locked:
+            if not copies.confirm_close(self, self.session.client):
+                return False
         # A page holding unsaved work (Quality Builder's recorded measurements) may keep the window open.
         return all(getattr(page, "confirm_close", lambda: True)() for page in self.pages.values())
 
@@ -402,6 +408,9 @@ class MasterQtShell(RequestOwner, QMainWindow):
         app = QApplication.instance()
         app.removeEventFilter(self)
         stop_measurement_modules()
+        copies = opened_files.existing_tracker()
+        if copies is not None and self.session is not None:
+            copies.forget(self.session.client)
         if self.session and any(name in self.pages for name in ("job_traveler", "inspection_front_end", "master_schedule")):
             set_api_client(None)
         super().closeEvent(event)

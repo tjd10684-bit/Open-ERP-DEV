@@ -100,6 +100,13 @@ of shipped features. Mark items complete after their acceptance checks pass.
   Users & Permissions there.
   Document Folder only finds the folder the server PC set up. Drafts stay on each PC, per
   workspace and account. The idle lock uses the server's timeout, read at sign-in.
+- [ ] Serve the document folder through the API (`/v1/files`,
+  [ADR 0029](./adr/0029-api-serves-document-files.md)), in both modes. Each area of the folder
+  follows its screens' roles; deletes and replaced versions go to a 90-day recycle area; changes
+  are audited, and downloads too for finance and employee files. Done (2026-12-26): the file
+  service and the Qt record file lists (Part Builder drawings, PO customer documents, job
+  documents, employee files), which open a private copy and send changes back. Still to move:
+  generated documents, then the remaining document actions.
 
 Master Schedule follows the local roles; refine it later if needed:
 

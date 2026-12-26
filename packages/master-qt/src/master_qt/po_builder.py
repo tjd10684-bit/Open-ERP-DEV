@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 import qtawesome  # after PySide6, so QtAwesome's qtpy layer binds to the same Qt
 from erp_api.client import ApiClient, RemotePurchaseOrderStore
 from part_builder.part_model import PartBuild
-from po_builder.folders import customer_documents, ensure_purchase_order_folder_by_id, purchase_order_target
+from po_builder.folders import ensure_purchase_order_folder_by_id, purchase_order_target
 from po_builder.persistence import (
     DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry, QuantityChange, QuantityHistoryEntry,
 )
@@ -32,7 +32,7 @@ from qms_common.part_stock import part_key
 from qms_common.record_folders import PURCHASE_ORDER, move_record_folder, planned_move
 from qms_common.session_core import jsonable
 
-from .document_panel import DocumentList, DocumentSource, DocumentStrip
+from .document_panel import DocumentSource, DocumentStrip
 from .editing import BuilderPage, RefreshCombo, confirm_discard
 from .date_field import DateField
 from .opening import open_local_or_alert
@@ -298,19 +298,6 @@ def file_supporting_files(client: ApiClient, order_id: str, paths: list[Path], f
         raise ValueError(f"{what} not changed. Check the supporting files:\n" + describe_added(results, folder))
 
 
-def list_customer_documents(client: ApiClient, po_id: str) -> DocumentList:
-    if not po_id:
-        return DocumentList([], "Drop or add the customer's PO PDF now; it will be copied into the order folder on Save.")
-    try:
-        with api_context(client):
-            documents = customer_documents(current_document_root(), po_id)
-    except (DocumentStoreError, DatabaseError, OSError):
-        return DocumentList([], "Set up the document folder (Database > Document Folder...) to keep documents.")
-    if documents:
-        return DocumentList(documents, f"{len(documents)} document(s) in {documents[0].parent}")
-    return DocumentList([], "No customer documents on file - drop the customer's PO PDF here.", True)
-
-
 def purchase_order_folder(client: ApiClient, po_id: str) -> Path:
     with api_context(client):
         return ensure_purchase_order_folder_by_id(current_document_root(), po_id)
@@ -318,13 +305,10 @@ def purchase_order_folder(client: ApiClient, po_id: str) -> Path:
 
 CUSTOMER_DOCUMENTS = DocumentSource(
     title="Customer Documents", noun="document", add_label="Add Documents...", save_first="Save the PO first.",
-    listing=list_customer_documents, folder=purchase_order_folder,
-    remove_question="Permanently delete these stored document copies from this PO?",
-    remove_note=(
-        "This cannot be undone and affects the shared document folder on all computers. "
-        "Original source files are left untouched."
-    ),
-    misplaced="The selected document is no longer a file in this PO's folder.",
+    record_type=PURCHASE_ORDER,
+    unsaved="Drop or add the customer's PO PDF now; it will be copied into the order folder on Save.",
+    empty="No customer documents on file - drop the customer's PO PDF here.",
+    remove_question="Remove these documents from this PO?",
     pending=True,
     pending_message=(
         "{count} document(s) pending - copied into the order folder on Save. "

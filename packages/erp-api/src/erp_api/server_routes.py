@@ -27,8 +27,9 @@ person as who updated it. Changing the document folder and Users & Permissions s
 the server PC sets up its folder (``server_pilot --document-folder``) and manages accounts
 (``auth_admin``).
 
-Routes registered before the shared ones (sign-in, setup, schedule and board, phone material tags)
-make their own role checks and audit records, so they are not listed here.
+Routes registered before the shared ones (sign-in, setup, schedule and board, phone material tags,
+and the document files in ``erp_api.files``, which check each path's area) make their own role
+checks and audit records, so they are not listed here.
 """
 
 from __future__ import annotations

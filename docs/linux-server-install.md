@@ -365,7 +365,8 @@ existing account's role (`--role shop_floor`, `--role office` or `--role none`),
 
 ## 8. Copy the document folder
 
-The server keeps its own copy of the shop's document folder (drawings, certificates, PDFs).
+The server keeps its own copy of the shop's document folder (drawings, certificates, PDFs) and
+hands its files to the PCs through the API ([ADR 0029](./adr/0029-api-serves-document-files.md)).
 Open ERP recognizes the folder by a hidden `.open-erp-root` file inside it, so copy the whole
 folder, hidden file included.
 
@@ -414,15 +415,18 @@ cd /opt/open-erp/code
 sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.server_pilot --document-folder /srv/open-erp/documents
 ```
 
-The server then has no documents of its own. That is fine for a trial, because the PCs keep
-using their own copy (see below).
+The server then has no documents of its own, so its file lists start empty. That is fine for a
+trial (see below).
 
-> **Not decided yet: how the PCs reach this folder.** The desktops open documents straight from
-> a folder, so they will need a network share of `/srv/open-erp/documents`, or the server will
-> have to serve the files itself. That choice is still open ("Decide file security" in
-> [HANDOFF](../HANDOFF.md)). Until then, each PC keeps using its own copy, such as the Google
-> Drive one, which Open ERP finds by the same hidden file. That is also true while you try the
-> server out: anything a PC saves to documents goes into the shop's real folder.
+> **How the PCs reach this folder.** The PCs never open this folder directly. The API hands out
+> its files by each person's role and records every change. So far that covers the four record
+> file lists: Part Builder's drawings, PO Builder's customer documents, Job Builder's job
+> documents and Employee Registry's files. **Open** downloads a private copy to the PC, and
+> **Send Back Changes** returns an edited copy. Removed files stay in the folder's hidden
+> `.open-erp-recycle` area for 90 days. Every other document action (generated PDFs,
+> certificates, finance files, the inbox and the rest) still uses a folder on the PC, such as the
+> Google Drive one, which Open ERP finds by the same hidden file. That is also true while you
+> try the server out: those actions save into the shop's real folder.
 
 ## 9. Make the HTTPS certificate
 
@@ -644,7 +648,9 @@ certificates, the settings and the services stay as they are.
 
 ## Updating Open ERP
 
-Update the server and the desktops together, to the same version. On the server:
+Update the server and the desktops together, to the same version, server first: an updated
+PC expects the newer server's features (its file lists say "... are unavailable: Not Found" on an
+older server). On the server:
 
 ```bash
 sudo systemctl start open-erp-backup
@@ -691,6 +697,7 @@ not PostgreSQL's.
 | "An account already exists; first-administrator setup is no longer available." | There is an administrator already. Use `auth_admin --recover` to set its password. |
 | "Could not configure the server document folder: ... is not marked as an Open ERP document folder." | The workspace has a document folder, and the server's folder lacks its hidden `.open-erp-root` file. Copy the folder, or just that file (step 8). |
 | On a PC, records show your username instead of your name | Your server account isn't linked to your employee number (step 7). |
+| On a PC, a file list says "Job Documents are unavailable: Not Found" (or Manufacturing Drawings, Customer Documents, Employee Files) | The server runs an older Open ERP than the PC, without the file service. Update the server ([Updating Open ERP](#updating-open-erp)). |
 | `fatal: detected dubious ownership in repository` | Use `sudo git`. |
 | "The specified PostgreSQL connection is not saved for this OS account." in the backup log | `OPEN_ERP_BACKUP_CONNECTION` in `api.env` doesn't match what `server_database show` lists (step 5). |
 
@@ -702,7 +709,8 @@ not PostgreSQL's.
   `Invoke-WebRequest` reject it even on a PC that trusts the shop's certificate authority, while
   Open ERP and `curl` on the server accept it. Web browsers weren't tried. Check the server with
   Open ERP (step 13).
-- **The PCs can't reach the server's document folder yet** (step 8).
+- **Only the record file lists use the server's document folder** (step 8); every other
+  document action still uses a folder on the PC.
 - **Always start with a move** (step 6): a server started on an empty database doesn't create
   every table yet.
 - **One address only.** The API answers on one address, so there is no access from outside the

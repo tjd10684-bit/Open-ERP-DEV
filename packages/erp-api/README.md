@@ -196,8 +196,10 @@ menu's settings, document and backup commands follow the role too (see below).
   not audited, and record contents are not copied into the audit history.
 - **Company Profile** can be read by any account with a role, because printed quotes, invoices
   and travelers need it; only setup administrators can change it.
-- **Documents** use the shared folder registered with `--document-folder`; each PC opens the
-  files there directly. Document Folder on a PC only finds the folder the server PC set up
+- **Documents** live in the folder registered with `--document-folder`, and the PCs reach its
+  files through the API ([Document files](#document-files)): so far the Part Builder, PO
+  Builder, Job Builder and Employee Registry file lists. The other document actions still open a
+  folder on the PC. Document Folder on a PC only finds the folder the server PC set up
   (including a share mapped straight to it, such as `Z:\`) and remembers where it is; it can't
   set one up, rename it or mark another folder (`PUT /v1/settings/document-root` answers 405).
   Document Inbox needs the four screens it files into (Contact Registry, Part Builder, PO
@@ -223,8 +225,8 @@ menu's settings, document and backup commands follow the role too (see below).
   (`PUT /v1/metrology/lookup-lists`) and the unchecked time-session save
   (`PUT /v1/time-sessions/{id}`).
 
-The client uses `erp_api.client.ApiClient`. In server mode, the sign-in, setup, schedule, board
-and job-certificate routes below make their own checks. The other business routes are served only
+The client uses `erp_api.client.ApiClient`. In server mode, the sign-in, setup, schedule, board,
+job-certificate and file routes make their own checks. The other business routes are served only
 when listed in `erp_api/server_routes.py` (`SERVER_ROUTES`, with the screens allowed to call
 each); the rest answer 404. A route Shop Floor can reach must also say what Shop Floor may see
 (`SHOP_FLOOR_VIEWS`, even when nothing is hidden), or the server refuses to start. If an answer
@@ -274,6 +276,70 @@ Failures return `{"error": <kind>, "message": ...}`:
 | 409 | `already_attached` | The job already has a different certificate; the reply includes `certificate_link`. |
 | 503 | `unavailable` | The database or document folder could not be reached. |
 
+### Document files
+
+`erp_api.files` serves the document folder itself, so no PC needs a network share
+([ADR 0029](../../docs/adr/0029-api-serves-document-files.md)). A file is named by its path
+inside the folder, with `/` between folders, such as
+`100 CUSTOMERS/EX - Example/PARTS/P-1/REV A/DRAWINGS/P-1.pdf`. The local API answers the same
+routes for its one person, without role checks or audit; the desktop uses them in both modes
+through `ApiClient` (`list_files`, `file_info`, `download_file`, `add_file`, `replace_file`,
+`make_folder`, `move_file`, `delete_file`, `record_folder`), with a 120-second timeout.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/v1/files/list?path=` | A folder's files and folders (`name`, `kind`, `size`, `modified`); empty `path` is the top. Hidden housekeeping files and areas the role can't read are left out. |
+| GET | `/v1/files/info?path=` | One file or folder, with the file's `sha256`. |
+| GET | `/v1/files/content?path=` | Download. `ETag` and `X-Content-SHA256` give the version; the client checks it. |
+| POST | `/v1/files/content?path=` | Add a file; the body is its bytes (`X-Content-SHA256` optional, checked). `201`, or `200` when the same content is already in that folder. A taken name gets `-02`, `-03`; `path` in the reply is where it went. |
+| PUT | `/v1/files/content?path=` | Send back a changed file. `If-Match` must hold the `sha256` that was downloaded (428 without it). The old version goes to the recycle area (`recycled`). |
+| POST | `/v1/files/folder` | Make a folder (`{"path"}`) and any missing parents; `201`, or `200` if it was there. |
+| POST | `/v1/files/move` | Rename or move a file or folder (`{"path", "to"}`). Nothing is replaced; the top folders can't be moved. |
+| DELETE | `/v1/files?path=` | Move a file or folder to the recycle area. The top folders can't be deleted. |
+| GET | `/v1/files/record-folder?record_type=&record_id=` | Where a saved part build, PO, job or employee (`part_build`, `purchase_order`, `job`, `employee`) keeps its files, or `path: null` if it has no folder yet. Creates nothing. |
+| POST | `/v1/files/record-folder` | Make that folder where Open ERP files the record (`{"record_type", "record_id"}`); `201`, or `200` if it existed. |
+
+- **Areas.** On a server, every path belongs to an area (`area_for`), and each area names the
+  screens that may read it, write it (add, send back, make folders) or manage it (rename, move,
+  delete). A role may do what one of its screens may. Customer drawings are written only by
+  Part Builder; other part files (programs, inspection plans, job files) also by Quality Builder
+  and Job Builder; quotes, orders, invoices and pricing by their own screens. Material and
+  calibration certificates are read-only here (their screens check and record each file).
+  Finance and Employees folders open only to their screens. `800 TEMPLATES` is read by every
+  role and changed only by the Admin role. Anything else counts as office files.
+- **Sealed.** The `000 DATABASE` folder, the workspace database's own folder (or, when it sits
+  at the top, its backups and drafts beside it) and SQLite files (`.sqlite`, `.sqlite3` and
+  their `-wal`, `-shm`, `-journal` files) are never listed or served.
+- **Audit.** Each change (`file.add`, `file.replace`, `file.make_folder`, `file.move`,
+  `file.delete`) is recorded as the signed-in person in the same transaction; if the record
+  can't be written, nothing changes (503). Downloads are recorded (`file.download`) only for
+  finance and employee files.
+- **Recycle.** Deleted and replaced files go to the folder's hidden
+  `.open-erp-recycle/<date>/<time>-<id>/`, with a small record of where they came from, who and
+  why. Days past 90 are emptied after later deletes and replacements. Putting a file back is done
+  by hand.
+- **Uploads** arrive as hidden `.open-erp-copy-` files in the folder and are published under
+  their name only when complete; leftovers older than a day are removed. Files are limited to
+  500 MB (413 `too_large`).
+
+Failures return `{"error": <kind>, "message": ...}`:
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 400 | `invalid` | A path that leaves the folder (`..`, a drive or a leading `/`) or an invalid name. |
+| 400 | `damaged` | The upload's bytes don't match its `X-Content-SHA256`. |
+| 403 | `forbidden` | The role can't use this area; the message names the area. |
+| 403 | `sealed` | A database file or the database folder. |
+| 403 | `layout` | Moving or deleting a top folder. |
+| 404 | `not_found` | Nothing at that path, or a hidden housekeeping file. |
+| 409 | `no_folder` | The workspace has no document folder set up. |
+| 409 | `document` | The document folder refused the change (for example a record folder outside it). |
+| 409 | `exists` | Something already has the folder or move's new name. |
+| 412 | `changed` | The stored file changed since it was downloaded; the reply's `sha256` is the current version. Nothing was replaced. |
+| 413 | `too_large` | Over 500 MB. |
+| 428 | `version_required` | A send-back without `If-Match`. |
+| 503 | `unavailable` | The folder can't be reached, or the change could not be recorded. |
+
 ## Endpoints (version 1, pilot)
 
 Business requests need `Authorization: Bearer <token>`; server-mode login is the only
@@ -318,6 +384,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/master-schedule/blankets/{po_id}/closeout/preview` | Prepare the closeout for review. |
 | GET | `/v1/master-schedule/blankets/temporary-traveler` | Temporary traveler data by `key`, without creating jobs. |
 | GET, PUT, POST | `/v1/documents/*` | Inbox, job and calibration lookups, folder links, moves, reminders and cleanup checks. In server mode the cleanup reminder and cleanup routes are Admin role only, and calibration lookups are not served. |
+| GET, POST, PUT, DELETE | `/v1/files/*` | The document folder's files, by each area's role rules; see [Document files](#document-files). Servers that have them list `files` in `/health` `features`. |
 | GET, PUT | `/v1/backups/policy` | Host backup settings and retention. Setup administrator only in server mode. |
 | GET, POST | `/v1/backups/snapshots` | List or create host snapshots. In server mode setup administrators can create one; listing is not served. |
 | POST | `/v1/backups/restore` | Restore a host JSON export to a new database. Rejects unsupported manifest modules, unknown tables, malformed records and incomplete required table groups. Not served in server mode; restore on the server PC. |
@@ -501,15 +568,17 @@ Screens moved to the API so far:
 - **Part Builder:** part search, open, create, edit, status changes, assembly-component lookups and
   operation rates use the API. Deletion reference checks and recovery snapshots also use the API;
   the API host must be able to access the configured document root to scan inspection folders.
-  Reusable Tooling Churn profiles and catalog price lookups also use the API. Other document-file
-  operations remain local to the desktop.
+  Reusable Tooling Churn profiles and catalog price lookups also use the API. The Manufacturing
+  Drawings list uses the [file routes](#document-files); other document-file operations (such as
+  Save As's drawing copy) remain local to the desktop.
 - **Quote Builder:** quote list/open/create/edit, quote tiers and lines, stale-edit checks,
   historical pricing lookups, rounding and PDF-message settings, and follow-up records use the
   API. Salesperson choices come from the employee picker endpoint, and **Employee Registry...**
   edits employees through the API.
   PDF generation, quote/follow-up notes and document-folder operations remain local to the desktop.
 - **Employee Registry:** list, open and save (including the "changed by someone else" prompt)
-  through `erp_api.client.RemoteEmployeeRegistryStore`. Employee documents stay on this PC.
+  through `erp_api.client.RemoteEmployeeRegistryStore`. Employee Files use the
+  [file routes](#document-files).
   These endpoints return pay and personal details, and the API has no per-user permissions yet:
   restrict them before any multi-user use.
 - **Time Tracker:** employee choices and work-session list/open/save/delete use the API. The
@@ -523,12 +592,14 @@ Screens moved to the API so far:
 - **PO Builder:** list, open, create, edit, check line usage, record quantity changes, due-date
   changes and cancellations, and delete (including blocker and recovery-snapshot checks) use the API.
   Part Builder lookups and exact historical Quote line-price lookups also use the API.
-  Document folders remain local. PostgreSQL deletion requires
+  Customer Documents use the [file routes](#document-files); supporting files and folder moves
+  after renames remain local. PostgreSQL deletion requires
   [backup configuration on the API host](../../docs/postgresql-server.md#4-set-up-server-side-backups).
 - **Job Builder:** production PO search, saved job/traveler review, component previews, build
   relinking, and Create/Update Traveler use the API. Shelf stock counts are read and updated
-  through Crystal Ball's API store. Print checks and packet data use the API; printing,
-  folder operations and inspection files stay local.
+  through Crystal Ball's API store. Print checks and packet data use the API, and Job Documents
+  use the [file routes](#document-files); printing, other folder operations and inspection files
+  stay local.
 - **Shop Board:** board reads, route review, production progress, history, work-center setup and
   machine capacity use the API. Production mutations revalidate current server-side board state;
   document-file access remains local to the desktop.
@@ -544,9 +615,10 @@ Screens moved to the API so far:
   Shared reminder settings use the API; hiding reminders for today stays local.
 - **Backups:** SQLite snapshots and retention run on the API host. PostgreSQL uses server
   backups and manual dumps, not the desktop schedule.
-- **Documents:** the desktop handles root markers and files. The API stores the shared
-  identity and folder links. Cleanup checks run before local deletion; filesystem changes
-  and database acknowledgments are separate operations.
+- **Documents:** the four record file lists use the [file routes](#document-files). For the
+  rest, the desktop handles root markers and files, and the API stores the shared identity and
+  folder links. Cleanup checks run before local deletion; filesystem changes and database
+  acknowledgments are separate operations.
 
 - **Material Library:** list, open, register and metadata saves (with the "changed by
   someone else" check) use the API through `erp_api.client.RemoteCertificateStore`. The supplier

@@ -72,7 +72,8 @@ backed up and recovered without Open ERP.
 - Files are copied into the structure, never moved. Each copy is verified with a hash.
   Existing files are never overwritten; collisions get `-02`, `-03` and so on.
 - The app never deletes or renames files or folders without explicit confirmation.
-  Deleting a record leaves its folder untouched.
+  Deleting a record leaves its folder untouched. Files removed through the API go to the
+  root's hidden `.open-erp-recycle` area for 90 days ([ADR 0029](./0029-api-serves-document-files.md)).
 - Files added in Explorer are shown in the record's folder view. Missing linked files are
   flagged for relinking rather than treated as errors.
 - Generated documents (quotes, invoices, travelers, inspection reports) save directly to
@@ -92,6 +93,8 @@ copied in only after approval. New work uses the new structure from an agreed cu
 ## Consequences
 
 - Document links survive drive-letter differences and folder moves.
+- Since [ADR 0029](./0029-api-serves-document-files.md) (2026-12-26), screens reach the files
+  through the Open ERP API instead of a folder on the PC, starting with the record file lists.
 - Database recovery covers document links only; the document root is backed up separately
   (Google Drive or the user's own backup), consistent with the app not owning documents.
 - A new runtime dependency (`tkinterdnd2`) is added.

@@ -77,12 +77,12 @@ def test_files_drawer_lists_the_employees_files_and_keeps_them_after_a_rename(ap
         assert page.files.panel.key == "" and page.files.tab.count is None
         open_first(app, page)
         wait_until(app, lambda: not page.files.panel.busy and page.files.tab.count == 1)
-        assert [path.name for path in page.files.panel.paths] == ["Offer letter.pdf"]
+        assert [entry.name for entry in page.files.panel.entries] == ["Offer letter.pdf"]
         page.fields["name"].setText("Morgan Renamed")
         page.save()
         wait_until(app, lambda: not page.busy and not page.files.panel.busy and page.employee.name == "Morgan Renamed")
         wait_until(app, lambda: not page.files.panel.busy and page.files.tab.count == 1)
-        assert [path.name for path in page.files.panel.paths] == ["Offer letter.pdf"]
+        assert [entry.name for entry in page.files.panel.entries] == ["Offer letter.pdf"]
     finally:
         page.close()
 
@@ -116,8 +116,8 @@ def test_files_drawer_slides_over_the_page_and_takes_files_dropped_on_the_form(a
             assert event.isAccepted()
         assert drawer.expanded
         wait_until(app, lambda: not drawer.panel.busy and drawer.tab.count == 1)
-        assert [path.name for path in drawer.panel.paths] == ["W-4.pdf"]
-        assert drawer.panel.paths[0].parent.name.endswith(employee.entity_id)
+        assert [entry.name for entry in drawer.panel.entries] == ["W-4.pdf"]
+        assert drawer.panel.entries[0].path.split("/")[-2].endswith(employee.entity_id)
         assert source.is_file()
     finally:
         page.close()

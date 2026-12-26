@@ -2,8 +2,9 @@
 
 Documents remain ordinary files under a per-database *document root*. The database stores
 paths relative to that root, so links survive different drive letters on other computers.
-Operations here only create folders, copy files and write small hidden marker/tag files; they
-never move, overwrite, rename or delete user documents. See ADR 0020.
+Operations here create folders, copy files and write small hidden marker/tag files; they never
+overwrite, rename or delete user documents. The one exception, ``move_to_recycle``, moves a
+document into the root's hidden recycle folder, where it is kept for ``RECYCLE_DAYS``. See ADR 0020.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import sqlite3
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterable, Iterator
 
@@ -35,6 +36,11 @@ from .database_targets import PostgreSQLTarget
 ROOT_MARKER_NAME = ".open-erp-root"
 FOLDER_TAG_NAME = ".open-erp-id"
 MARKER_FORMAT = 1
+RECYCLE_FOLDER_NAME = ".open-erp-recycle"
+RECYCLE_RECORD_NAME = ".open-erp-recycle.json"
+RECYCLE_DAYS = 90
+# The largest file the document folder accepts through the API.
+MAX_DOCUMENT_BYTES = 500 * 1024 * 1024
 
 CUSTOMERS_FOLDER = "100 CUSTOMERS"
 MATERIAL_CERTS_FOLDER = "200 MATERIAL CERTS"
@@ -73,7 +79,9 @@ _SYSTEM_FILE_NAMES = {
     "desktop.ini", "thumbs.db", ".ds_store", ROOT_MARKER_NAME, FOLDER_TAG_NAME,
     ".open-erp-inspection-images",
 }
-_SYSTEM_PREFIXES = ("~$", ".tmp.drive", ".open-erp-copy-", ".open-erp-tag-", ".open-erp-packet-")
+_SYSTEM_PREFIXES = (
+    "~$", ".tmp.drive", ".open-erp-copy-", ".open-erp-tag-", ".open-erp-packet-", RECYCLE_FOLDER_NAME,
+)
 _FILE_ATTRIBUTE_HIDDEN = 0x2
 _HASH_CHUNK = 1024 * 1024
 
@@ -811,6 +819,41 @@ def publish_new_version(staged: Path, target: Path) -> Path:
     raise DocumentStoreError(f"Could not find a free name for {target.name}.")
 
 
+def safe_file_name(requested: str) -> str:
+    """A file name safe on every system, at most 120 characters, keeping its extension when shortened."""
+    name = sanitize_component(requested, limit=max(120, len(requested)))
+    stem, suffix = os.path.splitext(name)
+    if len(name) > 120:
+        if suffix and len(suffix) < 120:
+            name = sanitize_component(stem, limit=120 - len(suffix)) + suffix
+        else:
+            name = sanitize_component(name, limit=120)
+    if is_system_file(name):
+        raise DocumentStoreError(f"'{name}' is a reserved system file name.")
+    return name
+
+
+def publish_staged(staged: Path, folder: Path, name: str, sha256: str) -> CopyResult:
+    """Move a staged file (same file system) into ``folder`` as ``name``, never overwriting.
+
+    An identical file already there under that name or a numbered variant is reused and the staged
+    file is left for the caller to remove; different content gets ``-02``, ``-03``...
+    """
+    for candidate_name in _numbered_names(name):
+        candidate = folder / candidate_name
+        _check_length(candidate)
+        if candidate.exists():
+            if candidate.is_file() and file_sha256(candidate) == sha256:
+                return CopyResult(path=candidate, sha256=sha256, reused=True)
+            continue
+        try:
+            rename_no_overwrite(staged, candidate)
+        except FileExistsError:
+            continue
+        return CopyResult(path=candidate, sha256=sha256, reused=False)
+    raise DocumentStoreError(f"Could not find a free name for {name}.")
+
+
 def copy_into_folder(
     source: str | Path, destination_folder: str | Path, file_name: str | None = None
 ) -> CopyResult:
@@ -825,16 +868,7 @@ def copy_into_folder(
     folder = Path(destination_folder)
     if not folder.is_dir():
         raise DocumentStoreError(f"The destination folder does not exist: {folder}")
-    requested_name = file_name or source_path.name
-    name = sanitize_component(requested_name, limit=max(120, len(requested_name)))
-    stem, suffix = os.path.splitext(name)
-    if len(name) > 120:
-        if suffix and len(suffix) < 120:
-            name = sanitize_component(stem, limit=120 - len(suffix)) + suffix
-        else:
-            name = sanitize_component(name, limit=120)
-    if is_system_file(name):
-        raise DocumentStoreError(f"'{name}' is a reserved system file name.")
+    name = safe_file_name(file_name or source_path.name)
     try:
         source_hash = file_sha256(source_path)
         if source_path.resolve().parent == folder.resolve() and source_path.name == name:
@@ -845,23 +879,11 @@ def copy_into_folder(
             shutil.copy2(source_path, temp)
             if file_sha256(temp) != source_hash:
                 raise DocumentStoreError(f"The copy of {source_path.name} did not match the original.")
-            for candidate_name in _numbered_names(name):
-                candidate = folder / candidate_name
-                _check_length(candidate)
-                if candidate.exists():
-                    if candidate.is_file() and file_sha256(candidate) == source_hash:
-                        return CopyResult(path=candidate, sha256=source_hash, reused=True)
-                    continue
-                try:
-                    rename_no_overwrite(temp, candidate)
-                except FileExistsError:
-                    continue
-                return CopyResult(path=candidate, sha256=source_hash, reused=False)
+            return publish_staged(temp, folder, name, source_hash)
         finally:
             temp.unlink(missing_ok=True)
     except OSError as error:
         raise DocumentStoreError(f"Could not copy {source_path.name}: {error}") from error
-    raise DocumentStoreError(f"Could not find a free name for {name}.")
 
 
 def list_documents(folder: str | Path, *, recursive: bool = True) -> list[Path]:
@@ -879,3 +901,63 @@ def list_documents(folder: str | Path, *, recursive: bool = True) -> list[Path]:
             path for path in base.iterdir() if path.is_file() and not is_system_file(path.name)
         )
     return found
+
+
+# ---------------------------------------------------------------------------
+# Recycle folder: deleted and replaced documents, kept for RECYCLE_DAYS
+# ---------------------------------------------------------------------------
+
+
+def move_to_recycle(
+    root: str | Path, relative: str | PurePosixPath, *, reason: str, by: str | None = None,
+    now: datetime | None = None,
+) -> str:
+    """Move a document or folder into the root's hidden recycle folder instead of deleting it.
+
+    Each item gets its own entry, ``.open-erp-recycle/<date>/<time>-<id>/``, holding the item and a
+    small record of where it came from, why and who, so it can be put back by hand. Returns the
+    entry (``"<date>/<time>-<id>"``). The root must be on one file system, as moving is a rename.
+    """
+    parts = _relative_parts(relative)
+    source = to_absolute(root, relative)
+    if not source.exists():
+        raise DocumentStoreError(f"The document does not exist: {'/'.join(parts)}")
+    moment = now or datetime.now().astimezone()
+    recycle = Path(root).resolve() / RECYCLE_FOLDER_NAME
+    day = moment.date().isoformat()
+    entry_id = f"{moment:%H%M%S}-{uuid.uuid4().hex[:8]}"
+    entry = recycle / day / entry_id
+    record = {
+        "path": "/".join(parts), "kind": "folder" if source.is_dir() else "file", "reason": reason,
+        "by": by, "at": moment.isoformat(timespec="seconds"),
+    }
+    try:
+        entry.mkdir(parents=True)
+        _hide(recycle)
+        (entry / RECYCLE_RECORD_NAME).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        os.rename(source, entry / source.name)
+    except OSError as error:
+        shutil.rmtree(entry, ignore_errors=True)
+        raise DocumentStoreError(f"Could not move {source.name} to the recycle folder: {error}") from error
+    return f"{day}/{entry_id}"
+
+
+def purge_recycle(root: str | Path, *, days: int = RECYCLE_DAYS, today: date | None = None) -> int:
+    """Permanently remove recycle entries more than ``days`` old; returns how many days were removed."""
+    recycle = Path(root) / RECYCLE_FOLDER_NAME
+    if not recycle.is_dir():
+        return 0
+    cutoff = (today or date.today()) - timedelta(days=days)
+    removed = 0
+    for folder in recycle.iterdir():
+        try:
+            expired = folder.is_dir() and date.fromisoformat(folder.name) < cutoff
+        except ValueError:
+            continue
+        if expired:
+            try:
+                shutil.rmtree(folder)
+            except OSError as error:
+                raise DocumentStoreError(f"Could not empty the recycle folder {folder.name}: {error}") from error
+            removed += 1
+    return removed

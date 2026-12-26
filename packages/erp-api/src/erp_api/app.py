@@ -1540,7 +1540,7 @@ def create_app(
     def health() -> dict[str, object]:
         return {
             "status": "ok", "api_version": API_VERSION,
-            "features": ["invoiced-quantities", "batch-preview", "scenario-versions"],
+            "features": ["invoiced-quantities", "batch-preview", "scenario-versions", "files"],
         }
 
     @app.get("/v1/workspace")
@@ -1553,13 +1553,14 @@ def create_app(
             }
 
     if token is None:
-        from . import job_certificates, server_pilot, server_schedule
+        from . import files, job_certificates, server_pilot, server_schedule
         from .accounts import AccessRole
 
         auth.register(app)
         server_pilot.register_setup(app)
         server_schedule.register(app)
         job_certificates.register_server(app)
+        files.register(app, server=True)
 
         @app.get("/v1/pilot/schedule", response_model_exclude_unset=True)
         def pilot_schedule(
@@ -1584,7 +1585,7 @@ def create_app(
         # below are then trimmed to server_routes.SERVER_ROUTES, which adds both automatically.
         self_managed = list(app.router.routes)
 
-    from . import agent_reads, blankets, desktop_access, documents, job_certificates, maintenance, settings
+    from . import agent_reads, blankets, desktop_access, documents, files, job_certificates, maintenance, settings
 
     agent_reads.register(app)
     blankets.register(app)
@@ -1593,6 +1594,8 @@ def create_app(
     job_certificates.register_local(app)
     maintenance.register(app)
     settings.register(app)
+    if token is not None:
+        files.register(app, server=False)
 
     @app.post("/v1/workspace/prepare", status_code=204)
     def prepare_workspace() -> None:

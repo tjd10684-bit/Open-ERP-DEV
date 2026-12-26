@@ -298,6 +298,16 @@ no UI of its own; Master Front End's **Database > Document Folder...** dialog dr
   files are reused; different ones get `-02`, `-03`.... `write_folder_tag`/`find_tagged_folder`
   locate moved folders, and tags are never replaced. `list_documents` skips `desktop.ini`,
   `~$` lock files, Google Drive temp folders and Open ERP housekeeping files.
+  `safe_file_name` makes a name safe on every system (at most 120 characters, keeping the
+  extension), and `publish_staged` moves a finished, hash-checked upload into a folder with the
+  same reuse-or-number rule; `copy_into_folder` uses both. `MAX_DOCUMENT_BYTES` (500 MB) is the
+  API's file limit.
+- **Recycle area:** `move_to_recycle(root, relative, reason=, by=)` is this module's one
+  exception to never deleting: it moves the file or folder to the root's hidden
+  `.open-erp-recycle/<date>/<HHMMSS>-<id>/`, with a `.open-erp-recycle.json` record of its path,
+  kind, reason, who and when, and returns the entry (`<date>/<HHMMSS>-<id>`). `purge_recycle`
+  permanently removes days older than `RECYCLE_DAYS` (90). The API's file routes use both
+  (ADR 0029).
 
 - **Database setting:** the root ID and folder name are stored in `suite_metadata`
   (`document_root_id`/`document_root_name`) and travel in recovery snapshot manifests.

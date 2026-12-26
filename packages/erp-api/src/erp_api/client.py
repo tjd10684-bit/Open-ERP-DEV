@@ -10,19 +10,21 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import re
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from http.client import IncompleteRead
+from http.client import HTTPResponse, IncompleteRead
 from pathlib import Path, PurePosixPath
 from ssl import SSLCertVerificationError
-from typing import Any, Mapping
+from typing import Any, BinaryIO, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, OpenerDirector, Request, build_opener, urlopen
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import TypeAdapter
 
@@ -68,8 +70,8 @@ from qms_common.company_profile import CompanyProfile
 from qms_common.todo_settings import TodoSettings
 from qms_common.part_stock import StockCounts, part_key
 from qms_common.document_store import (
-    DocumentRootNotConfigured, DocumentRootSetting, DocumentStoreError, current_document_root, ensure_folder,
-    locate_document_root, to_relative,
+    MAX_DOCUMENT_BYTES, DocumentRootNotConfigured, DocumentRootSetting, DocumentStoreError, current_document_root,
+    ensure_folder, locate_document_root, to_relative,
 )
 from quote_builder.margin import MarginLimits
 from quote_builder.quote_model import Quote
@@ -249,6 +251,89 @@ def _read_upload(path: Path, message: str) -> bytes:
     return data
 
 
+# Files can be large and the server may be busy hashing one; this is the wait for each read or write.
+FILE_TIMEOUT = 120.0
+_FILE_CHUNK = 1024 * 1024
+
+
+@dataclass(frozen=True)
+class FileEntry:
+    """A file or folder in the document folder; ``path`` is its full path inside the folder."""
+
+    path: str
+    name: str
+    kind: str
+    size: int | None
+    modified: str
+    sha256: str | None = None
+
+    @property
+    def is_folder(self) -> bool:
+        return self.kind == "folder"
+
+    @classmethod
+    def from_response(cls, data: object, folder: str = "") -> FileEntry:
+        if (
+            not isinstance(data, dict)
+            or not all(isinstance(data.get(key), str) for key in ("name", "modified"))
+            or data.get("kind") not in ("file", "folder")
+            or (data.get("size") is not None and type(data.get("size")) is not int)
+            or (data.get("sha256") is not None and not isinstance(data.get("sha256"), str))
+        ):
+            raise ApiError("The Open ERP API returned an invalid file entry.")
+        path = data.get("path")
+        if not isinstance(path, str):
+            path = f"{folder}/{data['name']}" if folder else data["name"]
+        return cls(path, data["name"], data["kind"], data.get("size"), data["modified"], data.get("sha256"))
+
+
+@dataclass(frozen=True)
+class SavedFile:
+    """A file added or sent back. ``changed`` is False when the server already had identical content."""
+
+    path: str
+    sha256: str
+    size: int
+    changed: bool
+    recycled: str | None = None
+
+
+class FileChangedError(ApiError):
+    """A changed file was not sent back because someone changed it after it was downloaded."""
+
+    def __init__(self, message: str, *, sha256: str, detail: Any = None) -> None:
+        super().__init__(message, status=412, detail=detail)
+        self.sha256 = sha256
+
+
+def _file_upload(source: Path) -> tuple[int, str]:
+    """A file's size and sha256 before sending it, refusing files the document folder will not take."""
+    try:
+        size = source.stat().st_size
+        if size > MAX_DOCUMENT_BYTES:
+            raise ApiError(f"{source.name} is larger than {MAX_DOCUMENT_BYTES // (1024 * 1024)} MB, "
+                           "the most the document folder accepts.")
+        digest = hashlib.sha256()
+        with source.open("rb") as stream:
+            for block in iter(lambda: stream.read(_FILE_CHUNK), b""):
+                digest.update(block)
+    except OSError as error:
+        raise ApiError(f"Could not read {source.name}: {error}") from error
+    return size, digest.hexdigest()
+
+
+def _saved_file(data: object, *, changed_key: str) -> SavedFile:
+    if (
+        not isinstance(data, dict)
+        or not all(isinstance(data.get(key), str) for key in ("path", "sha256"))
+        or type(data.get("size")) is not int
+        or not isinstance(data.get(changed_key), bool)
+        or (data.get("recycled") is not None and not isinstance(data.get("recycled"), str))
+    ):
+        raise ApiError("The Open ERP API returned an invalid file result.")
+    return SavedFile(data["path"], data["sha256"], data["size"], data[changed_key], data.get("recycled"))
+
+
 class ApiClient:
     def __init__(self, base_url: str, token: str = "", *, timeout: float = 10.0) -> None:
         self.base_url = base_url.rstrip("/")
@@ -266,26 +351,37 @@ class ApiClient:
 
     def _request(
         self, method: str, path: str, *, params: dict[str, str] | None = None, payload: Any = None,
-        timeout: float | None = None,
+        timeout: float | None = None, body: BinaryIO | None = None, headers: Mapping[str, str] | None = None,
+        read: Callable[[HTTPResponse], Any] | None = None,
     ) -> Any:
-        """Send one request; returns the decoded JSON body, or None for an empty response."""
+        """Send one request; returns the decoded JSON body, or None for an empty response.
+
+        ``body`` streams a file as the request (set its Content-Length in ``headers``), and ``read``
+        receives the response to stream it instead, returning the result.
+        """
         url = self.base_url + path
         if params:
             url += "?" + urlencode(params)
-        headers = {"Accept": "application/json"}
+        request_headers = {"Accept": "application/json"}
         if self._token:
-            headers["Authorization"] = f"Bearer {self._token}"
-        data = None
+            request_headers["Authorization"] = f"Bearer {self._token}"
+        data: bytes | BinaryIO | None = None
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-        request = Request(url, data=data, headers=headers, method=method)
+            request_headers["Content-Type"] = "application/json"
+        elif body is not None:
+            data = body
+            request_headers["Content-Type"] = "application/octet-stream"
+        request_headers.update(headers or {})
+        request = Request(url, data=data, headers=request_headers, method=method)
         try:
             open_request = self._opener.open if self._opener is not None else urlopen
             with open_request(request, timeout=self.timeout if timeout is None else timeout) as response:
                 try:
-                    body = response.read()
-                    return json.loads(body.decode("utf-8")) if body else None
+                    if read is not None:
+                        return read(response)
+                    content = response.read()
+                    return json.loads(content.decode("utf-8")) if content else None
                 except (IncompleteRead, UnicodeDecodeError, json.JSONDecodeError) as error:
                     raise ApiError(
                         "The Open ERP API returned an incomplete or invalid response. "
@@ -343,6 +439,130 @@ class ApiClient:
         if self._features is None:
             self.health()
         return self._features is not None and feature in self._features
+
+    # -- Document folder files -------------------------------------------------------------------
+
+    def _files(self, method: str, path: str = "", **kwargs: Any) -> Any:
+        """A /v1/files request, turning the server's explanation into the error message."""
+        try:
+            return self._request(method, "/v1/files" + path, timeout=FILE_TIMEOUT, **kwargs)
+        except ApiError as error:
+            if error.status == 412 and _error_kind(error) == "changed":
+                raise FileChangedError(
+                    _error_message(error), sha256=str(error.detail.get("sha256", "")), detail=error.detail,
+                ) from error
+            message = _error_message(error) if isinstance(error.detail, dict) else error.detail
+            if isinstance(message, str) and message and message != str(error):
+                raise ApiError(message, status=error.status, detail=error.detail) from error
+            raise
+
+    def list_files(self, folder: str = "") -> list[FileEntry]:
+        """The files and subfolders this person may open in a document-folder folder, folders first."""
+        data = self._files("GET", "/list", params={"path": folder})
+        if not isinstance(data, dict) or not isinstance(data.get("path"), str) or not isinstance(data.get("entries"), list):
+            raise ApiError("The Open ERP API returned an invalid folder listing.")
+        return [FileEntry.from_response(entry, data["path"]) for entry in data["entries"]]
+
+    def file_info(self, path: str) -> FileEntry:
+        """Details of one file or folder; files include their version (sha256)."""
+        return FileEntry.from_response(self._files("GET", "/info", params={"path": path}))
+
+    def download_file(self, path: str, destination: str | Path) -> str:
+        """Download a document to ``destination`` (replacing it), verified; returns its version (sha256).
+
+        The copy is written beside the destination first, so a failed download leaves nothing behind.
+        """
+        target = Path(destination)
+        staged = target.with_name(f".open-erp-copy-{uuid4().hex}.tmp")
+
+        def save(response: HTTPResponse) -> str:
+            expected = (response.headers.get("X-Content-SHA256") or "").strip().lower()
+            if not expected:
+                raise ApiError("The Open ERP API did not say which version of the file it sent.")
+            digest = hashlib.sha256()
+            try:
+                stream = staged.open("xb")
+            except OSError as error:
+                raise ApiError(f"Could not save {target.name} in {target.parent}: {error}") from error
+            with stream:
+                for block in iter(lambda: response.read(_FILE_CHUNK), b""):
+                    digest.update(block)
+                    try:
+                        stream.write(block)
+                    except OSError as error:
+                        raise ApiError(f"Could not save {target.name} in {target.parent}: {error}") from error
+            if digest.hexdigest() != expected:
+                raise ApiError(f"The download of {target.name} was incomplete. Try again.")
+            return expected
+
+        try:
+            sha256 = self._files("GET", "/content", params={"path": path}, read=save)
+            try:
+                os.replace(staged, target)
+            except OSError as error:
+                raise ApiError(f"Could not save {target.name} in {target.parent}: {error}") from error
+            return sha256
+        finally:
+            staged.unlink(missing_ok=True)
+
+    def _send_file(self, method: str, path: str, source: Path, headers: dict[str, str]) -> Any:
+        size, sha256 = _file_upload(source)
+        try:
+            stream = source.open("rb")
+        except OSError as error:
+            raise ApiError(f"Could not read {source.name}: {error}") from error
+        with stream:
+            return self._files(method, "/content", params={"path": path}, body=stream, headers={
+                "Content-Length": str(size), "X-Content-SHA256": sha256, **headers,
+            })
+
+    def add_file(self, path: str, source: str | Path) -> SavedFile:
+        """Add a file as ``path`` (folder and name). A taken name gets -02, -03...; ``path`` in the
+        result is where it went. Identical content already there is reused (``changed`` False)."""
+        return _saved_file(self._send_file("POST", path, Path(source), {}), changed_key="created")
+
+    def replace_file(self, path: str, source: str | Path, expected_sha256: str) -> SavedFile:
+        """Send back a changed file. ``expected_sha256`` is the version downloaded; if the server's
+        copy changed since, FileChangedError says so and nothing is replaced. The old version goes to
+        the recycle area (``recycled``)."""
+        return _saved_file(
+            self._send_file("PUT", path, Path(source), {"If-Match": f'"{expected_sha256}"'}), changed_key="changed",
+        )
+
+    def make_folder(self, path: str) -> bool:
+        """Make a folder (and any missing parents); False if it was already there."""
+        data = self._files("POST", "/folder", payload={"path": path})
+        if not isinstance(data, dict) or not isinstance(data.get("created"), bool):
+            raise ApiError("The Open ERP API returned an invalid folder result.")
+        return data["created"]
+
+    def move_file(self, path: str, to: str) -> str:
+        """Rename or move a file or folder; nothing at ``to`` is ever replaced. Returns the new path."""
+        data = self._files("POST", "/move", payload={"path": path, "to": to})
+        if not isinstance(data, dict) or not isinstance(data.get("path"), str):
+            raise ApiError("The Open ERP API returned an invalid move result.")
+        return data["path"]
+
+    def delete_file(self, path: str) -> str:
+        """Move a file or folder to the recycle area (kept 90 days); returns its recycle entry."""
+        data = self._files("DELETE", "", params={"path": path})
+        if not isinstance(data, dict) or not isinstance(data.get("recycled"), str):
+            raise ApiError("The Open ERP API returned an invalid delete result.")
+        return data["recycled"]
+
+    def record_folder(self, record_type: str, record_id: str, *, create: bool = False) -> str | None:
+        """A saved record's folder path in the document folder (record types from ``record_folders``).
+
+        Without ``create`` nothing is made and None means the record has no folder yet; with it the
+        folder is made where Open ERP files that record."""
+        if create:
+            data = self._files("POST", "/record-folder", payload={"record_type": record_type, "record_id": record_id})
+        else:
+            data = self._files("GET", "/record-folder", params={"record_type": record_type, "record_id": record_id})
+        path = data.get("path") if isinstance(data, dict) else ""
+        if not (isinstance(path, str) and path or path is None and not create):
+            raise ApiError("The Open ERP API returned an invalid record folder.")
+        return path
 
     def login(self, username: str, password: str) -> dict[str, Any]:
         data = self._request("POST", "/v1/auth/login", payload={"username": username, "password": password})

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -13,54 +12,23 @@ from PySide6.QtWidgets import (
 
 from erp_api.access import Access
 from erp_api.client import ApiClient, RemoteEmployeeRegistryStore
-from employee_registry.folders import ensure_employee_folder
 from employee_registry.persistence import EMPLOYMENT_TYPES, PAY_BASES, Employee
-from qms_common.database import DatabaseError
-from qms_common.document_store import DocumentStoreError, current_document_root, list_documents
-from qms_common.record_folders import EMPLOYEE, locate_record_folder
+from qms_common.record_folders import EMPLOYEE
 
 from .date_field import DateField
-from .document_panel import DocumentFlyout, DocumentList, DocumentSource
+from .document_panel import DocumentFlyout, DocumentSource
 from .editing import confirm_discard
-from .requests import RequestOwner, api_context
+from .requests import RequestOwner
 from .side_flyout import TAB_WIDTH
 from .toggle_switch import ToggleSwitch
 from .widgets import ElidedLabel, hint, set_style_property, tree
 
-
-def list_employee_files(client: ApiClient, entity_id: str) -> DocumentList:
-    """Files stored directly in a saved employee's folder; creates nothing."""
-    if not entity_id:
-        return DocumentList([], "Save the employee to keep files here.")
-    try:
-        with api_context(client):
-            # The folder is found by its tag, so files stay with the employee after a name change.
-            folder = locate_record_folder(current_document_root(), EMPLOYEE, entity_id)
-    except (DocumentStoreError, DatabaseError, OSError):
-        return DocumentList([], "Set up the document folder (Database > Document Folder...) to keep files.", True)
-    files = list_documents(folder, recursive=False) if folder is not None else []
-    if files:
-        return DocumentList(files, f"{len(files)} file(s) in {folder}")
-    return DocumentList([], "No files yet. Drop files here or choose Add Files...")
-
-
-def employee_folder(client: ApiClient, entity_id: str) -> Path:
-    employee = client.employee(entity_id)
-    if employee is None:
-        raise DocumentStoreError("This employee is no longer in the workspace.")
-    with api_context(client):
-        return ensure_employee_folder(current_document_root(), employee)
-
-
+# The server finds an employee's folder by its tag, so files stay with the employee after a name change.
 EMPLOYEE_FILES = DocumentSource(
     title="Employee Files", noun="file", add_label="Add Files...", save_first="Save the employee first.",
-    listing=list_employee_files, folder=employee_folder,
-    remove_question="Permanently delete these stored file copies from this employee?",
-    remove_note=(
-        "This cannot be undone and affects the shared document folder on all computers. "
-        "Original source files are left untouched."
-    ),
-    misplaced="The selected file is no longer in this employee's folder.",
+    record_type=EMPLOYEE, unsaved="Save the employee to keep files here.",
+    empty="No files yet. Drop files here or choose Add Files...", warn_empty=False,
+    remove_question="Remove these files from this employee?",
 )
 
 # Spoken names; the boxes show shorter labels ("Cell" under Work or Personal).

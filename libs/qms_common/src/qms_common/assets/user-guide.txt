@@ -83,7 +83,10 @@ On the Database menu, Session Timeout, To Do Settings, Margin Colors, Folder
 Cleanup and the CPI update need the Admin role; Create Recovery Snapshot Now,
 Backup Settings and Server Accounts need a server setup administrator. Restore
 snapshots on the server PC. Document Folder only finds the folder the server PC
-set up; it cannot set one up, rename it or change it. Unsaved drafts stay on
+set up; it cannot set one up, rename it or change it. The file lists (Part
+Builder drawings, PO customer documents, Job Documents and Employee Files) show
+the server's own files; see Stored files. Other document actions still use the
+document folder on this PC for now. Unsaved drafts stay on
 this PC, kept separately for each server workspace and account. The older Tk
 window opens only the Master Schedule.
 Open ERP locks the server session after the shop's idle timeout (Database >
@@ -263,6 +266,23 @@ customers) to clear it.
 Type-ahead suggestions under part-number and other search fields stay on the
 main window's monitor, follow window moves and resizing, and disappear when
 the field is hidden. Use the arrows and Enter, or click, to choose a result.
+
+Stored files: Open and Send Back Changes
+Part Builder's Manufacturing Drawings, PO Builder's Customer Documents, Job
+Builder's Job Documents and Employee Registry's Files keep their files in the
+workspace's document folder, on this PC or on the Open ERP server. Open (or a
+double-click) opens a copy kept on this computer: edit and save it in its own
+program as usual. When you come back to Open ERP, a changed copy is offered
+back. Send Back stores your changes for everyone; Not Now leaves them on this
+computer (use the list's Send Back Changes button later); Discard My Changes
+drops them. If someone changed or removed the file after you opened it, nothing
+is overwritten: Add As New File stores your copy beside it. Closing the
+workspace with unsent changes asks first; Close Anyway leaves your copies in
+%LOCALAPPDATA%\Open ERP\Opened files. Remove Selected... moves files to the
+document folder's recycle area, where they are kept for 90 days; an
+administrator can put one back. Show in Explorer works only when the document
+folder is on this computer. On a server, each list follows your role, and
+opening finance or employee files is recorded.
 
 SIGNING IN AND PERMISSIONS
 --------------------------
@@ -678,8 +698,9 @@ it to reopen. Do not also count wear in an expense or the shop rate.
 Drawings and documents
 Save the build first. Manufacturing Drawings lists the clean prints in the
 revision's DRAWINGS folder. Add Drawings... or drop files on the box to copy
-them in. Open and Show in Explorer work on the selection; Remove Selected...
-asks, then permanently deletes the stored copies for every computer. A new
+them in. Open, Send Back Changes and Show in Explorer work as described under
+Stored files; Remove Selected... asks, then moves the stored copies to the
+recycle area for every computer. A new
 revision starts with no drawings. Documents... opens the revision folder
 (100 CUSTOMERS\<customer>\PARTS\<part #>\REV x, with DRAWINGS, PROGRAMS,
 INSPECTION PLAN and JOBS); use Add Files... or drop files to copy them in.
@@ -1034,7 +1055,8 @@ Documents..., before entering the order. Open or double-click the file to read
 it while typing. Pending documents show "Filed on Save"; Save copies them into
 the order folder alongside the existing documents, without changing the source.
 Keep source files in place until saved. Removing a pending document only removes
-it from the list; removing a filed document asks before deleting its stored copy.
+it from the list; removing a filed document asks, then moves it to the recycle
+area (see Stored files).
 
 Pending documents are included in unsaved-change warnings and recovered drafts.
 If folder setup is cancelled or a copy fails, the PO may already be saved but
@@ -1206,7 +1228,9 @@ To leave a PDF out of the packet without deleting it, just uncheck it.
 
 Once the traveler is saved, drop files anywhere on Job Builder to open Job
 Documents and copy them into the job folder,
-...\PARTS\<part #>\REV x\JOBS\<part> PO <order or release>. Folders need
+...\PARTS\<part #>\REV x\JOBS\<part> PO <order or release>. The folder is made
+when the first file is added. Open and Send Back Changes work as described
+under Stored files. Folders need
 Database > Document Folder... and the customer in Contact Registry with a
 Contact Code. For a whole blanket before a release exists, see Temporary
 Blanket Traveler under MASTER SCHEDULE.
@@ -2472,10 +2496,12 @@ Files: the Files tab on the right edge shows how many files the employee has.
 Click it to slide the files drawer over the profile; click it again, press Esc or
 click X to close it. Save a new employee before adding files. Use Add Files..., or
 drop files on the drawer, the tab or anywhere on the profile, to copy contracts and
-other files in; originals stay where they are. Open, Show in Explorer and
-Remove Selected... work on the selected files. Files stay in one employee folder
+other files in; originals stay where they are. Open, Send Back Changes, Show in
+Explorer and Remove Selected... work on the selected files (see Stored files).
+Files stay in one employee folder
 under 500 EMPLOYEES in the configured document root. Employee name changes do not
-break the folder link.
+break the folder link. On a server only roles with Employee Registry see them,
+and each file opened is recorded.
 Profile/folder links are recoverable, but document files need their own backup.
 
 Switch Active off instead of deleting a former employee. Show inactive lets you find
