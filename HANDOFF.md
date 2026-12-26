@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -398,6 +398,35 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Open work
 
+- [ ] **Trust the shop server's certificate on the other PCs (step 9C, 2026-12-25).** The shop
+  server now runs a **training copy** of the workspace at `https://192.168.68.73:8443` (all 15
+  steps of the [Linux guide](./docs/linux-server-install.md) done on 2026-12-25; the live
+  workspace is still the Google Drive SQLite file). The shop PC already trusts the shop
+  certificate authority. Do this once on each other PC that will use the server
+  ([step 9](./docs/linux-server-install.md#9-make-the-https-certificate)):
+  1. In PowerShell, copy the certificate and show its fingerprint:
+
+     ```powershell
+     cd $HOME\Downloads
+     scp you@192.168.68.73:/etc/open-erp/tls/shop-ca.crt .
+     certutil -dump shop-ca.crt | Select-String "Cert Hash\(sha256\)"
+     ```
+
+     It must read `Cert Hash(sha256): 0a8ae20c4af66264832bb1f3df5485249251a88b227878ce8966f771ed41c50a`.
+     If it differs, stop: the file is not the shop's. If nothing prints, run
+     `certutil -dump shop-ca.crt` alone and find that line. Re-running `make-certificates.sh`
+     keeps this authority, so the fingerprint stays the same until it expires on 2036-12-22.
+  2. In PowerShell opened with **Run as administrator**:
+     `certutil -addstore -f Root "$HOME\Downloads\shop-ca.crt"`. It should end with
+     `CertUtil: -addstore command completed successfully.`
+  3. Check it with Open ERP, not a browser: run it at the server's code version (`47d36fc` on
+     2026-12-25; there is no server/desktop version check yet), open the **Private Server** tab,
+     enter `https://192.168.68.73:8443` and sign in with a server account (step 13). Windows' own
+     HTTPS tools (`curl.exe`, `Invoke-WebRequest`, browsers) reject the server certificate
+     (`HasNotPermittedNameConstraint` on the authority's name constraints), while Open ERP's
+     Python client accepts it; fix the script or guide in the server doc pass.
+  4. Don't attach or save documents while trying the server: the training copy points at the
+     shop's real document folder (the server's own folder holds only its root marker).
 - [ ] **Next: move the shop workspace to the PostgreSQL server, database and documents.** The
   server hardware has arrived; the owner plans to move off the Google Drive SQLite workspace within
   a few weeks. Write the plan into [postgresql-server.md section 6](./docs/postgresql-server.md#6-migrating-an-existing-sqlite-database)
