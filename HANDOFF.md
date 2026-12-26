@@ -26,6 +26,21 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Stopping point (2026-12-25, shop server install):** The shop server ran all 15 steps of the
+  [Linux server install guide](./docs/linux-server-install.md) with a **training copy** of the
+  workspace: Ubuntu 24.04.5 with the HWE kernel, PostgreSQL 17 with peer sign-in, Open ERP at
+  `47d36fc`, the API service, firewall, shop certificate and nightly backup timer, a backup and
+  restore drill and a restart test. `server_migration check` and `move` moved 22,806 records in 104
+  tables. The shop PC trusts the shop certificate and signed in from the **Private Server** tab.
+  The live workspace is still the Google Drive SQLite file, and the server's document folder
+  holds only the root marker. The shop's Netgear now runs in Access Point mode under the main
+  Deco (2026-12-24). The guide,
+  [shop-server-hardware.md](./docs/shop-server-hardware.md) and
+  [postgresql-server.md](./docs/postgresql-server.md) carry the corrections: the HWE kernel for
+  the board's network ports, a check for a minimized install, matching a source-run desktop's
+  commit, linking the first administrator to an employee, copying only the document root marker
+  for a trial, Windows' own HTTPS tools refusing the certificate, and signing out before the
+  restart test. Next: step 9C on the other PCs and the server follow-ups (Open work).
 - **Stopping point (2026-12-24, after 0.4.5):** Qt Invoice Builder and Job Builder group
   packet PDFs by category. Invoice Builder keeps each combined PDF under the customer's
   `INVOICES/<year>/DOCUMENT PACKETS/<number> - <invoice ID>` folder and opens a verified
@@ -61,8 +76,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - **Server work (2026-12-23, evening):** Committed the Linux server install kit and its
   [guide](./docs/linux-server-install.md), the move of the shared sign-in, module-list and
   restore code into `erp_api`, and the Qt **Server Accounts** window (Open work, server-move
-  item 10), so the owner can add everyone from a PC after the first administrator. Nothing has
-  run on the real server yet. The 0.4.5 source includes the kit. The server/desktop version
+  item 10), so the owner can add everyone from a PC after the first administrator. It first ran
+  on the real server on 2026-12-25 (see above). The 0.4.5 source includes the kit. The server/desktop version
   check (item 11) is still planned, not part of this tester release. Also
   pending: the snapshot-rename retry (see Earlier test-run flakiness).
 - **Quality Builder shop fixes (2026-12-24):** scanning a traveler with no inspection and
@@ -93,13 +108,13 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   `python -m erp_api.server_database save` (and `show`) saves the server account's connection
   after checking it can create tables and that the database is empty or already Open ERP, and
   prints the connection ID for scheduled backups. Both are covered by tests and the save command
-  ran against a throwaway PostgreSQL 17; peer sign-in has not run on Linux yet. The install kit
+  ran against a throwaway PostgreSQL 17; peer sign-in first ran on Linux on 2026-12-25. The install kit
   ([packaging/linux](./packaging/linux): locked server package list, systemd service, nightly
   backup timer keeping 14 days, settings example and certificate script) and the step-by-step
   [Linux server install guide](./docs/linux-server-install.md) were written on 2026-12-23. A
   clean install into a server-only environment on Windows pulled in no desktop packages and
   passed the API tests; `tests/test_linux_server_kit.py` keeps the kit in step with the code.
-  None of it has run on the real server yet. Use v0.4.5 or newer for the kit.
+  The first real install, with a training copy, followed it on 2026-12-25. Use v0.4.5 or newer for the kit.
   The guide's "Known limits" lists what it does not cover yet.
 - **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.5)
   to every tester; 0.3.0 (Tk) stays available for rollback. Tk stays frozen until removal.
@@ -204,6 +219,14 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   because another program (such as antivirus) still had one of its new files open. Follow-up:
   retry that rename briefly in `publish_snapshot` (`qms_common/database.py`) before failing; a
   shop PC could hit it too, and the snapshot then stops with an error instead of saving.
+  On 2026-12-25 (documentation-only change, shop PC), a slow full parallel run of 4,207 tests in
+  28 groups had two failures. The `erp-api-2` worker printed a Windows access violation inside
+  `socket.create_connection` during `test_local_server.py::test_unreachable_local_api_names_the_cause`
+  (which still passed), then ended without a summary during
+  `test_shutdown_drains_slow_request_before_switching_databases`, leaving 24 tests unrun. Quality
+  Builder's `test_material_library_picker_and_rescan_only_replace_confirmed_snapshot` hit its
+  10-second wait while its group took 12 minutes. Both passed on a rerun: the whole `erp-api`
+  folder (158) and the Quality Builder file (68). Watch for the access violation again.
 - **Test isolation fixes (2026-12-21):** The self-test now clears its API routing and restores
   Metrology's database selection. The root `conftest.py` restores Metrology's selection after every test.
   Certificate saves and new POs now get strictly increasing timestamps
@@ -422,11 +445,30 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   3. Check it with Open ERP, not a browser: run it at the server's code version (`47d36fc` on
      2026-12-25; there is no server/desktop version check yet), open the **Private Server** tab,
      enter `https://192.168.68.73:8443` and sign in with a server account (step 13). Windows' own
-     HTTPS tools (`curl.exe`, `Invoke-WebRequest`, browsers) reject the server certificate
-     (`HasNotPermittedNameConstraint` on the authority's name constraints), while Open ERP's
-     Python client accepts it; fix the script or guide in the server doc pass.
+     HTTPS tools (`curl.exe`, `Invoke-WebRequest`) reject the server certificate
+     (`HasNotPermittedNameConstraint` on the authority's name constraints; browsers weren't
+     tried), while Open ERP's Python client accepts it. The guide now says so; the fix is in the
+     server follow-ups below.
   4. Don't attach or save documents while trying the server: the training copy points at the
      shop's real document folder (the server's own folder holds only its root marker).
+- [ ] **Shop server follow-ups (from the first install, 2026-12-25).**
+  1. **Windows refuses the server certificate.** `curl.exe` fails with `SEC_E_WRONG_PRINCIPAL`
+     and .NET reports `HasNotPermittedNameConstraint` on the shop authority, while OpenSSL and
+     Python accept the same certificate. Suspected cause, not confirmed: Windows checks the
+     server certificate's subject name (`CN=Open ERP server`) against the authority's name
+     constraints (private address ranges plus `DNS:invalid`, in
+     [make-certificates.sh](./packaging/linux/make-certificates.sh)). A throwaway authority that
+     Windows didn't trust didn't reproduce it, so test with a trusted throwaway authority on a
+     spare PC. Candidate fix: no subject name, address in the alternative names only.
+     Re-issuing only the server certificate keeps the authority and its fingerprint, so the PCs
+     need nothing new. Keep `tests/test_linux_server_kit.py` passing.
+  2. **Empty document folder for a workspace that has one.** `erp_api.server_pilot` calls
+     `locate_root_manually` without marking when the workspace already has a document root, so
+     an empty server folder fails with "is not marked as an Open ERP document folder". Guide
+     step 8 now copies just the marker for a trial; consider an explicit option instead.
+  3. **First administrator without an employee.** `auth_admin` creates the setup administrator
+     with no employee link, so records show the username. Guide step 7 now adds `--employee`;
+     consider asking for the employee number when creating the first administrator.
 - [ ] **Next: move the shop workspace to the PostgreSQL server, database and documents.** The
   server hardware has arrived; the owner plans to move off the Google Drive SQLite workspace within
   a few weeks. Write the plan into [postgresql-server.md section 6](./docs/postgresql-server.md#6-migrating-an-existing-sqlite-database)
@@ -470,6 +512,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      `purchase_orders.blanket_order_id` link needs `SET CONSTRAINTS ALL IMMEDIATE` before the
      guards are paused, and seeding roles imported Tk (fixed with `module_catalog`). Not yet
      done: documents (step 4), the retired marker (step 5), Sales notes (step 6) and a Qt wizard.
+     **Shop server (2026-12-25):** `check` and `move` ran on the real server with a training
+     copy: 22,806 records in 104 tables.
   3. **Verify the data.** Compare row counts and content per table and check foreign keys. Compare
      totals the app shows (open PO value, invoice totals, trial balance, board positions), then
      open the workspace in the app.

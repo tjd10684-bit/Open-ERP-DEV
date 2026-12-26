@@ -37,9 +37,10 @@ order-confirmed parts and first power-on checklist.
 
 ## Server network checklist
 
-- [ ] **LAN (in the shop):** Wire the server to the shop network and reserve a fixed local
+- [x] **LAN (in the shop):** Wire the server to the shop network and reserve a fixed local
   IP for its Ethernet adapter in the main Deco router's DHCP settings. Shop devices should
-  reach the ERP application over the LAN without Tailscale.
+  reach the ERP application over the LAN without Tailscale. (Done 2026-12-25: a shop PC
+  reached the API at the server's reserved address.)
 - [ ] **WAN (away from the shop):** Install Tailscale on the Linux server and on each
   approved remote phone or computer. Permit access to the ERP application only, not
   PostgreSQL or file shares. No router port forwarding or static public IP is needed.
@@ -84,11 +85,9 @@ powering it over Ethernet. The bridge is separate from the Deco mesh and is conf
 with its own management tools. The shop X20 remains the shop Wi-Fi access point and is
 managed in the Deco app. Prefer a wired connection from the shop bridge to the X20.
 
-Only one device should provide DHCP and routing on this network. The shop currently uses
-a Netgear router, but its model and mode have not been confirmed. If it is routing rather
-than acting as an access point, it may put shop devices on a separate subnet; verify this
-before relying on device-to-server access. Do not change its mode until its role and
-connections are understood.
+Only one device should provide DHCP and routing on this network. The shop's Netgear (an N600,
+WNDR3400v3) was switched from Router to Access Point mode on 2026-12-24, so the main Deco now
+assigns every address and shop devices share the house network. Its wired ports are 10/100.
 
 Tailscale is for approved devices connecting from outside the shop. Shop devices use the
 LAN directly. Keep PostgreSQL and file shares off the Tailscale access path; remote users

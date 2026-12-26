@@ -1,11 +1,13 @@
 # Installing the Open ERP server on Linux
 
-> **Status: written, not yet tried on a real server.** The files in
-> [`packaging/linux`](../packaging/linux) are checked by automated tests on Windows and against a
-> simulated Ubuntu 24.04 install, but nobody has followed this guide on a real Linux server yet.
-> Expect corrections after the first install. Try it first with a **copy** of the shop's
-> workspace while the shop keeps working as usual ([Trying it out first](#trying-it-out-first)),
-> and read the [known limits](#known-limits) before switching the shop over.
+> **Status: tried once, with a copy of the shop's workspace.** On 2026-12-25 all 15 steps ran on
+> the [reference server](./shop-server-hardware.md) (Ubuntu 24.04.5) with a training copy of the
+> workspace and without copying the documents. This guide includes the corrections that install
+> found. The files in [`packaging/linux`](../packaging/linux) are also checked by automated tests
+> on Windows and against a simulated Ubuntu 24.04 install. The shop hasn't switched over yet.
+> Try it first with a **copy** of the shop's workspace while the shop keeps working as usual
+> ([Trying it out first](#trying-it-out-first)), and read the [known limits](#known-limits)
+> before switching the shop over.
 
 This guide sets up the shop server: Ubuntu Server 24.04 LTS, PostgreSQL 17 and the Open ERP API
 that the desktop app connects to. It assumes no Linux experience; every command is given in full.
@@ -52,13 +54,14 @@ PostgreSQL 17: the open_erp database
 - A USB stick of 4 GB or more for the Ubuntu installer, and a Windows PC on the shop network.
 - **The same Open ERP version as the desktops.** Install the same version on the server and
   the PCs, and update them together: they don't check each other's version yet, so a mismatch
-  can fail in confusing ways. Version 0.4.4 and older don't include the server files.
+  can fail in confusing ways. Version 0.4.4 and older don't include the server files. A PC
+  that runs Open ERP from the source code needs the server on the same commit instead (step 4).
 - About two hours.
 
 **Reading the commands.** Type or paste each command on its own line. Replace:
 
 - `192.168.1.50` with your server's address (step 1 shows how to find it). It is only an
-  example.
+  example; Deco networks use addresses such as `192.168.68.73`.
 - `you` with the Linux login you create in step 1.
 
 Commands that start with `sudo` run as the administrator. The first one asks for your
@@ -73,12 +76,17 @@ IDs and numbers will differ.
    comes with it.
 2. In the server's firmware (BIOS) settings, make it switch back on after a power cut. On ASUS
    boards: **Advanced > APM Configuration > Restore AC Power Loss > Power On**.
-3. Start the server from the USB stick (on ASUS boards, press F8 while it starts for the boot
-   menu) and follow the installer:
+3. Plug in the USB stick, then start the server from it (on ASUS boards, press F8 while it starts
+   for the boot menu). A stick plugged in while the firmware settings are open doesn't show in
+   that menu until the next restart. Then:
+   - In Ubuntu's first menu, choose **Ubuntu Server with the HWE kernel**. The reference
+     board's network ports (Realtek RTL8126, 5 Gb) need a newer Linux than the standard one;
+     without it, the installer finds no wired connection.
    - **Ubuntu Server**, not the minimized version.
    - **Network:** leave the wired connection on automatic (DHCP). You fix its address below.
    - **Storage:** use the entire 1 TB SSD. Untick **Set up this disk as an LVM group**: this
-     server doesn't need LVM, and its guided layout leaves much of the disk unused.
+     server doesn't need LVM, and its guided layout leaves much of the disk unused (100 GB for
+     the system on the first install).
    - **Profile:** your name, the server's name (for example `open-erp`), your login (`you` in
      this guide) and a strong password. This is your administrator login; Open ERP gets its own
      account in step 3.
@@ -86,7 +94,15 @@ IDs and numbers will differ.
    - **SSH:** tick **Install OpenSSH server**, so you can work on the server from a PC.
    - **Featured server snaps:** none.
 4. When it finishes, choose **Reboot Now**, remove the USB stick and sign in on the server's
-   screen.
+   screen. Check that the full server edition was installed:
+
+   ```bash
+   dpkg -l ubuntu-server 2>/dev/null | grep ^ii
+   ```
+
+   It should print a line starting `ii  ubuntu-server`. If it prints nothing, the installer set
+   up the minimized version. Fix it with `sudo unminimize` (answer `y`), then
+   `sudo apt install -y ubuntu-server`.
 5. Give the server a fixed address. Run `hostname -I` to see its current address. In the Deco
    app, open **More > Advanced > Address Reservation**, add the server and reserve an address.
    Restart with `sudo reboot`, sign in again and check that `hostname -I` shows the reserved
@@ -190,6 +206,10 @@ Git says you are in a "detached HEAD" state. That is normal: it means "exactly t
 directory" means that version is too old for this guide. Use `sudo` for every `git` command
 here: the code belongs to the administrator, and git refuses to work on it otherwise
 ("dubious ownership").
+
+If a PC runs Open ERP from the source code rather than the installer, use its commit instead of
+a version name: `git log -1 --format=%h` in that PC's code folder shows it, for example
+`47d36fc`, and `sudo git checkout 47d36fc` switches the server to it.
 
 Now create the server's own Python and install the server parts, still in `/opt/open-erp/code`:
 
@@ -323,9 +343,25 @@ sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.auth_admin --role ad
 ```
 
 Being a setup administrator *and* having the Admin role is what lets this account add everyone
-else from a PC in step 13. The same command changes an existing account's role
-(`--role shop_floor`, `--role office` or `--role none`), links an account to an employee number
-(`--employee`) or resets a forgotten administrator password (`--recover`).
+else from a PC in step 13.
+
+Then link the account to your employee number. Without the link, records you enter show the
+username instead of your name, and Time Tracker can't open your time. The command asks for the
+username and the employee number:
+
+```bash
+sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.auth_admin --employee
+```
+
+```text
+Linked '...' to employee ....
+The account was signed out everywhere; the change applies when it signs in again.
+```
+
+You can also link it later from a PC: **Database > Server Accounts...**, select the account,
+**Link Employee...**, then sign out of Open ERP and back in. The `--role` option also changes an
+existing account's role (`--role shop_floor`, `--role office` or `--role none`), and
+`--recover` resets a forgotten administrator password.
 
 ## 8. Copy the document folder
 
@@ -355,9 +391,31 @@ sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.server_pilot --docum
 
 `ls -a` must list `.open-erp-root`, and the last command should print
 `Server document folder: /srv/open-erp/documents`. If the workspace file sits inside the
-document folder, the copy brings it along; that does no harm. If the shop never set up a
-document folder, skip the copy: the last command sets up the empty folder instead. Delete your
-copy afterwards with `rm -r ~/documents-copy`.
+document folder, the copy brings it along; that does no harm. Delete your copy afterwards with
+`rm -r ~/documents-copy`.
+
+If the shop never set up a document folder, skip the copy and run only the last two commands: the
+last one sets up the empty folder instead. A workspace that has a document folder always needs the
+hidden file in the server's folder; without it the last command says
+`/srv/open-erp/documents is not marked as an Open ERP document folder`. To try the server
+without copying the documents, copy just that file. On the PC, from the folder that contains
+the document folder:
+
+```powershell
+scp "Shop documents\.open-erp-root" you@192.168.1.50:
+```
+
+Then on the server:
+
+```bash
+sudo install -o openerp -g openerp -m 644 ~/.open-erp-root /srv/open-erp/documents/.open-erp-root
+rm ~/.open-erp-root
+cd /opt/open-erp/code
+sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.server_pilot --document-folder /srv/open-erp/documents
+```
+
+The server then has no documents of its own. That is fine for a trial, because the PCs keep
+using their own copy (see below).
 
 > **Not decided yet: how the PCs reach this folder.** The desktops open documents straight from
 > a folder, so they will need a network share of `/srv/open-erp/documents`, or the server will
@@ -398,9 +456,9 @@ scp you@192.168.1.50:/etc/open-erp/tls/shop-ca.crt .
 certutil -dump shop-ca.crt
 ```
 
-Check that its `Cert Hash(sha256)` line matches the one the script printed; that proves the
-file wasn't swapped on the way. Then trust it, from a PowerShell window opened with **Run as
-administrator**, in the same folder:
+Check that its `Cert Hash(sha256)` line, near the end of the long output, matches the one the
+script printed; that proves the file wasn't swapped on the way. Then trust it, from a PowerShell
+window opened with **Run as administrator**, in the same folder:
 
 ```powershell
 certutil -addstore -f Root shop-ca.crt
@@ -480,6 +538,11 @@ curl --cacert /etc/open-erp/tls/shop-ca.crt https://192.168.1.50:8443/health
 The answer `{"detail":"Missing or invalid API credential."}` means it works: the API answered
 over checked HTTPS and refused only because `curl` didn't sign in.
 
+Don't repeat this check from a PC with `curl.exe` or PowerShell's `Invoke-WebRequest`: Windows'
+own HTTPS check refuses the server's certificate even on a PC that trusts the shop's
+certificate authority ([known limits](#known-limits)). Open ERP accepts it; step 13 checks the
+connection from a PC.
+
 ## 13. Connect the PCs
 
 On a PC that trusts the certificate (step 9), start Open ERP. In the workspace chooser, open the
@@ -541,13 +604,15 @@ over `open_erp` itself
 
 ## 15. Restart test
 
-Check that everything comes back by itself after a restart:
+Check that everything comes back by itself after a restart. First sign out and close Open ERP on
+the PCs; one left open shows "... did not answer within ... seconds" while the server restarts.
 
 ```bash
 sudo reboot
 ```
 
-After a minute or two, connect from a PC again (step 13). On the server,
+After a minute or two, connect from a PC again (step 13). On the first install the API answered
+again about a minute after the restart. On the server,
 `systemctl status open-erp-api --no-pager` should say `active (running)`.
 
 ## Trying it out first
@@ -595,7 +660,8 @@ sudo systemctl start open-erp-api
 ```
 
 The first line makes a backup before anything changes; use the new version's name in
-`checkout`. Then check whether the new version added settings:
+`checkout` (or the commit, for PCs that run from the source code; see step 4). Then check
+whether the new version added settings:
 `sudo diff packaging/linux/api.env.example /etc/open-erp/api.env` shows the differences. Your
 three changed values are expected; add anything else to your `api.env` and restart the API
 (`sudo systemctl restart open-erp-api`).
@@ -608,11 +674,14 @@ not PostgreSQL's.
 
 | What you see | What it means |
 | --- | --- |
+| The Ubuntu installer finds no wired network connection | The standard kernel has no driver for the network ports. Restart from the USB stick and choose **Ubuntu Server with the HWE kernel** (step 1). |
+| `dpkg -l ubuntu-server` lists nothing, or common commands are missing | The minimized version was installed. Run `sudo unminimize`, then `sudo apt install -y ubuntu-server` (step 1). |
 | `systemctl status open-erp-api` says `failed` or `activating (auto-restart)` | Read `journalctl -u open-erp-api -n 100 --no-pager`; the rows below cover the usual causes. |
 | `cannot assign requested address` in the API log | The server's address isn't the one in `/etc/open-erp/api.env`. Check `hostname -I` and the Deco reservation. |
 | `address already in use` in the API log | Another program uses port 8443. |
 | A missing file in `/etc/open-erp/tls` in the API log | Run the certificate script (step 9). |
 | On a PC: "The server's HTTPS certificate could not be verified." | The PC doesn't trust the shop's certificate (step 9), or the URL's address isn't the certificate's. |
+| On a PC: `curl.exe` says `SEC_E_WRONG_PRINCIPAL`, or `Invoke-WebRequest` says "Could not establish trust relationship for the SSL/TLS secure channel." | Windows' own HTTPS check refuses the server's certificate ([known limits](#known-limits)). Check the connection with Open ERP instead (step 13). |
 | On a PC: "... did not answer within ... seconds" | The address is wrong, or the firewall's range doesn't include the PC (step 11). |
 | On a PC: "... is not running or refused the connection" | The API is stopped: `sudo systemctl start open-erp-api`. |
 | On a PC: "The Open ERP API returned an error (400)."; `curl` says `Invalid host header` | The URL's address isn't `OPEN_ERP_PILOT_HOST` in `api.env`. |
@@ -620,12 +689,19 @@ not PostgreSQL's.
 | "This copy of shop.sqlite3 is older than work saved on ..." | Google Drive hadn't finished syncing. Let it finish, then copy both files again (step 6). |
 | "The PostgreSQL database already holds Open ERP records or server accounts" | The database isn't empty. To start over, see [Trying it out first](#trying-it-out-first). |
 | "An account already exists; first-administrator setup is no longer available." | There is an administrator already. Use `auth_admin --recover` to set its password. |
+| "Could not configure the server document folder: ... is not marked as an Open ERP document folder." | The workspace has a document folder, and the server's folder lacks its hidden `.open-erp-root` file. Copy the folder, or just that file (step 8). |
+| On a PC, records show your username instead of your name | Your server account isn't linked to your employee number (step 7). |
 | `fatal: detected dubious ownership in repository` | Use `sudo git`. |
 | "The specified PostgreSQL connection is not saved for this OS account." in the backup log | `OPEN_ERP_BACKUP_CONNECTION` in `api.env` doesn't match what `server_database show` lists (step 5). |
 
 ## Known limits
 
-- **Not tried on a real server yet.** See the top of this guide.
+- **Tried once, with a training copy.** The first install used a copy of the workspace and
+  didn't copy the documents; the shop hasn't switched over yet. See the top of this guide.
+- **Windows' own HTTPS tools refuse the server's certificate.** `curl.exe` and PowerShell's
+  `Invoke-WebRequest` reject it even on a PC that trusts the shop's certificate authority, while
+  Open ERP and `curl` on the server accept it. Web browsers weren't tried. Check the server with
+  Open ERP (step 13).
 - **The PCs can't reach the server's document folder yet** (step 8).
 - **Always start with a move** (step 6): a server started on an empty database doesn't create
   every table yet.

@@ -79,6 +79,11 @@ piece in general terms, with Windows examples.
    python -m erp_api.server_pilot --document-folder "D:\Open ERP Documents"
    ```
 
+   It sets up the folder only for a workspace that has none yet. A workspace that already has a
+   document folder (for example one moved from SQLite) needs that folder's hidden
+   `.open-erp-root` file in the given folder; otherwise the command reports that the folder is
+   not marked as an Open ERP document folder.
+
 6. For PostgreSQL, configure `OPEN_ERP_POSTGRES_BACKUP_DIR` and install `pg_dump` (or set
    `OPEN_ERP_PG_DUMP` to the executable). Create a test backup from setup. Schedule and verify
    routine backups on the host using `python -m qms_common.postgresql_backup --connection <saved-credential-id>`

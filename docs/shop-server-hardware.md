@@ -1,8 +1,10 @@
 # Shop server hardware
 
-**Status (2026-12-15):** Seven components are verified against the order listings. The server
-has not been assembled or tested. This is our reference build for the Open ERP application API
-and PostgreSQL pilot, not a minimum hardware specification for Open ERP.
+**Status (2026-12-25):** Assembled and running. The first software install (Ubuntu 24.04.5,
+PostgreSQL 17 and the Open ERP API) passed with a training copy of the workspace; see
+[Notes from the first install](#notes-from-the-first-install). The parts list below is still
+order-confirmed rather than checked part by part. This is our reference build for the Open ERP
+application API and PostgreSQL pilot, not a minimum hardware specification for Open ERP.
 
 ## Confirmed orders
 
@@ -37,6 +39,25 @@ These are order-confirmed models, not hardware detected on a running server. The
 - [ ] Follow the [PostgreSQL server setup draft](./postgresql-server.md) for network checks and
   a database backup and restore test using training data. The
   [Linux server install guide](./linux-server-install.md) walks through the software install.
+  The backup and restore test with training data passed on 2026-12-25; the network checks
+  (remote access and the phone tests) are still open.
+
+## Notes from the first install
+
+From the first install on 2026-12-25:
+
+- **Network ports:** the board's two Realtek RTL8126 5 Gb ports need Ubuntu's HWE kernel. The
+  standard 24.04 kernel finds no wired connection, so choose **Ubuntu Server with the HWE
+  kernel** when starting the installer
+  ([Linux guide, step 1](./linux-server-install.md#1-install-ubuntu-server)). The server uses
+  one port, with an address reserved in the Deco app. The built-in Wi-Fi isn't used.
+- **Firmware:** the SSD shows in the firmware settings, and **Restore AC Power Loss** is set to
+  **Power On**. A USB stick plugged in while the firmware settings are open doesn't appear in
+  the F8 boot menu until the next restart.
+- **Software:** Ubuntu 24.04.5 LTS, PostgreSQL 17 and the Open ERP API as a service. A backup
+  started by hand from the backup service restored into a scratch database with the same tables
+  and record counts as the original. The API came back by itself about a minute after a
+  restart.
 
 ## Optional Edgar hardware
 
