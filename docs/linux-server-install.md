@@ -61,7 +61,7 @@ PostgreSQL 17: the open_erp database
 **Reading the commands.** Type or paste each command on its own line. Replace:
 
 - `192.168.1.50` with your server's address (step 1 shows how to find it). It is only an
-  example; Deco networks use addresses such as `192.168.68.73`.
+  example; Deco networks use addresses such as `192.168.68.50`.
 - `you` with the Linux login you create in step 1.
 
 Commands that start with `sudo` run as the administrator. The first one asks for your
@@ -209,7 +209,8 @@ here: the code belongs to the administrator, and git refuses to work on it other
 
 If a PC runs Open ERP from the source code rather than the installer, use its commit instead of
 a version name: `git log -1 --format=%h` in that PC's code folder shows it, for example
-`47d36fc`, and `sudo git checkout 47d36fc` switches the server to it.
+`61e366f`, and `sudo git checkout 61e366f` switches the server to it. That commit includes the
+document service. The 0.4.6 desktop is a source build, not a released installer yet.
 
 Now create the server's own Python and install the server parts, still in `/opt/open-erp/code`:
 
@@ -650,14 +651,16 @@ certificates, the settings and the services stay as they are.
 
 Update the server and the desktops together, to the same version, server first: an updated
 PC expects the newer server's features (its file lists say "... are unavailable: Not Found" on an
-older server). On the server:
+older server). The 0.4.5 desktop can sign in to a 0.4.6 server but still looks for job documents
+on the PC. To test the server's file lists, use matching source builds with the document
+service. Replace `61e366f` below with your desktop's commit or published tag before updating:
 
 ```bash
 sudo systemctl start open-erp-backup
 sudo systemctl stop open-erp-api
 cd /opt/open-erp/code
 sudo git fetch --tags
-sudo git checkout v0.4.6
+sudo git checkout 61e366f
 sudo /opt/open-erp/venv/bin/pip install -c packaging/linux/server-constraints.txt setuptools
 sudo /opt/open-erp/venv/bin/pip install --no-build-isolation -r packaging/linux/server-requirements.txt
 sudo cp packaging/linux/open-erp-api.service packaging/linux/open-erp-backup.service packaging/linux/open-erp-backup.timer /etc/systemd/system/

@@ -26,6 +26,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **0.4.6 prepared, not published (2026-12-26):** The owner stopped the release before
+  building Setup. The source version and tour are 0.4.6; the Latest installer remains
+  0.4.5. No 0.4.6 tag yet. Rerun the full suite before building: a Windows file lock
+  interrupted the first dashboard run, and the stopped rerun reported 12 infrastructure
+  failures, including Python subprocesses exiting with code 3221225794.
 - **Stopping point (2026-12-26, the API serves document files):** Owner decision
   ([ADR 0029](./docs/adr/0029-api-serves-document-files.md)): screens reach the document folder
   through the API in both modes, not a network share. Phases 1 and 2 of 5 are built. The API's
@@ -35,18 +40,20 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   downloads only for finance and employee files. The Qt record file lists (Part Builder drawings,
   PO customer documents, job documents and employee files) use it through `ApiClient`: **Open**
   downloads a private copy (`master_qt.opened_files`) and changed copies are offered back.
-  Opening a job no longer makes its folder; the first added file does. Not yet run on the shop
-  server, which still has `47d36fc` and needs this commit before its file lists work (an older
-  server makes them say "... are unavailable"). Next: update the server, then phase 3
-  (generated documents); see Open work, move item 8.
+  Opening a job no longer makes its folder; the first added file does. The training server
+  now runs `61e366f`. Two source windows on one PC verified Job Documents upload, edit,
+  reopen, conflict handling with **Add As New File**, and removal. The server retained both
+  edits separately and recycled the removed copy. The installed 0.4.5 client signed in but
+  looked for local files. Next: test 0.4.6 on a second PC, back up documents separately and
+  continue with phase 3 (generated documents); see Open work, move item 8.
 - **Stopping point (2026-12-25, shop server install):** The shop server ran all 15 steps of the
   [Linux server install guide](./docs/linux-server-install.md) with a **training copy** of the
   workspace: Ubuntu 24.04.5 with the HWE kernel, PostgreSQL 17 with peer sign-in, Open ERP at
   `47d36fc`, the API service, firewall, shop certificate and nightly backup timer, a backup and
   restore drill and a restart test. `server_migration check` and `move` moved 22,806 records in 104
   tables. The shop PC trusts the shop certificate and signed in from the **Private Server** tab.
-  The live workspace is still the Google Drive SQLite file, and the server's document folder
-  holds only the root marker. The shop's Netgear now runs in Access Point mode under the main
+  The live workspace is still the Google Drive SQLite file. The server's document folder
+  started with only the root marker. The shop's Netgear now runs in Access Point mode under the main
   Deco (2026-12-24). The guide,
   [shop-server-hardware.md](./docs/shop-server-hardware.md) and
   [postgresql-server.md](./docs/postgresql-server.md) carry the corrections: the HWE kernel for
@@ -167,8 +174,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The startup workspace chooser (owner-requested, 2026-12-23) lists workspaces by file name with
   Employee # first; **Open Existing...** carries Create Local and Example under its arrow, and
   right-click removes a list entry. It has no parent window, so it gets its own taskbar button.
-- **Latest validation:** After the grouped document checklist, invoice packet history and
-  tour refresh, the full suite passed **all 4,207 tests in 26 groups** with `--workers 3`
+- **Latest validation:** The API document service and file lists passed the full suite on
+  2026-12-26 (4,220 passed, none failed or skipped). After the grouped document checklist,
+  invoice packet history and tour refresh, the full suite passed **all 4,207 tests in 26 groups** with `--workers 3`
   in 8 min 30 s, none skipped.
   The 0.4.5 release suite passed **all 4,204 tests in 25 groups**
   with `--workers 3` in 9 min 25 s, none skipped. A separate run passed 20 API tests on a

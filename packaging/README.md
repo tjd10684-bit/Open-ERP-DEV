@@ -31,7 +31,7 @@ selection. Validate each packaged build separately.
 ## Building a release
 
 1. Bump the version in `packages/master-front-end/src/master_front_end/__init__.py`
-   (for example, `__version__ = "0.4.5"`). That one value feeds the window title, Help >
+   (for example, `__version__ = "0.4.6"`). That one value feeds the window title, Help >
    About, the exe's file properties and the installer name.
 2. Run the full test suite, then **commit** (the source zip below is made from the last commit,
    so it must be the commit you are releasing).
@@ -72,6 +72,29 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 `collect_submodules("reportlab.graphics.barcode")`) and rebuild.
 
 ## Giving it to a coworker
+
+### Version 0.4.6 (unreleased)
+
+**Back up the database and document folder separately, save your work and close Open ERP
+before installing. Update the server first if you use one, then update all PCs sharing a
+workspace together.** Try the changes on a training copy. Use only one PC at a time for a
+shared SQLite file, and let Drive finish syncing before switching PCs.
+
+- **Stored files.** Try Manufacturing Drawings in Part Builder, Customer Documents in PO
+  Builder, Job Documents and Employee Files. **Open** works on a copy. Save in the other
+  program, return to Open ERP and choose **Send Back**. If the stored file has changed,
+  **Add As New File** keeps both versions. **Remove Selected...** and replacements in these
+  lists put the previous file in a 90-day recycle area. Recovery is manual for now.
+- **Document packets.** Job Builder and Invoice Builder group PDFs by category. Invoice
+  Builder keeps earlier combined packets under **Saved Packets...** and opens a verified
+  Downloads copy. Job Builder still asks where to save.
+- **Private server pilot, not for production.** The four lists above use the server's
+  document folder and your account permissions. Older desktops can sign in but still look
+  for local files. Other workflows, including generated PDFs and inspection workbooks, still
+  need local files. Database backups do not include documents. See the
+  [Linux server guide](../docs/linux-server-install.md) before updating.
+- The earlier workbook upgrade precautions, known limitations and rollback guidance below
+  still apply.
 
 ### Version 0.4.5
 

@@ -5,7 +5,7 @@ title = "Orientation"
 section = "Getting Started"
 prepare = "part"
 intro = """
-Open ERP 0.4.5 opens in the Qt desktop client. The sidebar groups the workflow screens, and the
+Open ERP 0.4.6 opens in the Qt desktop client. The sidebar groups the workflow screens, and the
 ribbon holds workspace, appearance, module and help commands. Follow a part build from quoting
 and ordering through traveler review, inspection and invoicing. Pages that still show the
 earlier interface are marked Legacy Tk.
@@ -60,7 +60,8 @@ prepare = "part"
 intro = """
 A saved part build records its customer, part number, revision, drawings, ordered operations and
 additional expenses. Quotes, purchase orders, travelers and inspection plans can reuse the saved
-revision. Shown: fictional example EX-200, revision A.
+revision. Shown: fictional example EX-200, revision A. In Manufacturing Drawings, Open gives you
+a copy. Save edits in your drawing program, then use Send Back Changes to update the stored file.
 """
 [[page.hotspots]]
 kind = "button"
