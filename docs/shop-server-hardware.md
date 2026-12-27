@@ -39,8 +39,9 @@ These are order-confirmed models, not hardware detected on a running server. The
 - [ ] Follow the [PostgreSQL server setup draft](./postgresql-server.md) for network checks and
   a database backup and restore test using training data. The
   [Linux server install guide](./linux-server-install.md) walks through the software install.
-  The backup and restore test with training data passed on 2026-12-25; the network checks
-  (remote access and the phone tests) are still open.
+  The backup and restore test with training data passed on 2026-12-25. Of the network checks,
+  Tailscale works from a shop PC (2026-12-27); the phone tests and access from outside the shop
+  are still open.
 
 ## Notes from the first install
 

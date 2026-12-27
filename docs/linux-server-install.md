@@ -519,7 +519,8 @@ sudo ufw status
 ```
 
 Answer `y` when `ufw enable` warns about SSH connections: the first rule keeps yours open.
-PostgreSQL stays closed to the network.
+PostgreSQL stays closed to the network. These rules don't cover Tailscale, if you add it
+([Working from outside the shop](#working-from-outside-the-shop-tailscale)).
 
 ## 12. Start the server
 
@@ -626,6 +627,73 @@ After a minute or two, connect from a PC again (step 13). On the first install t
 again about a minute after the restart. On the server,
 `systemctl status open-erp-api --no-pager` should say `active (running)`.
 
+## Working from outside the shop (Tailscale)
+
+Optional. The firewall (step 11) keeps the API on the shop network. People who work elsewhere
+reach it through [Tailscale](https://tailscale.com): each of their PCs signs in to the shop's
+Tailscale account and gets an encrypted connection to the server, with nothing opened on the
+shop's router. The server offers its shop address over Tailscale, so remote PCs use the same
+**Server URL**, certificate and sign-in as PCs in the shop.
+
+```text
+Remote PC, signed in to Tailscale
+    |   encrypted Tailscale connection
+    v
+Server: https://192.168.1.50:8443, the same address as in the shop
+```
+
+Tried on 2026-12-27 from a shop PC with Tailscale on: its connection went through Tailscale and
+Open ERP signed in. Not yet tried from outside the shop or after a server restart.
+
+**The account.** Sign up at <https://login.tailscale.com/start> with the company's email, and
+turn on two-step sign-in for it. That account owns the shop's Tailscale network, and changing
+it later is hard. Tailscale's free Personal plan is for non-commercial use, so the shop needs
+Standard ($8 per person per month when checked on 2026-12-27; see
+[pricing](https://tailscale.com/pricing)). The server doesn't count as a person, and PCs in the
+shop don't need Tailscale.
+
+**On the server:**
+
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up --advertise-routes=192.168.1.50/32 --accept-dns=false
+```
+
+`tailscale up` prints a sign-in link: open it on a PC, sign in with the company account and
+choose **Connect**. `--advertise-routes` offers only the server's own shop address (`/32`) over
+Tailscale, and `--accept-dns=false` leaves the server's name lookups as they are. Two warnings
+are expected: "IP forwarding is disabled" and "UDP GRO forwarding is suboptimally configured".
+Both are about passing traffic on to other machines, and remote PCs only talk to the server
+itself, so leave IP forwarding off. The install adds Tailscale's package source, so the monthly
+`sudo apt full-upgrade` ([Updating Open ERP](#updating-open-erp)) updates it too.
+
+**In the Tailscale admin console** (<https://login.tailscale.com/admin/machines>), open the
+server's **...** menu:
+
+1. **Edit subnet routes...**: tick the server's address and **Save**. The orange **Subnets**
+   label turns blue.
+2. **Disable key expiry**. Otherwise the server drops off Tailscale every 180 days until someone
+   signs it in again. The row then shows **Expiry disabled**.
+
+**On each remote PC:** install Tailscale from <https://tailscale.com/download/windows> and sign
+in; Windows picks up the server's address by itself. Trust the shop's certificate (step 9), then
+connect as in step 13 with the usual address. To check the path, in PowerShell:
+
+```powershell
+& "C:\Program Files\Tailscale\tailscale.exe" ping 192.168.1.50
+```
+
+It should answer `pong from ...`. A PC in the shop with Tailscale on uses it too, but the
+connection still goes straight over the shop network (`via 192.168.1.50:41641`).
+
+**The firewall doesn't cover Tailscale.** Tailscale adds its own rule ahead of ufw that lets in
+everything arriving through it (`sudo iptables -S ts-input` shows
+`-A ts-input -i tailscale0 -j ACCEPT`), so step 11's address range doesn't apply: every device
+on the shop's Tailscale network can reach the API and SSH (which still asks for a Linux
+password). Keep the Tailscale network to the owner's own devices until Tailscale's access rules
+(**Access controls** in the admin console) limit everyone else to port 8443
+([known limits](#known-limits)).
+
 ## Trying it out first
 
 For a first try, use a copy of the workspace while the shop keeps working in the desktop copy as
@@ -700,6 +768,7 @@ not PostgreSQL's.
 | On a PC: `certutil` says "Administrator permissions are needed" and `0x80070005 (WIN32: 5 ERROR_ACCESS_DENIED)` | The window isn't running as administrator. Open PowerShell with **Run as administrator**; its title bar starts with **Administrator:** (step 9). |
 | On a PC: `curl.exe` says `SEC_E_WRONG_PRINCIPAL`, or `Invoke-WebRequest` says "Could not establish trust relationship for the SSL/TLS secure channel." | Windows' own HTTPS check refuses the server's certificate ([known limits](#known-limits)). Check the connection with Open ERP instead (step 13). |
 | On a PC: "... did not answer within ... seconds" | The address is wrong, or the firewall's range doesn't include the PC (step 11). |
+| On a PC outside the shop, Open ERP can't reach the server | Tailscale isn't running or signed in on the PC, or the server's route isn't approved (its **Subnets** label is orange in the admin console). `tailscale ping` should answer ([Working from outside the shop](#working-from-outside-the-shop-tailscale)). |
 | On a PC: "... is not running or refused the connection" | The API is stopped: `sudo systemctl start open-erp-api`. |
 | On a PC: "The Open ERP API returned an error (400)."; `curl` says `Invalid host header` | The URL's address isn't `OPEN_ERP_PILOT_HOST` in `api.env`. |
 | "Peer sign-in needs a PostgreSQL login named after this Linux account" | The command ran as your own login. Put `sudo -u openerp -H` in front of it. |
@@ -724,8 +793,13 @@ not PostgreSQL's.
   document action still uses a folder on the PC.
 - **Always start with a move** (step 6): a server started on an empty database doesn't create
   every table yet.
-- **One address only.** The API answers on one address, so there is no access from outside the
-  shop (Tailscale) and no server name yet.
+- **One address only.** The API answers on the server's shop address only. PCs outside the shop
+  reach that address through Tailscale
+  ([Working from outside the shop](#working-from-outside-the-shop-tailscale)); the server's own
+  Tailscale address (`100.x.x.x`) and a server name don't work yet.
+- **No Tailscale access rules yet.** Tailscale traffic gets past the firewall, so every device
+  on the shop's Tailscale network can reach the API and SSH. Keep it to the owner's own devices
+  until access rules limit everyone else to port 8443.
 - **The desktop copy isn't locked after the switch.** Nothing stops a PC from opening the old
   Google Drive workspace; work entered there never reaches the server. Remove it from each PC's
   workspace list (right-click it in the workspace chooser) once the shop uses the server.

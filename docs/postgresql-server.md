@@ -44,8 +44,12 @@ order-confirmed parts and first power-on checklist.
 - [ ] **WAN (away from the shop):** Install Tailscale on the Linux server and on each
   approved remote phone or computer. Permit access to the ERP application only, not
   PostgreSQL or file shares. No router port forwarding or static public IP is needed.
+  (2026-12-27: on the server and the dev PC, set up as in the
+  [Linux guide](./linux-server-install.md#working-from-outside-the-shop-tailscale). Access
+  rules that limit other people to the ERP application aren't set yet.)
 - [ ] Test the application from a phone on shop Wi-Fi, then from outside the shop with
-  Wi-Fi disabled and Tailscale connected.
+  Wi-Fi disabled and Tailscale connected. (2026-12-27: a shop PC signed in through
+  Tailscale; phones and outside the shop not tried yet.)
 
 ### First shop visit (before the server is installed)
 

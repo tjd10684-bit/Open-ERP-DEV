@@ -26,6 +26,19 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Stopping point (2026-12-27, remote access through Tailscale):** The shop server joined a
+  Tailscale network on the Standard plan, owned by the company email account (the free
+  Personal plan is for non-commercial use). It offers only its shop address
+  (`192.168.68.73/32`; route approved, key expiry disabled, IP forwarding off,
+  `--accept-dns=false`), so remote PCs keep the same Server URL and certificate. The dev PC,
+  with Tailscale on, reached the API through it: the connection came from its Tailscale address,
+  `tailscale ping` went direct over the shop network, and Open ERP signed in. Tailscale's own
+  `ts-input` rule accepts everything on `tailscale0` ahead of ufw, so step 11's range doesn't
+  apply there and SSH is reachable too. Written up in the Linux guide's
+  [Working from outside the shop](./docs/linux-server-install.md#working-from-outside-the-shop-tailscale).
+  Next: try it from outside the shop (the owner's programming machine, or a phone with Wi-Fi
+  off), then write Tailscale access rules (everyone else reaches port 8443 only) before inviting
+  the remote tester.
 - **0.4.6 published (2026-12-26):** Built and published from the dev PC as the standard
   Latest (see Latest tester release). The first attempt, on another PC, was stopped: a
   Windows file lock interrupted its dashboard run, and the stopped rerun reported 12
@@ -530,11 +543,13 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Code...**, the wizard on the Private Server tab with step-by-step checks that say what failed
   (can't reach the server, certificate doesn't match the code, different workspace, sign-in), and
   a server change so it hands out its authority (today `server.pem` holds only the server
-  certificate, which is why step 9C uses `scp`). (2) Remote employees over Tailscale, once the
-  server accepts a second address (one address only today: firewall, `OPEN_ERP_BIND_ADDRESS`,
+  certificate, which is why step 9C uses `scp`). (2) Remote employees over Tailscale. Since
+  2026-12-27 the server offers its shop address over Tailscale
+  ([guide](./docs/linux-server-install.md#working-from-outside-the-shop-tailscale)), so remote
+  PCs use the same address and the code needs only that one; the wizard should say when
+  Tailscale isn't running. A second server address (firewall, `OPEN_ERP_BIND_ADDRESS`,
   `OPEN_ERP_PILOT_HOST` and the certificate; see
-  [Known limits](./docs/linux-server-install.md#known-limits)): the code carries both addresses,
-  and the wizard tries the shop address first and says when Tailscale isn't running. (3) Invites.
+  [Known limits](./docs/linux-server-install.md#known-limits)) is no longer needed for it. (3) Invites.
 
   **Starting points:** `ApiClient.for_server` in
   [client.py](./packages/erp-api/src/erp_api/client.py) trusts only Windows' list today;
@@ -578,7 +593,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   server hardware has arrived; the owner plans to move off the Google Drive SQLite workspace within
   a few weeks. Write the plan into [postgresql-server.md section 6](./docs/postgresql-server.md#6-migrating-an-existing-sqlite-database)
   and roadmap item 5, then build it and rehearse it on a scratch database and folder on the server.
-  SQLite stays the production database until cutover day.
+  SQLite stays the production database until cutover day. **Remote access first (2026-12-27):**
+  the owner works away from the shop most days, so Open ERP must work over Tailscale from
+  outside the shop before cutover; so far it has only been tried from a shop PC.
   1. **One true copy.** Close Open ERP on every PC, let Drive finish syncing, then compare the
      save stamps and recent snapshots. The tool refuses a copy that `sync_guard.check_stale`
      flags. On 2026-12-23 an out-of-date copy had overwritten about two days of shop-PC work
