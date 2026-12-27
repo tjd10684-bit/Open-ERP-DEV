@@ -26,12 +26,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **0.4.6 release candidate (2026-12-26):** The release suite passed on the dev PC (see
-  Latest validation), and Setup is built from the "Prepare Open ERP 0.4.6 for testers"
-  commit. The owner tries the installer before it is tagged `v0.4.6` and published; the
-  Latest installer remains 0.4.5 until then. The first attempt, on another PC, was stopped:
-  a Windows file lock interrupted its dashboard run, and the stopped rerun reported 12
-  infrastructure failures, including Python subprocesses exiting with code 3221225794.
+- **0.4.6 published (2026-12-26):** Built and published from the dev PC as the standard
+  Latest (see Latest tester release). The first attempt, on another PC, was stopped: a
+  Windows file lock interrupted its dashboard run, and the stopped rerun reported 12
+  infrastructure failures, including Python subprocesses exiting with code 3221225794. The
+  training server's `61e366f` has the same server code as `v0.4.6`. Next: update the shop
+  PC to 0.4.6 and try its file lists against the training server.
 - **Stopping point (2026-12-26, the API serves document files):** Owner decision
   ([ADR 0029](./docs/adr/0029-api-serves-document-files.md)): screens reach the document folder
   through the API in both modes, not a network share. Phases 1 and 2 of 5 are built. The API's
@@ -138,7 +138,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   passed the API tests; `tests/test_linux_server_kit.py` keeps the kit in step with the code.
   The first real install, with a training copy, followed it on 2026-12-25. Use v0.4.5 or newer for the kit.
   The guide's "Known limits" lists what it does not cover yet.
-- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.5)
+- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.6)
   to every tester; 0.3.0 (Tk) stays available for rollback. Tk stays frozen until removal.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
   publishing. The workspace chooser remains available, so select a training
@@ -258,7 +258,16 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Certificate saves and new POs now get strictly increasing timestamps
   (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
   sorting correct. The live dashboard retries while the open page is reading its snapshot.
-- Latest tester release: **[0.4.5](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.5)**,
+- Latest tester release: **[0.4.6](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.6)**,
+  published as the standard Latest on 2026-12-26 (local time) from `613acf8`, tagged `v0.4.6`
+  here. It adds the API's stored-file lists (Part Builder drawings, PO customer documents, job
+  documents and employee files) and grouped document packets. The anonymous Latest endpoint
+  and the app's own checker return `v0.4.6` (installable, checksum found). Setup, the source
+  zip and `SHA256SUMS.txt` were downloaded anonymously and matched the local files. The packaged
+  legacy self-test passed all 18 modules. Setup installed 0.4.6 on the dev PC and the packaged
+  app started; the owner approved it before publishing. A packaged upgrade from 0.4.5 and the
+  file lists from an installed client remain to be checked on the shop PC.
+- Previous tester release: **[0.4.5](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.5)**,
   published as the standard Latest on 2026-12-24 (local time) from `0e91790`, tagged `v0.4.5`
   here. Both 0.4.4 and 0.4.5 update checkers found the installable release. The 0.4.4
   downloader verified Setup anonymously; the public source zip and `SHA256SUMS.txt` also
@@ -270,7 +279,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   with offline OCR. The approved callout reopened at 60.000 to 60.030 mm in the workbook.
   A simulator module installed, opened setup and returned 1.25 mm. The temporary installation
   and test files were removed. Real measuring hardware and the shop server remain untested.
-  **0.4.4**, **0.4.3**, **0.4.2** and **0.4.1** remain
+  **0.4.5**, **0.4.4**, **0.4.3**, **0.4.2** and **0.4.1** remain
   available; **0.4.0** stays a manual-download pre-release; **0.3.0** (2026-12-16, Tk) is the
   rollback. The version lives in
   `packages/master-front-end/src/master_front_end/__init__.py`.
