@@ -197,7 +197,7 @@ The repository is public, so no GitHub login is needed. The last command lists t
 versions, newest first. Switch to the desktops' version, for example:
 
 ```bash
-sudo git checkout v0.4.5
+sudo git checkout v0.4.6
 ls packaging/linux
 ```
 
@@ -209,8 +209,8 @@ here: the code belongs to the administrator, and git refuses to work on it other
 
 If a PC runs Open ERP from the source code rather than the installer, use its commit instead of
 a version name: `git log -1 --format=%h` in that PC's code folder shows it, for example
-`61e366f`, and `sudo git checkout 61e366f` switches the server to it. That commit includes the
-document service. The 0.4.6 desktop is a source build, not a released installer yet.
+`61e366f`, and `sudo git checkout 61e366f` switches the server to it. Version 0.4.6 is the
+first with the document service.
 
 Now create the server's own Python and install the server parts, still in `/opt/open-erp/code`:
 
@@ -461,9 +461,15 @@ scp you@192.168.1.50:/etc/open-erp/tls/shop-ca.crt .
 certutil -dump shop-ca.crt
 ```
 
+The first time a PC connects, `scp` asks `Are you sure you want to continue connecting
+(yes/no/[fingerprint])?`. Type the whole word `yes`; anything else, such as `y`, only asks
+again. Then it asks for your Linux password. Use a PowerShell window opened from the Start
+menu: one started by another program, such as VS Code, can stop at this question.
+
 Check that its `Cert Hash(sha256)` line, near the end of the long output, matches the one the
 script printed; that proves the file wasn't swapped on the way. Then trust it, from a PowerShell
-window opened with **Run as administrator**, in the same folder:
+window opened with **Run as administrator**, in the same folder. Its title bar starts with
+**Administrator:**; the `C:\WINDOWS\system32>` prompt alone doesn't mean it is one.
 
 ```powershell
 certutil -addstore -f Root shop-ca.crt
@@ -652,15 +658,15 @@ certificates, the settings and the services stay as they are.
 Update the server and the desktops together, to the same version, server first: an updated
 PC expects the newer server's features (its file lists say "... are unavailable: Not Found" on an
 older server). The 0.4.5 desktop can sign in to a 0.4.6 server but still looks for job documents
-on the PC. To test the server's file lists, use matching source builds with the document
-service. Replace `61e366f` below with your desktop's commit or published tag before updating:
+on the PC; the server's file lists need 0.4.6 or newer on the desktops too. Replace `v0.4.6`
+below with the desktops' version (or commit) before updating:
 
 ```bash
 sudo systemctl start open-erp-backup
 sudo systemctl stop open-erp-api
 cd /opt/open-erp/code
 sudo git fetch --tags
-sudo git checkout 61e366f
+sudo git checkout v0.4.6
 sudo /opt/open-erp/venv/bin/pip install -c packaging/linux/server-constraints.txt setuptools
 sudo /opt/open-erp/venv/bin/pip install --no-build-isolation -r packaging/linux/server-requirements.txt
 sudo cp packaging/linux/open-erp-api.service packaging/linux/open-erp-backup.service packaging/linux/open-erp-backup.timer /etc/systemd/system/
@@ -690,6 +696,8 @@ not PostgreSQL's.
 | `address already in use` in the API log | Another program uses port 8443. |
 | A missing file in `/etc/open-erp/tls` in the API log | Run the certificate script (step 9). |
 | On a PC: "The server's HTTPS certificate could not be verified." | The PC doesn't trust the shop's certificate (step 9), or the URL's address isn't the certificate's. |
+| On a PC: `scp` keeps answering "Please type 'yes', 'no' or the fingerprint:" | Type the whole word `yes` (step 9). |
+| On a PC: `certutil` says "Administrator permissions are needed" and `0x80070005 (WIN32: 5 ERROR_ACCESS_DENIED)` | The window isn't running as administrator. Open PowerShell with **Run as administrator**; its title bar starts with **Administrator:** (step 9). |
 | On a PC: `curl.exe` says `SEC_E_WRONG_PRINCIPAL`, or `Invoke-WebRequest` says "Could not establish trust relationship for the SSL/TLS secure channel." | Windows' own HTTPS check refuses the server's certificate ([known limits](#known-limits)). Check the connection with Open ERP instead (step 13). |
 | On a PC: "... did not answer within ... seconds" | The address is wrong, or the firewall's range doesn't include the PC (step 11). |
 | On a PC: "... is not running or refused the connection" | The API is stopped: `sudo systemctl start open-erp-api`. |

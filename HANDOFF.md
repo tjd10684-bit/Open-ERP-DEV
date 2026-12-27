@@ -26,11 +26,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **0.4.6 prepared, not published (2026-12-26):** The owner stopped the release before
-  building Setup. The source version and tour are 0.4.6; the Latest installer remains
-  0.4.5. No 0.4.6 tag yet. Rerun the full suite before building: a Windows file lock
-  interrupted the first dashboard run, and the stopped rerun reported 12 infrastructure
-  failures, including Python subprocesses exiting with code 3221225794.
+- **0.4.6 release candidate (2026-12-26):** The release suite passed on the dev PC (see
+  Latest validation), and Setup is built from the "Prepare Open ERP 0.4.6 for testers"
+  commit. The owner tries the installer before it is tagged `v0.4.6` and published; the
+  Latest installer remains 0.4.5 until then. The first attempt, on another PC, was stopped:
+  a Windows file lock interrupted its dashboard run, and the stopped rerun reported 12
+  infrastructure failures, including Python subprocesses exiting with code 3221225794.
 - **Stopping point (2026-12-26, the API serves document files):** Owner decision
   ([ADR 0029](./docs/adr/0029-api-serves-document-files.md)): screens reach the document folder
   through the API in both modes, not a network share. Phases 1 and 2 of 5 are built. The API's
@@ -60,8 +61,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   the board's network ports, a check for a minimized install, matching a source-run desktop's
   commit, linking the first administrator to an employee, copying only the document root marker
   for a trial, Windows' own HTTPS tools refusing the certificate, and signing out before the
-  restart test. On 2026-12-26 the second PC connected too (step 9C done). Next: merge that PC's
-  guide notes and the server follow-ups (Open work).
+  restart test. On 2026-12-26 the second PC connected too (step 9C done; its tips are in the
+  guide). Next: the server follow-ups (Open work).
 - **Stopping point (2026-12-24, after 0.4.5):** Qt Invoice Builder and Job Builder group
   packet PDFs by category. Invoice Builder keeps each combined PDF under the customer's
   `INVOICES/<year>/DOCUMENT PACKETS/<number> - <invoice ID>` folder and opens a verified
@@ -174,7 +175,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The startup workspace chooser (owner-requested, 2026-12-23) lists workspaces by file name with
   Employee # first; **Open Existing...** carries Create Local and Example under its arrow, and
   right-click removes a list entry. It has no parent window, so it gets its own taskbar button.
-- **Latest validation:** The API document service and file lists passed the full suite on
+- **Latest validation:** The 0.4.6 release suite on the dev PC ran **4,220 tests in 26
+  groups** with `--workers 3` in 9 min 11 s, none skipped. 4,219 passed; the Qt document
+  folder relocation test timed out again (`test_document_menu.py`, as on 2026-12-24) and
+  its file passed alone (6 tests). The API document service and file lists passed the full suite on
   2026-12-26 (4,220 passed, none failed or skipped). After the grouped document checklist,
   invoice packet history and tour refresh, the full suite passed **all 4,207 tests in 26 groups** with `--workers 3`
   in 8 min 30 s, none skipped.
@@ -446,8 +450,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - [x] **Trust the shop server's certificate on the other PCs (step 9C, 2026-12-25).**
   **Done (2026-12-26):** the second PC also trusts the shop certificate authority and connects
   to the server from the **Private Server** tab; no Open ERP or API changes were needed. Its
-  notes for the guide's troubleshooting and PC connection steps are still on that PC, to be
-  pushed and merged. The shop
+  two tips are now in the guide's step 9 and Troubleshooting: type the whole word `yes` at
+  `scp`'s first question, and run `certutil` in a window whose title starts with
+  **Administrator:** (otherwise `0x80070005`). The shop
   server now runs a **training copy** of the workspace at `https://192.168.68.73:8443` (all 15
   steps of the [Linux guide](./docs/linux-server-install.md) done on 2026-12-25; the live
   workspace is still the Google Drive SQLite file). For any further PC, do this once
@@ -496,6 +501,70 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   3. **First administrator without an employee.** `auth_admin` creates the setup administrator
      with no employee link, so records show the username. Guide step 7 now adds `--employee`;
      consider asking for the employee number when creating the first administrator.
+- [ ] **Connection wizard for new PCs and remote employees (planned 2026-12-26).** Trusting the
+  shop server on a PC (step 9C above) takes `scp` with a Linux login, a by-eye fingerprint check
+  and an administrator window. Replace it with "paste a connection code, then sign in".
+  **Decided (2026-12-26):**
+  - **Open ERP keeps its own copy of each server's certificate authority**, saved with the
+    server profile (beside `server-workspaces.json`), not in the Windows trusted list: no
+    administrator, no Windows pop-up, other programs unaffected, and the same approach suits
+    Android, whose apps ignore user-added certificates by default. PCs that already trust the
+    shop authority through Windows keep working.
+  - **An administrator's connection code** carries the server address and the authority's
+    SHA-256 fingerprint. The wizard downloads the authority from the server, refuses it unless
+    the fingerprint matches the code, saves it, then signs in. The code isn't secret but must
+    come from the administrator (text or email); it stays the same for every PC until the
+    authority expires (2036-12-22).
+  - **Invites** (the person sets their own password from a one-time code) wait for a later phase.
+
+  **Phases:** (1) Shop network: the saved per-server authority, **Server Accounts > Connection
+  Code...**, the wizard on the Private Server tab with step-by-step checks that say what failed
+  (can't reach the server, certificate doesn't match the code, different workspace, sign-in), and
+  a server change so it hands out its authority (today `server.pem` holds only the server
+  certificate, which is why step 9C uses `scp`). (2) Remote employees over Tailscale, once the
+  server accepts a second address (one address only today: firewall, `OPEN_ERP_BIND_ADDRESS`,
+  `OPEN_ERP_PILOT_HOST` and the certificate; see
+  [Known limits](./docs/linux-server-install.md#known-limits)): the code carries both addresses,
+  and the wizard tries the shop address first and says when Tailscale isn't running. (3) Invites.
+
+  **Starting points:** `ApiClient.for_server` in
+  [client.py](./packages/erp-api/src/erp_api/client.py) trusts only Windows' list today;
+  `ServerProfiles` in
+  [workspace_connection.py](./packages/master-front-end/src/master_front_end/workspace_connection.py);
+  the Private Server tab in [connection.py](./packages/master-qt/src/master_qt/connection.py); the
+  Agent API's one-time pairing code is a precedent for handling codes. Still open: the code's form
+  (text to paste, a file, or a QR code for phones) and how the server hands out its authority (a
+  route open before sign-in, or the full chain in the HTTPS handshake).
+- [ ] **Server status for administrators, plus Cockpit (planned 2026-12-26).** Today, checking
+  whether last night's backup worked, how much disk is left or when the certificate expires takes
+  SSH (`journalctl -u open-erp-backup`, `df -h`, `openssl x509 -enddate`). **Decided (2026-12-26):**
+  - **Cockpit for the machine:** CPU, memory, disk, services (restart `open-erp-api`), logs and
+    Ubuntu updates in a browser at `https://<server>:9090`, signed in with the Linux login. Add it
+    to the [Linux guide](./docs/linux-server-install.md) as an optional step. Open port 9090 only
+    to the shop range, like 8443 in step 11. Cockpit's own certificate is self-signed, so the
+    browser warns until it gets one from the shop authority (after follow-up 1 above).
+  - **A window in Open ERP for the business side:** **Database > Server Status...**, beside
+    Server Accounts in [shell.py](./packages/master-qt/src/master_qt/shell.py), for the Admin role.
+    It refreshes every 30 seconds while open and says OK / needs a look / problem in words, not
+    only colors. Not a web page served by the API (a browser sign-in would be a new door to
+    protect) and not a Cockpit add-on (JavaScript, and a Linux login instead of an Open ERP one).
+
+  **What it shows:** API running and its version (`/health`); database type (`/v1/workspace`) and
+  size; the last nightly backup (newest `open-erp-*.dump` in `OPEN_ERP_POSTGRES_BACKUP_DIR`: time
+  and size, warning when older than about a day; on PostgreSQL the API can take a backup but not
+  list them, see [maintenance.py](./packages/erp-api/src/erp_api/maintenance.py)); free space for
+  the backup and document folders (warning below 10%); when the server certificate expires
+  (2029-03-30 for the one made at install; 825 days each time it's renewed; warning 60 days ahead)
+  and when the shop authority does (2036-12-22); how many people are signed in (as in Server
+  Accounts > Signed In Now); failed sign-ins; errors in the last 24 hours.
+
+  **Phases:** (1) One admin-only route that returns a snapshot of what the API can read itself
+  (version, database, backups, disk, certificates, sessions), and the Qt window. The certificate
+  path reaches Uvicorn on its command line in `open-erp-api.service`, not the app, so the route
+  needs it in `api.env`. (2) Record failed sign-ins (today only short-lived rate-limit counts in
+  `erp_login_attempts`, see `sign_in` in
+  [accounts.py](./packages/erp-api/src/erp_api/accounts.py)) and keep recent API errors (today only
+  in `journalctl -u open-erp-api`). (3) Maybe charts over time (sign-ins, requests per day).
 - [ ] **Next: move the shop workspace to the PostgreSQL server, database and documents.** The
   server hardware has arrived; the owner plans to move off the Google Drive SQLite workspace within
   a few weeks. Write the plan into [postgresql-server.md section 6](./docs/postgresql-server.md#6-migrating-an-existing-sqlite-database)

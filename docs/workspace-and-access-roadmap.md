@@ -26,6 +26,11 @@ of shipped features. Mark items complete after their acceptance checks pass.
   the API as part of replacing the current picker authorization callback.
 - [x] For server workspaces, verify HTTPS certificates and refuse redirects; the desktop
   never needs PostgreSQL credentials.
+- [ ] Add a connection wizard for new PCs (decided 2026-12-26). An administrator's connection
+  code carries the server address and the shop certificate authority's fingerprint; Open ERP
+  downloads the authority, refuses it unless it matches, and keeps its own copy per server, with
+  no administrator rights or Windows trusted list. Then Tailscale addresses for remote employees,
+  then invites where people set their own password. Plan in the HANDOFF's Open work.
 - [x] Verify existing SQLite workspaces, legacy workspace-ID creation, startup flow,
   and that choosing an example workspace remains isolated from live data.
 
@@ -174,6 +179,11 @@ behavior is unchanged.
 - [ ] Check server and desktop compatibility on connect: a contract number that changes with
   requests, fields or tables, so a mismatched PC or server says which side to update instead of
   failing midway. Keep contract changes additive and update the server first.
+- [ ] Add a server status window for administrators (decided 2026-12-26): API and database,
+  last nightly backup, free disk space, certificate expiry, who is signed in, failed sign-ins and
+  recent errors, refreshed while open. It lives in Open ERP (Database > Server Status...), not a
+  web page; Cockpit covers the machine itself (CPU, memory, services, updates). Plan in the
+  HANDOFF's Open work.
 
 **Current stage:** Phase 2 is complete for the private setup pilot. Phase 3 serves every desktop
 screen and the Database menu's settings, document and backup commands (batches A to D) with the

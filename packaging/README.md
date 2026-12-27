@@ -73,7 +73,7 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
-### Version 0.4.6 (unreleased)
+### Version 0.4.6
 
 **Back up the database and document folder separately, save your work and close Open ERP
 before installing. Update the server first if you use one, then update all PCs sharing a
