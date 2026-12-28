@@ -89,9 +89,8 @@ printing a batch; generating a label does not send jobs directly to the printer.
 In **Quality Builder > Job Info**, click **Scan Material Tag**, then scan with a handheld
 scanner configured as a keyboard/HID device with QR enabled. An Enter suffix automatically
 looks up the tag; scanners without Enter can use **Use Tag** (Tab-suffixed scans also work with
-the button). The scan fills the certificate number and retrieves its existing PDF, without
-copying or saving the job automatically. Review the supplier and heat/lot shown below the scan
-field, then **Create Job** or **Save Job**.
+the button). Review the supplier and heat/lot. In Qt, confirming saves the link to the
+existing PDF on the open job. In the older Tk client, use **Create Job** or **Save Job**.
 
 The QR contains `OPEN-ERP:CERT:<internal UUID>`, not a file path or supplier-issued cert number.
 It only resolves in a database containing that record. Repeat supplier numbers cannot select
@@ -129,8 +128,8 @@ did, the save is refused with a "changed by someone else" message: refresh and r
 In API mode (the default; `OPEN_ERP_API=0` turns it off), the registry screen lists, opens,
 registers and saves certificates through the API. A new PDF is uploaded (50 MB limit) and
 the API host copies it into `200 MATERIAL CERTS`; a PDF already in that folder is registered in
-place after a content-hash check. The API host and every desktop must use the same Document
-Folder. Opening PDFs and printing labels stay on the desktop.
+place after a content-hash check. In Qt, the host checks the PDF when attaching a certificate
+to a job. Opening a PDF downloads a copy; the host generates labels. Neither requires a shared drive.
 
 In **Quality Builder > Job Info**, open a job and use **Choose from Library...** or scan a
 tag. Confirming saves the cert number, internal ID and relative PDF link without copying
@@ -152,14 +151,14 @@ job link cannot be deleted from the library. Removing or correcting a link is no
 certificate. Quality Builder jobs come from `inspection_certificate_links`
 (`material_certificates.inspection_links`): one row per job workbook, keyed by its
 folder-relative path, with the certificate ID, inspection record ID, PO, customer, part,
-revision, quantity and inspection date. **Save Job** records the row through the API when the
+revision, quantity and inspection date. The API records the row on a full job save when the
 job names one material certificate by its library ID, replacing that job's earlier row.
 **Rebuild Index...** reads every job workbook in the Document Folder, skipping templates,
 Office lock files and recycled files. A workbook that names a library ID links to it. An older
 job whose copied PDF has the same sha256 as a library PDF links to that certificate, or is a
 *possible* match when several material lines share the PDF. A blank customer comes from the
 job's `100 CUSTOMERS\CODE - Name` folder. Rebuild replaces only the rows of workbooks it read,
-keeps the rows of workbooks it could not see or read, and never replaces a Save Job row newer
+keeps the rows of workbooks it could not see or read, and never replaces an index row newer
 than the workbook. It never edits a workbook. The API adds saw scans and Material Planner
 lines; see the erp-api README.
 

@@ -245,7 +245,7 @@ for the PDFs themselves.
 
 For private-server workspaces, update the server and desktops together. Older v1 servers
 still support invoice quantity checks, but batch traveler previews and conflict-checked
-Finance scenario saves require an updated server.
+Finance scenario saves and Qt inspection jobs require an updated server.
 
 In Qt, right-click a part in Master Schedule or Job Builder and choose **Open in Part Builder...**
 to open that revision. On the [Shop Board](./packages/master-schedule/README.md#shop-board),
@@ -258,6 +258,11 @@ counts. Saving the plan or reopening the waiting job adds the first matching pla
 replacing an existing plan, measurements or production counts. Inspection
 workbooks and new traveler folders use part + PO/release names, not quantity/due date, with
 stable internal IDs preventing collisions. See [Quality Builder](./packages/inspection-front-end/README.md).
+
+Qt Quality Builder opens and saves inspection jobs through the workspace's API. **Load Job**
+browses that workspace's document folder, not arbitrary files on the PC. A measuring station
+can record results without a shared drive. Editing reusable plans, viewing linked drawings
+and images, and generating inspection reports still require access to the files on the PC.
 
 In Qt [Invoice Builder](./packages/invoicing/README.md), **Gather Documents...** lets you
 check whole categories or individual PDFs. **Combine and Open** saves a new version in the

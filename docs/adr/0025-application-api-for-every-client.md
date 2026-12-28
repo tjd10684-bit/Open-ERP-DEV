@@ -3,6 +3,8 @@
 **Status:** Accepted, pilot in progress (`api-pilot` branch)
 **Date:** 2026-12-14
 **Supersedes:** the "Desktop-to-PostgreSQL" part of ADR 0023
+**Follow-up:** [ADR 0029](./0029-api-serves-document-files.md) tracks which file operations
+have moved off the desktop since this pilot, including inspection jobs and traveler sync.
 
 ## Context
 

@@ -1,6 +1,6 @@
 # ADR 0029: The Open ERP API serves the document folder
 
-**Status:** Accepted; phases 1 and 2 built (2026-12-26), phase 3 mostly built (2026-12-28)
+**Status:** Accepted; phases 1 and 2 built, phase 3 mostly built, phase 4 in progress (2026-12-28)
 **Date:** 2026-12-26
 **Builds on:** ADR 0020 (app-managed document storage), ADR 0025 (one API for every client)
 **Replaces:** the network-share option in HANDOFF's "Decide file security"
@@ -46,6 +46,12 @@ Files are limited to 500 MB. An added file never replaces another: a taken name 
    person may **Save on this PC only**: the API sends the document back without filing it. For a
    packet, the API lists the saved PDFs the role can read, the person checks the ones to
    include, and the API combines only files it gathered that haven't changed since.
+7. **Inspection jobs are records, not editable downloads.** The API keeps the `.xlsx` file
+   and exchanges the plan, batch, parts, measurements and documents as JSON through
+   [`/v1/inspection-jobs`](../../packages/erp-api/README.md#inspection-jobs). Clients need
+   neither Excel nor a desktop UI toolkit to work with a job. The folder-relative path names
+   the job; the workbook's sha256 identifies the version. Excel copies are for viewing only:
+   Send Back refuses to replace an inspection job. Make changes in Quality Builder.
 
 ## Rollout
 
@@ -54,12 +60,15 @@ Files are limited to 500 MB. An added file never replaces another: a taken name 
    documents, Job Builder job documents and Employee Registry files (`master_qt.document_panel`,
    `master_qt.opened_files`).
 3. **Mostly done (2026-12-28):** generated documents (decision 6). Still on the PC: the Shop
-   Board card's document list and Quality's inspection summary and asset reports. The frozen Tk
+   Board card's document list and Quality's full, summary and asset reports. The frozen Tk
    screens keep their own packet dialog.
 4. **In progress (2026-12-28):** the rest, one area at a time. Done: material certificates
    (registering, New Material Line, Open PDF and Material Label go through the API; labels are
-   filed in a `Labels` folder beside the certificate, which Material Library may write). Left:
-   Quality Builder workbooks and reports, the board's drawing lookup and card documents, PO
+   filed in a `Labels` folder beside the certificate, which Material Library may write).
+   Quality Builder step 1 is built: the API opens, prepares and saves job workbooks, including
+   traveler sync, certificate attachments, production counts and Material Recall links.
+   Step 2 moves reusable plans, filling waiting jobs, drawings and images; step 3 moves
+   inspection reports and asset lists. Other areas left: the board's drawing lookup and card documents, PO
    supporting files, finance files, the inbox, Part Builder's Save As drawing copy, folder
    cleanup, Crystal Ball reports and folder moves after renames.
 5. Copy the Drive tree to the server, check every file's hash, and retire the Drive copy.
@@ -72,7 +81,9 @@ Files are limited to 500 MB. An added file never replaces another: a taken name 
   workspace with unsent changes asks first.
 - A server workspace's folder can't be browsed in File Explorer from a PC.
 - Server documents need their own backup; the nightly timer covers the database only.
-- Until phase 4, the other document actions still use a folder on the PC. On a trial server they
-  reach the PC's own copy, not the server's. Generated documents already go to the server's.
-  Material Recall's **Rebuild Index** reads the server's folder, so until the documents move
-  there it lists a PC's jobs only once Quality Builder saves them.
+- Job details, counts and recovered results use version checks. Routine measurement saves
+  replace the whole job without a version check: use one measuring station per job at a time.
+- Until phase 4 is complete, actions not yet moved still use the PC's folder. Saving a plan
+  there cannot fill jobs in a different server folder. Opening a waiting job checks for a
+  matching plan on the API host. Load Job and Material Recall's **Rebuild Index** see only
+  the workspace's folder; neither imports workbooks from a PC.

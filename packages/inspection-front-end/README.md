@@ -226,11 +226,18 @@ report or database record is required or created. A loaded job takes priority; u
 
 ## Scan a traveler to start inspection
 
+In the Qt suite, the [inspection job API](../erp-api/README.md#inspection-jobs) keeps the
+workbook in the connected workspace's document folder. This is the local API for single-user
+work and the shop server for a server workspace. The PC can record measurements and review
+results without a shared drive. Keep Excel copies for viewing only; Send Back cannot replace
+an inspection job. Use one measuring station per job: routine measurement saves replace the
+whole workbook, unlike version-checked edits, counts and recovered results.
+
 In the main Open ERP suite, **Create Traveler / Update Traveler** also creates or updates
 the inspection workbook. **Inspection plan needed** means the job can record material,
 production counts and job details while QC prepares the characteristics. In Qt, saving the
-part revision's plan fills matching waiting jobs in its folder. Opening a waiting job or
-updating the traveler also checks for a plan. Jobs with a plan or measurements keep them.
+part revision's plan fills matching waiting jobs in the PC's folder. Opening a waiting job or
+updating the traveler checks for a plan on the API host. Jobs with a plan or measurements keep them.
 An unrelated plan with a different part, revision or customer is not substituted.
 New workbooks are prefilled with the available PO, part, revision and ordered quantity;
 inspection date and material certificate remain for the user to enter, and the inspector is
@@ -284,7 +291,10 @@ shared Sunday-first date picker used across Open ERP.
 
 ## Inspector
 
-**Inspector** on Job Info is a read-only pull-down of the active people in the shared Employee
+In Qt, Job Info shows the saved **Inspector**, or the signed-in employee if none is saved.
+Use **Edit Job...** to change the inspector, date or quantity.
+
+In the older Tk client, **Inspector** on Job Info is a read-only pull-down of the active people in the shared Employee
 Registry (`employee_registry`), refreshed each time it opens, so names are spelled consistently.
 Only the name text is stored in the workbook (batch header and each part/measurement), so an
 inspection keeps the inspector it was made with after a rename or deactivation.
@@ -319,9 +329,9 @@ Changing an existing plan/job form still asks for confirmation. A saved inspecti
 be cleared with **New Job** first. Invalid/unknown codes, closed or missing PO lines,
 unavailable builds and travelers out of sync with the PO are rejected explicitly. Update the
 traveler in Job Builder before scanning an out-of-sync record. Lookups use the currently
-selected database, so the same database and document root must be available on the inspection
-machine. Older PDFs need regeneration to gain a QR; a QR resolves current saved data rather
-than preserving a historical printed quantity.
+selected workspace. The older Tk client needs the document root on the inspection
+machine; Qt looks up the job on the API host. Older PDFs need regeneration to gain a QR;
+a QR resolves current saved data rather than preserving a historical printed quantity.
 
 Blanket releases appear with their permanent reference (e.g. `78051-R01`) in matching-PO
 choices and traveler scans. New inspections use that reference in the PO field, workbook
@@ -355,8 +365,10 @@ python -m inspection_front_end
 - `src/inspection_front_end/modules/` — non-GUI logic: Excel-backed storage, PDF plan scanning, report generation, balloon/characteristic bookkeeping, tool lookups, audio chimes.
 - `src/inspection_front_end/stores.py` — where Quality Builder reads shared records (part builds,
   POs, jobs/travelers, certificates, customers, employees, Metrology assets). Defaults use the
-  selected database; in API mode (the default) the Open ERP shell swaps in API-backed stores. Inspection
-  workbooks, plans, drawings and reports always stay in the local document folder.
+  selected database; in API mode (the default) the Open ERP shell swaps in API-backed stores.
+- `src/inspection_front_end/job_service.py` — toolkit-independent job lookup, preparation,
+  synchronization and versioned workbook reads and writes for the API. Reusable plan editing,
+  drawings, images and report generation still use the PC's document folder.
 - `modules/report_paths.py` owns the shared inspection-report filenames. Asset reports use
   these names without importing the full report generator; the full generator reuses the
   asset-list content. Existing report paths and PDF contents are unchanged.
@@ -397,7 +409,7 @@ python -m inspection_front_end
   entered Part IDs are preserved. In Process checks remain temporary and do not resume final
   inspection history.
 - Normal window close waits for confirmed measurements' background writes. If writing fails,
-  **Retry** tries again (close the workbook in Excel first if it is locked); **Cancel** keeps
+  restore the API connection or close a locked workbook in Excel, then **Retry**. **Cancel** keeps
   the application open with the unsaved results. This does not submit unfinished measurement
   input. An unreadable saved workbook reports an error instead of silently starting over.
 - Choose **Button** (default) or **Timer** beside the next-part controls.
@@ -442,12 +454,12 @@ python -m inspection_front_end
 - New plans and PO inspection workbooks use the part's revision folder directly, without
   inspection-specific subfolders. Save Plan targets this folder. Workbooks are named
   `inspection_plan_<revision>.xlsx` and `<part> INSPECTION PO <number/release>.xlsx`.
-  Several jobs can share the folder; a matching workbook is updated by Save Job rather than
+  Several jobs can share the folder; a matching workbook is updated rather than
   duplicated or recreated. Existing inspection measurements are preserved.
 - Selecting a clean customer drawing creates a separate `BALLOONED` working copy in
   the revision folder; the original in `DRAWINGS` is never modified. Existing working copies
   can be reused, and conflicting files get a numbered suffix rather than being overwritten.
-- On Save Plan, Create Job, or Save Job, a PDF outside the Document Folder is copied
+- On Save Plan (also Create Job or Save Job in the older Tk client), a PDF outside the Document Folder is copied
   into inspection storage using the shared verified-copy helper. PDFs already inside the
   Document Folder remain linked without redundant copies. Standalone plans/jobs keep
   local copies beside their workbooks.
@@ -481,10 +493,9 @@ python -m inspection_front_end
   `pdf_width`, `pdf_height`; page 1-based, PDF points, top-left origin). **Scan PDF** fills
   them with the whole text block around each dimension.
 - **Set Location...** in Inspection Plan fixes or adds a location for the selected balloon:
-  drag a box on the drawing, then **Save Location**. **Clear Location** removes it. The plan
-  must be saved (Save Plan, or Save Job for a loaded job) before the inspection screens see
-    the change. Balloons without a location show a note in
-    the drawing window instead of a box.
+  drag a box on the drawing, then **Save Location**. **Clear Location** removes it.
+  Use **Save Plan** to keep the change; this does not replace an existing job's plan.
+  Balloons without a location show a note in the drawing window instead of a box.
 
 ## Production counts in Qt
 
@@ -507,7 +518,7 @@ In Qt, **Job Info > Choose from Library...** and **Scan Material Tag** both ask 
 confirmation before saving an attachment to the open job. The workbook's **Documents**
 sheet keeps the six original link columns and adds Supplier, Material Class, Material
 Subclass, Material / Spec, Heat / Lot and Material Tag Line. Job Info shows these as a
-read-only **Material Snapshot**, also available offline. Older links have no snapshot;
+read-only **Material Snapshot** from the loaded job. Older links have no snapshot;
 the reader does not fill them from today's library. Use the updated client on all PCs
 editing these workbooks: earlier versions can drop the new columns when saving.
 
@@ -527,9 +538,11 @@ Choose a line to open its saved inspection and measurements without a QR. If no
 inspection exists on an open line, the app offers to load its linked build and plan and
 fill the PO and quantity for a new job. It will not start a new inspection on a closed line.
 The linked part build is required, and ambiguous legacy files require manual review.
-**Load Job** remains available for browsing workbooks and starts at the ERP document folder.
+In Qt, **Load Job** browses the connected workspace's document folder or the last job's
+folder. Select the job `.xlsx`, not the reusable plan. If your role cannot browse the top
+folder, scan a traveler or choose the PO line instead.
 
-Typing a PO number also offers matching open lines for the loaded plan's customer, part and
+In the older Tk client, typing a PO number also offers matching open lines for the loaded plan's customer, part and
 revision. Selecting a line fills PO Number and ordered Quantity; quantity remains editable for
 partial batches, and manual PO entry is still available. Creating a job for a selected line
 records its PO-line identity in the workbook, including after a partial-quantity edit or draft
@@ -551,9 +564,7 @@ the earlier copy-next-to-job behavior.
 Material Library's **Material Label...** generates a QR material tag for the Brother
 QL-800's DK-2251 roll. In Job Info, focus **Scan Material Tag** and scan using a QR-enabled
 keyboard/HID scanner. Enter submits the scan, or click **Use Tag**. Most scanners send Enter
-automatically, so an accepted scan clears the field and shows **Tag accepted:** with the cert
-number, supplier and heat/lot; clicking Use Tag on the empty field only repeats that status,
-never an error. The unique internal ID
-retrieves the exact registry record and PDF, even when suppliers repeat cert numbers. Review
-the supplier and heat/lot shown on screen, then Create/Save Job to persist the attachment.
+automatically. The unique internal ID retrieves the exact registry record and PDF, even
+when suppliers repeat cert numbers. Check the supplier and heat/lot before confirming.
+In Qt, confirmation saves the attachment. In the older Tk client, use Create/Save Job.
 Invalid tags and unavailable PDFs report an error without changing the current certificate.

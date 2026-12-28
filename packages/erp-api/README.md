@@ -351,10 +351,42 @@ Failures return `{"error": <kind>, "message": ...}`:
 | 409 | `no_folder` | The workspace has no document folder set up. |
 | 409 | `document` | The document folder refused the change (for example a record folder outside it). |
 | 409 | `exists` | Something already has the folder or move's new name. |
+| 409 | `inspection_job` | Send Back cannot replace an inspection job. Use the [inspection job routes](#inspection-jobs). |
 | 412 | `changed` | The stored file changed since it was downloaded; the reply's `sha256` is the current version. Nothing was replaced. |
 | 413 | `too_large` | Over 500 MB. |
 | 428 | `version_required` | A send-back without `If-Match`. |
 | 503 | `unavailable` | The folder can't be reached, or the change could not be recorded. |
+
+### Inspection jobs
+
+Both local and server workspaces expose `/v1/inspection-jobs` (`inspection-jobs` in
+`/health` features). Clients exchange JSON, not Excel files. A job contains `path` (relative
+to the document folder, using `/`), `sha256`, `line_id` (PO line ID, component job ID or `""`
+for an unlinked job), `workbook` (`plan`, `batch`, `parts`, `measurements`, `documents`) and
+`note`. Use `/v1/files/list` to browse and `/v1/files/info` to check a version without
+reading the workbook. A plan template is not a job.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/v1/inspection-jobs?path=...` | Read the saved job without changing it. |
+| POST | `/v1/inspection-jobs/open` | Send `path`. Open the job, adding the first matching saved plan if the job is waiting and the caller can write it. |
+| POST | `/v1/inspection-jobs/find` | Send `po_id` and `line_id`, or a traveler `scan`. Returns `{"job": ...}` or `{"job": null}` if not prepared. Like open, may add a plan. |
+| POST | `/v1/inspection-jobs/prepare` | Same input as find. Prepare or update the job after confirmation (`201`). A job awaiting a plan can still record material and counts. |
+| POST | `/v1/inspection-jobs/sync` | Send `job_id` after saving a traveler. Returns `jobs` (parent first, then components), `ready` and `note`. Check each result; earlier workbooks are not rolled back if a later one fails. |
+| PUT | `/v1/inspection-jobs` | Send `path`, `workbook` and optionally `expected_sha256`. To attach material, include `certificate_id` and `certificate_version` (the selected record's `updated_at`). The host checks the record and PDF. |
+| POST | `/v1/inspection-jobs/linked-counts` | Send `part_build_id`, `customer`, `part_number`, `revision`, `po_number` and `line_id`. Returns `path`, `line_id`, `sha256` and `counts`, or `null` without a link. A mismatched customer, part or revision is refused. |
+| PUT | `/v1/inspection-jobs/counts` | Send `path`, `expected_sha256`, `counts` (`parts_cut`, `finished_pieces`, each nullable) and optionally `line_id` to check the link. Preserves inspection results. |
+
+Both PUTs return `path`, the new `sha256` and `note`. A stale `expected_sha256` returns
+`409 changed`: reload and review rather than retrying blindly. Counts require the version.
+Without it, a whole-job save is last-writer-wins (used for routine measurements); a different
+batch is always refused. A full save also updates Material Recall for a linked library
+certificate. A warning in `note` means the job was saved but the index needs rebuilding.
+
+On a server the file area's permissions apply. Reading needs file access; open, find,
+prepare and whole-job saves also need Quality Builder. Either Quality Builder or Master
+Schedule can use the counts routes; either of those or Job Builder can sync. Changes are
+audited as `inspection_job.plan`, `.prepare`, `.sync`, `.save` or `.counts`.
 
 ### Generated documents
 
@@ -410,7 +442,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | POST | `/v1/job-certificates` | Server mode, any business role. Body `traveler_scan`, `certificate_scan`, `certificate_version`. Repeats every check, then saves one audited link (`job_certificate.attach`). `201` when created, `200` when the same certificate was already attached. |
 | GET | `/v1/job-certificates/by-record/{record_id}` | Server and local mode. Returns `certificate_link` (or `null`) for an inspection record: the PO line id, or the job id for a component job. Quality Builder reads this. |
 | GET | `/v1/material-certificates/{id}/uses` | Server and local mode; on a server, roles that use Material Planner (Shop Floor gets `403`). Material Recall: `uses` has one row per job that used the certificate, with `sources` (`Inspection` for a Quality Builder workbook, `Saw scan`, `Planned` for a saved plan line), PO, customer, part, revision, quantity, date, `detail`, `possible` (the job named a PDF that several material lines share) and the folder-relative `workbook_path`. `404` for an unknown certificate. |
-| PUT | `/v1/inspection-certificate-links` | Server and local mode; roles that use Quality Builder. Save Job records which certificate a job workbook names: `workbook_path` (relative to the document folder), `certificate_id`, `record_id`, `po_number`, `customer`, `part_number`, `revision`, `quantity`, `inspection_date`. Replaces that job's row; `204`. |
+| PUT | `/v1/inspection-certificate-links` | Server and local mode; roles that use Quality Builder. Record which certificate a job workbook names: `workbook_path` (relative to the document folder), `certificate_id`, `record_id`, `po_number`, `customer`, `part_number`, `revision`, `quantity`, `inspection_date`. Replaces that job's row; `204`. A full inspection job save already records the link. |
 | POST | `/v1/inspection-certificate-links/rebuild` | Server and local mode; roles that use Material Planner. Reads every job workbook in the API host's document folder and returns `workbooks`, `linked`, `possible`, `unmatched`, `unreadable_count` and `unreadable` (paths, shortened when long). Keeps rows for workbooks it can't see or read. Servers with these routes list `material-recall` in `/health` `features`. |
 | PUT | `/v1/master-schedule/rows/{line_id}/comment` | Office or Admin only. |
 | PUT | `/v1/master-schedule/rows/{line_id}/manual-status` | Office or Admin only. |
@@ -654,11 +686,12 @@ Screens moved to the API so far:
 - **Job Builder:** production PO search, saved job/traveler review, component previews, build
   relinking, and Create/Update Traveler use the API. Shelf stock counts are read and updated
   through Crystal Ball's API store. Print checks and packet data use the API, and Job Documents
-  use the [file routes](#document-files); printing, other folder operations and inspection files
-  stay local.
+  use the [file routes](#document-files). Traveler saves and blanket closeouts synchronize
+  [inspection jobs](#inspection-jobs) on the API host, including component jobs.
 - **Shop Board:** board reads, route review, production progress, history, work-center setup and
   machine capacity use the API. Production mutations revalidate current server-side board state;
-  document-file access remains local to the desktop.
+  linked cut and finished counts use the inspection job routes. The card's other documents
+  and drawing lookup still use the desktop's folder.
 - **Invoicing:** list, open, create, edit, quantity checks, invoice numbering, closeout history,
   payment-date changes, payment recording and recovery-protected deletion use the API. The
   screen also uses API-backed PO and customer stores. Exact Quote line prices, latest-Quote
@@ -671,8 +704,8 @@ Screens moved to the API so far:
   Shared reminder settings use the API; hiding reminders for today stays local.
 - **Backups:** SQLite snapshots and retention run on the API host. PostgreSQL uses server
   backups and manual dumps, not the desktop schedule.
-- **Documents:** the four record file lists use the [file routes](#document-files). For the
-  rest, the desktop handles root markers and files, and the API stores the shared identity and
+- **Documents:** the four record file lists use the [file routes](#document-files). For actions
+  not yet moved to the API, the desktop handles root markers and files, and the API stores the shared identity and
   folder links. Cleanup checks run before local deletion; filesystem changes and database
   acknowledgments are separate operations.
 
@@ -730,7 +763,8 @@ Screens moved to the API so far:
   employee stores plus `RemoteProductionLookups` (`/v1/quality/...` PO lines, line versions and
   current travelers; `/v1/jobs/...`) and `RemoteMetrologyLookups` (`/v1/metrology/...` asset
   choices, inspection methods, calibration evidence on the measurement date and tag history).
-  Inspection workbooks, plans, drawings and reports are still read and written on the local PC.
+  The Qt client reads and saves [inspection jobs](#inspection-jobs) through the API.
+  Reusable plan editing, drawings, images and report generation still use the PC's folder.
   Metrology inventory lookups now work against PostgreSQL through the API.
 
 `ApiError` is a `qms_common.database.DatabaseError`, so screens report an unreachable or

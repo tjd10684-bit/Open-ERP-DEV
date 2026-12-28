@@ -62,15 +62,15 @@ The **Material Recall** tab (Qt desktop) lists every job that used the material 
 Material Library certificate. Scan the material tag or use **Choose from Library...**; finished
 material is listed too. Each job gets one row, with every source that links it:
 
-- **Inspection:** the job's Quality Builder workbook names the certificate. Save Job records it,
-  and **Rebuild Index...** reads jobs saved before Material Recall.
+- **Inspection:** the job's Quality Builder workbook names the certificate. The API records
+  it on a full job save, and **Rebuild Index...** reads jobs saved before Material Recall.
 - **Saw scan:** the job's material tag was scanned on a phone at the saw.
 - **Planned:** a saved plan line has the certificate chosen with **Choose Cert...**.
 
 Only exact certificate matches are listed. A job that names a PDF shared by several material
-lines is only a possible match. **Open in Quality Builder** opens the job and **Open Certificate
-PDF** shows the certificate. There is no export yet. The index is described in the Material
-Library README, and its API routes in the erp-api README.
+lines is only a possible match. **Open in Quality Builder** opens the job through the workspace
+API without a local copy. **Open Certificate PDF** shows the certificate. There is no export yet.
+The index is described in the Material Library README, and its API routes in the erp-api README.
 
 ## Notes
 

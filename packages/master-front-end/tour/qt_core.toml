@@ -313,9 +313,9 @@ section = "Quality Builder"
 prepare = "inspection"
 tab = "Job Info"
 intro = """
-Job Info shows the inspection workbook's PO, quantity, inspector and date. Material Snapshot keeps
-the historical material details with the job; Stock and Scrap shows workbook counts and a read-only
-Crystal Ball stock comparison. These displays do not change inventory.
+Job Info shows the PO, quantity, inspector and date. The workspace keeps the workbook on this
+PC for a local job or on the shop server for a server job. Use Quality Builder to edit it;
+Excel copies are for viewing only.
 """
 [[page.hotspots]]
 kind = "group"
@@ -324,9 +324,14 @@ label = "Inspection job"
 what = "Scan a traveler or choose a PO line to open or prepare a job. You can record material and counts before QC finishes the plan."
 [[page.hotspots]]
 kind = "button"
+target = "Load Job"
+label = "Load Job"
+what = "Browse the connected workspace's folders. Open the job workbook, not the reusable plan. If you cannot browse the top folder, scan the traveler or choose the PO line."
+[[page.hotspots]]
+kind = "button"
 target = "Save Job"
 label = "Save Job"
-what = "Recorded results already save automatically. Finish pending writes and check the loaded job's details against its workbook."
+what = "Measurements save automatically. Save Job finishes pending saves and checks the job details and counts. Measure a job at one station at a time."
 [[page.hotspots]]
 kind = "group"
 target = "Material Snapshot"
@@ -346,8 +351,8 @@ section = "Quality Builder"
 prepare = "inspection"
 tab = "Inspection Plan"
 intro = """
-Save the inspection characteristics for this part revision before measuring. Save Plan also
-fills matching jobs waiting for their first plan. Jobs with a plan or measurements keep them.
+Save Plan fills jobs waiting for their first plan in this PC's part folder. Reopen a server
+job to check for a plan in the server's folder. Drawings and images still need local file access.
 In Edit Characteristic, enter a Drawing Callout such as 60 mm H7 and verify both limits.
 Ctrl+Space opens the symbol picker. Use Manual limits for unsupported notation.
 """
@@ -444,7 +449,7 @@ what = "Review the measurements saved in the current inspection workbook."
 kind = "button"
 target = "Generate Report"
 label = "Generate inspection report"
-what = "Create a report from the saved inspection results."
+what = "Generate the full and summary PDFs. Reviewing results works through the server, but generating reports and asset lists still needs the job file on this PC."
 
 [[page]]
 replace = "Invoice Builder"

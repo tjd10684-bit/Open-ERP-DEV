@@ -337,14 +337,18 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   orders, current and proposed price with profit and margin colored by the saved margin limits,
   and a quantity and selling price by year chart. Combine / Set Revision... requires confirmation
   and respects prior-year locks.
-- **Quality Builder:** opens saved inspection jobs and runs them. Job Info: Load Job (any job
-  workbook), Choose PO / Inspection (Hide closed lines on by default) or a traveler scan opens the
-  line's saved inspection. If missing, confirm creation. A missing or empty plan warns without
-  blocking material, counts or job details. Saving the revision's plan fills matching waiting
-  jobs; reopening one also checks for a plan. Existing plans and measurements stay intact.
+- **Quality Builder:** connect to a local or server workspace. **Load Job** browses folders and
+  `.xlsx` files on the API host, starting at the document root or the last job's folder.
+  Select the job, not a plan template. If the role cannot list the root, scan the traveler or
+  use **Choose PO / Inspection...** (Hide closed lines on by default). These can also prepare
+  a missing job after confirmation. Material, counts and job details need no plan. Saving a
+  revision's plan fills matching waiting jobs in the PC's folder; reopening a waiting job
+  checks the API host's folder for a plan. Existing plans and measurements stay intact.
+  `master_qt.job_store` exchanges [job JSON](../erp-api/README.md#inspection-jobs) using
+  folder-relative paths and sha256 versions. Excel copies are for viewing, not Send Back.
   **Save Job** finishes pending result saves and verifies job details and counts without
-  changing autosave. It also records the job's certificate for Material Recall; if that fails,
-  the job stays saved and the status suggests Rebuild Index. The new workbook is saved with its
+  changing autosave. The API records the job's library certificate for Material Recall on a
+  whole-job write; a failed index update does not undo the save. The new workbook is saved with its
   hidden PO link in one write and never replaces a file another PC created meanwhile. Job fields sit
   in two columns, **Job** (PO, quantity, inspector, date) and **Material** (tag scan and
   certificate), which stack only on a narrow window. The Inspection Date picker saves to the job
@@ -387,18 +391,19 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   It prefers selectable text and falls back to local Tesseract OCR via PyMuPDF. **Try OCR** reads
   the same crop when the text layer is incomplete. Check or correct the result beside the preview
   before **Use Callout**. No extra Tesseract executable or online service is needed.
-  Inspection: the Tk
-  Inspection tab, one characteristic at a time: Assign Equipment, PASS/FAIL with
+  Inspection: one characteristic at a time: Assign Equipment, PASS/FAIL with
   Skip/Fail/Remeasure, indirect, go/no-go, visual and two-gauge checks, Next/Last Part, chime,
-  characteristic images, Ctrl+M measurement capture and Ctrl+R remeasure. Results are written to
-  the job workbook in the background, so Tk and Qt can open the same job. In Process supports
+  characteristic images, Ctrl+M measurement capture and Ctrl+R remeasure. Results save through
+  the API in the background. Unlike job edits, counts and recovery, measurement autosaves do
+  not require a matching version. Measure a job at only one station at a time. In Process supports
   temporary job checks and stock checks from the selected plan; its current-part results and
   equipment changes are never written to the job workbook. Assign Equipment and the live
   asset dropdowns filter by Metrology category, separately for each gauge. In Process allows
   all eligible assets only for blank or unrecognized methods; a known category with no eligible
   tools has an empty list. Multi-selection offers only assets compatible with every selected row.
-  Results: statistics, per-part
-  measurements, Generate Report (report and summary PDFs) and Asset List. Settings > Measurement
+  Results: statistics and per-part measurements come from the API. **Generate Report** (full
+  and summary PDFs) and **Asset List** still need the job file on this PC. Reusable plan
+  editing, drawings and images also need local file access. Settings > Measurement
   Devices... shows installed measurement modules and their setup windows. Settings > Stock
   Inspection Images... manages the shared stock-image library.
 - **Employee Registry:** search and edit employee profiles through the API, with stale-edit
@@ -605,9 +610,9 @@ others follow the account's role there.
        - [x] Inspection-plan drafts preserve unfinished fields, balloons and extracted dimensions.
          A changed source plan is not overwritten; Save Plan As saves the draft to a new file.
        - [x] Inspection and in-process drafts preserve unfinished readings and temporary results.
-         Pending workbook writes require explicit recovery; changed workbooks are not knowingly
-         overwritten and the draft can be kept for later. The version check is not an
-         interprocess lock. Interrupted device captures require a fresh reading.
+         **Save Recovered Results** checks the job's sha256 on the server. A lost connection
+         allows retry; **Keep Recovery Draft** retains unsaved results. Drafts with old local
+         file signatures are retained but cannot reopen. Interrupted captures need a new reading.
      - [ ] 2. Verify existing Qt draft recovery and stale-record protection. Unfinished Tk drafts that
        cannot be opened in Qt will need to be reentered.
        - [ ] Verify Qt drafts retain their original record versions or baselines and do not

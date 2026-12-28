@@ -89,8 +89,9 @@ Backup Settings and Server Accounts need a server setup administrator. Restore
 snapshots on the server PC. Document Folder only finds the folder the server PC
 set up; it cannot set one up, rename it or change it. The file lists (Part
 Builder drawings, PO customer documents, Job Documents and Employee Files) show
-the server's own files; see Stored files. Other document actions still use the
-document folder on this PC for now. Unsaved drafts stay on
+the server's own files; see Stored files. Quality Builder also opens and saves
+inspection jobs on the server. Some tasks, including editing reusable plans
+and making inspection reports, still need files on this PC. Unsaved drafts stay on
 this PC, kept separately for each server workspace and account. The older Tk
 window opens only the Master Schedule.
 Open ERP locks the server session after the shop's idle timeout (Database >
@@ -260,7 +261,8 @@ recovery snapshot and measurement-module shutdown finish. The process may remain
 running briefly; let it finish rather than ending it in Task Manager. If the
 snapshot fails, the window returns with an error and asks whether to close anyway.
 Before hiding, Open ERP waits for confirmed inspection readings to finish saving.
-A write failure offers Retry; close the workbook in Excel if it is locked.
+A write failure offers Retry. Check the server connection first, or close the
+workbook in Excel if it is locked.
 Cancel keeps the application open with the unsaved results. Closing does not
 submit an unfinished measurement entry.
 
@@ -291,6 +293,8 @@ document folder's recycle area, where they are kept for 90 days; an
 administrator can put one back. Show in Explorer works only when the document
 folder is on this computer. On a server, each list follows your role, and
 opening finance or employee files is recorded.
+Inspection job workbooks are an exception: use Excel copies for viewing only.
+Send Back cannot replace an inspection job. Make changes in Quality Builder.
 
 SIGNING IN AND PERMISSIONS
 --------------------------
@@ -1277,16 +1281,22 @@ Work with inspection plans, jobs, measurements and reports.
 
 Start here
 Tabs are Job Info, Inspection Plan, In Process, Inspection and Results.
+In Qt, open a workspace first. A local workspace keeps jobs on this computer.
+A server workspace keeps them on the server. You can measure parts and review
+results without a shared drive. Use only one station at a time to measure a
+job: simultaneous measurement saves can overwrite each other.
 Scan a traveler or use Choose PO / Inspection... to open or prepare the job.
 If the plan is missing or empty, you can still enter job details, scan material
 tags and record cut and finished counts. On Inspection Plan, save the matching
-part revision's plan with characteristics. Save Plan adds it to waiting jobs
-in that part folder and lists them. If a job was open on another PC, reopen it
-to pick up the plan. Update Traveler also checks for a first plan. Jobs that
+part revision's plan with characteristics. Save Plan fills waiting jobs in
+the part folder on this PC. For a server job, the plan must be in the matching
+folder on the server. Reopen the job or use Update Traveler to check for it. Jobs that
 already have a plan or measurements keep them. Use In Process for temporary
 checks or Inspection for recorded measurements, and Results for reports.
 
 Inspection Plan
+- Editing reusable plans and viewing linked drawings and images still need
+  access to those files on this PC. A missing image does not mean the job is lost.
 - Part Number, Revision and Customer identify the part and report recipient.
   Use the Part Number button (Select Part... in the older client) to load the
   reusable inspection plan and drawing. Include obsolete shows retired builds.
@@ -1344,7 +1354,7 @@ Edit Characteristic (Qt)
   verify the calculated limits before saving. Cancel leaves the original text
   and limits alone. PDF > Scan PDF still scans selectable text only.
 - Save applies changes to the plan; Cancel discards the edit, including image
-  and location assignments. Save Plan or Save Job to write the workbook.
+  and location assignments. Use Save Plan to write the reusable plan.
 
 Visual and two-gauge checks
 Visual checks use Accept / Reject, recorded as Pass/Fail without equipment or
@@ -1366,7 +1376,7 @@ Image expanded. Choose Set Image, or use Balloons > Set Image directly:
 - Click the preview to enlarge it. A method-based suggestion is not assigned
   automatically. An explicitly uploaded file remains available even if you cancel.
 - Clear Image in the editor or Balloons > Clear Image clears only the assignment,
-  never deletes the file. Save Plan (or Save Job) to keep assignment changes.
+  never deletes the file. Use Save Plan to keep assignment changes.
 The Image column stays compact. Inspection and In Process show the picture on
 the right inside Current Characteristic; click it to enlarge.
 Image files are separate from the workbook. Links are saved relative to the
@@ -1403,16 +1413,20 @@ without a QR. Closed lines are hidden by default; uncheck Hide closed lines to s
 This includes billed Blanket closeout lines at their final invoice quantity,
 but not unbilled Blanket commitments.
 If an open line has no inspection, confirm creation to fill in the PO and
-quantity. Load Job can also
-browse workbooks, starting at the ERP document folder.
+quantity. In Qt, Load Job browses the workspace's document folder, not this
+PC's file picker. Open a folder, select the job's .xlsx file (not the plan)
+and choose Open. Up goes back one folder. The next browse starts in the last
+job's folder. If your role cannot browse the top folder, scan the traveler
+or use Choose PO / Inspection... instead.
 Ambiguous legacy workbooks and quantities below recorded part counts require
 review rather than overwriting inspection records.
 New Job clears the active job but leaves the selected inspection plan available.
 Save Job finishes pending measurement saves and checks the loaded job details
-and counts against the file. Recorded measurements still save automatically.
-Save Job also records the job's material certificate for Material Recall (see
-Material Planner). If it says it could not record the material, the job is
-still saved; run Rebuild Index... in Material Recall later.
+and counts against the saved job. Recorded measurements save automatically.
+If a job edit or count is refused because the job changed, reload it and check
+the new information before trying again. When you attach a certificate, the
+server also records it for Material Recall (see Material Planner). If that
+step fails, the job is still saved; run Rebuild Index... in Material Recall.
 Use Edit Job... to change job details and Save Plan for the reusable plan.
 Once a job is open, scan a material tag or use Choose from Library... to attach
 a certificate. The picker lists available materials only. Use the same search
@@ -1442,7 +1456,9 @@ Type the date as YYYY-MM-DD or click Choose... next to it to pick it from a cale
 Like every Choose... date calendar in Open ERP, it starts on Sunday.
 
 Inspector
-Inspector on Job Info is a pull-down of the active people in Employee Registry, so
+In Qt, Job Info shows the saved inspector. If blank, it starts with the signed-in
+employee. Use Edit Job... to change the inspector, inspection date or quantity.
+In the older client, Inspector is a pull-down of the active people in Employee Registry, so
 names are spelled the same on every inspection. Open it to refresh the list; add or
 reactivate people in Employee Registry. Inactive employees are not offered.
 When sign-in is off, anyone can choose anyone and the field starts blank.
@@ -1475,6 +1491,13 @@ not measurements. On normal close, Retry handles a failed write and Cancel
 keeps the application open with its unsaved results. An unreadable workbook
 reports an error rather than silently beginning a new inspection.
 In Process checks remain temporary and do not resume final-inspection history.
+
+Recovering inspection results in Qt
+Open the draft in the workspace that holds the job. If a save was interrupted,
+choose Save Recovered Results before recording more measurements. If the
+connection drops, reconnect and retry, or choose Keep Recovery Draft to try
+later. A changed job is not overwritten. Drafts made with the old PC file
+version are kept but cannot reopen; open the job to continue from saved results.
 
 Measurement controls (Inspection and In Process)
 - Part ID identifies the part being measured. Last Part and Next Part navigate
@@ -1570,8 +1593,8 @@ it keeps the size and opens on a visible screen instead. The current balloon's d
 boxed in orange, and the box moves as you work through the balloons. Use the
 mouse wheel to zoom, drag to pan, and Fit to see the whole sheet again. Scan PDF stores each balloon's
 location. To fix one, or to place a balloon you added by hand, select the row on
-Inspection Plan and choose Drawing > Set Location...: drag a box, then Save Location. Save
-the plan (or Save Job) for the change to reach the inspection screens.
+Inspection Plan and choose Balloons > Set Location...: drag a box, then Save Location.
+Use Save Plan to keep the change. It does not replace a job's existing plan.
 
 Batch equipment traceability
 When you first start a loaded job on Inspection or In Process, Assign Equipment
@@ -1628,6 +1651,8 @@ Legacy measurements without these snapshots stay readable and are explicitly
 flagged as incomplete, rather than guessed from today's inventory.
 
 Batch asset list
+In Qt, Asset List and Generate Report still need this PC to see the job
+workbook in the document folder. If it cannot, you can still review Results.
 Under Results, choose Asset List... to generate the BATCH ASSET LIST PDF beside
 the inspection workbook. It lists Asset Tag / Asset Name / Calibration Certificate #
 and the characteristics measured, with repeated uses of the same asset/calibration
@@ -1653,9 +1678,8 @@ Results > Generate Report saves two PDFs beside the inspection workbook:
 Regenerating asks once before replacing either file.
 Full/Summary reports and Asset List also create verified copies in Downloads >
 Open ERP - Inspection Reports. Click the Downloads path to open the folder.
-Managed reports remain beside the workbook for gathering. If the workbook is
-outside ERP or the ERP folder is unavailable, an explicit Save As exception is
-offered; that exception does not create ERP copies.
+Managed reports remain beside the workbook for gathering. If Save As is
+offered, choosing another location does not create ERP copies.
 
 Gathering calibration evidence
 Invoice Builder and Master Schedule > Gather Documents offer saved PDFs in the ERP
@@ -2544,8 +2568,8 @@ The status line says how many workbooks it read and how many named a library
 certificate, a shared PDF or a PDF not in the library; hover over it to list any
 it could not read. Run it once, and again after copying in older jobs. It never
 changes a workbook, and it keeps the jobs it could not read. On a shop server it
-reads the server's document folder only, so jobs kept on a PC are listed once
-they are saved again in Quality Builder. There is no export yet.
+reads the server's document folder only. It cannot find workbooks that are
+still only on a PC. There is no export yet.
 
 BUSINESS OPERATIONS
 ===================
@@ -3281,7 +3305,7 @@ In Quality Builder > Job Info, open the job and use Choose from Library...
 or scan a material label into Scan Material Tag and press Enter or Use Tag.
 Confirm to save a link to the PDF and the exact material line. The workbook
 keeps a snapshot of the supplier, class, subclass, heat/lot, tag line and
-material/spec. You can read these details even without a workspace connection.
+material/spec. These details come from the loaded job, not today's library entry.
 In Material Planner, select plan lines and use Choose
 Cert... or Clear Cert; the Cert column and Cut Sheet PDF show the cert number.
 Gather Documents in Invoice Builder and Master Schedule offers linked PDFs

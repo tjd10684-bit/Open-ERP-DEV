@@ -30,8 +30,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   job workbooks through the server):** Committed to branch `wip/qb1-job-workbooks` (not `main`;
   the training server still runs `c4182c8` from `main`). Quality Builder's move is split into
   3 steps: (1) job workbooks, (2) plans, drawings and images (`fill_waiting_jobs` moves to the
-  server), (3) reports. **3:30 PM checkpoint:** step 1 code (`0142566`) and tests are done.
-  The full suite passed. The step 1 documentation and deployment are still pending.
+  server), (3) reports. Step 1 code (`0142566`), testing (`0d30392`) and documentation are
+  complete on the work branch. Not yet merged or deployed.
   - **Server:** `inspection_front_end/job_service.py` (read/save a job by key, sha256 version
     check, batch check, certificate attach) and `erp_api/inspection_jobs.py` (routes; every
     save records the Material Recall link, `_record_material`, and returns a warning note if
@@ -53,18 +53,15 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   - **Full suite:** 4,282 passed, none skipped, in 25 groups with
     `.\.venv\Scripts\python.exe .\tests\run_parallel.py --workers 3` (399 s). The default run
     first had two WinError 5 snapshot renames and the Tk visual-check focus failure; all three
-    passed in isolation before the clean run. `build_qt_core_tour.py` built a temporary copy
-    (21 Qt pages, 49 total); the tour content, images and hotspot checks passed. The bundled
-    tour was not replaced.
+    passed in isolation before the clean run. The documentation pass refreshed the bundled
+    tour (21 Qt pages, 49 total), including a **Load Job** hotspot on Job Info. All 13
+    guide and tour tests passed after the refresh.
   - **Extra checks on throwaway data:** raced version-checked job edits against count edits
     from two API clients 62 times. Each time one saved and the other got a 409. This does not
     cover unversioned measurement saves. With the client's job-folder lookup disabled, 33 of
     34 checks passed; the other expected a picture that correctly showed `Missing: b2.png`
     until step 2. Verified separately that editing the job preserved its image link, the
     picture returned on reconnect, and both report actions explained the folder requirement.
-  - **Still to write (step 1 docs):** ADR 0029 phase 4 status, master-qt and erp-api READMEs,
-    the user guide (Load Job now browses the server), `stores.py` docstring, this file's Open
-    work list, then the cutover checklist if affected.
   - **Notes:** each server save holds the write lock about 0.2 to 1 s and writes an audit row;
     making a new job runs `rglob` under the lock; measurement saves are last-writer-wins, but
     `current_version` catches a stale copy; `local_path` makes an API call plus a drive search
@@ -73,8 +70,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
     `files._apply` callback. Still on the PC until steps 2 and 3: saving a plan fills waiting
     jobs locally, and reports need this PC to see the document folder.
   **Next (home PC):** `git fetch origin`, `git switch wip/qb1-job-workbooks`, then
-  `git pull --ff-only`. Finish the step 1 docs and refresh the bundled tour as needed.
-  Get approval before merging to `main` or updating the training server.
+  `git pull --ff-only`. Get approval before merging to `main` or updating the training server.
+  After updating, try a traveler scan, a measurement and Material Recall on a test job
+  from a PC without the document folder. Next development step: reusable plans, drawings
+  and images, including moving `fill_waiting_jobs` to the API host.
 - **Stopping point (2026-12-28, ADR 0029 phase 4: material certificates):** The training server
   was updated to `201dd93` and the owner opened Material Recall from a PC; it worked. The owner's
   plan for moving the real data is in Open work ("Move the real data to the server"); it starts
@@ -675,7 +674,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - [ ] **Move the real data to the server (owner plan, 2026-12-28).** The shop uses all nine
   ADR 0029 phase 4 areas most weeks, so all of phase 4 comes before the move; the guard rails
   stay (version check, "not on the server yet" messages). Order: (1) phase 4 area by area:
-  certificates (**done** 2026-12-28), Quality Builder workbooks and reports, the Shop Board's
+  certificates (**done** 2026-12-28), Quality Builder (job workbooks **tested on the work
+  branch**; next plans, drawings and images, then reports), the Shop Board's
   drawing lookup and card documents, PO supporting files, then finance files, the inbox, Part
   Builder's Save As drawing copy, Folder Cleanup, Crystal Ball reports, folder moves after
   renames and phase 3's leftovers; (2) the retired marker, the Sales notes home and document
@@ -903,11 +903,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      and finance files keep their roles and audit and phones can use the same routes later.
      Phases: 1 the file service and 2 the Qt record file lists are **done**; 3 generated
      documents is **mostly done** (2026-12-28; left: the Shop Board card's document list and
-     Quality's inspection summary and asset reports); 4 the rest, **in progress** (certificates
-     done 2026-12-28; left: finance files, the inbox, folder cleanup, Crystal Ball, Quality
-     Builder workbooks, PO supporting files, Part Builder's Save As drawing copy, the board's
-     drawing lookup and folder moves after renames); 5 copy the Drive tree, check every hash, retire the Drive copy. Until
-     phase 4 the other actions use the PC's folder, even on a server. Follow-ups found while
+     Quality's full, summary and asset reports); 4 the rest, **in progress** (certificates
+     done, inspection job workbooks tested on the work branch; left: reusable plans, drawings
+     and images, finance files, the inbox, folder cleanup, Crystal Ball, PO supporting files,
+     Part Builder's Save As drawing copy, the board's drawing lookup and folder moves after
+     renames); 5 copy the Drive tree, check every hash, retire the Drive copy. Until phase 4
+     is complete the remaining actions use the PC's folder, even on a server. Follow-ups found while
      building it: Shop Floor can't list the folder's top level (it counts as office files); the PC
      checks the 500 MB limit before sending, but a server with a lower limit would refuse while
      the upload is still arriving, which may show as a connection error; putting back a recycled
