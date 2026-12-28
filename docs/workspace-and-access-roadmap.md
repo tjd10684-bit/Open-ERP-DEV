@@ -30,8 +30,8 @@ of shipped features. Mark items complete after their acceptance checks pass.
   code carries the server address and the shop certificate authority's fingerprint; Open ERP
   downloads the authority, refuses it unless it matches, and keeps its own copy per server, with
   no administrator rights or Windows trusted list. Then remote employees over Tailscale (the
-  server's shop address works through it since 2026-12-27), then invites where people set
-  their own password. Plan in the HANDOFF's Open work.
+  server's shop address works through it since 2026-12-27, and access rules limit remote people
+  to Open ERP), then invites where people set their own password. Plan in the HANDOFF's Open work.
 - [x] Verify existing SQLite workspaces, legacy workspace-ID creation, startup flow,
   and that choosing an example workspace remains isolated from live data.
 

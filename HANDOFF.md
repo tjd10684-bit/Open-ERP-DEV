@@ -26,20 +26,20 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Stopping point (2026-12-27 evening, remote tester):** Tailscale access rules are saved.
-  The owner and Tailscale admins reach the server on every port, members reach only their own
-  devices, and `group:open-erp-remote` reaches `192.168.68.73` on `tcp:8443` only. The policy's
-  `tests` check that the group is allowed 8443 and denied 22. Afterwards the dev PC still got HTTP 401
-  on 8443 and the SSH banner through Tailscale. User approval is on. The remote tester was invited
-  as a Member and added to the group. Their server account has the Admin role, is not a setup
-  administrator, and is linked to their employee. An install email was drafted: Tailscale, the
-  certificate (SHA-256 check code by phone), the 0.4.6 installer, the Private Server tab, and a
-  note to skip the document commands. Tailscale bills per person, not per device, so the server
-  uses the owner's seat. Next: approve the tester when Tailscale asks. Check from their PC that
-  Open ERP signs in and `Test-NetConnection 192.168.68.73 -Port 22` fails. Then add the rules
-  to the Linux guide. Its "Keep the Tailscale network to the owner's own devices" note and
-  "No Tailscale access rules yet" limit are now out of date. Also update the
-  [PostgreSQL server](./docs/postgresql-server.md) WAN checklist.
+- **Remote tester connected (2026-12-27 evening):** Tailscale access rules are saved and
+  written up, with placeholder emails, in the Linux guide's
+  [Access rules](./docs/linux-server-install.md#access-rules). The owner and Tailscale admins
+  reach the server on every port, members reach only their own devices, and
+  `group:open-erp-remote` reaches `192.168.68.73` on `tcp:8443` only; the policy's `tests`
+  check that. User approval is on. The remote tester, a Member in that group, installed
+  Tailscale, the shop certificate (emailed, SHA-256 check code by phone) and Open ERP, and
+  signed in from outside the shop. From their PC, `Test-NetConnection 192.168.68.73` succeeded
+  on port 8443 and failed on 22. The server's `tailscale status` lists their PC and the dev
+  PC's doesn't, as the rules intend. Their server account has the Admin role, isn't a setup
+  administrator and is linked to their employee; they skip the document commands that use a
+  folder on their PC. Tailscale bills per person, not per device; the server shares the
+  owner's seat. Next: the owner's own devices from outside the shop, a server restart check,
+  and phones.
 - **0.4.7 published (2026-12-27):** Clicking a Shop Board card slides details in
   beside the board and keeps the selected column in view. Dragging doesn't open or switch
   details. Esc restores the full width. With Part Builder access, right-click a part in
@@ -629,7 +629,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   and roadmap item 5, then build it and rehearse it on a scratch database and folder on the server.
   SQLite stays the production database until cutover day. **Remote access first (2026-12-27):**
   the owner works away from the shop most days, so Open ERP must work over Tailscale from
-  outside the shop before cutover; so far it has only been tried from a shop PC.
+  outside the shop before cutover. A remote tester's PC signs in that way since 2026-12-27;
+  the owner's own devices haven't been tried from outside the shop yet.
   1. **One true copy.** Close Open ERP on every PC, let Drive finish syncing, then compare the
      save stamps and recent snapshots. The tool refuses a copy that `sync_guard.check_stale`
      flags. On 2026-12-23 an out-of-date copy had overwritten about two days of shop-PC work

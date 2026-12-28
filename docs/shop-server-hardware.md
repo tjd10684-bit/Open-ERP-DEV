@@ -40,8 +40,8 @@ These are order-confirmed models, not hardware detected on a running server. The
   a database backup and restore test using training data. The
   [Linux server install guide](./linux-server-install.md) walks through the software install.
   The backup and restore test with training data passed on 2026-12-25. Of the network checks,
-  Tailscale works from a shop PC (2026-12-27); the phone tests and access from outside the shop
-  are still open.
+  Tailscale works from a shop PC and from a remote tester's PC outside the shop (2026-12-27);
+  the phone tests are still open.
 
 ## Notes from the first install
 

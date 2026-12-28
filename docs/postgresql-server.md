@@ -41,15 +41,16 @@ order-confirmed parts and first power-on checklist.
   IP for its Ethernet adapter in the main Deco router's DHCP settings. Shop devices should
   reach the ERP application over the LAN without Tailscale. (Done 2026-12-25: a shop PC
   reached the API at the server's reserved address.)
-- [ ] **WAN (away from the shop):** Install Tailscale on the Linux server and on each
+- [x] **WAN (away from the shop):** Install Tailscale on the Linux server and on each
   approved remote phone or computer. Permit access to the ERP application only, not
   PostgreSQL or file shares. No router port forwarding or static public IP is needed.
-  (2026-12-27: on the server and the dev PC, set up as in the
-  [Linux guide](./linux-server-install.md#working-from-outside-the-shop-tailscale). Access
-  rules that limit other people to the ERP application aren't set yet.)
+  (Done 2026-12-27: on the server, the dev PC and a remote tester's PC, set up as in the
+  [Linux guide](./linux-server-install.md#working-from-outside-the-shop-tailscale). Its
+  [access rules](./linux-server-install.md#access-rules) let remote people reach port 8443
+  only; the tester's PC reached Open ERP and was refused SSH.)
 - [ ] Test the application from a phone on shop Wi-Fi, then from outside the shop with
   Wi-Fi disabled and Tailscale connected. (2026-12-27: a shop PC signed in through
-  Tailscale; phones and outside the shop not tried yet.)
+  Tailscale, and a remote tester's PC from outside the shop; phones not tried yet.)
 
 ### First shop visit (before the server is installed)
 
@@ -113,8 +114,8 @@ HTTPS; PostgreSQL stays on the server and is not exposed to workstations.
   than the measured approximately 78 ft building separation; do not assume it will bridge
   that gap reliably.
 - [Tailscale for Linux installation](https://tailscale.com/kb/1031/install-linux/) and
-  [current plans and pricing](https://tailscale.com/pricing): planned for approved remote
-  devices, with no router port forwarding.
+  [current plans and pricing](https://tailscale.com/pricing): used for approved remote
+  devices since 2026-12-27, with no router port forwarding.
 
 ## 1. Install PostgreSQL
 

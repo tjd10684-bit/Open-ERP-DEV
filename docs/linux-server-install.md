@@ -519,8 +519,8 @@ sudo ufw status
 ```
 
 Answer `y` when `ufw enable` warns about SSH connections: the first rule keeps yours open.
-PostgreSQL stays closed to the network. These rules don't cover Tailscale, if you add it
-([Working from outside the shop](#working-from-outside-the-shop-tailscale)).
+PostgreSQL stays closed to the network. These rules don't cover Tailscale, if you add it; its
+own [access rules](#access-rules) do.
 
 ## 12. Start the server
 
@@ -642,15 +642,18 @@ Remote PC, signed in to Tailscale
 Server: https://192.168.1.50:8443, the same address as in the shop
 ```
 
-Tried on 2026-12-27 from a shop PC with Tailscale on: its connection went through Tailscale and
-Open ERP signed in. Not yet tried from outside the shop or after a server restart.
+Tried on 2026-12-27 from a shop PC with Tailscale on, and from a remote tester's PC outside the
+shop with the [access rules](#access-rules) below: Open ERP signed in on both, and the tester's PC
+couldn't reach SSH. Not yet tried from a phone or after a server restart.
 
 **The account.** Sign up at <https://login.tailscale.com/start> with the company's email, and
 turn on two-step sign-in for it. That account owns the shop's Tailscale network, and changing
 it later is hard. Tailscale's free Personal plan is for non-commercial use, so the shop needs
 Standard ($8 per person per month when checked on 2026-12-27; see
-[pricing](https://tailscale.com/pricing)). The server doesn't count as a person, and PCs in the
-shop don't need Tailscale.
+[pricing](https://tailscale.com/pricing)). Tailscale counts people, not devices: one seat covers
+all of a person's PCs and phones. A person takes a seat when they first sign in, and the shop
+pays for every seat it bought, even an empty one. The server is signed in with the company
+account, so it shares the owner's seat. PCs in the shop don't need Tailscale.
 
 **On the server:**
 
@@ -677,7 +680,8 @@ server's **...** menu:
 
 **On each remote PC:** install Tailscale from <https://tailscale.com/download/windows> and sign
 in; Windows picks up the server's address by itself. Trust the shop's certificate (step 9), then
-connect as in step 13 with the usual address. To check the path, in PowerShell:
+connect as in step 13 with the usual address. Tailscale asks each PC to sign in again every 180
+days (its default key expiry, which the server has turned off). To check the path, in PowerShell:
 
 ```powershell
 & "C:\Program Files\Tailscale\tailscale.exe" ping 192.168.1.50
@@ -688,11 +692,79 @@ connection still goes straight over the shop network (`via 192.168.1.50:41641`).
 
 **The firewall doesn't cover Tailscale.** Tailscale adds its own rule ahead of ufw that lets in
 everything arriving through it (`sudo iptables -S ts-input` shows
-`-A ts-input -i tailscale0 -j ACCEPT`), so step 11's address range doesn't apply: every device
-on the shop's Tailscale network can reach the API and SSH (which still asks for a Linux
-password). Keep the Tailscale network to the owner's own devices until Tailscale's access rules
-(**Access controls** in the admin console) limit everyone else to port 8443
-([known limits](#known-limits)).
+`-A ts-input -i tailscale0 -j ACCEPT`), so step 11's address range doesn't apply. Tailscale's
+access rules do that job instead: set them before adding anyone but the owner.
+
+### Access rules
+
+Tailscale's starting rules let every device reach every other. Once they're replaced, being on
+the shop's Tailscale network gives nobody access until a rule allows it. With the rules below:
+
+- The owner and Tailscale admins reach every port on the server, including SSH.
+- People listed in `group:open-erp-remote` reach Open ERP (port 8443) on the server's shop
+  address only: not SSH, PostgreSQL or the server's Tailscale address.
+- Everyone else reaches only their own devices.
+
+Remote people's PCs and the owner's can't see each other: the owner's `tailscale status`
+doesn't list a remote person's PC, while the server's does.
+
+In the admin console, open **Access controls**, switch to the JSON editor, select everything and
+replace it with:
+
+```jsonc
+{
+  "groups": {
+    "group:open-erp-remote": ["remote.person@example.com"]
+  },
+  "hosts": {
+    "open-erp-server": "192.168.1.50",
+    "open-erp-tailscale": "100.101.102.103"
+  },
+  "grants": [
+    // Everyone can reach their own devices.
+    {"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"]},
+    // The owner and Tailscale admins can reach everything on the server.
+    {"src": ["autogroup:owner", "autogroup:admin"], "dst": ["open-erp-server", "open-erp-tailscale"], "ip": ["*"]},
+    // Remote Open ERP users reach Open ERP only.
+    {"src": ["group:open-erp-remote"], "dst": ["open-erp-server"], "ip": ["tcp:8443"]}
+  ],
+  "tests": [
+    {"src": "owner@example.com", "accept": ["open-erp-server:8443", "open-erp-server:22"]},
+    {"src": "remote.person@example.com", "accept": ["open-erp-server:8443"], "deny": ["open-erp-server:22", "open-erp-tailscale:22", "open-erp-tailscale:8443"]}
+  ]
+}
+```
+
+Change `owner@example.com` to the company account, `remote.person@example.com` (twice) to the
+remote person's email, `192.168.1.50` to the server's shop address and `100.101.102.103` to its
+Tailscale address (the `100.x.x.x` shown for it under **Machines**). For more people, add their
+emails to the group's list, and a test line each if you like. **Save** first runs the `tests`. If
+the rules would lock the owner out or let a remote person reach SSH, it refuses and the old rules
+stay. A test can name someone who hasn't joined yet. The starting rules also have a section for
+Tailscale's own SSH feature; Open ERP doesn't use it, so leaving it out is fine.
+
+**Adding a remote person:**
+
+1. Add their email to `group:open-erp-remote` and save the rules.
+2. Under **Users**, choose **Invite users** with the **Member** role.
+3. Give them a server account (step 13). Document commands other than the record file lists use
+   a folder on their own PC ([known limits](#known-limits)), so they should skip those.
+4. Copy `shop-ca.crt` to your own PC as in step 9, email it to them, and read them its
+   `Cert Hash(sha256)` line by phone; they can't use `scp` themselves, because SSH is closed to
+   them. On their PC they install Tailscale and sign in with the invited email, check and trust
+   the certificate (step 9's `certutil` commands), install Open ERP and connect as in step 13.
+5. **User approval** (**Settings > User management**; on by default for Tailscale networks made
+   since 2025-05-22) holds a new person as **Needs approval** under **Users** until you choose
+   **... > Approve**.
+6. Check from their PC, in PowerShell:
+
+   ```powershell
+   Test-NetConnection 192.168.1.50 -Port 8443
+   Test-NetConnection 192.168.1.50 -Port 22
+   ```
+
+   The first should say `TcpTestSucceeded : True`, the second a warning and
+   `TcpTestSucceeded : False`.
 
 ## Trying it out first
 
@@ -768,7 +840,7 @@ not PostgreSQL's.
 | On a PC: `certutil` says "Administrator permissions are needed" and `0x80070005 (WIN32: 5 ERROR_ACCESS_DENIED)` | The window isn't running as administrator. Open PowerShell with **Run as administrator**; its title bar starts with **Administrator:** (step 9). |
 | On a PC: `curl.exe` says `SEC_E_WRONG_PRINCIPAL`, or `Invoke-WebRequest` says "Could not establish trust relationship for the SSL/TLS secure channel." | Windows' own HTTPS check refuses the server's certificate ([known limits](#known-limits)). Check the connection with Open ERP instead (step 13). |
 | On a PC: "... did not answer within ... seconds" | The address is wrong, or the firewall's range doesn't include the PC (step 11). |
-| On a PC outside the shop, Open ERP can't reach the server | Tailscale isn't running or signed in on the PC, or the server's route isn't approved (its **Subnets** label is orange in the admin console). `tailscale ping` should answer ([Working from outside the shop](#working-from-outside-the-shop-tailscale)). |
+| On a PC outside the shop, Open ERP can't reach the server | Tailscale isn't running or signed in on the PC, or the server's route isn't approved (its **Subnets** label is orange in the admin console). `tailscale ping` should answer ([Working from outside the shop](#working-from-outside-the-shop-tailscale)). For a remote person, also check that **Users** doesn't show them as **Needs approval** and that their email is in `group:open-erp-remote` ([Access rules](#access-rules)). |
 | On a PC: "... is not running or refused the connection" | The API is stopped: `sudo systemctl start open-erp-api`. |
 | On a PC: "The Open ERP API returned an error (400)."; `curl` says `Invalid host header` | The URL's address isn't `OPEN_ERP_PILOT_HOST` in `api.env`. |
 | "Peer sign-in needs a PostgreSQL login named after this Linux account" | The command ran as your own login. Put `sudo -u openerp -H` in front of it. |
@@ -797,9 +869,6 @@ not PostgreSQL's.
   reach that address through Tailscale
   ([Working from outside the shop](#working-from-outside-the-shop-tailscale)); the server's own
   Tailscale address (`100.x.x.x`) and a server name don't work yet.
-- **No Tailscale access rules yet.** Tailscale traffic gets past the firewall, so every device
-  on the shop's Tailscale network can reach the API and SSH. Keep it to the owner's own devices
-  until access rules limit everyone else to port 8443.
 - **The desktop copy isn't locked after the switch.** Nothing stops a PC from opening the old
   Google Drive workspace; work entered there never reaches the server. Remove it from each PC's
   workspace list (right-click it in the workspace chooser) once the shop uses the server.
