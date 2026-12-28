@@ -1,4 +1,5 @@
 import json
+import ssl
 import tkinter as tk
 from concurrent.futures import Future
 from unittest.mock import Mock
@@ -6,8 +7,9 @@ from unittest.mock import Mock
 import pytest
 
 from erp_api.accounts import AccessRole
-from erp_api.client import ApiError, AuthAuditEntry, UserSessionSummary, server_origin
+from erp_api.client import ApiClient, ApiError, AuthAuditEntry, UserSessionSummary, server_origin
 from erp_api.access import all_permissions, built_in_role_access
+from erp_api_testkit import make_certificates
 from master_front_end.server_workspace_dialog import ServerAccountsDialog, ServerSessionsDialog, ServerWorkspaceDialog
 from master_front_end.workspace_connection import ServerProfiles, connect_server
 from master_schedule.schedule_model import ScheduleRow
@@ -49,6 +51,29 @@ def test_profile_remembers_only_the_verified_server_and_workspace(tmp_path, clie
     assert json.loads(profiles.path.read_text()) == {URL: WORKSPACE_ID}
     profiles.forget(URL)
     assert profiles.load() == {}
+
+
+@pytest.fixture(scope="module")
+def authority(tmp_path_factory):
+    return make_certificates(tmp_path_factory.mktemp("tls")).authority.read_text(encoding="ascii")
+
+
+def test_profile_trusts_a_connection_code_certificate_for_its_server_only(tmp_path, client, authority):
+    profiles = ServerProfiles(tmp_path / "servers.json")
+    profiles.trust(URL + "/", "Shop certificate:\n" + authority)
+    assert profiles.authority(URL) == ssl.DER_cert_to_PEM_cert(ssl.PEM_cert_to_DER_cert(authority))
+    assert profiles.authority("https://other.example") is None
+    assert profiles.servers() == [URL], "Listed before the first sign-in."
+    connect_server(profiles, URL, "operator", "an in-memory password")
+    ApiClient.for_server.assert_called_once_with(URL, authority=profiles.authority(URL))
+    # Older versions read this file and expect addresses and workspaces only.
+    assert json.loads(profiles.path.read_text()) == {URL: WORKSPACE_ID}
+    profiles.forget(URL)
+    assert profiles.authority(URL) is None and profiles.servers() == []
+
+    profiles.authorities_path.write_text(json.dumps({URL: "not a certificate"}))
+    with pytest.raises(DatabaseError, match="saved server certificates"):
+        connect_server(profiles, URL, "operator", "an in-memory password")
 
 
 def test_unready_or_replaced_server_revokes_session_without_updating_profile(tmp_path, client):

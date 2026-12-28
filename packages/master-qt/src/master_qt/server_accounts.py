@@ -19,7 +19,9 @@ from PySide6.QtWidgets import (
 
 from employee_registry.persistence import Employee
 from erp_api.client import AccountSummary, ApiClient, ApiError, AuthAuditEntry, UserSessionSummary
+from erp_api.connection_code import ConnectionCheckFailed, ConnectionCode, connection_code_for
 
+from .connection_code_dialog import ShareConnectionCodeDialog
 from .editing import ValidatedDialog, add_buttons
 from .requests import RequestOwner
 from .toggle_switch import ToggleSwitch
@@ -50,7 +52,8 @@ ACTIONS = {
 
 def message(error: Exception) -> str:
     """The server's own explanation when it gives one."""
-    if isinstance(error, ApiError):
+    # A connection check explains itself; its 401 means an older server, not an ended session.
+    if isinstance(error, ApiError) and not isinstance(error, ConnectionCheckFailed):
         if error.status == 401:
             return "Your server session ended. Sign in again."
         if isinstance(error.detail, str) and error.detail:
@@ -301,6 +304,8 @@ class ServerAccountsDialog(RequestOwner, QDialog):
         self.employee_button = self._button(row, "Link Employee...", self.link_employee,
                                             "Choose which employee this account is.")
         row.addStretch(1)
+        self.code_button = self._button(row, "Connection Code...", self.show_connection_code,
+                                        "The code a new PC uses to find this server and recognize its certificate.")
         self._button(row, "Refresh", self.refresh, "Load the accounts again.")
         layout.addLayout(row)
         return page
@@ -423,6 +428,7 @@ class ServerAccountsDialog(RequestOwner, QDialog):
         own = account is not None and account.account_id == self.account_id
         other = account is not None and not own
         self.new_button.setEnabled(idle)
+        self.code_button.setEnabled(idle)
         self.active_button.setText("Turn On" if account is not None and not account.active else "Turn Off")
         self.active_button.setEnabled(idle and other)
         self.reset_button.setEnabled(idle and other and (account.role is None or self.owner))
@@ -445,6 +451,19 @@ class ServerAccountsDialog(RequestOwner, QDialog):
             button.setToolTip(reason or button.property("defaultTip"))
 
     # ----- changes -----
+
+    def show_connection_code(self) -> None:
+        client = self.client
+
+        def show(code: ConnectionCode) -> None:
+            set_notice(self.status, "Connection code checked. It works for every new PC.")
+            self._update_buttons()
+            dialog = ShareConnectionCodeDialog(self, code)
+            dialog.exec()
+            dialog.deleteLater()
+
+        # Checked the way a new PC will check it, so a code that fails here is never sent out.
+        self._run(lambda: connection_code_for(client), show, "Making and checking the connection code...")
 
     def _change(self, action: Callable[[], str | None], done_text: str, working: str) -> None:
         """Run ``action``, then reload everything. A text it returns is shown as a warning instead of ``done_text``."""

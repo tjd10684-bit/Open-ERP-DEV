@@ -13,6 +13,7 @@ from employee_registry.persistence import Employee, EmployeeStore
 from erp_api import accounts
 from erp_api.app import create_app
 from erp_api.client import ApiClient
+from erp_api.connection_code import ConnectionCode
 from master_qt import server_accounts
 from master_qt.server_accounts import OWNER_ONLY, ServerAccountsDialog
 from qms_common import database
@@ -183,5 +184,32 @@ def test_setup_only_administrator_manages_sign_ins_but_cannot_hand_out_access(ap
         sessions.setCurrentItem(current)
         current.setSelected(True)
         assert not dialog.revoke_button.isEnabled()
+    finally:
+        dialog.close()
+
+
+def test_connection_code_is_checked_before_an_administrator_can_send_it(app, server, monkeypatch):
+    _url, client, owner_id, _worker = server
+    dialog = ServerAccountsDialog(None, client, account_id=owner_id, owner=True)
+    shown = []
+
+    def exec_(share):
+        share.copy_button.click()
+        shown.append((share.code.text(), QApplication.clipboard().text(), share.status.text()))
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(server_accounts.ShareConnectionCodeDialog, "exec", exec_)
+    try:
+        wait_idle(app, dialog)
+        # The test server speaks plain HTTP, which a connection code can't describe.
+        dialog.code_button.click()
+        wait_idle(app, dialog)
+        assert dialog.status.text() == "Connection codes are only for shop servers." and not shown
+        code = ConnectionCode("https://192.168.1.50:8443", "ab" * 32)
+        monkeypatch.setattr(server_accounts, "connection_code_for", lambda checked: code)
+        dialog.code_button.click()
+        wait_idle(app, dialog)
+        assert shown == [(str(code), str(code), "Copied. Paste it into an email or message.")]
+        assert dialog.code_button.isEnabled()
     finally:
         dialog.close()

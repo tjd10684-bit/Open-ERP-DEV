@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-27
+Last updated: 2026-12-28
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -26,6 +26,36 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Stopping point (2026-12-28, connection codes for new PCs):** Phase 1 of the connection
+  wizard is built and committed, but not yet tried against the shop's server. An administrator
+  shares a code like `open-erp://192.168.68.73:8443?ca-sha256=<64 hex>`, from **Database >
+  Server Accounts... > Connection Code...** (checked against the server first, with a Copy
+  button) or from `make-certificates.sh`'s output. On a new PC, the chooser's **Private Server**
+  tab has **Connection Code...**: paste, **Check Code** ticks off four steps (read the code,
+  reach the server, check the certificate against the code, save it on this PC), then
+  **Continue to Sign In** fills in the server. The server's new route
+  `GET /v1/connection/certificate-authority` is open before sign-in (`OPEN_ROUTES` in
+  [app.py](./packages/erp-api/src/erp_api/app.py)); it reads `OPEN_ERP_CA_CERTIFICATE` (default
+  `/etc/open-erp/tls/shop-ca.crt`, which the training server already has) on each request and
+  sends the certificate only, or 503. The PC checks the download's SHA-256 against the code,
+  then makes a normal checked connection with it
+  ([connection_code.py](./packages/erp-api/src/erp_api/connection_code.py)), and `ServerProfiles`
+  saves it per server in `server-authorities.json` beside `server-workspaces.json`, never in
+  Windows' trusted list; `ApiClient.for_server(url, authority=...)` then trusts only that
+  authority for that server. Forgetting a server removes both. Tk signs in with a saved
+  authority too (shared `connect_server`) but has no code button. Tests: 73 targeted, 751
+  erp-api and master-front-end, 29 Qt; full suite 4,240 passed. The full suite first failed
+  `test_self_test_opens_every_module_and_restores_dialogs[1]` ("did not answer within 10
+  seconds"): the earlier run's shell stayed registered (`module_registry._open_module`,
+  `theme._listeners`) until the next shell replaced it after the self-test's local API had
+  started, and a garbage collection on the API's thread then freed 16 Tk variables, each
+  waiting a second for a Tk main loop. The test now frees earlier shells on the main thread
+  first. A demo against a real local HTTPS server failed a wrong
+  fingerprint at step 3 and a closed port at step 2 (with the Tailscale hint), passed the right
+  code and signed in, and added nothing to Windows' store. Written up in the Linux guide
+  (steps 9 and 13, Tailscale, Troubleshooting), the READMEs and the user guide. Next: update the
+  training server to this commit ([Updating Open ERP](./docs/linux-server-install.md#updating-open-erp);
+  no `api.env` change), then try the code from the owner's programming PC over Tailscale.
 - **Remote tester connected (2026-12-27 evening):** Tailscale access rules are saved and
   written up, with placeholder emails, in the Linux guide's
   [Access rules](./docs/linux-server-install.md#access-rules). The owner and Tailscale admins
@@ -511,8 +541,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   **Administrator:** (otherwise `0x80070005`). The shop
   server now runs a **training copy** of the workspace at `https://192.168.68.73:8443` (all 15
   steps of the [Linux guide](./docs/linux-server-install.md) done on 2026-12-25; the live
-  workspace is still the Google Drive SQLite file). For any further PC, do this once
-  ([step 9](./docs/linux-server-install.md#9-make-the-https-certificate)):
+  workspace is still the Google Drive SQLite file). For any further PC, once the server runs
+  the connection-code version, use **Private Server > Connection Code...** with
+  `open-erp://192.168.68.73:8443?ca-sha256=0a8ae20c4af66264832bb1f3df5485249251a88b227878ce8966f771ed41c50a`
+  ([step 13](./docs/linux-server-install.md#13-connect-the-pcs)). The by-hand way still works;
+  do this once ([step 9](./docs/linux-server-install.md#trusting-the-certificate-by-hand)):
   1. In PowerShell, copy the certificate and show its fingerprint:
 
      ```powershell
@@ -560,6 +593,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - [ ] **Connection wizard for new PCs and remote employees (planned 2026-12-26).** Trusting the
   shop server on a PC (step 9C above) takes `scp` with a Linux login, a by-eye fingerprint check
   and an administrator window. Replace it with "paste a connection code, then sign in".
+  **Phase 1 built (2026-12-28);** see Current state. Leave this open until the code has worked
+  against the shop's server, in the shop and over Tailscale.
   **Decided (2026-12-26):**
   - **Open ERP keeps its own copy of each server's certificate authority**, saved with the
     server profile (beside `server-workspaces.json`), not in the Windows trusted list: no
@@ -575,24 +610,21 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
   **Phases:** (1) Shop network: the saved per-server authority, **Server Accounts > Connection
   Code...**, the wizard on the Private Server tab with step-by-step checks that say what failed
-  (can't reach the server, certificate doesn't match the code, different workspace, sign-in), and
-  a server change so it hands out its authority (today `server.pem` holds only the server
-  certificate, which is why step 9C uses `scp`). (2) Remote employees over Tailscale. Since
+  (can't reach the server, certificate doesn't match the code; a different workspace and a
+  wrong password show at the normal sign-in that follows), and a server route that hands out
+  its authority (`server.pem` holds only the server certificate, which is why step 9C uses
+  `scp`). Built 2026-12-28. (2) Remote employees over Tailscale. Since
   2026-12-27 the server offers its shop address over Tailscale
   ([guide](./docs/linux-server-install.md#working-from-outside-the-shop-tailscale)), so remote
-  PCs use the same address and the code needs only that one; the wizard should say when
-  Tailscale isn't running. A second server address (firewall, `OPEN_ERP_BIND_ADDRESS`,
+  PCs use the same address and the code needs only that one; the wizard says when Tailscale
+  may not be running. A second server address (firewall, `OPEN_ERP_BIND_ADDRESS`,
   `OPEN_ERP_PILOT_HOST` and the certificate; see
   [Known limits](./docs/linux-server-install.md#known-limits)) is no longer needed for it. (3) Invites.
 
-  **Starting points:** `ApiClient.for_server` in
-  [client.py](./packages/erp-api/src/erp_api/client.py) trusts only Windows' list today;
-  `ServerProfiles` in
-  [workspace_connection.py](./packages/master-front-end/src/master_front_end/workspace_connection.py);
-  the Private Server tab in [connection.py](./packages/master-qt/src/master_qt/connection.py); the
-  Agent API's one-time pairing code is a precedent for handling codes. Still open: the code's form
-  (text to paste, a file, or a QR code for phones) and how the server hands out its authority (a
-  route open before sign-in, or the full chain in the HTTPS handshake).
+  **Answered (2026-12-28):** the code is text to paste (`open-erp://<address>:<port>?ca-sha256=<fingerprint>`;
+  a QR code for phones can carry the same text later), and the server hands out its authority
+  through a route open before sign-in. The Agent API's one-time pairing code stays the
+  precedent for invites.
 - [ ] **Server status for administrators, plus Cockpit (planned 2026-12-26).** Today, checking
   whether last night's backup worked, how much disk is left or when the certificate expires takes
   SSH (`journalctl -u open-erp-backup`, `df -h`, `openssl x509 -enddate`). **Decided (2026-12-26):**

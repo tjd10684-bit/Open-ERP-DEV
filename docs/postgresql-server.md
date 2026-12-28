@@ -255,10 +255,12 @@ rather than to a saved archive, set up and test base backups with WAL archiving 
 
 ## 5. Connecting a client
 
-1. On each workstation, trust the API certificate's issuer and open Open ERP's workspace
-   chooser. Choose the **Private Server** tab.
-2. Enter the API's HTTPS URL and the Open ERP account username and password. The URL must
-   match the certificate; do not enter PostgreSQL credentials.
+1. On each workstation, open Open ERP's workspace chooser and choose the **Private Server**
+   tab. A new PC first adds the server with **Connection Code...** and the code its
+   administrator sends ([Linux guide step 9](./linux-server-install.md#9-make-the-https-certificate));
+   a PC that trusts the API certificate's issuer by hand can skip it.
+2. Enter the API's HTTPS URL (a connection code fills it in) and the Open ERP account username
+   and password. The URL must match the certificate; do not enter PostgreSQL credentials.
 3. Confirm the workspace identity. Use host-granted Shop Floor or Office roles to test the
    screens described in the
    [API guide](../packages/erp-api/README.md#what-the-server-workspace-opens).

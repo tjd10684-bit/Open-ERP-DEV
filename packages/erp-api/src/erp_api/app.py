@@ -100,6 +100,9 @@ from .money import decimal_text as _decimal_text, quote_amounts as _quote_amount
 
 API_VERSION = "1"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
+# The only server routes that answer before sign-in: signing in, and the shop's public certificate
+# authority, which a new PC checks against its connection code (server_pilot.register_connection).
+OPEN_ROUTES = frozenset({("POST", "/v1/auth/login"), ("GET", "/v1/connection/certificate-authority")})
 logger = logging.getLogger(__name__)
 
 
@@ -1515,7 +1518,7 @@ def create_app(
             if credentials is not None and secrets.compare_digest(credentials.credentials, token):
                 return
             raise HTTPException(401, "Missing or invalid API token.", {"WWW-Authenticate": "Bearer"})
-        if request.method == "POST" and request.url.path == "/v1/auth/login":
+        if (request.method, request.url.path) in OPEN_ROUTES:
             return
         if credentials is not None:
             from .accounts import resolve_session
@@ -1557,6 +1560,7 @@ def create_app(
         from .accounts import AccessRole
 
         auth.register(app)
+        server_pilot.register_connection(app)
         server_pilot.register_setup(app)
         server_schedule.register(app)
         job_certificates.register_server(app)

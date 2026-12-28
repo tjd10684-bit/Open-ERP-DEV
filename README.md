@@ -108,7 +108,9 @@ while exports are generated on the desktop. Without API mode, standalone behavio
 The chooser's **Private Server** tab connects to a separate [private HTTPS setup pilot](./packages/erp-api/README.md#start-a-private-https-setup-pilot)
 for account sign-in, administrator setup and the business screens already checked for server
 use ([what the server workspace opens](./packages/erp-api/README.md#what-the-server-workspace-opens)).
-It never needs database credentials on the desktop. To set up the shop server itself, follow the
+It never needs database credentials on the desktop, and a new PC adds the server with a
+**connection code** from its administrator, without administrator rights or a certificate
+install. To set up the shop server itself, follow the
 [Linux server install guide](./docs/linux-server-install.md).
 **Example Workspace...** (the arrow beside **Open Existing...** in the startup chooser) offers
 linked sample records covering costing, quotes, blanket/releases, board progress, machine

@@ -6,11 +6,12 @@ ones and setuptools, which packages the suite's own folders) to the version the 
 The systemd units must run commands that exist, with settings api.env.example defines, and every
 kit file must have Linux line endings. The certificate script must make a certificate that
 desktops accept for the server's address only, from a shop CA that cannot vouch for public
-addresses or websites.
+addresses or websites, and print the connection code new PCs use to find and trust the server.
 """
 
 import codecs
 import functools
+import hashlib
 import importlib.metadata as metadata
 import importlib.util
 import os
@@ -27,6 +28,8 @@ import pytest
 from packaging.markers import default_environment
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
+
+from erp_api.connection_code import ConnectionCode, parse_connection_code
 
 REPO = Path(__file__).resolve().parents[1]
 KIT = REPO / "packaging" / "linux"
@@ -244,12 +247,22 @@ def test_certificate_script_makes_a_certificate_desktops_accept_only_for_its_add
     assert rejection(folder, "192.168.1.50") is None
     assert "mismatch" in rejection(folder, "192.168.1.51")
     shop_ca = (folder / "tls" / "shop-ca.crt").read_bytes()
+    fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(shop_ca.decode("ascii"))).hexdigest()
+    assert printed_code(first.stdout) == ConnectionCode("https://192.168.1.50:8443", fingerprint)
 
+    (folder / "api.env").write_text("OPEN_ERP_PORT=9443\n", encoding="utf-8", newline="\n")
     second = run(script, "10.0.0.7")
     assert second.returncode == 0, second.stderr
     assert (folder / "tls" / "shop-ca.crt").read_bytes() == shop_ca, "A new address must not need a new CA on every PC."
     assert rejection(folder, "10.0.0.7") is None
     assert "mismatch" in rejection(folder, "192.168.1.50")
+    assert printed_code(second.stdout) == ConnectionCode("https://10.0.0.7:9443", fingerprint)
+
+
+def printed_code(output):
+    found = re.findall(r"open-erp://\S+", output)
+    assert len(found) == 1, output
+    return parse_connection_code(found[0])
 
 
 # A certificate valid in every way but its name: only the shop CA's name constraints can refuse it.

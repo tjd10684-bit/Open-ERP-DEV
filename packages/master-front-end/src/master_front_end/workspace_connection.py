@@ -11,6 +11,7 @@ from uuid import UUID
 
 from erp_api.access import ADMIN_PERMISSION, BUILT_IN_ROLE_IDS, SCHEDULE_FULL_PERMISSION, Access, built_in_role_access
 from erp_api.client import ApiClient, ApiError, server_origin
+from erp_api.connection_code import single_certificate
 from qms_common.database import DatabaseError, get_config_dir
 
 logger = logging.getLogger(__name__)
@@ -18,10 +19,13 @@ API_VERSION = "1"
 
 
 class ServerProfiles:
-    """Remember only the HTTPS origin and the last confirmed workspace UUID."""
+    """Remember each server's HTTPS origin and last confirmed workspace UUID, and the certificate
+    authority (public, never a credential) of each server added with a connection code."""
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path if path is not None else get_config_dir() / "server-workspaces.json"
+        # A file of its own: older versions read server-workspaces.json as addresses and workspaces only.
+        self.authorities_path = self.path.with_name("server-authorities.json")
 
     def load(self) -> dict[str, str]:
         try:
@@ -34,19 +38,12 @@ class ServerProfiles:
         except (OSError, ValueError, TypeError, AttributeError) as error:
             raise DatabaseError("Could not read the saved server workspace profiles.") from error
 
+    def servers(self) -> list[str]:
+        """Every saved server: those signed in to before, then those only added with a connection code."""
+        return list(dict.fromkeys([*self.load(), *self.authorities()]))
+
     def _save(self, profiles: dict[str, str]) -> None:
-        temporary = None
-        try:
-            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, delete=False) as file:
-                temporary = Path(file.name)
-                json.dump(profiles, file, indent=2)
-                file.write("\n")
-            temporary.replace(self.path)
-        except OSError as error:
-            raise DatabaseError("Could not save server workspace profiles.") from error
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        _write_json(self.path, profiles, "Could not save server workspace profiles.")
 
     def remember(self, url: str, workspace_id: str) -> None:
         profiles = self.load()
@@ -65,7 +62,46 @@ class ServerProfiles:
         if url in profiles:
             del profiles[url]
             self._save(profiles)
+        authorities = self.authorities()
+        if url in authorities:
+            del authorities[url]
+            _write_json(self.authorities_path, authorities, "Could not save the server certificates.")
 
+    def authorities(self) -> dict[str, str]:
+        try:
+            data = json.loads(self.authorities_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("Expected server certificates.")
+            return {server_origin(url): single_certificate(authority) for url, authority in data.items()}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            raise DatabaseError("Could not read the saved server certificates.") from error
+
+    def authority(self, url: str) -> str | None:
+        """The certificate authority saved for this server from its connection code, if any."""
+        return self.authorities().get(server_origin(url))
+
+    def trust(self, url: str, authority: str) -> None:
+        """Save the authority that connection_code.fetch_authority checked; it then signs this server only."""
+        authorities = self.authorities()
+        authorities[server_origin(url)] = single_certificate(authority)
+        _write_json(self.authorities_path, authorities, "Could not save the server certificate.")
+
+
+def _write_json(path: Path, data: dict[str, str], failure: str) -> None:
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
+            temporary = Path(file.name)
+            json.dump(data, file, indent=2)
+            file.write("\n")
+        temporary.replace(path)
+    except OSError as error:
+        raise DatabaseError(failure) from error
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 @dataclass(frozen=True)
 class ServerSession:
@@ -99,7 +135,8 @@ class ServerSession:
 
 
 def connect_server(profiles: ServerProfiles, url: str, username: str, password: str) -> ServerSession:
-    client = ApiClient.for_server(url)
+    origin = server_origin(url)
+    client = ApiClient.for_server(origin, authority=profiles.authority(origin))
     if not username.strip() or not password:
         raise ValueError("Enter your username and password.")
     client.login(username, password)

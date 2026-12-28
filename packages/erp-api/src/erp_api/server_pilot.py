@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from qms_common.database import DatabaseError, configure_database, get_database_target, open_connection
@@ -16,6 +17,29 @@ from qms_common.document_store import (
 )
 
 from . import accounts, auth, maintenance, settings
+from .connection_code import single_certificate
+
+# Where packaging/linux/make-certificates.sh puts the shop's public certificate authority.
+DEFAULT_CERTIFICATE_AUTHORITY = "/etc/open-erp/tls/shop-ca.crt"
+logger = logging.getLogger(__name__)
+
+
+def register_connection(app: FastAPI) -> None:
+    # Open before sign-in (create_app's OPEN_ROUTES): a new PC checks the server with it first.
+    @app.get("/v1/connection/certificate-authority")
+    def certificate_authority() -> dict[str, str]:
+        """The shop's public certificate authority; a connection code carries its fingerprint."""
+        path = Path(os.environ.get("OPEN_ERP_CA_CERTIFICATE", "").strip() or DEFAULT_CERTIFICATE_AUTHORITY)
+        try:
+            # Only the certificate is sent, so a key stored in the same file by mistake never leaves.
+            authority = single_certificate(path.read_text(encoding="ascii"))
+        except (OSError, ValueError) as error:
+            logger.error("Could not hand out the certificate authority in %s: %s", path, error)
+            raise HTTPException(
+                503, "The server can't hand out its certificate authority. Its administrator should check "
+                "OPEN_ERP_CA_CERTIFICATE and the server log.",
+            ) from error
+        return {"certificate_authority": authority}
 
 
 def register_setup(app: FastAPI) -> None:

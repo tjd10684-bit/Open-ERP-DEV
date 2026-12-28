@@ -19,11 +19,11 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from http.client import HTTPResponse, IncompleteRead
 from pathlib import Path, PurePosixPath
-from ssl import SSLCertVerificationError
+from ssl import SSLCertVerificationError, SSLError, create_default_context
 from typing import Any, BinaryIO, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, OpenerDirector, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, OpenerDirector, Request, build_opener, urlopen
 from uuid import UUID, uuid4
 
 from pydantic import TypeAdapter
@@ -343,10 +343,22 @@ class ApiClient:
         self._features: frozenset[str] | None = None
 
     @classmethod
-    def for_server(cls, url: str, *, timeout: float = 10.0) -> ApiClient:
+    def for_server(cls, url: str, *, timeout: float = 10.0, authority: str | None = None) -> ApiClient:
+        """A client for a shop server.
+
+        ``authority`` is the certificate saved from a connection code (connection_code.py): when
+        given, it is the only certificate authority this client trusts, instead of the computer's.
+        """
         client = cls(server_origin(url), timeout=timeout)
         # A redirect must never forward a username, password, or bearer token elsewhere.
-        client._opener = build_opener(_NoRedirect())
+        handlers: list[Any] = [_NoRedirect()]
+        if authority is not None:
+            try:
+                handlers.append(HTTPSHandler(context=create_default_context(cadata=authority)))
+            except (SSLError, ValueError) as error:
+                raise ApiError("The certificate saved for this server is damaged. Add the server again with a "
+                               "connection code from your administrator.") from error
+        client._opener = build_opener(*handlers)
         return client
 
     def _request(
@@ -402,8 +414,10 @@ class ApiClient:
             ) from error
         except (URLError, TimeoutError, OSError) as error:
             if isinstance(error, URLError) and isinstance(error.reason, SSLCertVerificationError):
-                raise ApiError("The server's HTTPS certificate could not be verified. "
-                               "Check the server URL and trusted certificates.") from error
+                reason = getattr(error.reason, "verify_message", None) or "refused"
+                raise ApiError(f"The server's HTTPS certificate could not be verified ({reason}). "
+                               "If this PC is new to the server, add the server with a connection code from "
+                               "your administrator.") from error
             cause = error.reason if isinstance(error, URLError) else error
             logger.warning("%s %s to the Open ERP API failed: %r", method, path, cause)
             if isinstance(cause, ConnectionRefusedError):
@@ -579,6 +593,14 @@ class ApiClient:
         if not isinstance(data, dict) or not isinstance(data.get("id"), str):
             raise ApiError("The Open ERP API returned an invalid user identity.")
         return data
+
+    def certificate_authority(self) -> str:
+        """The shop server's public certificate authority (PEM); works before sign-in."""
+        data = self._get("/v1/connection/certificate-authority")
+        authority = data.get("certificate_authority") if isinstance(data, dict) else None
+        if not isinstance(authority, str) or not authority:
+            raise ApiError("The server returned an invalid certificate authority.")
+        return authority
 
     def pilot_schedule(self) -> tuple[bool, list[PilotScheduleRow]]:
         data = self._get("/v1/pilot/schedule")

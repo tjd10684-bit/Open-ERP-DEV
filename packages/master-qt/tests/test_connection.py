@@ -16,16 +16,22 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
 
 from erp_api.client import ApiError
 from erp_api.access import Access, FULL_ACCESS
+from erp_api.connection_code import (
+    MISMATCH, NOT_A_CODE, ConnectionCheckFailed, ConnectionCode, authority_fingerprint, single_certificate,
+)
 from master_front_end.workspace_connection import ServerProfiles
 from master_qt.connection import (
     StaleCopyDialog, WorkspaceDialog, WorkspaceSession, connect_local, connect_private_server,
 )
+from master_qt.connection_code_dialog import ConnectionCodeDialog
 from master_qt.shell import MasterQtShell
 from master_qt.troubleshooting import OpeningProgress, TroubleshootingDialog
 from master_qt import __main__ as qt_main, quality_builder
 from qms_common import database, sync_guard
 from qms_common.database import DatabaseRegistry, create_database_file
 from qms_common.session_core import DraftStore
+
+from erp_api_testkit import make_certificates
 
 
 @pytest.fixture(scope="module")
@@ -87,7 +93,7 @@ def test_private_connection_reuses_verified_profiles_and_business_access(tmp_pat
         "workspace_id": "c5525fbf-6977-43a8-8465-22dba79477da", "backend": "postgresql", "api_version": "1",
     }
     client.current_user.return_value = {"id": "user1", "username": "operator", "is_admin": False, "role": "shop_floor"}
-    monkeypatch.setattr("erp_api.client.ApiClient.for_server", lambda url: client)
+    monkeypatch.setattr("erp_api.client.ApiClient.for_server", lambda url, **_: client)
     profiles = ServerProfiles(tmp_path / "servers.json")
     session = connect_private_server(profiles, client.base_url, "operator", "test-password")
     assert session.access.module_allowed("master_schedule")
@@ -347,6 +353,78 @@ def test_chooser_failed_sign_in_clears_password_and_keeps_dialog_open(app, monke
     finally:
         dialog.close()
         parent.close()
+
+
+@pytest.fixture(scope="module")
+def shop_authority(tmp_path_factory):
+    return make_certificates(tmp_path_factory.mktemp("tls")).authority.read_text(encoding="ascii")
+
+
+def test_connection_code_adds_the_server_once_its_certificate_checks_out(
+    app, monkeypatch, chooser_settings, tmp_path, shop_authority,
+):
+    chooser_settings[0].remember(tmp_path / "existing.sqlite3")
+    code = ConnectionCode("https://192.168.1.50:8443", authority_fingerprint(shop_authority))
+    answers = [ConnectionCheckFailed("certificate", MISMATCH), shop_authority]
+    checked = []
+
+    def fetch(sent):
+        checked.append(sent)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def paste_and_check(wizard):
+        marks = lambda: [label.text()[0] for label in wizard.steps]
+        wizard.code.setText(code.server)
+        wizard.check()
+        assert marks() == ["✗", "○", "○", "○"] and wizard.status.text() == NOT_A_CODE and not wizard.busy
+        wizard.code.setText(str(code).replace("ca-sha256=", "ca-sha256=\n"))  # As an email may wrap it.
+        wizard.check()
+        wait_for_request(app, wizard)
+        assert marks() == ["✓", "✓", "✗", "○"] and wizard.status.text() == MISMATCH
+        assert wizard.server is None and wizard.continue_button.isHidden()
+        wizard.check()
+        wait_for_request(app, wizard)
+        assert marks() == ["✓"] * 4 and f"now recognizes {code.server}" in wizard.status.text()
+        assert wizard.check_button.isHidden() and not wizard.continue_button.isHidden()
+        wizard.continue_button.click()
+        return wizard.result()
+
+    monkeypatch.setattr("master_qt.connection_code_dialog.fetch_authority", fetch)
+    monkeypatch.setattr(ConnectionCodeDialog, "exec", paste_and_check)
+    dialog = WorkspaceDialog(None)
+    try:
+        assert dialog.code_button.isHidden()
+        dialog.tabs.setCurrentIndex(1)
+        assert not dialog.code_button.isHidden()
+        dialog.username.setText("someone else")
+        dialog.code_button.click()
+        assert checked == [code, code]
+        assert ServerProfiles(tmp_path / "servers.json").authority(code.server) == single_certificate(shop_authority)
+        assert dialog.url.currentText() == code.server and not dialog.username.text()
+        assert "Sign in with the username and password" in dialog.status.text()
+        reopened = WorkspaceDialog(None)
+        assert [reopened.url.itemText(row) for row in range(reopened.url.count())] == [code.server]
+        reopened.close()
+    finally:
+        dialog.close()
+
+
+def test_cancelling_a_connection_code_check_saves_nothing(app, monkeypatch, tmp_path, shop_authority):
+    release = threading.Event()
+    monkeypatch.setattr("master_qt.connection_code_dialog.fetch_authority",
+                        lambda code: release.wait(5) and shop_authority)
+    profiles = ServerProfiles(tmp_path / "servers.json")
+    wizard = ConnectionCodeDialog(None, profiles)
+    wizard.code.setText(str(ConnectionCode("https://192.168.1.50:8443", authority_fingerprint(shop_authority))))
+    wizard.check()
+    assert wizard.busy
+    wizard.reject()
+    release.set()
+    wait_for_request(app, wizard)
+    assert wizard.server is None and profiles.servers() == []
 
 
 def test_chooser_creates_local_workspace_without_overwriting(app, monkeypatch, chooser_settings, tmp_path):

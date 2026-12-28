@@ -4,10 +4,11 @@
 #     sudo bash packaging/linux/make-certificates.sh 192.168.1.50
 #
 # Give the fixed address desktops use to reach the server. The first run also creates the shop's
-# own certificate authority (CA) in /etc/open-erp/ca. Every PC trusts its certificate,
-# /etc/open-erp/tls/shop-ca.crt, once. Run the script again for a new address, or before the
-# server certificate expires (825 days), then restart the API. The CA stays the same, so the PCs
-# need nothing new.
+# own certificate authority (CA) in /etc/open-erp/ca. Each PC trusts its certificate,
+# /etc/open-erp/tls/shop-ca.crt: Open ERP saves it from the connection code printed at the end,
+# which holds the address and the CA's fingerprint. Run the script again for a new address (PCs
+# then need the new code), or before the server certificate expires (825 days), then restart the
+# API. The CA stays the same, so its fingerprint in the code does too.
 #
 # The CA can vouch only for private network addresses (10.x.x.x, 172.16-31.x.x, 192.168.x.x and
 # Tailscale's 100.64-127.x.x), never for websites or other names. Even someone who stole its key
@@ -113,11 +114,27 @@ rm -f "$tls/server.csr" "$tls/server.cnf"
 
 fingerprint=$(openssl x509 -in "$tls/shop-ca.crt" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d : | tr 'A-F' 'a-f')
 expires=$(openssl x509 -in "$tls/server.pem" -noout -enddate | cut -d= -f2)
+# The connection code holds the address and port desktops use; 443 is left out, as in an https:// address.
+port=8443
+if [[ -r $config/api.env ]]; then
+    setting=$(grep -E '^OPEN_ERP_PORT=[0-9]{1,5}$' "$config/api.env" | tail -n 1 || true)
+    if [[ -n $setting ]]; then
+        port=$((10#${setting#OPEN_ERP_PORT=}))
+    fi
+fi
+server=$address
+if (( port != 443 )); then
+    server="$address:$port"
+fi
 cat <<EOF
 Server certificate for $address, valid until $expires:
     $tls/server.pem and $tls/server-key.pem
-Install $tls/shop-ca.crt on every PC once, if not done already. "certutil -dump shop-ca.crt"
-on a PC must show this fingerprint:
+Restart the API to use it: sudo systemctl restart open-erp-api
+
+Connection code for new PCs. It is not secret: send it to whoever sets up a PC, who pastes it
+into Open ERP (Private Server, Connection Code...):
+    open-erp://$server?ca-sha256=$fingerprint
+PCs that already trust the shop certificate need nothing new. To trust it by hand instead,
+install $tls/shop-ca.crt on the PC; "certutil -dump shop-ca.crt" must show this fingerprint:
     Cert Hash(sha256): $fingerprint
-Then restart the API: sudo systemctl restart open-erp-api
 EOF

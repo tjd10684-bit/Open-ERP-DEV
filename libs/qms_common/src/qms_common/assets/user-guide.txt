@@ -64,10 +64,14 @@ Workspace... to practice with sample records. The chooser has its own taskbar
 button while it waits for you.
 
 The chooser's Private Server tab (Server Workspaces... in the older Tk window)
-opens a private HTTPS setup pilot. Sign in with the username
+opens a private HTTPS setup pilot. On a new PC, first choose Connection Code...,
+paste the code your administrator sent and choose Check Code: Open ERP checks
+that it reached your shop's server and saves that server's certificate for it
+alone. Then choose Continue to Sign In. Sign in with the username
 and password issued for your account, not your employee number. Only the
-server URL and workspace ID are remembered on this PC. Administrators can set up
-the company profile, check shared documents, test backups and manage accounts.
+server URL, workspace ID and the certificate from a connection code are
+remembered on this PC. Administrators can set up the company profile, check
+shared documents, test backups and manage accounts.
 If an administrator gives your account a role (Shop Floor, Office or Admin,
 the same roles as local sign-in), Open ERP opens the screens the server offers
 for that role. Office and Admin get every screen, including the full Master
@@ -104,6 +108,10 @@ shows recent account, session, company-profile, backup-policy, server-requested
 snapshot, Master Schedule, Shop Board and other saved business changes with
 server timestamps; changes made on the server PC show "Server PC". Record,
 profile and comment contents are not stored in the history.
+Connection Code... shows the code a new PC pastes to add the server, checked
+first the way that PC will check it. Send it yourself, by email or message. It
+isn't a password; it changes only if the server's address or the shop's
+certificate authority changes.
 A setup administrator who also has the Admin role can also give, change or
 remove roles (Change Role...), link an account to its employee (Link
 Employee...) and reset the password of someone with a role; each asks for your

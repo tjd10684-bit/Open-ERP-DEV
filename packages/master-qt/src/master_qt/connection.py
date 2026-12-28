@@ -27,6 +27,7 @@ from qms_common.database import DatabaseRegistry, configure_database, create_dat
 from qms_common.database_picker import check_database
 from qms_common.session_core import server_draft_folder, use_draft_folder
 
+from .connection_code_dialog import ConnectionCodeDialog
 from .requests import RequestOwner
 from .troubleshooting import OpeningCancelled, OpeningProgress, TroubleshootingDialog
 from .widgets import forget_customer_filters
@@ -308,7 +309,9 @@ class WorkspaceDialog(RequestOwner, QDialog):
         server_form.addRow("Server URL (HTTPS)", self.url)
         server_form.addRow("Username", self.username)
         server_form.addRow("Password", self.password)
-        server_form.addRow(QLabel("Uses the same saved server profiles as the Tk application."))
+        server_hint = QLabel("New PC? Choose Connection Code... below and paste the code your administrator sent.")
+        server_hint.setWordWrap(True)
+        server_form.addRow(server_hint)
         self.tabs.addTab(remote, "Private Server")
         layout.addWidget(self.tabs)
         self.steps = QPlainTextEdit()
@@ -342,6 +345,11 @@ class WorkspaceDialog(RequestOwner, QDialog):
         choices.addAction("Example Workspace...", self.open_example)
         self.open_existing.setMenu(choices)
         buttons.addWidget(self.open_existing)
+        self.code_button = QPushButton("Connection Code...")
+        self.code_button.setToolTip("Add a shop server to this PC with the code your administrator sent.")
+        self.code_button.clicked.connect(self.add_server_with_code)
+        self.code_button.hide()
+        buttons.addWidget(self.code_button)
         buttons.addStretch()
         self.cancel = QPushButton("Cancel")
         self.cancel.clicked.connect(self.reject)
@@ -356,7 +364,7 @@ class WorkspaceDialog(RequestOwner, QDialog):
             default = saved["default"]
             if isinstance(paths, list):
                 self._show_workspaces(paths, default if isinstance(default, str) else None)
-            self.url.addItems(list(self.profiles.load()))
+            self.url.addItems(self.profiles.servers())
             if not paths:
                 self._create_example(first_run=True)
         except (RuntimeError, OSError, ValueError) as error:
@@ -365,7 +373,8 @@ class WorkspaceDialog(RequestOwner, QDialog):
         self.employee.setFocus()
 
     def _set_busy(self, busy: bool) -> None:
-        for widget in (self.tabs, self.open_button, self.recover_button, self.open_existing, self.troubleshoot):
+        for widget in (self.tabs, self.open_button, self.recover_button, self.open_existing, self.code_button,
+                       self.troubleshoot):
             widget.setEnabled(not busy)
         if not busy:
             self.progress_timer.stop()
@@ -401,6 +410,26 @@ class WorkspaceDialog(RequestOwner, QDialog):
     def _tab_changed(self, index: int) -> None:
         self.recover_button.setVisible(index == 0)
         self.open_existing.setVisible(index == 0)
+        self.code_button.setVisible(index == 1)
+
+    def add_server_with_code(self) -> None:
+        if self.busy:
+            return
+        dialog = ConnectionCodeDialog(self, self.profiles)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        server = dialog.server
+        dialog.deleteLater()
+        if server is None:
+            return
+        if self.url.findText(server) < 0:
+            self.url.addItem(server)
+        self.url.setCurrentIndex(self.url.findText(server))
+        self.username.clear()
+        self.password.clear()
+        self.status.setText(f"This PC now recognizes {server}. Sign in with the username and password from your "
+                            "administrator.")
+        if accepted:
+            self.username.setFocus()
 
     def _show_workspaces(self, paths: list[str], selected: str | None = None) -> None:
         self.workspaces.clear()

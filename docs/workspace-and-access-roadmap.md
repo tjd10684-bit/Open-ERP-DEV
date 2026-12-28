@@ -29,7 +29,9 @@ of shipped features. Mark items complete after their acceptance checks pass.
 - [ ] Add a connection wizard for new PCs (decided 2026-12-26). An administrator's connection
   code carries the server address and the shop certificate authority's fingerprint; Open ERP
   downloads the authority, refuses it unless it matches, and keeps its own copy per server, with
-  no administrator rights or Windows trusted list. Then remote employees over Tailscale (the
+  no administrator rights or Windows trusted list. Built 2026-12-28: **Connection Code...** on
+  the Qt chooser's Private Server tab and in Server Accounts, and an API route open before
+  sign-in; a tryout on the shop's server is next. Then remote employees over Tailscale (the
   server's shop address works through it since 2026-12-27, and access rules limit remote people
   to Open ERP), then invites where people set their own password. Plan in the HANDOFF's Open work.
 - [x] Verify existing SQLite workspaces, legacy workspace-ID creation, startup flow,
@@ -40,7 +42,8 @@ of shipped features. Mark items complete after their acceptance checks pass.
 - [x] Separate user accounts from Employee Registry records, with an optional link.
   Disabling an account must not remove employee history. Support non-employee users.
 - [x] Keep sign-in optional for personal SQLite workspaces and require a user session for
-  server-mode API requests other than login. Treat employee numbers as identifiers, not credentials.
+  server-mode API requests other than login and the certificate-authority download that checks
+  a connection code. Treat employee numbers as identifiers, not credentials.
 - [x] Choose the initial sign-in method: username/password for server accounts. Keep
   personal SQLite sign-in optional and preserve the existing employee-number option.
   Employee numbers identify an employee; they are not credentials. The first server

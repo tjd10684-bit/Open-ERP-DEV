@@ -446,15 +446,35 @@ You should see:
 Created the shop certificate authority in /etc/open-erp/ca (valid for 10 years).
 Server certificate for 192.168.1.50, valid until Mar 31 14:02:11 2029 GMT:
     /etc/open-erp/tls/server.pem and /etc/open-erp/tls/server-key.pem
-Install /etc/open-erp/tls/shop-ca.crt on every PC once, if not done already. "certutil -dump shop-ca.crt"
-on a PC must show this fingerprint:
+Restart the API to use it: sudo systemctl restart open-erp-api
+
+Connection code for new PCs. It is not secret: send it to whoever sets up a PC, who pastes it
+into Open ERP (Private Server, Connection Code...):
+    open-erp://192.168.1.50:8443?ca-sha256=3c5e...
+PCs that already trust the shop certificate need nothing new. To trust it by hand instead,
+install /etc/open-erp/tls/shop-ca.crt on the PC; "certutil -dump shop-ca.crt" must show this fingerprint:
     Cert Hash(sha256): 3c5e...
-Then restart the API: sudo systemctl restart open-erp-api
 ```
 
-Keep the fingerprint line handy. Ignore the last line for now; the API starts in step 12.
+Ignore the restart line for now; the API starts in step 12. Keep the **connection code**, for
+example in a text file on your own PC: each PC pastes it in step 13. It holds the server's
+address and the fingerprint of the shop's certificate authority, so Open ERP can check that it
+reached this server and no other. It isn't a password, but it must come from you: a code from
+anyone else could send a PC to the wrong server. Open ERP keeps the authority for that one
+server in its own settings, so the PCs need no administrator window and Windows' trusted list
+stays as it is. Once the server runs, **Database > Server Accounts... > Connection Code...**
+shows the same code again.
 
-Then, on **each PC** that will use Open ERP, in PowerShell:
+The server certificate lasts 825 days. Before it runs out, run the script again and restart the
+API; the PCs need nothing new, because the shop's certificate authority, and with it the code,
+stays the same. If the server's address changes, the code changes with it: give every PC the
+new one.
+
+### Trusting the certificate by hand
+
+The older way, used by PCs set up before connection codes and by an Open ERP without
+**Connection Code...**. Windows then trusts the shop's certificate authority for every program.
+On the PC, in PowerShell:
 
 ```powershell
 scp you@192.168.1.50:/etc/open-erp/tls/shop-ca.crt .
@@ -478,10 +498,9 @@ certutil -addstore -f Root shop-ca.crt
 Or double-click the file and choose **Install Certificate > Local Machine > Place all
 certificates in the following store > Trusted Root Certification Authorities**.
 
-The server certificate lasts 825 days. Before it runs out, or if the server's address changes,
-run the script again and restart the API; the PCs need nothing new. The shop's certificate
-authority can vouch only for private network addresses, never for websites, so trusting it
-doesn't put the PCs' web browsing at risk.
+A PC that trusts the authority this way also needs nothing new when the server's address
+changes, only the new address. The shop's certificate authority can vouch only for private
+network addresses, never for websites, so trusting it doesn't put the PCs' web browsing at risk.
 
 ## 10. Fill in the server settings
 
@@ -557,20 +576,28 @@ connection from a PC.
 
 ## 13. Connect the PCs
 
-On a PC that trusts the certificate (step 9), start Open ERP. In the workspace chooser, open the
-**Private Server** tab and enter:
+Start Open ERP on your own PC. In the workspace chooser, open the **Private Server** tab and
+choose **Connection Code...**. Paste the code from step 9 and choose **Check Code**. Open ERP
+ticks off four steps: it reads the code, reaches the server, checks the server's certificate
+against the code and saves it on this PC. If a step fails, the window says why
+([troubleshooting](#troubleshooting)). Choose **Continue to Sign In**: the server's address is
+now filled in. Enter the **Username** and **Password** of the account from step 7 and choose
+**Open Workspace**. Check that customers, jobs, the schedule and invoices look right before
+anyone relies on the server.
 
-- **Server URL (HTTPS):** `https://192.168.1.50:8443`
-- **Username** and **Password:** the account from step 7.
-
-Choose **Open Workspace**. Check that customers, jobs, the schedule and invoices look right
-before anyone relies on the server.
+A PC that trusts the certificate by hand ([step 9](#trusting-the-certificate-by-hand)) doesn't
+need the code: type `https://192.168.1.50:8443` as the **Server URL (HTTPS)** instead.
 
 Then add everyone else from this PC: **Database > Server Accounts... > New Account...**. Give
 each person a username, a password of 12 or more characters (tell them yourself), a role and,
 for Time Tracker, their employee. The window asks for your own password whenever you give a
 role. **Signed In Now** and **History** on the same window show who is connected and what
 changed.
+
+Each person then connects their PC the same way, with the code and their own username and
+password. **Connection Code...** on the Server Accounts window shows the code to send them,
+after checking it the way their PC will. Send it yourself, by email or message, so they know it
+comes from you.
 
 ## 14. Check the backups
 
@@ -633,7 +660,7 @@ Optional. The firewall (step 11) keeps the API on the shop network. People who w
 reach it through [Tailscale](https://tailscale.com): each of their PCs signs in to the shop's
 Tailscale account and gets an encrypted connection to the server, with nothing opened on the
 shop's router. The server offers its shop address over Tailscale, so remote PCs use the same
-**Server URL**, certificate and sign-in as PCs in the shop.
+connection code, address and sign-in as PCs in the shop.
 
 ```text
 Remote PC, signed in to Tailscale
@@ -679,9 +706,10 @@ server's **...** menu:
    signs it in again. The row then shows **Expiry disabled**.
 
 **On each remote PC:** install Tailscale from <https://tailscale.com/download/windows> and sign
-in; Windows picks up the server's address by itself. Trust the shop's certificate (step 9), then
-connect as in step 13 with the usual address. Tailscale asks each PC to sign in again every 180
-days (its default key expiry, which the server has turned off). To check the path, in PowerShell:
+in; Windows picks up the server's address by itself. Then connect as in step 13, with the same
+connection code; checking the code needs Tailscale running. Tailscale asks each PC to sign in
+again every 180 days (its default key expiry, which the server has turned off). To check the
+path, in PowerShell:
 
 ```powershell
 & "C:\Program Files\Tailscale\tailscale.exe" ping 192.168.1.50
@@ -749,10 +777,9 @@ Tailscale's own SSH feature; Open ERP doesn't use it, so leaving it out is fine.
 2. Under **Users**, choose **Invite users** with the **Member** role.
 3. Give them a server account (step 13). Document commands other than the record file lists use
    a folder on their own PC ([known limits](#known-limits)), so they should skip those.
-4. Copy `shop-ca.crt` to your own PC as in step 9, email it to them, and read them its
-   `Cert Hash(sha256)` line by phone; they can't use `scp` themselves, because SSH is closed to
-   them. On their PC they install Tailscale and sign in with the invited email, check and trust
-   the certificate (step 9's `certutil` commands), install Open ERP and connect as in step 13.
+4. Send them the connection code (step 13) by email or message. Checking it needs only port
+   8443, which the access rules allow them; SSH stays closed. On their PC they install Tailscale
+   and sign in with the invited email, install Open ERP and connect as in step 13.
 5. **User approval** (**Settings > User management**; on by default for Tailscale networks made
    since 2025-05-22) holds a new person as **Needs approval** under **Users** until you choose
    **... > Approve**.
@@ -835,14 +862,20 @@ not PostgreSQL's.
 | `cannot assign requested address` in the API log | The server's address isn't the one in `/etc/open-erp/api.env`. Check `hostname -I` and the Deco reservation. |
 | `address already in use` in the API log | Another program uses port 8443. |
 | A missing file in `/etc/open-erp/tls` in the API log | Run the certificate script (step 9). |
-| On a PC: "The server's HTTPS certificate could not be verified." | The PC doesn't trust the shop's certificate (step 9), or the URL's address isn't the certificate's. |
+| On a PC: "The server's HTTPS certificate could not be verified ..." | The PC doesn't recognize the shop's certificate yet: add the server with its connection code (step 13), or trust the certificate by hand (step 9). Or the URL's address isn't the certificate's. |
+| On a PC, checking a connection code: "The server's certificate doesn't match the connection code." | The code was cut short or changed, it is for another server, or the shop's certificate authority was made again. Send the code again from **Server Accounts... > Connection Code...**. If it still fails, don't sign in from that PC: something else may be answering at the server's address. |
+| On a PC, checking a connection code: "Can't reach the server at ..." | Outside the shop, Tailscale isn't running or signed in (see the Tailscale row below). In the shop, check the PC's network, the firewall's range (step 11) and that the API runs (`systemctl status open-erp-api`). |
+| On a PC: "The server at ... can't hand out its certificate yet." or "This server can't make connection codes yet." | The server runs an Open ERP from before connection codes. Update it ([Updating Open ERP](#updating-open-erp)), or trust the certificate by hand meanwhile (step 9). |
+| On a PC: "The server at ... isn't set up to hand out its certificate.", or Server Accounts says "The server can't hand out its certificate authority." | The API can't read `/etc/open-erp/tls/shop-ca.crt`, or the file `OPEN_ERP_CA_CERTIFICATE` names in `api.env`. The API log says why (`Could not hand out the certificate authority in ...`). Run the certificate script again (step 9); it puts the file back. |
+| On a PC, checking a connection code: "The server's certificate isn't made for the address ..." | The code's address isn't the certificate's, for example after the server's address changed. Run the certificate script for the new address (step 9) and send the new code. |
+| On a PC, checking a connection code: "The server's certificate isn't valid today." | Check the PC's date. If it is right, the server certificate ran out: renew it (step 9). |
 | On a PC: `scp` keeps answering "Please type 'yes', 'no' or the fingerprint:" | Type the whole word `yes` (step 9). |
 | On a PC: `certutil` says "Administrator permissions are needed" and `0x80070005 (WIN32: 5 ERROR_ACCESS_DENIED)` | The window isn't running as administrator. Open PowerShell with **Run as administrator**; its title bar starts with **Administrator:** (step 9). |
 | On a PC: `curl.exe` says `SEC_E_WRONG_PRINCIPAL`, or `Invoke-WebRequest` says "Could not establish trust relationship for the SSL/TLS secure channel." | Windows' own HTTPS check refuses the server's certificate ([known limits](#known-limits)). Check the connection with Open ERP instead (step 13). |
 | On a PC: "... did not answer within ... seconds" | The address is wrong, or the firewall's range doesn't include the PC (step 11). |
 | On a PC outside the shop, Open ERP can't reach the server | Tailscale isn't running or signed in on the PC, or the server's route isn't approved (its **Subnets** label is orange in the admin console). `tailscale ping` should answer ([Working from outside the shop](#working-from-outside-the-shop-tailscale)). For a remote person, also check that **Users** doesn't show them as **Needs approval** and that their email is in `group:open-erp-remote` ([Access rules](#access-rules)). |
 | On a PC: "... is not running or refused the connection" | The API is stopped: `sudo systemctl start open-erp-api`. |
-| On a PC: "The Open ERP API returned an error (400)."; `curl` says `Invalid host header` | The URL's address isn't `OPEN_ERP_PILOT_HOST` in `api.env`. |
+| On a PC: "The Open ERP API returned an error (400).", or "The server doesn't answer to the address ..." while checking a connection code; `curl` says `Invalid host header` | The URL's (or code's) address isn't `OPEN_ERP_PILOT_HOST` in `api.env`. |
 | "Peer sign-in needs a PostgreSQL login named after this Linux account" | The command ran as your own login. Put `sudo -u openerp -H` in front of it. |
 | "This copy of shop.sqlite3 is older than work saved on ..." | Google Drive hadn't finished syncing. Let it finish, then copy both files again (step 6). |
 | "The PostgreSQL database already holds Open ERP records or server accounts" | The database isn't empty. To start over, see [Trying it out first](#trying-it-out-first). |
@@ -857,6 +890,8 @@ not PostgreSQL's.
 
 - **Tried once, with a training copy.** The first install used a copy of the workspace and
   didn't copy the documents; the shop hasn't switched over yet. See the top of this guide.
+- **Connection codes are new.** They were checked against a test server on one PC, not yet
+  against the shop's server or over Tailscale. The by-hand way (step 9) still works meanwhile.
 - **Windows' own HTTPS tools refuse the server's certificate.** `curl.exe` and PowerShell's
   `Invoke-WebRequest` reject it even on a PC that trusts the shop's certificate authority, while
   Open ERP and `curl` on the server accept it. Web browsers weren't tried. Check the server with

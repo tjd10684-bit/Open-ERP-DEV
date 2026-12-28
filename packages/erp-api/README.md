@@ -18,12 +18,22 @@ The loopback application token identifies the local app, not an employee.
 
 Server-hosted API mode (`create_app(None)`) accepts database-backed user sessions instead of a
 shared application token. Create a desktop client with `ApiClient.for_server(url)` before
-signing in. It verifies the HTTPS certificate and does not follow redirects. Sessions expire
+signing in. It verifies the HTTPS certificate and does not follow redirects. Given
+`authority=`, the certificate authority saved from a connection code, it trusts only that
+authority for the server instead of the computer's. Sessions expire
 after eight hours and can be revoked with `logout()`. Accounts are independent of Employee
 Registry records and may optionally link to one. Passwords are stored as salted PBKDF2 hashes.
 The desktop locks server workspaces after the configured idle timeout, checks the active
 session every 30 seconds, and closes the workspace window when the session or role changes
 (screens that support drafts keep unsaved work as a draft first).
+
+A **connection code** (`erp_api.connection_code`) tells a new PC where the server is and which
+certificate authority to trust: `open-erp://<host>[:<port>]?ca-sha256=<fingerprint>`. It isn't
+secret. `fetch_authority(code)` downloads the authority from the server before sign-in, checks
+its SHA-256 against the code, then makes a normal checked connection with it; the desktop saves
+the result for that server only (`server-authorities.json` in the settings folder), never in
+the computer's certificate store. `connection_code_for(client)` makes and checks the code for
+the server an administrator is signed in to.
 
 ### Start a private HTTPS setup pilot
 
@@ -56,7 +66,10 @@ piece in general terms, with Windows examples.
    [postgresql-server.md section 6](../../docs/postgresql-server.md#6-migrating-an-existing-sqlite-database).
 2. Bootstrap the administrator as described below. Run the server as the same host OS account
    so it uses the intended workspace, credential vault, and document-folder settings.
-3. Use a certificate whose name matches the server URL and whose issuer the desktop trusts.
+3. Use a certificate whose name matches the server URL and whose issuer the desktop trusts,
+   either through a connection code or the PC's certificate store. For connection codes, set
+   `OPEN_ERP_CA_CERTIFICATE` to the issuer's public certificate (default
+   `/etc/open-erp/tls/shop-ca.crt`, where the Linux kit puts it) so the server can hand it out.
    For a loopback-only trial with a certificate for `localhost`:
 
    ```powershell
@@ -66,10 +79,11 @@ piece in general terms, with Windows examples.
    For a private workstation pilot, bind explicitly to the host's private address, limit
    access with the host firewall, and set `OPEN_ERP_PILOT_HOST` to the certificate's exact
    DNS name. Do not bind a public interface or turn off certificate verification.
-4. In the desktop's workspace chooser, open the **Private Server** tab and sign in. In the Qt
-   desktop, the Database menu has Company Profile, Document Folder and Backup Settings.
-   Creating more accounts needs the older Tk window's **Server Workspaces...** setup panel for
-   now (see [Server account setup and recovery](#server-account-setup-and-recovery)). Accounts
+4. In the desktop's workspace chooser, open the **Private Server** tab and sign in; a new PC
+   first adds the server with **Connection Code...**. In the Qt desktop, the Database menu has
+   Company Profile, Document Folder and Backup Settings, and **Server Accounts...** creates
+   more accounts and shows the connection code for other PCs (see
+   [Server account setup and recovery](#server-account-setup-and-recovery)). Accounts
    assigned a business role on the host can open the screens described in
    [What the server workspace opens](#what-the-server-workspace-opens).
 5. To initialize or locate the shared folder, run this on the API host with its workspace
@@ -100,7 +114,8 @@ piece in general terms, with Windows examples.
   re-enable them, and reset passwords for accounts without a business role. Use the `is_admin`
   flag at creation to provision a second administrator. In the Qt desktop this is
   **Database > Server Accounts...** (setup administrators only), which also lists who is signed
-  in (with Sign Out Selected) and the audit history. `auth_admin` creates only the first
+  in (with Sign Out Selected), the audit history and, under **Connection Code...**, the code
+  new PCs use to add the server. `auth_admin` creates only the first
   administrator.
 - An **owner-level** administrator (a setup administrator who also has the Admin business role)
   can also give, change or remove other accounts' roles, link any account to an active employee
@@ -342,13 +357,15 @@ Failures return `{"error": <kind>, "message": ...}`:
 
 ## Endpoints (version 1, pilot)
 
-Business requests need `Authorization: Bearer <token>`; server-mode login is the only
-unauthenticated endpoint. Requests with any `Host` other than `127.0.0.1` or `localhost` are
+Business requests need `Authorization: Bearer <token>`; in server mode, login and the
+certificate-authority download are the only endpoints open before sign-in. Requests with any
+`Host` other than `127.0.0.1` or `localhost` are
 refused by default. Money is sent as decimal strings, for example `"168.00"`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | POST | `/v1/auth/login` | In server mode, exchanges a username/password for an eight-hour bearer session. |
+| GET | `/v1/connection/certificate-authority` | Server mode, open before sign-in. Returns `certificate_authority`: the shop's public certificate authority (PEM, the certificate only), read on each request from `OPEN_ERP_CA_CERTIFICATE` (default `/etc/open-erp/tls/shop-ca.crt`); `503` if it can't be read. A connection code carries its SHA-256 fingerprint. |
 | GET | `/v1/auth/me` | Returns the account and session identity, including `role` (`shop_floor`, `office`, `admin`, or `null`), the linked `employee_id` and `employee_name` (or `null`), and the screens served for the role in `modules`. |
 | GET | `/v1/pilot/schedule` | Returns `show_prices` and `rows`; only registered in server mode. A host-granted role is required. Shop Floor responses omit `quoted_price` and `po_unit_price` entirely. |
 | GET | `/v1/master-schedule/rows` | Role-protected schedule data. Shop Floor receives no prices, invoice details, or comments. |

@@ -135,7 +135,10 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   below. Double-click opens; right-click **Remove from List** forgets an entry without touching
   the file. The bottom row has **Open Workspace**, **Recover Database...** (restore a backup
   into a new file) and **Open Existing...**, whose arrow holds **Create Local Workspace...** and
-  **Example Workspace...**. The **Private Server** tab signs in to a private HTTPS server. The
+  **Example Workspace...**. The **Private Server** tab signs in to a private HTTPS server. On a
+  new PC, **Connection Code...** (`connection_code_dialog.py`) adds the server first: it
+  downloads the server's certificate authority, checks it against the pasted code in four
+  ticked steps and saves it for that server only, then fills in the server for sign-in. The
   chooser has no parent window, so Windows gives it a taskbar button
   (`__main__.workspace_chooser` copies the shell's theme onto it). A first-run example is
   created or reused; replacing it requires confirmation. Reuses Tk's local preparation,
@@ -660,10 +663,11 @@ The Master Schedule menu opens Machine Capacity and Shop-floor Display through t
     - [x] Private-server account administration: **Database > Server Accounts...**
       (`server_accounts.py`, setup administrators) lists accounts with role, employee and
       status; creates accounts, turns them on or off and resets passwords; lists signed-in
-      sessions (Sign Out Selected) and the audit history. An owner-level administrator (setup
-      administrator with the Admin role) also gives roles, links employees and resets role
-      holders' passwords, confirming each with their own password. Your own account stays on
-      the server PC.
+      sessions (Sign Out Selected) and the audit history; and shows the connection code for
+      new PCs (**Connection Code...**, checked against the server first). An owner-level
+      administrator (setup administrator with the Admin role) also gives roles, links employees
+      and resets role holders' passwords, confirming each with their own password. Your own
+      account stays on the server PC.
     - [x] Measurement modules and automatic CPI refresh (item 16) at start-up.
     - [x] An error dialog and log entry for unexpected errors.
 

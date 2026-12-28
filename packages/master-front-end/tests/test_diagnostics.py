@@ -1,5 +1,6 @@
 """Tests for the version, error log, Help menu and packaged-build self-test."""
 
+import gc
 import logging
 import sys
 import tkinter as tk
@@ -8,8 +9,9 @@ from tkinter import messagebox
 import pytest
 
 from master_front_end import __main__ as entry
-from master_front_end import __version__, diagnostics, shell as shell_module
+from master_front_end import __version__, diagnostics, module_registry, shell as shell_module
 from master_front_end.shell import MasterShell
+from qms_common import theme
 
 
 @pytest.fixture
@@ -120,6 +122,13 @@ def test_self_test_opens_every_module_and_restores_dialogs(isolated_log, monkeyp
     metrology_before = tmp_path / "metrology-before.sqlite3"
     monkeypatch.setattr(metrology_db, "_database_path", metrology_before)
     originals = (messagebox.showinfo, messagebox.askyesno)
+    # A shell from an earlier test stays registered for module switching and theme changes until
+    # the self-test's shell replaces it, after the self-test's API has started. Free it here, on
+    # the main thread: freed on the API's thread, each Tk variable waits a second for a Tk main
+    # loop that isn't running, and the self-test's API calls time out.
+    module_registry.set_module_opener(None)
+    theme._listeners.clear()
+    gc.collect()
     assert entry.run_self_test() == 0
     assert (messagebox.showinfo, messagebox.askyesno) == originals
     # Shared screens must not keep using the stopped self-test API or its deleted database.
