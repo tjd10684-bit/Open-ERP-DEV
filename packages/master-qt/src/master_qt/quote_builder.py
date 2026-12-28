@@ -32,7 +32,7 @@ from .editing import BuilderPage, RefreshCombo, add_buttons, edit_fields
 from .cpi import update_cpi
 from .date_field import DateField, ISO_DATE_FORMAT
 from .generated_files import Delivered, generate_documents, show_generated
-from .part_search import PartCompleter, load_active_part, pick_active_part
+from .part_search import PartCompleter, ask_to_switch_customer, load_active_part, pick_active_part
 from .quote_dialogs import QuoteSettingsDialog, choose_markup, rounding_increment, show_assembly
 from .quote_history import QuoteHistoryDialog
 from .widgets import RecordPicker, hint, table
@@ -477,8 +477,12 @@ class QuoteBuilderPage(BuilderPage):
             self.failed(error)
             return
         if draft.customer and part.customer and draft.customer.casefold() != part.customer.casefold():
-            self.failed(ValueError("Choose a part for this customer."))
-            return
+            blocked = f"It already has lines for {draft.customer}." if draft.line_items else ""
+            if not ask_to_switch_customer(self, part, draft.customer, "quote", blocked):
+                self.failed(ValueError("Choose a part for this customer."))
+                return
+            # Requested By names the previous customer's contact.
+            draft.customer, draft.customer_code, draft.requested_by = part.customer, "", ""
         draft.customer = draft.customer or part.customer
         if not draft.customer_code and draft.customer:
             index = self.customer_combo.findText(draft.customer, Qt.MatchFlag.MatchFixedString)

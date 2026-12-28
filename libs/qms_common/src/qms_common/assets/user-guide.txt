@@ -755,7 +755,10 @@ Prepare quotes from part builds and quantity-based pricing.
 
 Quantity, pricing and margin
 Choose a Part # suggestion or use Load Part Build... to price a saved build.
-In Qt, only active builds are offered. Changing the part number clears the
+In Qt, only active builds are offered. A quote prices only its own customer's
+builds: choosing another customer's build for a quote with no lines asks whether
+to switch the quote to that customer, which also clears Requested By. A quote
+that already has lines keeps its customer. Changing the part number clears the
 previous revision and cost preview until you select a build. It does not
 change the pricing tiers or lines already added. The Quantity & Pricing table shows
 Quantity, Markup %, Price Each and Margin. Margin is (Price Each - cost) / Price
@@ -965,8 +968,10 @@ Record incoming customer orders, line quantities and due dates.
 
 In Add PO Line, type in Part # and pick the right revision, or use Load Part
 Build... for the full list. In Qt, both searches start with the PO customer.
-All customers widens the list but does not let you link a different customer's
-build. Choose an active saved build before adding the line.
+All customers widens the list, but a PO links only its own customer's builds.
+Choosing another customer's build for a PO with no lines asks whether to switch
+the PO to that customer. A release, or a PO that already has lines, keeps its
+customer. Choose an active saved build before adding the line.
 PO Lines shows the part description. Hover to read a long description. Drag a
 column heading to move it or drag its edge to resize it. This computer remembers
 your layout. Matching columns in Invoice Builder move and resize with these.

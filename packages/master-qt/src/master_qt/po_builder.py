@@ -37,7 +37,7 @@ from .editing import BuilderPage, RefreshCombo, confirm_discard
 from .date_field import DateField
 from .opening import open_local_or_alert
 from .order_lines import ORDER_COLUMNS, description_key, line_descriptions
-from .part_search import PartCompleter, load_active_part, pick_active_part
+from .part_search import PartCompleter, ask_to_switch_customer, load_active_part, pick_active_part
 from .requests import RequestOwner, api_context
 from .widgets import PO_CUSTOMER_FILTER, ColumnMemory, ElidedLabel, RecordPicker, hint, menu_button, table
 
@@ -1247,8 +1247,15 @@ class PurchaseOrderBuilderPage(BuilderPage):
     def stage(self, part: PartBuild) -> None:
         customer = self.customer.currentText().strip()
         if customer and part.customer and customer.casefold() != part.customer.casefold():
-            self.notice.setText("Choose a part for this customer.")
-            return
+            order = self.purchase_order
+            blocked = (
+                "A release's customer comes from its blanket PO." if self.order_type.currentText() == "Release"
+                else f"It already has lines for {customer}." if order is not None and order.line_items else ""
+            )
+            if not ask_to_switch_customer(self, part, customer, "PO", blocked):
+                self.notice.setText("Choose a part for this customer.")
+                return
+            customer = ""
         if not customer:
             self.customer.setCurrentText(part.customer)
         self.part_id = part.entity_id

@@ -715,6 +715,43 @@ def test_unsaved_pdf_uses_workspace_records_and_waits_for_first_successful_save(
         page.close()
 
 
+def test_part_for_another_customer_offers_to_switch_an_empty_quote(app, workspace, monkeypatch):
+    client, _ = workspace
+    client.save_customer(Customer(name="Other", customer_code="OT"), as_new=True)
+    other = client.save_part_build(PartBuild(
+        customer="Other", part_number="SWITCH", revision="A", expense_lines=[ExpenseLine(name="Stock", cost=4)],
+    ), as_new=True)
+    example = client.save_part_build(PartBuild(customer="Example", part_number="STAY", revision="B"), as_new=True)
+    answers = iter([QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes])
+    questions, notices = [], []
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: questions.append(args[2]) or next(answers))
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: notices.append(args[2]))
+    page = QuoteBuilderPage(client)
+    try:
+        wait_for(app, lambda: not page.busy)
+        page.fields["customer"].setText("Example")
+        page.fields["requested_by"].setText("Example Buyer")
+        page.stage(other)
+        assert questions == ["SWITCH Rev A belongs to Other, but this quote is for Example.\n\nSwitch this quote to Other?"]
+        assert "Choose a part for this customer." in page.notice.text() and not page.fields["part_number"].text()
+        page.stage(other)
+        wait_for(app, lambda: not page.busy)
+        assert page.fields["part_number"].text() == "SWITCH" and page.fields["customer"].text() == "Other"
+        assert page.fields["customer_code"].text() == "OT" and not page.fields["requested_by"].text()
+        page.quantity.setValue(3)
+        page.actions["Add to Quote"].click()
+        wait_for(app, lambda: not page.busy)
+        assert page.lines.rowCount() == 1
+        page.stage(example)
+        assert notices == [
+            "STAY Rev B belongs to Example, but this quote is for Other. It already has lines for Other."
+            "\n\nChoose a part build for Other instead."
+        ]
+        assert len(questions) == 2 and page.fields["customer"].text() == "Other"
+    finally:
+        page.close()
+
+
 def test_pdf_cancel_failure_and_partial_success_do_not_lose_the_quote(app, workspace, tmp_path, monkeypatch):
     client, root = workspace
     quote = Quote(customer="Walk-in", quote_number="Local", part_number="P", part_cost_snapshot=12.5)

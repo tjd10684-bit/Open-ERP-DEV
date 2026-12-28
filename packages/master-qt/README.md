@@ -174,7 +174,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   controls workspace rounding and closing messages. **Part Build** and **Quantity & Pricing**
   start at equal widths when space allows. Drag the divider to adjust them.
   Choose a **Part #** suggestion or use **Load Part Build...**. Editing the number clears
-  the staged revision and costs, not the tiers or existing quote lines.
+  the staged revision and costs, not the tiers or existing quote lines. Another customer's
+  build asks to switch a quote with no lines to that customer (clearing **Requested By**);
+  a quote with lines keeps its customer.
   - **Quantity & Pricing:** right-click a tier to add, edit or remove it. Right-click an empty
     table to add the first tier. Select a row or type directly in **Qty** to preview markup,
     unit price and total. **Markup Reference** compares prices for the selected tier.
@@ -196,7 +198,8 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   **Reset Columns** in all three tables. Opens the newest non-INT PO on entry or another saved PO from the API;
   search saved POs by number or customer, choose a registered customer or type an unregistered
   name, and use **Load Part Build...** to search by part number or customer, or choose a
-  part-number suggestion. Adding a line requires an
+  part-number suggestion. Another customer's build asks to switch a PO with no lines to
+  that customer; a Release or a PO with lines keeps its customer. Adding a line requires an
   active saved part build and rechecks it before adding. Price preview uses a matching parent
   Blanket line's price (or its original-quantity quote), then an exact customer/part/revision/
   quantity quote. Create Standard, Blanket or

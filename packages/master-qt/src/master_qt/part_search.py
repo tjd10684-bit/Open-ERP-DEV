@@ -4,7 +4,9 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, QModelIndex, QObject, QPoint, Qt
 from PySide6.QtGui import QAction, QKeyEvent, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QAbstractItemView, QCompleter, QLabel, QLineEdit, QMenu, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCompleter, QLabel, QLineEdit, QMenu, QMessageBox, QVBoxLayout, QWidget,
+)
 
 from part_builder.part_model import PartBuild
 from qms_common.record_search import ranked_search
@@ -214,3 +216,24 @@ def load_active_part(page: BuilderPage, key: str, stage: Callable[[PartBuild], N
         return part
 
     page.run(load, stage)
+
+
+def ask_to_switch_customer(page: QWidget, part: PartBuild, customer: str, record: str, blocked: str = "") -> bool:
+    """Whether to switch this ``record`` (quote or PO) from ``customer`` to the customer of ``part``.
+
+    A record links only its own customer's builds. ``blocked`` says why it cannot switch; the person is then
+    only told why the part was not loaded.
+    """
+    message = (
+        f"{part.part_number} Rev {part.revision or '-'} belongs to {part.customer}, "
+        f"but this {record} is for {customer}."
+    )
+    if blocked:
+        QMessageBox.information(
+            page, "Load Part Build", f"{message} {blocked}\n\nChoose a part build for {customer} instead.",
+        )
+        return False
+    return QMessageBox.question(
+        page, "Load Part Build", f"{message}\n\nSwitch this {record} to {part.customer}?",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+    ) == QMessageBox.StandardButton.Yes

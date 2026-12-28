@@ -463,6 +463,35 @@ def test_part_selection_is_not_lost_while_previous_price_is_loading(app, tmp_pat
             page.close()
 
 
+def test_part_for_another_customer_switches_only_an_empty_non_release_po(app, monkeypatch):
+    questions, notices = [], []
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *args: questions.append(args[2]) or QMessageBox.StandardButton.Yes,
+    )
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: notices.append(args[2]))
+    part = PartBuild(customer="Other", part_number="SWITCH", revision="A")
+    with_lines = PurchaseOrder(customer="Example", po_number="PO-2")
+    with_lines.add_line_item("KEEP", "A", 1, "2027-01-01")
+    page = PurchaseOrderBuilderPage()
+    try:
+        page.show_purchase_order(PurchaseOrder(customer="Example", po_number="PO-1"), new=True)
+        page.stage(part)
+        assert questions == ["SWITCH Rev A belongs to Other, but this PO is for Example.\n\nSwitch this PO to Other?"]
+        assert page.customer.currentText() == "Other" and page.part_id == part.entity_id
+        for order, reason in (
+            (with_lines, "It already has lines for Example."),
+            (PurchaseOrder(customer="Example", po_number="PO-3-R01", order_type="Release"),
+             "A release's customer comes from its blanket PO."),
+        ):
+            page.show_purchase_order(order, new=True)
+            page.stage(part)
+            assert reason in notices[-1] and page.notice.text() == "Choose a part for this customer."
+            assert page.customer.currentText() == "Example" and not page.part_id
+        assert len(questions) == 1
+    finally:
+        page.close()
+
+
 def test_release_save_prompts_to_remove_typed_suffix(app, monkeypatch):
     page = PurchaseOrderBuilderPage()
     draft = PurchaseOrder(po_number="PO-910-R04", order_type="Release")
