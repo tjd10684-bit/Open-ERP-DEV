@@ -31,7 +31,7 @@ selection. Validate each packaged build separately.
 ## Building a release
 
 1. Bump the version in `packages/master-front-end/src/master_front_end/__init__.py`
-   (for example, `__version__ = "0.4.7"`). That one value feeds the window title, Help >
+   (for example, `__version__ = "0.4.8"`). That one value feeds the window title, Help >
    About, the exe's file properties and the installer name.
 2. Run the full test suite, then **commit** (the source zip below is made from the last commit,
    so it must be the commit you are releasing).
@@ -72,6 +72,23 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 `collect_submodules("reportlab.graphics.barcode")`) and rebuild.
 
 ## Giving it to a coworker
+
+### Version 0.4.8
+
+**Back up the database and document folder separately, save your work and close Open ERP
+before installing.** Try these changes on a training copy. Update PCs sharing a workspace
+together. This desktop update does not change the database schema from 0.4.7.
+
+- **Connection codes for the private server pilot.** A new PC no longer needs the shop's
+  certificate installed by hand. An administrator opens **Database > Server Accounts... >
+  Connection Code...** and sends the code. On the new PC, choose **Connection Code...** on the
+  workspace chooser's **Private Server** tab, paste the code, choose **Check Code**, then sign
+  in with your own username and password. Open ERP trusts the shop's certificate for that
+  server only, not for all of Windows. **Update the server to 0.4.8 first**: an older server
+  answers "can't hand out its certificate yet". See steps 9 and 13 of the
+  [Linux server guide](../docs/linux-server-install.md).
+- The 0.4.7 and 0.4.6 precautions below still apply, including one PC at a time for synced
+  SQLite workspaces.
 
 ### Version 0.4.7
 
