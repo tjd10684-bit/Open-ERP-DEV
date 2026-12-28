@@ -40,7 +40,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   to the Linux guide. Its "Keep the Tailscale network to the owner's own devices" note and
   "No Tailscale access rules yet" limit are now out of date. Also update the
   [PostgreSQL server](./docs/postgresql-server.md) WAN checklist.
-- **0.4.7 desktop changes (2026-12-27):** Clicking a Shop Board card slides details in
+- **0.4.7 published (2026-12-27):** Clicking a Shop Board card slides details in
   beside the board and keeps the selected column in view. Dragging doesn't open or switch
   details. Esc restores the full width. With Part Builder access, right-click a part in
   Master Schedule (By Job, By PO lines and components, Blankets) or Job Builder (PO Lines
@@ -60,7 +60,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   off), then write Tailscale access rules (everyone else reaches port 8443 only) before inviting
   the remote tester.
 - **0.4.6 published (2026-12-26):** Built and published from the dev PC as the standard
-  Latest (see Latest tester release). The first attempt, on another PC, was stopped: a
+  Latest at the time. The first attempt, on another PC, was stopped: a
   Windows file lock interrupted its dashboard run, and the stopped rerun reported 12
   infrastructure failures, including Python subprocesses exiting with code 3221225794. The
   training server's `61e366f` has the same server code as `v0.4.6`. Next: update the shop
@@ -171,7 +171,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   passed the API tests; `tests/test_linux_server_kit.py` keeps the kit in step with the code.
   The first real install, with a training copy, followed it on 2026-12-25. Use v0.4.5 or newer for the kit.
   The guide's "Known limits" lists what it does not cover yet.
-- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.6)
+- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.7)
   to every tester; 0.3.0 (Tk) stays available for rollback. Tk stays frozen until removal.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
   publishing. The workspace chooser remains available, so select a training
@@ -294,16 +294,26 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Certificate saves and new POs now get strictly increasing timestamps
   (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
   sorting correct. The live dashboard retries while the open page is reading its snapshot.
-- Latest tester release: **[0.4.6](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.6)**,
+- Latest tester release: **[0.4.7](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.7)**,
+  published as the standard Latest on 2026-12-27 (local time) from `82eca89`, tagged `v0.4.7`
+  here. Both 0.4.6 and 0.4.7 update checkers found it after the public feed refreshed. The
+  0.4.6 downloader verified Setup anonymously. The public source zip and `SHA256SUMS.txt`
+  matched the local files. All 1,052 application files matched the installer payload.
+  The packaged legacy self-test opened 18 modules. The Qt executable started with a private
+  profile and created its example database. Eight checks using the bundled code passed,
+  including part navigation, drawer layout, card movement and Undo. The isolated simulator
+  installed, opened setup and returned 1.25 mm. Setup was not run over the dev PC's 0.4.6
+  installation. An in-place upgrade, real gauges and the shop server remain to be tested.
+- Previous tester release: **[0.4.6](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.6)**,
   published as the standard Latest on 2026-12-26 (local time) from `613acf8`, tagged `v0.4.6`
   here. It adds the API's stored-file lists (Part Builder drawings, PO customer documents, job
   documents and employee files) and grouped document packets. The anonymous Latest endpoint
-  and the app's own checker return `v0.4.6` (installable, checksum found). Setup, the source
+  and the app's own checker returned `v0.4.6` (installable, checksum found). Setup, the source
   zip and `SHA256SUMS.txt` were downloaded anonymously and matched the local files. The packaged
   legacy self-test passed all 18 modules. Setup installed 0.4.6 on the dev PC and the packaged
   app started; the owner approved it before publishing. A packaged upgrade from 0.4.5 and the
   file lists from an installed client remain to be checked on the shop PC.
-- Previous tester release: **[0.4.5](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.5)**,
+- Earlier tester release: **[0.4.5](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.5)**,
   published as the standard Latest on 2026-12-24 (local time) from `0e91790`, tagged `v0.4.5`
   here. Both 0.4.4 and 0.4.5 update checkers found the installable release. The 0.4.4
   downloader verified Setup anonymously; the public source zip and `SHA256SUMS.txt` also
