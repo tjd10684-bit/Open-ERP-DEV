@@ -31,11 +31,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   standard Latest (see Latest tester release). No schema change from 0.4.7; the API version is
   still `1`. The training server's `eed1abd` differs from `v0.4.8` only in docs, the tour and
   the desktop version number, so moving it to the tag is optional. This build used the
-  programming PC's Python 3.12.10; 0.4.7 and earlier used the dev PC's 3.14.7. Open question:
-  build releases on one PC so the bundled Python stays the same. **Next (owner's request):**
-  talk through moving the real shop data, database and documents, to the server (Open work:
-  "Next: move the shop workspace to the PostgreSQL server"), then a PC in the shop with a code,
-  the restart check, phones and invites.
+  programming PC's Python 3.12.10; 0.4.7 and earlier used the dev PC's 3.14.7. Decided: pin
+  the build tools for both PCs, starting on the dev PC (Open work: "Pin the build tools").
+  **Next (owner's request):** talk through moving the real shop data, database and documents,
+  to the server (Open work: "Next: move the shop workspace to the PostgreSQL server"), then a PC
+  in the shop with a code, the restart check, phones and invites.
 - **Stopping point (2026-12-28, connection codes for new PCs):** Phase 1 of the connection
   wizard is built, committed (`eed1abd`) and worked against the shop's server over Tailscale
   (tryout at the end of this entry). An administrator
@@ -560,6 +560,15 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Open work
 
+- [ ] **Pin the build tools (owner decision, 2026-12-28; do it next time on the dev PC).**
+  Setup bundles the Python and libraries of the PC that builds it. 0.4.1 to 0.4.7 were built on
+  the dev PC with Python 3.14.7 and 0.4.8 on the programming PC with 3.12.10. No library versions
+  are pinned: the README setup installs whatever is newest that day. On the dev PC, save its
+  exact Python version and library versions in the repo (for example a `.python-version` file
+  and a pip constraints file from `pip freeze`, leaving out the editable local packages). Then
+  make the README setup and `packaging\build.ps1` use them; the build could warn on a different
+  Python. Then rebuild the programming PC's `.venv` from them, with Python 3.14.7 from
+  python.org, and keep its old `.venv` until the full suite passes.
 - [x] **Trust the shop server's certificate on the other PCs (step 9C, 2026-12-25).**
   **Done (2026-12-26):** the second PC also trusts the shop certificate authority and connects
   to the server from the **Private Server** tab; no Open ERP or API changes were needed. Its
