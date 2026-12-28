@@ -9,8 +9,10 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QMimeData, Qt, QUrl
+from PySide6.QtGui import QContextMenuEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QGroupBox, QInputDialog, QMessageBox, QPushButton, QTextBrowser,
+    QApplication, QDialog, QFileDialog, QGroupBox, QInputDialog, QMenu, QMessageBox, QPushButton, QTextBrowser,
     QTreeWidget, QWidget,
 )
 
@@ -179,6 +181,54 @@ def test_job_builder_reviews_newest_order_through_api(app, shop):
             assert row(page.po_lines, 1)[-1] == "Saved traveler"
             assert page.ribbon_menu().actions()[-1].text() == "(No additional settings yet)"
         finally:
+            window.close()
+
+
+def test_part_menu_opens_clicked_revision_and_component_without_losing_job_edits(app, shop):
+    first = add_assembly_components(shop)
+    revised = PartBuild(customer=shop.customer, part_number=first.part_number, revision="B")
+    PartBuildStore.save(revised)
+    second = shop.line_items[1]
+    second.revision, second.part_build_id = revised.revision, revised.entity_id
+    PurchaseOrderStore.save(shop)
+
+    def right_click(view, item):
+        viewport = view.viewport()
+        pos = view.visualItemRect(item).intersected(viewport.rect()).center()
+        QTest.mouseClick(viewport, Qt.MouseButton.RightButton, pos=pos)
+        app.sendEvent(viewport, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, pos, viewport.mapToGlobal(pos)))
+        return app.activePopupWidget()
+
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        window = MasterQtShell(session=WorkspaceSession(client, FULL_ACCESS, "Test API"))
+        window.show()
+        window.open_module("job_traveler")
+        page = window.stack.currentWidget()
+        try:
+            wait_for(app, lambda: not page.busy and not page.documents.busy and page.line_review is not None)
+            page.component_group.set_expanded(True, animate=False)
+            purchased = next(item for item in tree_items(page.components) if item.text(0) == "Purchased")
+            assert right_click(page.components, purchased) is None
+            page.edit_component(purchased, 5)
+            made = next(item for item in tree_items(page.components) if item.text(0) == "Manufactured")
+            for view, item, build_id in (
+                (page.po_lines, page.po_lines.item(1, 1), revised.entity_id),
+                (page.components, made, page.job_tree.children[0].job.part_build_id),
+            ):
+                menu = right_click(view, item)
+                assert isinstance(menu, QMenu)
+                action = next(a for a in menu.actions() if a.text() == "Open in Part Builder...")
+                QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
+                assert window.active_module_id == "part_builder"
+                parts = window.stack.currentWidget()
+                wait_for(app, lambda: not parts.busy and not parts.drawing_panel.busy)
+                assert parts.build.entity_id == build_id and not parts.is_new
+                window.go_back()
+                assert window.stack.currentWidget() is page
+                assert page._selected_line_id() == first.entity_id and page.has_unsaved_changes()
+        finally:
+            page._clear_component_edits()
             window.close()
 
 

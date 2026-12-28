@@ -41,6 +41,7 @@ from .blanket_dialogs import BlanketCloseoutDialog, BlanketTravelerDialog
 from .formatting import money
 from .generated_files import GeneratedFilesDialog
 from .kanban_board import Board, KanbanBoard, UndoBar, drop_choices, needs_invoice, read_board
+from .part_search import PART_LINK_ROLE, OpenPart, bind_part_menu
 from .toggle_switch import ToggleSwitch
 from .requests import api_context
 from .widgets import PageLayout, SortItem, bold, colors_for, hint, restyle, segmented, set_notice, tree, tree_items
@@ -303,7 +304,8 @@ class _PlanningPage(QScrollArea):
     def __init__(
         self, client: ApiClient | None = None, *, limited: bool = False,
         only_salesperson: str | None = None, open_invoice=None, open_job=None, open_quote=None,
-        workspace: ScheduleWorkspace | None = None, inspection_open=None, open_board_tool=None,
+        open_part: OpenPart | None = None, workspace: ScheduleWorkspace | None = None,
+        inspection_open=None, open_board_tool=None,
     ) -> None:
         super().__init__()
         self.workspace = workspace or ScheduleWorkspace(
@@ -316,6 +318,7 @@ class _PlanningPage(QScrollArea):
         self.open_invoice = open_invoice if not limited else None
         self.open_job = open_job if not limited else None
         self.open_quote = open_quote if not limited else None
+        self.open_part = open_part if not limited else None
         self.inspection_open = inspection_open
         self.open_board_tool = open_board_tool
         self.board.open_invoice = self.open_invoice
@@ -575,6 +578,7 @@ class MasterSchedulePage(_PlanningPage):
         views.addWidget(self.view_hint, 1)
         layout.addLayout(views)
         self.schedule_tree = tree(SCHEDULE_COLUMNS, flat=False)
+        bind_part_menu(self.schedule_tree, self.open_part)
         self.schedule_tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.schedule_tree.sortByColumn(SCHEDULE_IDS.index("due"), Qt.SortOrder.AscendingOrder)
         self.schedule_tree.itemExpanded.connect(lambda item: self._remember(item, True))
@@ -616,6 +620,7 @@ class MasterSchedulePage(_PlanningPage):
         ), 1)
         layout.addLayout(options)
         self.blanket_tree = tree(BLANKET_COLUMNS)
+        bind_part_menu(self.blanket_tree, self.open_part)
         self.blanket_tree.sortByColumn(
             [column for column, *_ in BLANKET_COLUMNS].index("end"), Qt.SortOrder.AscendingOrder,
         )
@@ -880,6 +885,7 @@ class MasterSchedulePage(_PlanningPage):
         values["tree"] = text
         item = SortItem(parent, SCHEDULE_IDS, values, schedule_sort_values(row, today, self.board_stages()))
         item.setData(0, Qt.ItemDataRole.UserRole, row.line_id)
+        item.setData(0, PART_LINK_ROLE, (row.customer, row.part_number, row.revision, row.part_build_id))
         status = SCHEDULE_IDS.index("status")
         item.setToolTip(status, status_tip(row))
         if row.traveler_out_of_sync and not row.cancellation_state:
@@ -1137,6 +1143,8 @@ class MasterSchedulePage(_PlanningPage):
             values, sort_values = blanket_values(blanket, today)
             item = SortItem(view, columns, values, sort_values)
             item.setData(0, Qt.ItemDataRole.UserRole, blanket.key)
+            build_id = next((line.part_build_id for line in blanket.balance_lines if line.part_build_id), "")
+            item.setData(0, PART_LINK_ROLE, (blanket.customer, blanket.part_number, blanket.revision, build_id))
             self._color(item, BLANKET_COLOR_ROLES.get(blanket.tag(today)), len(columns))
             if blanket.key == selected_key:
                 view.setCurrentItem(item)

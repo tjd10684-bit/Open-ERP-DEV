@@ -1,5 +1,6 @@
 """KanbanFlow-style Shop Board: drag cards between work centers; changes save through the API.
 
+Click a card to slide its details in beside the board; drag it without opening the panel.
 Dropping a card on its next work center finishes the current operation, or starts it when the
 card is somewhere else. Dropping farther along the route offers to finish several operations;
 any other column moves the card without finishing work. The bar after each move offers Undo.
@@ -51,7 +52,7 @@ from .opening import open_local_or_alert
 from .production_counts import CountDialog
 from .requests import RequestOwner, api_context
 from .toggle_switch import ToggleSwitch
-from .widgets import colors_for, hint, segmented, set_style_property, table
+from .widgets import SlideAnimation, colors_for, hint, segmented, set_style_property, table
 
 CARD_MIME = "application/x-open-erp-board-card"
 GROUP_MIME = "application/x-open-erp-board-po-group"
@@ -536,7 +537,6 @@ class CardWidget(QFrame):
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self.press = event.position().toPoint()
-            self.board.select(self.card.row.line_id)
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
@@ -548,6 +548,10 @@ class CardWidget(QFrame):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
+        # A drag consumes the press. Only a click should move the columns under the pointer.
+        if (event.button() == Qt.MouseButton.LeftButton and self.press is not None
+                and self.rect().contains(event.position().toPoint())):
+            self.board.select(self.card.row.line_id)
         self.press = None
         super().mouseReleaseEvent(event)
 
@@ -1236,9 +1240,16 @@ class KanbanBoard(RequestOwner, QWidget):
         self.host_layout.addStretch()
         self.area.setWidget(self.host)
         body.addWidget(self.area, 1)
+        # Clip the full-width panel as it slides in so its controls never squeeze or rewrap.
+        self.panel_clip = QWidget()
+        clip_layout = QHBoxLayout(self.panel_clip)
+        clip_layout.setContentsMargins(0, 0, 0, 0)
         self.panel = CardPanel(self)
-        self.panel.hide()
-        body.addWidget(self.panel)
+        clip_layout.addWidget(self.panel, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.panel_clip.hide()
+        body.addWidget(self.panel_clip)
+        self.panel_animation = SlideAnimation(self, 0, PANEL_WIDTH)
+        self.panel_animation.valueChanged.connect(self._slide_panel)
         layout.addLayout(body, 1)
         self.undo_bar = UndoBar(self, self.area)
         for keys, slot in ((QKeySequence(QKeySequence.StandardKey.Undo), self.undo_last),
@@ -1372,10 +1383,35 @@ class KanbanBoard(RequestOwner, QWidget):
 
     # -- selection --
 
+    def _slide_panel(self, width: int) -> None:
+        previous_width = self.area.viewport().width()
+        self.panel_clip.setFixedWidth(width)
+        self.panel_clip.setVisible(width > 0)
+        self.layout().activate()
+        self._reveal_selected_column(previous_width)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self.panel.isVisible() and event.size().width() < event.oldSize().width():
+            self._reveal_selected_column(event.oldSize().width() - self.panel_clip.width())
+
+    def _reveal_selected_column(self, previous_width: int | None = None) -> None:
+        widget = self.card_widgets.get(self.selected_id)
+        if widget is None or self.dragging is not None or self.dragging_group is not None:
+            return
+        for column in self.columns.values():
+            if column.isAncestorOf(widget):
+                # Follow a shrinking viewport, but don't pull the user back after they scroll away.
+                left = column.mapTo(self.area.viewport(), QPoint()).x()
+                if previous_width is None or 0 <= left <= previous_width - column.width():
+                    self.area.ensureWidgetVisible(column, 0, 0)
+                break
+
     def select(self, line_id: str) -> None:
         card = self.card_by_id(line_id)
         if card is None:
             return
+        opening = self.selected_id is None
         if line_id != self.selected_id:
             previous = self.card_widgets.get(self.selected_id)
             if previous is not None:
@@ -1385,15 +1421,19 @@ class KanbanBoard(RequestOwner, QWidget):
             if widget is not None:
                 widget.set_selected(True)
             self.panel.show_card(card)
-        self.panel.show()
+        self._reveal_selected_column()
+        if opening:
+            self.panel_animation.set_expanded(True, animate=self.isVisible())
 
     def clear_selection(self) -> None:
+        if self.selected_id is None:
+            return
         widget = self.card_widgets.get(self.selected_id)
         if widget is not None:
             widget.set_selected(False)
         self.selected_id = None
         self.panel.card = None
-        self.panel.hide()
+        self.panel_animation.set_expanded(False, animate=self.isVisible())
 
     # -- permissions --
 

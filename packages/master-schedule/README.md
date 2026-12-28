@@ -175,6 +175,10 @@ line hides its components too. Component dates appear on the production calendar
 projected invoices. Component Part Builder, Job Builder, folder and document actions use
 that component's identity. Readiness does not block assembly production.
 
+In Qt, right-click a **By Job** row, a line or component under **By PO**, or a **Blankets**
+row and choose **Open in Part Builder...**. This needs Part Builder access. It opens the
+clicked revision, not the whole order. Use **Back** to return to Master Schedule.
+
 Drag a column heading onto another heading to change the order. The drop hint says **before**
 or **after**; hold near either edge to scroll to off-screen columns. Click a heading to sort, or
 drag its divider to resize as before. **PO / Line** stays first in **By PO**. By Job and By PO
@@ -195,6 +199,11 @@ Crystal Ball access in the main app; it does not reserve stock or change any ord
 In Qt, open **Planning & Reports > Shop Board** directly. The board and Master Schedule use
 the same permissions and production data, with independent filters. In Tk, Board remains a
 Master Schedule tab.
+
+Click a Qt card to slide its route, comment, documents and history in beside the board.
+The board scrolls only as far as needed to keep that column in view. Dragging a card
+does not open the panel or switch it to another card. Press **Esc** or use the close
+button to give the columns the full width again.
 
 In API mode (the default; `OPEN_ERP_API=0` turns it off), the board snapshot, route review, production progress, history,
 work-center setup and machine-capacity changes run through the authenticated application API;

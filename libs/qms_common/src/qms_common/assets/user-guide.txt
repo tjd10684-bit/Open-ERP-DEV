@@ -11,9 +11,9 @@ Right-click the Logo area in Company Profile for help on that topic.
 New to the program? In the suite, Help > Guided Tour opens a picture tour of the job pipeline in your web browser:
 hover a highlighted button to see what it does. It ends with a tester checklist.
 
-The tour shows the Qt desktop for the job pipeline, Quality Builder and Invoice
-Builder. Pages marked Legacy Tk, the tester checklist and some parts of this
-guide still describe the earlier interface.
+The tour shows the Qt desktop for the job pipeline, Quality Builder, Invoice
+Builder, Schedule, Blankets and Shop Board. Pages marked Legacy Tk, the tester
+checklist and some parts of this guide still describe the earlier interface.
 
 In a local Qt workspace, the idle-timeout warning appears two minutes before closing. Supported
 unfinished work is kept as drafts; Tooling Library work and unsupported dialogs
@@ -588,8 +588,10 @@ and extra costs. Quotes, POs, travelers, inspection plans and the Shop Board all
 start from a saved build. Quote Builder and PO Builder pick it with Load Part
 Build... or the Part # suggestions. Job Builder copies its steps and notes onto
 a new traveler; later build edits do not change saved travelers. Inspection
-Plan > Part Number offers its drawings. Master Schedule and Material Planner
-open it with Open in Part Builder..., which starts a new build if none exists.
+Plan > Part Number offers its drawings. In Qt, right-click a part in Master
+Schedule, Job Builder or Material Planner and use Open in Part Builder...
+This needs Part Builder access. If there is no matching build, the shortcut
+starts an unsaved draft for that customer, part number and revision.
 
 Opening and saving
 New Part Build asks about unsaved changes first (see Unsaved changes), then clears the form.
@@ -1121,6 +1123,11 @@ will print with Op Type and Value Add. Charge-only cost lines are left off.
 Click Job Info or Assembly Components to expand or collapse its details.
 Both remember your choice on this computer. Assembly Components appears only
 when there are components. Its summary shows how many are ready.
+
+To check a drawing or build in Qt, right-click a PO line or a manufactured
+component and choose Open in Part Builder... (requires Part Builder access).
+It opens the revision you clicked. Use Back to return to your original review
+with pending component edits intact. Purchased requirements have no shortcut.
 
 Shelf stock
 Before making a part, check whether the shelf already has it. Stock in PO Lines
@@ -1840,12 +1847,11 @@ Follow every PO line from order through production, invoice and payment.
 Overview
 Master Schedule lists every PO Builder line with its production progress from
 the shop board and its billing from Invoice Builder, plus the internal component
-jobs of assembly lines. Tabs: Schedule (every PO
-line), Blankets (what remains on blanket orders), Quotes (sent quotes and when to
-follow up on them), Calendar (due dates by month) and Board (the shop board). The
-filters at the top are shared by Schedule, Blankets, Calendar and Board; Quotes
-has its own. Refresh reloads, including changes made on other PCs. The Master Schedule ribbon
-menu has no commands yet.
+jobs of assembly lines. Tabs: Schedule (every PO line), Blankets (what remains
+on blanket orders), Quotes (sent quotes and when to follow up on them) and
+Calendar (due dates by month). In Qt, open Shop Board separately under Planning
+& Reports. It shares production data with Master Schedule but has its own filters.
+The earlier Tk client has a Board tab. Refresh reloads changes made on other PCs.
 
 With sign-in on, people who have "Master Schedule - Calendar and Board tabs" but
 not "Schedule and Blankets tabs" (such as the Shop Floor role) see only Calendar
@@ -1877,6 +1883,11 @@ color, and each line keeps its own. Search opens matching orders; Expand All and
 Collapse All change the detail. Switching views keeps your filters and selection and
 changes no records.
 
+In Qt, right-click a part in By Job, a line or component under By PO, or a
+part on the Blankets tab. Choose Open in Part Builder... to check the linked
+revision, then use Back to return. This needs Part Builder access. Expand a PO
+and click a specific line: a whole-order heading has no part shortcut.
+
 Assemblies and components: an assembly line expands in By PO as PO > assembly >
 component > nested component. By Job lists each component job as its own row, with
 Assembly / Order Line (the order line, assembly and immediate parent) and a
@@ -1902,8 +1913,12 @@ right-click and choose Show in Crystal Ball. Right-clicking a single By PO headi
 includes the whole order. Crystal Ball opens Projections filtered to those parts (see
 CRYSTAL BALL). It needs Crystal Ball access and changes nothing on the order.
 
-The buttons act on the selected line; right-click a row for the same actions or
-double-click to edit its comment. Open... lists Open in Part Builder..., Open in
+In Qt, Open... offers job and invoice actions for the selected line. Use
+Edit Comment... for a note. Set Status... uses the same move rules as the Shop
+Board. Use the right-click shortcut above for Part Builder.
+
+In the earlier Tk client, right-click a row for the same actions as the buttons
+or double-click to edit its comment. Open... lists Open in Part Builder..., Open in
 PO Builder..., Open in Job Builder... and Open in Invoice Builder... in pipeline
 order, followed by Review Invoice... for existing
 invoices, the PO, Part and Job folders, and Gather Documents.... To bill a
@@ -1913,7 +1928,7 @@ Record Payment...
 records payment on the line's unpaid invoices. Close Line and Reopen Line follow
 the rules under Shop Board.
 
-Set Status... cannot change production: it offers only (Automatic) or the old
+In Tk, Set Status... cannot change production: it offers only (Automatic) or the old
 BLANKET marker for a balance kept on a Standard line without invoices. Blanket
 order lines show BLANKET in blue; they are never late and cannot be invoiced or
 put on the Board, so produce and bill their releases.
@@ -2061,12 +2076,21 @@ unchanged. Projections are estimates only: no invoice, receivable or payment
 terms are saved.
 
 Shop Board
-The Board tab shows one card per open production PO line and per manufactured
+Open Planning & Reports > Shop Board. Click a card to slide its details in on
+the right. The board scrolls just enough to keep that column in view. Check
+the route, comment, documents and history here. Press Esc or use the close
+button to give the board its full width again.
+
+To move a card, drag it directly. You do not need to click it first. Dragging
+does not open the panel or change which card's details you are reading.
+
+The board shows one card per open production PO line and per manufactured
 component job. A component's card finishes at Complete (never Invoiced or Delivered) and has its
 own route, progress and history. Columns start as New,
 Material, Saw, Lathe, Mill, Outsource, Inspection, Complete, Invoiced and Delivered.
 Customer/search/status filters apply. Closed lines and Blanket commitments are
-excluded. Show delivered reveals cards normally hidden after delivery.
+excluded. Qt also shows Paid after Delivered for delivered lines whose full
+invoice coverage is paid. In Tk, Show delivered reveals cards hidden after delivery.
 
 Card text is red when the line is late (before Complete) or its route has a
 problem, and green when the route is finished and invoices cover the full
@@ -2180,9 +2204,11 @@ without entering counts. Cancel leaves the card in place. If a count cannot
 be saved, the move stops. Undo does not erase saved counts; correct them in
 Quality Builder > Job Info > Stock and Scrap.
 
-Move Only changes location without completing work. Drag to the next station:
-Yes finishes the operation, No only relocates, Cancel changes nothing. Unexpected
-drops only relocate. Finish the route before Complete, Invoiced or Delivered. These shop moves
+Move Only changes location without completing work. In Qt, drag to the dashed
+column to start or finish the current operation. Dropping farther along the
+route may offer a choice to finish several operations or just move. In Tk,
+drag to the next station: Yes finishes the operation, No only relocates, Cancel
+changes nothing. Finish the route before Complete, Invoiced or Delivered. These shop moves
 never create invoices, record payment or change traveler instructions.
 
 Each card's top header shows the part number and revision, colored to match the
@@ -2199,7 +2225,8 @@ Reviewing a route again confirms a reset to New; history remains available.
 A card with completed operations cannot be moved back to New without reopening
 those operations or explicitly resetting its route.
 
-Documents (or double-click a card) opens existing PDFs, drawings first, then
+In Qt, click a card and use Traveler, Drawing or the Documents list in the
+details panel. In Tk, Documents (or double-click a card) opens existing PDFs, drawings first, then
 travelers and PO paperwork. Missing drawing/traveler warnings are explicit.
 Files are looked up on demand, not while refreshing every card. No file deletion
 or automatic report generation is offered here.

@@ -1,6 +1,6 @@
 # Open ERP Qt desktop client
 
-PySide6/Qt Widgets desktop client for Open ERP 0.4.6. Keep the database and document folder
+PySide6/Qt Widgets desktop client for Open ERP 0.4.7. Keep the database and document folder
 backed up before installing updates, and upgrade all PCs that share inspection workbooks
 together. The remaining Qt cutover and recovery work is tracked in the checklist below;
 Tk is frozen for new features ([ADR 0027](../../docs/adr/0027-qt-only-desktop-client.md)).
@@ -57,8 +57,8 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
 - **Help:** User Guide... opens the same bundled guide as Tk in a read-only window: type in
   Search to highlight every match, Enter/Next and Shift+Enter/Previous step through them, and
   Copy All or Ctrl+C copies text. Guided Tour... opens the bundled picture tour in the web
-  browser. The tour refresh is staged: Getting Started, Job Pipeline, Quality Builder and the
-  Invoice Builder overview show Qt. The other pages and tester checklist are labeled Legacy Tk.
+  browser. Getting Started, Job Pipeline, Quality Builder, Invoice Builder, Schedule (By Job
+  and By PO), Blankets and Shop Board show Qt. Other pages and the checklist are labeled Legacy Tk.
   Check for Updates... uses Tk's release checks and verified downloads; an automatic check
   runs at most once a day at start-up.
   Interrupted installer downloads retry after 3, 10 and 20 seconds. On approval, Qt checks for
@@ -215,7 +215,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
 - **Job Builder:** PO-driven traveler review. Opens the newest open PO on entry, or another one
   via Find PO / Choose PO...; lists its lines with shelf stock and traveler status (Saved
   traveler, Not created, OUT OF SYNC); shows the selected line's job info, saved or previewed
-  operation steps and assembly components. **Job Info** and **Assembly Components** fold to
+  operation steps and assembly components. With Part Builder access, right-click a PO line or
+  manufactured component for **Open in Part Builder...**. This keeps the current review and
+  pending component edits. **Job Info** and **Assembly Components** fold to
   one-line summaries and remember their open state locally. **Batch Travelers + PDFs...**
   previews Create, Update, PDF only or Skip with reasons for every line, regardless of stock.
   One API call reviews the whole PO. Each line is version-checked again before saving or printing.
@@ -255,6 +257,8 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
 - **Master Schedule:** four tabs with shared filters
   (search, customer, production, billing, Show closed) and Tk's summary line. Schedule: By Job
   list or By PO tree with order progress, sortable/reorderable columns and Tk's colour legend.
+  With Part Builder access, right-click a line, component or blanket part for **Open in Part
+  Builder...**. A whole PO heading does not identify one part.
   Blankets: per blanket PO + part balances with Crystal Ball stock. Quotes: sent quotes needing
   follow-up with Show/Salesperson/Customer filters. Calendar: month grid for PO Due, Invoice Due
   or Quotes. On a server workspace, Office and Admin get the same tabs as on the desktop
@@ -282,8 +286,10 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   Print Job Tag... (Complete through Paid, not component jobs): the line's packing label with an
   editable quantity, saved in Downloads / Open ERP - Job Tags, whose folder then opens. Each
   change shows the card in its new column at once, then an Undo bar for 20 seconds (Ctrl+Z also
-  works); Undo only reverses the latest change. Click a card for the details panel (Esc closes
-  it): main action, route (right-click an operation to finish through it), one comment per line,
+  works); Undo only reverses the latest change. Click a card to slide details in beside the board.
+  The board scrolls just enough to keep the selected column visible. Dragging does not open or
+  switch details. Esc or the close button restores the board's full width. The panel shows the
+  main action, route (right-click an operation to finish through it), one comment per line,
   Traveler/Drawing/document list from the document folder, and board history. Filters: All
   cards, Late, Due this week, Needs review; a Read-only switch that locks the board on this PC;
   Add Work Center... Delivered and Paid are always visible in Qt. Paid is a derived view of
@@ -566,8 +572,8 @@ The Tk equivalent is named where the label differs.
 1. [x] **User Guide...** - searchable bundled guide, with topic jumps (Company Profile's logo
    help uses one).
 2. [x] **Guided Tour...** - opens the bundled tour. Getting Started, Job Pipeline, Quality
-   Builder and the Invoice Builder overview now show Qt screenshots; other pages and the
-   tester checklist remain marked Legacy Tk.
+   Builder, Invoice Builder, Schedule (By Job and By PO), Blankets and Shop Board show Qt
+   screenshots; other pages and the tester checklist remain marked Legacy Tk.
    - [ ] Refresh remaining pages and the tester checklist from the Qt client.
 3. [x] **Check for Updates...** - manual check, plus the automatic check at start-up. Testers
    get new versions this way.

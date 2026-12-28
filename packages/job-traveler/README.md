@@ -9,6 +9,11 @@ The `Job` and `JobTraveler` identities remain stable when a traveler is updated.
 Schedule shows each PO line and its internal component jobs, not extra billable order lines.
 This screen does not yet track live shop-floor sign-off or quantities good/scrapped.
 
+In Qt Job Builder, right-click a PO line or a manufactured **Assembly Components** row and
+choose **Open in Part Builder...**. The shortcut needs Part Builder access and opens the
+clicked revision without switching the traveler review. **Back** returns to the review with
+pending component edits intact. Purchased requirements do not have a part build to open.
+
 See the root [README](../../README.md) for how this module fits into the overall suite, and
 [ENTITY_KEYS.md](../../libs/qms_common/ENTITY_KEYS.md) for the entity-key convention this
 module's schema follows.

@@ -11,7 +11,8 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QDate, QMimeData, QPoint, QSettings, Qt, QTimer
-from PySide6.QtTest import QTest
+from PySide6.QtGui import QContextMenuEvent
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import (
     QApplication, QDialog, QDialogButtonBox, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
     QStackedWidget, QTableWidget,
@@ -570,6 +571,96 @@ def saved(app, board):
     return board.undo_bar.text.text()
 
 
+def test_board_details_slide_keeps_the_selected_column_visible(app, tmp_path):
+    window = MasterQtShell(settings=QSettings(str(tmp_path / "board.ini"), QSettings.Format.IniFormat))
+    window.show()
+    try:
+        assert window.open_module("shop_board")
+        page = window.stack.currentWidget()
+        board = page.board
+        cards = []
+        for line in ("A", "B"):
+            row = ScheduleRow(line, "po", "PO-1", "Example", line, "", 2, "2027-01-08", board_location="Delivered")
+            cards.append(BoardCard(row, location="Delivered"))
+        board.set_data(STAGES, cards, [])
+        column = board.columns["Delivered"]
+        view, bar = board.area.viewport(), board.area.horizontalScrollBar()
+        wait_for(app, lambda: bar.maximum() > 0)
+        full = view.width()
+        bar.setValue(column.x() + column.width() - full)
+        assert column.mapTo(view, QPoint()).x() + column.width() == full
+
+        def check_edge():
+            left = column.mapTo(view, QPoint()).x()
+            assert left >= 0 and left + column.width() == view.width()
+            assert board.panel.mapTo(board, QPoint()).x() == board.area.geometry().right() + 1
+
+        QTest.mouseClick(board.card_widgets["A"], Qt.MouseButton.LeftButton)
+        animation = board.panel_animation
+        animation.setCurrentTime(animation.duration() // 2)
+        halfway = view.width()
+        assert full - board.panel.width() < halfway < full
+        check_edge()
+        QTest.keyClick(board, Qt.Key.Key_Escape)
+        assert board.selected_id is None and view.width() == halfway
+        animation.setCurrentTime(animation.duration() // 4)
+        assert halfway < view.width() < full
+        board.select("A")
+        assert QSignalSpy(animation.finished).wait(1000)
+        assert view.width() == full - board.panel.width()
+        check_edge()
+
+        window.resize(1000, 600)
+        app.processEvents()
+        assert page.horizontalScrollBar().maximum() == 0
+        check_edge()
+        board.select("B")
+        assert board.panel.line_id == "B" and animation.currentTime() == animation.duration()
+        bar.setValue(30)
+        board.toggle_column("Material")
+        window.resize(1200, 700)
+        window.resize(1000, 600)
+        app.processEvents()
+        assert bar.value() == 30
+        board.clear_selection()
+        animation.setCurrentTime(0)
+        assert not board.panel.isVisible() and view.width() == board.width()
+        assert bar.value() == 30
+    finally:
+        window.close()
+
+
+def test_board_drag_leaves_details_closed_and_click_does_not_scroll_a_visible_column(app, monkeypatch):
+    board = kanban_board.KanbanBoard(None)
+    board.resize(1024, 640)
+    row = ScheduleRow("line", "po", "PO-1", "Example", "Part", "", 2, "2027-01-08", board_location="Material")
+    board.set_data(STAGES, [BoardCard(row, location="Material")], [])
+    board.show()
+    try:
+        bar = board.area.horizontalScrollBar()
+        wait_for(app, lambda: bar.maximum() > 0)
+        bar.setValue(100)
+        widget = board.card_widgets["line"]
+        drags = []
+        monkeypatch.setattr(board, "start_drag", lambda card, point: drags.append((card, point)))
+        start = widget.rect().center()
+        end = start + QPoint(QApplication.startDragDistance() + 1, 0)
+        QTest.mousePress(widget, Qt.MouseButton.LeftButton, pos=start)
+        assert board.selected_id is None
+        QTest.mouseMove(widget, end)
+        QTest.mouseRelease(widget, Qt.MouseButton.LeftButton, pos=end)
+        assert drags == [(widget, start)]
+        assert board.selected_id is None and not board.panel.isVisible()
+        assert board.area.width() == board.width() and bar.value() == 100
+
+        QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
+        board.panel_animation.setCurrentTime(board.panel_animation.duration())
+        assert board.panel.line_id == "line" and board.panel.isVisible()
+        assert bar.value() == 100
+    finally:
+        board.close()
+
+
 def test_board_groups_same_po_in_complete_invoiced_delivered_and_paid(app):
     def card(stage, number, *, paid=False):
         location = "Delivered" if stage == "Paid" else stage
@@ -939,6 +1030,50 @@ def test_board_refuses_moves_it_cannot_make_and_reloads_after_a_conflict(app, sh
 
 def schedule_item(page, line_id):
     return next(item for item in tree_items(page.schedule_tree) if item.data(0, Qt.ItemDataRole.UserRole) == line_id)
+
+
+def test_part_menu_targets_schedule_lines_and_blankets_but_not_po_headers(app, shop):
+    blanket = add_blanket_build().line_items[0]
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        window = MasterQtShell(session=WorkspaceSession(client, FULL_ACCESS, "Shop", local_server=server))
+        window.show()
+        try:
+            window.open_module("master_schedule")
+            page = window.stack.currentWidget()
+            wait_for(app, lambda: not page.busy and page.snapshot is not None)
+            schedule = page.schedule_tree
+
+            def part_menu(view, item):
+                view.scrollToItem(item)
+                viewport = view.viewport()
+                pos = view.visualItemRect(item).intersected(viewport.rect()).center()
+                event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, pos, viewport.mapToGlobal(pos))
+                app.sendEvent(viewport, event)
+                return app.activePopupWidget()
+
+            def open_part(menu, expected):
+                assert isinstance(menu, QMenu)
+                action = next(a for a in menu.actions() if a.text() == "Open in Part Builder...")
+                QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
+                assert window.active_module_id == "part_builder"
+                parts = window.stack.currentWidget()
+                wait_for(app, lambda: not parts.busy and not parts.drawing_panel.busy)
+                assert parts.build.entity_id == expected.part_build_id
+                window.go_back()
+
+            first = shop.line_items[0]
+            schedule.setCurrentItem(schedule_item(page, blanket.entity_id))
+            open_part(part_menu(schedule, schedule_item(page, first.entity_id)), first)
+            page.view_group.button(1).click()
+            page.expand_button.click()
+            line = schedule_item(page, blanket.entity_id)
+            assert part_menu(schedule, line.parent()) is None
+            open_part(part_menu(schedule, line), blanket)
+            page.tabs.setCurrentIndex(1)
+            open_part(part_menu(page.blanket_tree, page.blanket_tree.topLevelItem(0)), blanket)
+        finally:
+            window.close()
 
 
 def test_search_coalesces_typing_and_only_rebuilds_visible_planning_views(app, monkeypatch):

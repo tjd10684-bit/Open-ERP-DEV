@@ -2,9 +2,9 @@
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QModelIndex, QObject, Qt
+from PySide6.QtCore import QEvent, QModelIndex, QObject, QPoint, Qt
 from PySide6.QtGui import QAction, QKeyEvent, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QCompleter, QLabel, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QCompleter, QLabel, QLineEdit, QMenu, QVBoxLayout, QWidget
 
 from part_builder.part_model import PartBuild
 from qms_common.record_search import ranked_search
@@ -16,6 +16,26 @@ from .toggle_switch import ToggleSwitch
 from .widgets import PART_COLUMNS, RecordPicker, hint
 
 Summary = dict[str, str]
+OpenPart = Callable[[str, str, str, str], None]
+PART_LINK_ROLE = Qt.ItemDataRole.UserRole + 3
+
+
+def bind_part_menu(view: QAbstractItemView, open_part: OpenPart | None) -> None:
+    """Open the clicked row's (customer, part number, revision, build ID) from column zero."""
+    if open_part is None:
+        return
+
+    def show_menu(position: QPoint) -> None:
+        link = view.indexAt(position).siblingAtColumn(0).data(PART_LINK_ROLE)
+        if not link:
+            return
+        menu = QMenu(view)
+        menu.addAction("Open in Part Builder...", lambda: open_part(*link))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(view.viewport().mapToGlobal(position))
+
+    view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    view.customContextMenuRequested.connect(show_menu)
 
 
 def matching_parts(

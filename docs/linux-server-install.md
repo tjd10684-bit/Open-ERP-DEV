@@ -197,7 +197,7 @@ The repository is public, so no GitHub login is needed. The last command lists t
 versions, newest first. Switch to the desktops' version, for example:
 
 ```bash
-sudo git checkout v0.4.6
+sudo git checkout v0.4.7
 ls packaging/linux
 ```
 
@@ -726,7 +726,7 @@ certificates, the settings and the services stay as they are.
 Update the server and the desktops together, to the same version, server first: an updated
 PC expects the newer server's features (its file lists say "... are unavailable: Not Found" on an
 older server). The 0.4.5 desktop can sign in to a 0.4.6 server but still looks for job documents
-on the PC; the server's file lists need 0.4.6 or newer on the desktops too. Replace `v0.4.6`
+on the PC; the server's file lists need 0.4.6 or newer on the desktops too. Replace `v0.4.7`
 below with the desktops' version (or commit) before updating:
 
 ```bash
@@ -734,7 +734,7 @@ sudo systemctl start open-erp-backup
 sudo systemctl stop open-erp-api
 cd /opt/open-erp/code
 sudo git fetch --tags
-sudo git checkout v0.4.6
+sudo git checkout v0.4.7
 sudo /opt/open-erp/venv/bin/pip install -c packaging/linux/server-constraints.txt setuptools
 sudo /opt/open-erp/venv/bin/pip install --no-build-isolation -r packaging/linux/server-requirements.txt
 sudo cp packaging/linux/open-erp-api.service packaging/linux/open-erp-backup.service packaging/linux/open-erp-backup.timer /etc/systemd/system/

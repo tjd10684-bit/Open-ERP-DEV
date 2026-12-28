@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -26,6 +26,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **0.4.7 desktop changes (2026-12-27):** Clicking a Shop Board card slides details in
+  beside the board and keeps the selected column in view. Dragging doesn't open or switch
+  details. Esc restores the full width. With Part Builder access, right-click a part in
+  Master Schedule (By Job, By PO lines and components, Blankets) or Job Builder (PO Lines
+  and manufactured components) for **Open in Part Builder...**. Back returns to the review
+  with staged component edits intact. No API or schema changes from 0.4.6.
 - **Stopping point (2026-12-27, remote access through Tailscale):** The shop server joined a
   Tailscale network on the Standard plan, owned by the company email account (the free
   Personal plan is for non-commercial use). It offers only its shop address
@@ -188,7 +194,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The startup workspace chooser (owner-requested, 2026-12-23) lists workspaces by file name with
   Employee # first; **Open Existing...** carries Create Local and Example under its arrow, and
   right-click removes a list entry. It has no parent window, so it gets its own taskbar button.
-- **Latest validation:** The 0.4.6 release suite on the dev PC ran **4,220 tests in 26
+- **Latest validation:** The 0.4.7 release suite on 2026-12-27 passed **all 4,224 tests
+  in 26 groups** with `--workers 3` in 8 min 23 s, none skipped. This includes right-click
+  part navigation, pending Job Builder edits and Shop Board clicks, drags and drawer layout.
+  The 0.4.6 release suite on the dev PC ran **4,220 tests in 26
   groups** with `--workers 3` in 9 min 11 s, none skipped. 4,219 passed; the Qt document
   folder relocation test timed out again (`test_document_menu.py`, as on 2026-12-24) and
   its file passed alone (6 tests). The API document service and file lists passed the full suite on
@@ -299,8 +308,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   This repository's first commit has
   the same program code as 0.2.16; only documentation, test example names, an example spreadsheet
   and the README setup steps were cleaned up.
-- **Guided Tour refresh (in progress):** 17 Qt pages across Getting Started, Job Pipeline,
-  Quality Builder and the Invoice Builder overview. The remaining 32 pages and tester checklist
+- **Guided Tour refresh (in progress):** 21 Qt pages across Getting Started, Job Pipeline,
+  Quality Builder, Invoice Builder, Schedule (By Job and By PO), Blankets and Shop Board.
+  The remaining 28 pages and tester checklist
   are marked Legacy Tk. The Qt generator uses an offscreen window and disposable example workspace;
   the old Tk capture builder requires `--legacy`. Do not describe this as a complete tour cutover.
 - **0.3.0 milestone:** The loopback API is now the default in source runs and installed builds

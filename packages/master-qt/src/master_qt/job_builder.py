@@ -5,7 +5,8 @@ from pathlib import Path
 from pathlib import PurePosixPath
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import (
     QCompleter, QDialog, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
     QPushButton, QScrollArea, QSizePolicy, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
@@ -44,7 +45,7 @@ from .generated_files import (
     choose_destination, complete_generated_files, confirm_generated_replacement, resolve_destination,
 )
 from .pdf_packet import choose_packet
-from .part_search import PartPicker
+from .part_search import PART_LINK_ROLE, OpenPart, PartPicker, bind_part_menu
 from .requests import RequestOwner, api_context
 from .widgets import PO_CUSTOMER_FILTER, DrawerBox, RecordPicker, set_notice, set_style_property, table
 
@@ -149,7 +150,7 @@ class JobBuilderPage(RequestOwner, QScrollArea):
     confirms_draft_restore = True
 
     def __init__(self, client: ApiClient | None = None, *, stock_allowed: bool = False,
-                 initial_line: tuple[str, str] | None = None) -> None:
+                 initial_line: tuple[str, str] | None = None, open_part: OpenPart | None = None) -> None:
         super().__init__()
         self.client = client
         self.stock_allowed = stock_allowed
@@ -221,6 +222,9 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         self.po_lines = table(["Part #", "Revision", "Qty", "Due Date", "Stock", "Traveler"])
         self.po_lines.setFixedHeight(150)
         self.po_lines.setAcceptDrops(False)
+        bind_part_menu(self.po_lines, open_part)
+        if open_part is not None:
+            self.po_lines.viewport().installEventFilter(self)
         self.po_lines.itemSelectionChanged.connect(self._line_selected)
         self.po_lines.cellDoubleClicked.connect(lambda _row, _column: self._retry_line())
         lines_layout.addWidget(self.po_lines)
@@ -281,6 +285,7 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         self.components.setHeaderLabels(["Type", "Part / Requirement", "Rev", "Required Qty", "Due Date", "Readiness"])
         self.components.setMinimumHeight(140)
         self.components.setAcceptDrops(False)
+        bind_part_menu(self.components, open_part)
         self.components.header().setStretchLastSection(False)
         self.components.header().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.components.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
@@ -319,6 +324,13 @@ class JobBuilderPage(RequestOwner, QScrollArea):
 
         if client is not None:
             self.load_initial_order(initial_line)
+
+    def eventFilter(self, watched, event: QEvent) -> bool:
+        # Selecting a different PO line starts a review and can prompt to discard component edits.
+        if (isinstance(event, QMouseEvent) and event.type() == QEvent.Type.MouseButtonPress
+                and event.button() == Qt.MouseButton.RightButton and watched is self.po_lines.viewport()):
+            return True
+        return super().eventFilter(watched, event)
 
     def ribbon_menu(self) -> QMenu:
         menu = QMenu("Job Builder", self)
@@ -413,6 +425,9 @@ class JobBuilderPage(RequestOwner, QScrollArea):
                     item = QTableWidgetItem(value)
                     item.setData(Qt.ItemDataRole.UserRole, line.entity_id)
                     self.po_lines.setItem(row, column, item)
+                self.po_lines.item(row, 0).setData(
+                    PART_LINK_ROLE, (order.customer, line.part_number, line.revision, line.part_build_id),
+                )
                 if line.entity_id == snapshot.line_id:
                     self.po_lines.selectRow(row)
         finally:
@@ -1338,6 +1353,7 @@ class JobBuilderPage(RequestOwner, QScrollArea):
                 "Complete" if job.status.casefold() == "complete" else "Open",
             ])
             item.setData(0, Qt.ItemDataRole.UserRole, ("Manufactured", node.component_path))
+            item.setData(0, PART_LINK_ROLE, (job.customer, job.part_number, job.revision, job.part_build_id))
             item.setData(0, COMPONENT_JOB_ROLE, job.entity_id)
             item.setData(0, COMPONENT_BASE_ROLE, job.due_date)
             if selected_id in (job.entity_id, "job:" + "/".join(node.component_path)):

@@ -5,7 +5,7 @@ title = "Orientation"
 section = "Getting Started"
 prepare = "part"
 intro = """
-Open ERP 0.4.6 opens in the Qt desktop client. The sidebar groups the workflow screens, and the
+Open ERP 0.4.7 opens in the Qt desktop client. The sidebar groups the workflow screens, and the
 ribbon holds workspace, appearance, module and help commands. Follow a part build from quoting
 and ordering through traveler review, inspection and invoicing. Pages that still show the
 earlier interface are marked Legacy Tk.
@@ -256,7 +256,7 @@ Shown: fictional EX-PO-002.
 kind = "group"
 target = "PO Lines - select a line to review"
 label = "Select a PO line"
-what = "Choose a purchase-order line to review its part, quantity, due date and saved traveler status."
+what = "Click a line to review it. To check another part without changing your review, right-click its line and choose Open in Part Builder... with Part Builder access. Back returns to your review."
 [[page.hotspots]]
 kind = "button"
 target = "Job Info"
@@ -293,7 +293,7 @@ assembly's routing. Component travelers remain linked to the parent order for tr
 kind = "button"
 target = "Assembly Components"
 label = "Assembly components"
-what = "Expand this drawer to review manufactured jobs and purchased items. The summary shows how many are ready."
+what = "Right-click a manufactured component for Open in Part Builder... without losing pending edits. Purchased requirements do not have this shortcut."
 [[page.hotspots]]
 kind = "group"
 target = "Operation Review"
@@ -508,3 +508,148 @@ kind = "button"
 target = "Mark Paid..."
 label = "Record payment"
 what = "Enter the payment date, method and optional document. Clear Paid removes the payment link after confirmation but keeps the file."
+
+[[page]]
+replace = "Schedule"
+module = "master_schedule"
+title = "Schedule"
+section = "Master Schedule"
+prepare = "schedule"
+intro = """
+By Job shows individual PO lines and manufactured component jobs. Status follows the Shop Board.
+Billing tracks invoices and payment separately. Try right-clicking the highlighted part to look up its build.
+"""
+[[page.hotspots]]
+kind = "row"
+target = "Selected row"
+label = "Open this revision"
+what = "With Part Builder access, right-click a row and choose Open in Part Builder... to see its build. Use Back to return to the schedule."
+[[page.hotspots]]
+kind = "field"
+target = "Search"
+label = "Find a line"
+what = "Narrow the schedule by part, PO, invoice, customer or comment. The Shop Board keeps its own filters."
+[[page.hotspots]]
+kind = "button"
+target = "By PO"
+label = "Group by order"
+what = "Switch from a flat job list to orders with lines and components underneath."
+[[page.hotspots]]
+kind = "button"
+target = "Open..."
+label = "Job and invoice actions"
+what = "Open the selected job or invoice with the appropriate access. Use the row's right-click menu for Part Builder."
+[[page.hotspots]]
+kind = "button"
+target = "Set Status..."
+label = "Change production status"
+what = "Move a job using the same rules and Undo as the Shop Board. This does not record a payment."
+[[page.hotspots]]
+kind = "button"
+target = "Show closed"
+label = "Closed lines"
+what = "Include lines that were closed and taken off the open schedule."
+
+[[page]]
+replace = "Schedule: By PO"
+module = "master_schedule"
+title = "Schedule: By PO"
+section = "Master Schedule"
+prepare = "schedule_by_po"
+intro = """
+Expand a PO to see its lines. Assemblies expand again to show the parts made for them.
+These component jobs are internal work, not extra billable lines.
+"""
+[[page.hotspots]]
+kind = "row"
+target = "Selected row"
+label = "Open a component"
+what = "Right-click a line or component for Open in Part Builder... to open its own revision, not the parent assembly. A whole PO heading does not identify a single part."
+[[page.hotspots]]
+kind = "button"
+target = "Expand All"
+label = "Show nested jobs"
+what = "Expand every order and assembly to find a component."
+[[page.hotspots]]
+kind = "button"
+target = "Collapse All"
+label = "Order summaries"
+what = "Return to the PO headings and compare order progress."
+
+[[page]]
+replace = "Blankets"
+module = "master_schedule"
+title = "Blankets"
+section = "Master Schedule"
+prepare = "blankets"
+intro = """
+Compare blanket commitments with quantities already released, what remains and the last shelf count.
+"""
+[[page.hotspots]]
+kind = "row"
+target = "Selected row"
+label = "Check the blanket part"
+what = "Right-click the balance row and choose Open in Part Builder... to check that revision without searching for it again."
+[[page.hotspots]]
+kind = "button"
+target = "Show on Schedule"
+label = "Find the schedule line"
+what = "Jump to the blanket's own line on Schedule. Double-clicking the balance does the same."
+[[page.hotspots]]
+kind = "button"
+target = "Temporary Traveler..."
+label = "Temporary traveler"
+what = "Prepare a traveler for work ahead of a release without creating a permanent job."
+[[page.hotspots]]
+kind = "button"
+target = "Close Blanket..."
+label = "Close out a commitment"
+what = "Preview the final quantities and any invoice and jobs before confirming. This is not needed to look up a part."
+
+[[page]]
+replace = "Board"
+module = "shop_board"
+title = "Shop Board"
+section = "Planning & Reports"
+prepare = "shop_board"
+intro = """
+Open Shop Board under Planning & Reports. Click a card to slide its details in beside the board.
+The selected column stays in view. To move a card, drag it directly without first clicking it.
+Esc or the close button gives the board its full width again.
+"""
+[[page.hotspots]]
+kind = "card"
+target = "EX-300 card"
+label = "Click for details or drag to move"
+what = "Dragging does not open or switch the details panel. Drop on the dashed column to start or finish the current operation. Here EX-300 is at Lathe and Mill is next."
+links = "Right-click a card for more actions, including Review Route and Job Builder."
+[[page.hotspots]]
+kind = "table"
+target = "Route operations"
+label = "Check the route"
+what = "Review operations in order. Right-click an operation to finish through it. Moving a card changes production progress, not invoices or payments."
+[[page.hotspots]]
+kind = "field"
+target = "Comment"
+label = "Leave a note"
+what = "Edit the note for this line and choose Save. Scroll down in the panel for documents and board history."
+[[page.hotspots]]
+kind = "button"
+target = "Read-only"
+label = "Prevent accidental changes"
+what = "Lock the board on this PC while reviewing cards. You can still click to see details."
+[[page.hotspots]]
+kind = "button"
+target = "Needs review"
+label = "Find routes to check"
+what = "Show cards that need route review before work can be recorded."
+[[page.hotspots]]
+kind = "button"
+target = "Shop-floor Display..."
+label = "Shop-floor view"
+what = "Open a separate read-only board with larger text and no prices."
+[[page.hotspots]]
+kind = "button"
+target = "Machine Capacity..."
+label = "Machine capacity"
+what = "Manage machines and their working hours. Capacity estimates do not reserve time."

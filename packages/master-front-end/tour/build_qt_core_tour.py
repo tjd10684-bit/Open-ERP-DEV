@@ -125,6 +125,24 @@ class QtHarvester:
         elif name == "invoice":
             invoice = next(row for row in self.client.invoice_summaries() if row["invoice_number"] == "EX-INV-003")
             page.load_invoice(invoice["id"])
+        elif name in ("schedule", "schedule_by_po"):
+            from master_qt.master_schedule import SCHEDULE_IDS
+            from master_qt.widgets import tree_items
+
+            if name == "schedule_by_po":
+                page.view_group.button(1).click()
+                page.expand_button.click()
+            part = "EX-510" if name == "schedule_by_po" else "EX-300"
+            column = SCHEDULE_IDS.index("part")
+            item = next(row for row in tree_items(page.schedule_tree) if row.text(column) == part)
+            page.schedule_tree.setCurrentItem(item, column)
+        elif name == "blankets":
+            self.select_tab(page, "Blankets")
+            page.blanket_tree.setCurrentItem(page.blanket_tree.topLevelItem(0))
+        elif name == "shop_board":
+            card = next(card for card in page.board.shown if card.row.part_number == "EX-300")
+            page.board.select(card.row.line_id)
+            self.wait_idle(page.board.panel)
         elif name == "inspection":
             from master_qt.quality_builder import read_job
 
@@ -143,7 +161,7 @@ class QtHarvester:
     def select_tab(self, page, name: str) -> None:
         index = next((i for i in range(page.tabs.count()) if page.tabs.tabText(i) == name), None)
         if index is None:
-            raise ValueError(f"Quality Builder has no tab named {name!r}.")
+            raise ValueError(f"{type(page).__name__} has no tab named {name!r}.")
         page.tabs.setCurrentIndex(index)
         self.settle(250)
 
@@ -176,9 +194,10 @@ class QtHarvester:
         from PySide6.QtCore import QPoint, QRect
         from PySide6.QtWidgets import (
             QAbstractButton, QAbstractItemView, QComboBox, QGroupBox, QLineEdit, QTabWidget,
-            QToolButton, QWidget,
+            QToolButton, QTreeWidget, QWidget,
         )
 
+        from master_qt.kanban_board import CardWidget
         from master_qt.sidebar import NavigationButton
 
         found = []
@@ -199,6 +218,8 @@ class QtHarvester:
                 continue
             if isinstance(widget, NavigationButton):
                 add("nav", widget.accessibleName(), widget)
+            elif isinstance(widget, CardWidget) and widget.property("selected"):
+                add("card", widget.accessibleName(), widget)
             elif isinstance(widget, QGroupBox) and widget.title():
                 add("group", widget.title(), widget)
             elif isinstance(widget, QLineEdit):
@@ -217,6 +238,10 @@ class QtHarvester:
                 target = widget.accessibleName() or widget.objectName()
                 if target:
                     add("table", target, widget)
+                if isinstance(widget, QTreeWidget) and (selected := widget.selectedItems()):
+                    row = widget.visualItemRect(selected[0]).intersected(widget.viewport().rect())
+                    if not row.isEmpty():
+                        add("row", "Selected row", widget.viewport(), row)
             elif isinstance(widget, QAbstractButton):
                 target = widget.text() or widget.accessibleName()
                 if isinstance(widget, QToolButton) and not target:

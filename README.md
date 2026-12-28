@@ -1,4 +1,4 @@
-# Open ERP v0.4.6
+# Open ERP v0.4.7
 
 Umbrella workspace for TD Manufacturing's in-house QMS/ERP applications. Each module is an independently
 installable Python package under [packages/](./packages), so modules can be developed, tested, and
@@ -31,7 +31,7 @@ particular purpose. See [LICENSE](./LICENSE) for the full text.
 
 ## Layout
 
-The [Qt desktop client](./packages/master-qt/README.md) is the 0.4.6 release client.
+The [Qt desktop client](./packages/master-qt/README.md) is the 0.4.7 release client.
 Its folding sidebar opens API-backed editors, the shop board, inspection, planning, finance
 and registry screens. **Saves change the connected workspace.** Back up the database and
 document folder before updating, and update all PCs sharing workbooks together. For the
@@ -244,6 +244,10 @@ for the PDFs themselves.
 For private-server workspaces, update the server and desktops together. Older v1 servers
 still support invoice quantity checks, but batch traveler previews and conflict-checked
 Finance scenario saves require an updated server.
+
+In Qt, right-click a part in Master Schedule or Job Builder and choose **Open in Part Builder...**
+to open that revision. On the [Shop Board](./packages/master-schedule/README.md#shop-board),
+click a card to slide its details into view or drag it without opening the panel.
 
 In Qt Job Builder, **Batch Travelers + PDFs...** previews the open PO and generates traveler
 PDFs for ready lines and manufactured components. Creating or updating a traveler also prepares

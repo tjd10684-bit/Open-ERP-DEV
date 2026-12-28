@@ -31,7 +31,7 @@ selection. Validate each packaged build separately.
 ## Building a release
 
 1. Bump the version in `packages/master-front-end/src/master_front_end/__init__.py`
-   (for example, `__version__ = "0.4.6"`). That one value feeds the window title, Help >
+   (for example, `__version__ = "0.4.7"`). That one value feeds the window title, Help >
    About, the exe's file properties and the installer name.
 2. Run the full test suite, then **commit** (the source zip below is made from the last commit,
    so it must be the commit you are releasing).
@@ -72,6 +72,22 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 `collect_submodules("reportlab.graphics.barcode")`) and rebuild.
 
 ## Giving it to a coworker
+
+### Version 0.4.7
+
+**Back up the database and document folder separately, save your work and close Open ERP
+before installing.** Try these changes on a training copy. Update PCs sharing a workspace
+together. This desktop update does not change the database schema or API from 0.4.6.
+
+- **Shop Board.** Click a card near the right edge. Details slide in beside the board and
+  the selected column stays in view. Drag a card without first clicking it: the panel
+  does not open or switch cards. Press **Esc** or close the panel for the full board width.
+- **Open in Part Builder...** With Part Builder access, right-click a part in Master Schedule
+  (By Job, lines and components under By PO, or Blankets) or Job Builder (PO Lines or a
+  manufactured component). Check the revision, then use **Back**. A right-click in Job
+  Builder keeps the current review and any pending component edits.
+- The 0.4.6 precautions below still apply, including server-first upgrades for the private
+  server pilot and one PC at a time for synced SQLite workspaces.
 
 ### Version 0.4.6
 

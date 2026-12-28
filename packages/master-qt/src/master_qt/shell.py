@@ -915,6 +915,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.forward_action.setEnabled(bool(self.forward_history))
 
     def _build_page(self, module_id: str) -> QWidget:
+        open_part = self._open_part if self.session and "part_builder" in self.modules else None
         if module_id == "part_builder":
             from .part_builder import PartBuilderPage
 
@@ -935,8 +936,10 @@ class MasterQtShell(RequestOwner, QMainWindow):
         elif module_id == "job_traveler":
             from .job_builder import JobBuilderPage
 
-            page = JobBuilderPage(self.session.client if self.session is not None else None,
-                                  stock_allowed="crystal_ball" in self.modules, initial_line=self._job_target)
+            page = JobBuilderPage(
+                self.session.client if self.session is not None else None, stock_allowed="crystal_ball" in self.modules,
+                initial_line=self._job_target, open_part=open_part,
+            )
             page.inspection_open = lambda: (
                 "inspection_front_end" in self.pages and
                 self.pages["inspection_front_end"].job_info.current_job_path is not None
@@ -949,10 +952,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
         elif module_id == "material_planner":
             from .material_planner import MaterialPlannerPage
 
-            return MaterialPlannerPage(
-                self.session.client if self.session else None,
-                open_part=self._open_part if self.session and "part_builder" in self.modules else None,
-            )
+            return MaterialPlannerPage(self.session.client if self.session else None, open_part=open_part)
         elif module_id in ("master_schedule", "shop_board"):
             from .master_schedule import MasterSchedulePage, ShopBoardPage
 
@@ -963,6 +963,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
                 workspace=self.schedule_workspace,
                 limited=self.access.schedule_limited,
                 only_salesperson=self.access.own_time_only or None,
+                open_part=open_part,
                 open_invoice=self._open_invoice if session and "invoicing" in self.modules else None,
                 open_job=self._open_job if session and "job_traveler" in self.modules else None,
                 open_quote=self._open_quote if session and "quote_builder" in self.modules else None,
