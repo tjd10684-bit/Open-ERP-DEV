@@ -893,8 +893,9 @@ not PostgreSQL's.
 - **Tried once, with a training copy.** The first install used a copy of the workspace and
   didn't copy the documents; the shop hasn't switched over yet. See the top of this guide.
 - **Connection codes are new.** On 2026-12-28 one PC outside the shop added the shop's server
-  with a code over Tailscale and signed in; no PC in the shop has used one yet. The by-hand way
-  (step 9) still works.
+  with a code over Tailscale and signed in, and the 0.4.8 release build passed the same four
+  steps; no PC in the shop has used one yet. PCs need Open ERP 0.4.8 or newer for the button;
+  the by-hand way (step 9) still works.
 - **Windows' own HTTPS tools refuse the server's certificate.** `curl.exe` and PowerShell's
   `Invoke-WebRequest` reject it even on a PC that trusts the shop's certificate authority, while
   Open ERP and `curl` on the server accept it. Web browsers weren't tried. Check the server with

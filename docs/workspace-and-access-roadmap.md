@@ -33,9 +33,9 @@ of shipped features. Mark items complete after their acceptance checks pass.
   the Qt chooser's Private Server tab and in Server Accounts, and an API route open before
   sign-in. The same day a PC outside the shop added the shop's server with a code over Tailscale
   and signed in, which covers remote employees too (the server's shop address works through
-  Tailscale since 2026-12-27, and access rules limit remote people to Open ERP). Next: a release
-  with the code button for the other PCs, a PC in the shop, then invites where people set their
-  own password. Plan in the HANDOFF's Open work.
+  Tailscale since 2026-12-27, and access rules limit remote people to Open ERP). Release 0.4.8
+  (2026-12-28) brings the button to the other PCs through the update check. Next: a PC in the
+  shop, then invites where people set their own password. Plan in the HANDOFF's Open work.
 - [x] Verify existing SQLite workspaces, legacy workspace-ID creation, startup flow,
   and that choosing an example workspace remains isolated from live data.
 

@@ -26,6 +26,16 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **0.4.8 published (2026-12-28):** The connection-code button (next bullet) reaches the other
+  PCs through the update check. Built and published from the owner's programming PC as the
+  standard Latest (see Latest tester release). No schema change from 0.4.7; the API version is
+  still `1`. The training server's `eed1abd` differs from `v0.4.8` only in docs, the tour and
+  the desktop version number, so moving it to the tag is optional. This build used the
+  programming PC's Python 3.12.10; 0.4.7 and earlier used the dev PC's 3.14.7. Open question:
+  build releases on one PC so the bundled Python stays the same. **Next (owner's request):**
+  talk through moving the real shop data, database and documents, to the server (Open work:
+  "Next: move the shop workspace to the PostgreSQL server"), then a PC in the shop with a code,
+  the restart check, phones and invites.
 - **Stopping point (2026-12-28, connection codes for new PCs):** Phase 1 of the connection
   wizard is built, committed (`eed1abd`) and worked against the shop's server over Tailscale
   (tryout at the end of this entry). An administrator
@@ -60,14 +70,14 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   and its route sent the authority whose SHA-256 is in the code. The owner's programming PC,
   outside the shop with Tailscale as its only route to `192.168.68.73`, started with no saved
   server and no copy of the authority in any Windows certificate store. In the Qt client, run
-  from source because the 0.4.7 installer has no code button, pasting the code ticked all four
+  from source because the 0.4.7 installer had no code button, pasting the code ticked all four
   steps, and **Continue to Sign In** plus the owner's own sign-in opened the training workspace.
   Afterwards `server-authorities.json` held the authority for `https://192.168.68.73:8443` (same
   SHA-256), `server-workspaces.json` held its workspace ID, and Windows' stores still had no
   copy (searched by thumbprint). **Database > Server Accounts... > Connection Code...** on the
   same PC then showed the same code. Every request in the check goes to port 8443, which
-  `group:open-erp-remote` reaches. Next: a release with the code button for the other PCs, then
-  a PC in the shop with a code, the restart check and phones, then invites.
+  `group:open-erp-remote` reaches. 0.4.8 (above) brings the code button to the other PCs.
+  Next: a PC in the shop with a code, the restart check and phones, then invites.
 - **Remote tester connected (2026-12-27 evening):** Tailscale access rules are saved and
   written up, with placeholder emails, in the Linux guide's
   [Access rules](./docs/linux-server-install.md#access-rules). The owner and Tailscale admins
@@ -339,7 +349,21 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Certificate saves and new POs now get strictly increasing timestamps
   (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
   sorting correct. The live dashboard retries while the open page is reading its snapshot.
-- Latest tester release: **[0.4.7](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.7)**,
+- Latest tester release: **[0.4.8](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.8)**,
+  published as the standard Latest on 2026-12-28 (local time) from `c6438d8`, tagged `v0.4.8`
+  here. It adds connection codes. Built on the owner's programming PC with Python 3.12.10, so
+  the program folder has 1,976 files instead of 0.4.7's 1,052, mostly `_internal\_tcl_data` and
+  `_internal\tzdata`. The packaged legacy self-test opened 18 modules. The Qt executable started
+  with a private profile (which needs its own `USERPROFILE` too, or the example workspace opens
+  from the real Documents folder) and showed "Open ERP 0.4.8". Its **Connection Code...**
+  passed all four steps against the training server over Tailscale and saved a certificate whose
+  SHA-256 matched the code (no sign-in). The anonymous Latest endpoint and the app's own checker
+  returned `v0.4.8`; Setup, the source zip and `SHA256SUMS.txt`, downloaded anonymously, matched
+  the local files. On the programming PC an installed 0.4.1 updated to 0.4.7, whose **Help >
+  Check for Updates...** verified 0.4.8's size and SHA-256, installed it in place and confirmed it
+  on restart. All 1,976 installed program files matched the build. The simulator, real gauges
+  and a PC in the shop remain to be tested.
+- Previous tester release: **[0.4.7](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.7)**,
   published as the standard Latest on 2026-12-27 (local time) from `82eca89`, tagged `v0.4.7`
   here. Both 0.4.6 and 0.4.7 update checkers found it after the public feed refreshed. The
   0.4.6 downloader verified Setup anonymously. The public source zip and `SHA256SUMS.txt`
@@ -348,8 +372,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   profile and created its example database. Eight checks using the bundled code passed,
   including part navigation, drawer layout, card movement and Undo. The isolated simulator
   installed, opened setup and returned 1.25 mm. Setup was not run over the dev PC's 0.4.6
-  installation. An in-place upgrade, real gauges and the shop server remain to be tested.
-- Previous tester release: **[0.4.6](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.6)**,
+  installation; on 2026-12-28 the programming PC's installed 0.4.1 updated to it in place.
+- Earlier tester release: **[0.4.6](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.6)**,
   published as the standard Latest on 2026-12-26 (local time) from `613acf8`, tagged `v0.4.6`
   here. It adds the API's stored-file lists (Part Builder drawings, PO customer documents, job
   documents and employee files) and grouped document packets. The anonymous Latest endpoint
@@ -358,18 +382,6 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   legacy self-test passed all 18 modules. Setup installed 0.4.6 on the dev PC and the packaged
   app started; the owner approved it before publishing. A packaged upgrade from 0.4.5 and the
   file lists from an installed client remain to be checked on the shop PC.
-- Earlier tester release: **[0.4.5](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.5)**,
-  published as the standard Latest on 2026-12-24 (local time) from `0e91790`, tagged `v0.4.5`
-  here. Both 0.4.4 and 0.4.5 update checkers found the installable release. The 0.4.4
-  downloader verified Setup anonymously; the public source zip and `SHA256SUMS.txt` also
-  matched the local files. The packaged legacy self-test passed all 18 modules.
-  In a separate temporary install, Setup upgraded 0.4.4 to 0.4.5 without changing the example
-  database or workspace list. The installed app confirmed the update on restart. All 1,052
-  application files matched the build. Installed Qt code opened the old example, ran file
-  diagnostics, synchronized order columns, and read `60 mm H7` from an image-only drawing
-  with offline OCR. The approved callout reopened at 60.000 to 60.030 mm in the workbook.
-  A simulator module installed, opened setup and returned 1.25 mm. The temporary installation
-  and test files were removed. Real measuring hardware and the shop server remain untested.
   **0.4.5**, **0.4.4**, **0.4.3**, **0.4.2** and **0.4.1** remain
   available; **0.4.0** stays a manual-download pre-release; **0.3.0** (2026-12-16, Tk) is the
   rollback. The version lives in
@@ -557,8 +569,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   server now runs a **training copy** of the workspace at `https://192.168.68.73:8443` (all 15
   steps of the [Linux guide](./docs/linux-server-install.md) done on 2026-12-25; the live
   workspace is still the Google Drive SQLite file). For any further PC, use **Private Server >
-  Connection Code...** (the server has it since 2026-12-28; a PC needs a release after 0.4.7 or
-  a source run) with
+  Connection Code...** (the server has it since 2026-12-28; a PC needs 0.4.8 or newer, or a
+  source run) with
   `open-erp://192.168.68.73:8443?ca-sha256=0a8ae20c4af66264832bb1f3df5485249251a88b227878ce8966f771ed41c50a`
   ([step 13](./docs/linux-server-install.md#13-connect-the-pcs)). The by-hand way still works;
   do this once ([step 9](./docs/linux-server-install.md#trusting-the-certificate-by-hand)):
