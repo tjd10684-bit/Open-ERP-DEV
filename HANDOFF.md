@@ -27,7 +27,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 ## Current state
 
 - **Stopping point (2026-12-28, connection codes for new PCs):** Phase 1 of the connection
-  wizard is built and committed, but not yet tried against the shop's server. An administrator
+  wizard is built, committed (`eed1abd`) and worked against the shop's server over Tailscale
+  (tryout at the end of this entry). An administrator
   shares a code like `open-erp://192.168.68.73:8443?ca-sha256=<64 hex>`, from **Database >
   Server Accounts... > Connection Code...** (checked against the server first, with a Copy
   button) or from `make-certificates.sh`'s output. On a new PC, the chooser's **Private Server**
@@ -53,9 +54,20 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   first. A demo against a real local HTTPS server failed a wrong
   fingerprint at step 3 and a closed port at step 2 (with the Tailscale hint), passed the right
   code and signed in, and added nothing to Windows' store. Written up in the Linux guide
-  (steps 9 and 13, Tailscale, Troubleshooting), the READMEs and the user guide. Next: update the
-  training server to this commit ([Updating Open ERP](./docs/linux-server-install.md#updating-open-erp);
-  no `api.env` change), then try the code from the owner's programming PC over Tailscale.
+  (steps 9 and 13, Tailscale, Troubleshooting), the READMEs and the user guide. **Tryout (same
+  day):** the owner updated the training server to `eed1abd`
+  ([Updating Open ERP](./docs/linux-server-install.md#updating-open-erp); no `api.env` change),
+  and its route sent the authority whose SHA-256 is in the code. The owner's programming PC,
+  outside the shop with Tailscale as its only route to `192.168.68.73`, started with no saved
+  server and no copy of the authority in any Windows certificate store. In the Qt client, run
+  from source because the 0.4.7 installer has no code button, pasting the code ticked all four
+  steps, and **Continue to Sign In** plus the owner's own sign-in opened the training workspace.
+  Afterwards `server-authorities.json` held the authority for `https://192.168.68.73:8443` (same
+  SHA-256), `server-workspaces.json` held its workspace ID, and Windows' stores still had no
+  copy (searched by thumbprint). **Database > Server Accounts... > Connection Code...** on the
+  same PC then showed the same code. Every request in the check goes to port 8443, which
+  `group:open-erp-remote` reaches. Next: a release with the code button for the other PCs, then
+  a PC in the shop with a code, the restart check and phones, then invites.
 - **Remote tester connected (2026-12-27 evening):** Tailscale access rules are saved and
   written up, with placeholder emails, in the Linux guide's
   [Access rules](./docs/linux-server-install.md#access-rules). The owner and Tailscale admins
@@ -541,8 +553,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   **Administrator:** (otherwise `0x80070005`). The shop
   server now runs a **training copy** of the workspace at `https://192.168.68.73:8443` (all 15
   steps of the [Linux guide](./docs/linux-server-install.md) done on 2026-12-25; the live
-  workspace is still the Google Drive SQLite file). For any further PC, once the server runs
-  the connection-code version, use **Private Server > Connection Code...** with
+  workspace is still the Google Drive SQLite file). For any further PC, use **Private Server >
+  Connection Code...** (the server has it since 2026-12-28; a PC needs a release after 0.4.7 or
+  a source run) with
   `open-erp://192.168.68.73:8443?ca-sha256=0a8ae20c4af66264832bb1f3df5485249251a88b227878ce8966f771ed41c50a`
   ([step 13](./docs/linux-server-install.md#13-connect-the-pcs)). The by-hand way still works;
   do this once ([step 9](./docs/linux-server-install.md#trusting-the-certificate-by-hand)):
@@ -593,8 +606,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - [ ] **Connection wizard for new PCs and remote employees (planned 2026-12-26).** Trusting the
   shop server on a PC (step 9C above) takes `scp` with a Linux login, a by-eye fingerprint check
   and an administrator window. Replace it with "paste a connection code, then sign in".
-  **Phase 1 built (2026-12-28);** see Current state. Leave this open until the code has worked
-  against the shop's server, in the shop and over Tailscale.
+  **Phase 1 built (2026-12-28)** and worked against the shop's server over Tailscale the same
+  day; see Current state. Leave this open until a PC in the shop has used a code too.
   **Decided (2026-12-26):**
   - **Open ERP keeps its own copy of each server's certificate authority**, saved with the
     server profile (beside `server-workspaces.json`), not in the Windows trusted list: no
@@ -617,8 +630,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   2026-12-27 the server offers its shop address over Tailscale
   ([guide](./docs/linux-server-install.md#working-from-outside-the-shop-tailscale)), so remote
   PCs use the same address and the code needs only that one; the wizard says when Tailscale
-  may not be running. A second server address (firewall, `OPEN_ERP_BIND_ADDRESS`,
-  `OPEN_ERP_PILOT_HOST` and the certificate; see
+  may not be running. It worked on 2026-12-28 with nothing more to build. A second server
+  address (firewall, `OPEN_ERP_BIND_ADDRESS`, `OPEN_ERP_PILOT_HOST` and the certificate; see
   [Known limits](./docs/linux-server-install.md#known-limits)) is no longer needed for it. (3) Invites.
 
   **Answered (2026-12-28):** the code is text to paste (`open-erp://<address>:<port>?ca-sha256=<fingerprint>`;
@@ -661,8 +674,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   and roadmap item 5, then build it and rehearse it on a scratch database and folder on the server.
   SQLite stays the production database until cutover day. **Remote access first (2026-12-27):**
   the owner works away from the shop most days, so Open ERP must work over Tailscale from
-  outside the shop before cutover. A remote tester's PC signs in that way since 2026-12-27;
-  the owner's own devices haven't been tried from outside the shop yet.
+  outside the shop before cutover. A remote tester's PC signs in that way since 2026-12-27, and
+  the owner's programming PC since 2026-12-28 (added with a connection code); phones haven't
+  been tried yet.
   1. **One true copy.** Close Open ERP on every PC, let Drive finish syncing, then compare the
      save stamps and recent snapshots. The tool refuses a copy that `sync_guard.check_stale`
      flags. On 2026-12-23 an out-of-date copy had overwritten about two days of shop-PC work

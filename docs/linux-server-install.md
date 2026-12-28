@@ -671,7 +671,9 @@ Server: https://192.168.1.50:8443, the same address as in the shop
 
 Tried on 2026-12-27 from a shop PC with Tailscale on, and from a remote tester's PC outside the
 shop with the [access rules](#access-rules) below: Open ERP signed in on both, and the tester's PC
-couldn't reach SSH. Not yet tried from a phone or after a server restart.
+couldn't reach SSH. On 2026-12-28 another PC outside the shop added the server with a connection
+code ([step 13](#13-connect-the-pcs)) and signed in. Not yet tried from a phone or after a server
+restart.
 
 **The account.** Sign up at <https://login.tailscale.com/start> with the company's email, and
 turn on two-step sign-in for it. That account owns the shop's Tailscale network, and changing
@@ -890,8 +892,9 @@ not PostgreSQL's.
 
 - **Tried once, with a training copy.** The first install used a copy of the workspace and
   didn't copy the documents; the shop hasn't switched over yet. See the top of this guide.
-- **Connection codes are new.** They were checked against a test server on one PC, not yet
-  against the shop's server or over Tailscale. The by-hand way (step 9) still works meanwhile.
+- **Connection codes are new.** On 2026-12-28 one PC outside the shop added the shop's server
+  with a code over Tailscale and signed in; no PC in the shop has used one yet. The by-hand way
+  (step 9) still works.
 - **Windows' own HTTPS tools refuse the server's certificate.** `curl.exe` and PowerShell's
   `Invoke-WebRequest` reject it even on a PC that trusts the shop's certificate authority, while
   Open ERP and `curl` on the server accept it. Web browsers weren't tried. Check the server with

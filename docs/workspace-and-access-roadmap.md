@@ -31,9 +31,11 @@ of shipped features. Mark items complete after their acceptance checks pass.
   downloads the authority, refuses it unless it matches, and keeps its own copy per server, with
   no administrator rights or Windows trusted list. Built 2026-12-28: **Connection Code...** on
   the Qt chooser's Private Server tab and in Server Accounts, and an API route open before
-  sign-in; a tryout on the shop's server is next. Then remote employees over Tailscale (the
-  server's shop address works through it since 2026-12-27, and access rules limit remote people
-  to Open ERP), then invites where people set their own password. Plan in the HANDOFF's Open work.
+  sign-in. The same day a PC outside the shop added the shop's server with a code over Tailscale
+  and signed in, which covers remote employees too (the server's shop address works through
+  Tailscale since 2026-12-27, and access rules limit remote people to Open ERP). Next: a release
+  with the code button for the other PCs, a PC in the shop, then invites where people set their
+  own password. Plan in the HANDOFF's Open work.
 - [x] Verify existing SQLite workspaces, legacy workspace-ID creation, startup flow,
   and that choosing an example workspace remains isolated from live data.
 
