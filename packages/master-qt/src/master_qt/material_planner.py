@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QFormLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
-    QTreeWidget, QTreeWidgetItem, QWidget,
+    QTabWidget, QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
 from erp_api.client import (
@@ -28,6 +29,7 @@ from qms_common.session_core import jsonable
 from .editing import BuilderPage, ValidatedDialog, add_buttons, button, confirm_discard
 from .flow_layout import flow_row
 from .generated_files import generate_documents, show_generated
+from .material_recall import MaterialRecallPanel
 from .requests import RequestOwner
 from .widgets import PO_CUSTOMER_FILTER, PageLayout, RecordPicker, hint, tree
 
@@ -184,6 +186,7 @@ class MaterialPlannerPage(BuilderPage):
 
     def __init__(
         self, client: ApiClient | None = None, *, open_part: Callable[[str, str, str, str], None] | None = None,
+        open_inspection: Callable[[Path], None] | None = None,
     ) -> None:
         super().__init__(client)
         self.open_part = open_part
@@ -200,7 +203,7 @@ class MaterialPlannerPage(BuilderPage):
         self.setFrameShape(self.Shape.NoFrame)
         body = QWidget()
         layout = PageLayout(body)
-        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(8)
         self.save_button = button("Save", self.save)
         self.save_button.setShortcut(QKeySequence.StandardKey.Save)
@@ -265,7 +268,16 @@ class MaterialPlannerPage(BuilderPage):
             view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
             view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             view.customContextMenuRequested.connect(lambda pos, table=view: self.context_menu(table, pos))
-        self.setWidget(body)
+        page = QWidget()
+        outer = PageLayout(page)
+        outer.setContentsMargins(20, 12, 20, 16)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.addTab(body, "Plans")
+        self.recall = MaterialRecallPanel(client, open_inspection=open_inspection)
+        self.tabs.addTab(self.recall, "Material Recall")
+        outer.addWidget(self.tabs)
+        self.setWidget(page)
         self.display(MaterialPlan(), new=True)
         if client:
             self.refresh_plans()

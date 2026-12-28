@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from crystal_ball.persistence import CrystalBallStore
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
-from erp_api.client import ApiClient
+from erp_api.client import ApiClient, ApiError
 from erp_api.local import LocalApiServer
 from inspection_front_end.modules.excel_storage import (
     TWO_GAUGE_MEASUREMENT_TYPE, Batch, Characteristic, Document, InspectionPlan, InspectionWorkbook,
@@ -48,6 +48,7 @@ from master_qt.quality_results import NO_JOB
 from master_qt.shell import MasterQtShell
 from master_qt.widgets import RecordPicker
 from material_certificates import labels
+from material_certificates.inspection_links import InspectionLinkStore
 from material_certificates.job_links import JobCertificateStore
 from material_certificates.persistence import Certificate, CertificateStore
 from part_builder.folders import ensure_part_build_folder
@@ -1787,6 +1788,20 @@ def test_material_tag_preserves_queued_measurements_and_rejects_stale_headers(ap
             assert info.material_spec.toPlainText() == "1.25 inch round bar, ASTM A276"
             assert page.inspection.batch.material_certificate == "MC-42"
             assert quality_builder.inspection_line_id(path) == order.line_items[0].entity_id
+            # Saving the material tells Material Recall which job used the certificate.
+            [link] = InspectionLinkStore.for_certificate(record.entity_id)
+            assert (link.record_id, link.customer, link.quantity) == (order.line_items[0].entity_id, "Example", 8)
+            assert (document_store.current_document_root() / link.workbook_path).samefile(path)
+            assert info.status.text() == "Job saved."
+
+            def offline(*_args, **_kwargs):
+                raise ApiError("The server is offline.")
+
+            monkeypatch.setattr(ApiClient, "record_inspection_certificate", offline)
+            info.save_details("Pat Inspector", "", "9")
+            wait_for(app, lambda: not info.busy)
+            assert load_workbook_data(path).batch.expected_quantity == 9
+            assert info.status.text().startswith("Job saved, but Material Recall could not record"), messages.shown
             saved.batch.inspector = "Other Inspector"
             save_workbook_data(path, saved)
             info.save_details("Pat Inspector", "", "8")

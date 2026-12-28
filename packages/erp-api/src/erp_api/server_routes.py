@@ -204,6 +204,11 @@ SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     ("POST", _CERT + "/register"): _on(CERTS),
     ("GET", "/v1/material-classes"): _on(CERTS, QUALITY),
     ("POST", "/v1/material-classes"): _on(CERTS),
+    # Material Recall: Quality Builder records the certificate a job workbook names when it saves the job;
+    # Material Planner lists every job that used a certificate and can re-read all the workbooks.
+    ("GET", _CERT + "/{entity_id}/uses"): _on(PLANNER),
+    ("PUT", "/v1/inspection-certificate-links"): _on(QUALITY),
+    ("POST", "/v1/inspection-certificate-links/rebuild"): _on(PLANNER),
     # Metrology. Asset Tag settings are for the Admin role only, as on the desktop.
     ("GET", "/v1/metrology/lookup-lists"): _on(METROLOGY),
     ("GET", "/v1/metrology/tools"): _on(METROLOGY),
@@ -391,6 +396,7 @@ SHOP_FLOOR_VIEWS: dict[tuple[str, str], dict[str, object]] = {
         ("GET", _CERT),
         ("GET", _CERT + "/{entity_id}"),
         ("GET", "/v1/material-classes"),
+        ("PUT", "/v1/inspection-certificate-links"),
         ("GET", "/v1/employees/choices"),
         ("GET", _TIME),
         ("GET", _TIME + "/{entity_id}"),

@@ -195,7 +195,36 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS job_material_certificates_certificate_idx "
         "ON job_material_certificates(certificate_id)"
     )
-    record_schema_version(connection, "material_certificates", 6)
+    # v7: the certificate each inspection workbook names, for Material Recall (see inspection_links).
+    # Derived from the workbooks, so deleting a certificate drops its rows instead of being blocked.
+    run_script(
+        connection,
+        """
+        CREATE TABLE IF NOT EXISTS inspection_certificate_links (
+            workbook_path TEXT NOT NULL,
+            certificate_id TEXT NOT NULL REFERENCES material_certificates(id) ON DELETE CASCADE,
+            record_id TEXT NOT NULL DEFAULT '',
+            po_number TEXT NOT NULL DEFAULT '',
+            customer TEXT NOT NULL DEFAULT '',
+            part_number TEXT NOT NULL DEFAULT '',
+            revision TEXT NOT NULL DEFAULT '',
+            quantity INTEGER NOT NULL DEFAULT 0,
+            inspection_date TEXT NOT NULL DEFAULT '',
+            possible INTEGER NOT NULL DEFAULT 0 CHECK (possible IN (0, 1)),
+            from_rebuild INTEGER NOT NULL DEFAULT 0 CHECK (from_rebuild IN (0, 1)),
+            recorded_at TEXT NOT NULL,
+            PRIMARY KEY (workbook_path, certificate_id)
+        );
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS inspection_certificate_links_certificate_idx "
+        "ON inspection_certificate_links(certificate_id)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS inspection_certificate_links_record_idx ON inspection_certificate_links(record_id)"
+    )
+    record_schema_version(connection, "material_certificates", 7)
 
 
 def _drop_postgresql_pdf_uniqueness(connection: PostgreSQLConnection) -> None:

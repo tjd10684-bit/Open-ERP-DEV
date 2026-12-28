@@ -256,6 +256,8 @@ def _read_upload(path: Path, message: str) -> bytes:
 # Files can be large and the server may be busy hashing one; this is the wait for each read or write.
 FILE_TIMEOUT = 120.0
 _FILE_CHUNK = 1024 * 1024
+# Material Recall's Rebuild reads every inspection workbook in the document folder.
+REBUILD_TIMEOUT = 600.0
 
 
 @dataclass(frozen=True)
@@ -1907,6 +1909,53 @@ class ApiClient:
     def material_certificate(self, entity_id: str) -> Certificate:
         try:
             return Certificate(**self._get(f"/v1/material-certificates/{quote(entity_id, safe='')}"))
+        except ApiError as error:
+            raise _certificate_error(error) from error
+
+    # -- Material Recall ---------------------------------------------------------------------------
+
+    def _require_material_recall(self) -> None:
+        if not self._supports("material-recall"):
+            raise ApiError("This Open ERP server cannot show Material Recall yet. Ask your administrator to update it.")
+
+    def certificate_uses(self, entity_id: str) -> list[dict[str, Any]]:
+        """Every job that used the certificate: inspections, saw scans and planned plan lines, one row per job."""
+        self._require_material_recall()
+        try:
+            data = self._get(f"/v1/material-certificates/{quote(entity_id, safe='')}/uses")
+        except ApiError as error:
+            raise _certificate_error(error) from error
+        uses = data.get("uses") if isinstance(data, dict) else None
+        if not isinstance(uses, list) or not all(isinstance(use, dict) for use in uses):
+            raise ApiError("The Open ERP API returned an invalid material recall.")
+        return uses
+
+    def record_inspection_certificate(
+        self, workbook_path: str, certificate_id: str, *, record_id: str = "", po_number: str = "",
+        customer: str = "", part_number: str = "", revision: str = "", quantity: int = 0, inspection_date: str = "",
+    ) -> bool:
+        """Tell Material Recall which certificate an inspection workbook names (blank: none).
+
+        False when the server is too old to keep Material Recall, so there is nothing to tell it."""
+        if not self._supports("material-recall"):
+            return False
+        try:
+            self._request("PUT", "/v1/inspection-certificate-links", payload={
+                "workbook_path": workbook_path, "certificate_id": certificate_id, "record_id": record_id,
+                "po_number": po_number, "customer": customer, "part_number": part_number, "revision": revision,
+                "quantity": quantity, "inspection_date": inspection_date,
+            })
+        except ApiError as error:
+            raise _certificate_error(error) from error
+        return True
+
+    def rebuild_inspection_certificates(self) -> dict[str, Any]:
+        """Re-read every inspection workbook in the API host's document folder. Can take minutes."""
+        self._require_material_recall()
+        try:
+            return self._request(
+                "POST", "/v1/inspection-certificate-links/rebuild", timeout=max(self.timeout, REBUILD_TIMEOUT),
+            )
         except ApiError as error:
             raise _certificate_error(error) from error
 

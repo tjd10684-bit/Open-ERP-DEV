@@ -1543,7 +1543,8 @@ def create_app(
     def health() -> dict[str, object]:
         return {
             "status": "ok", "api_version": API_VERSION,
-            "features": ["invoiced-quantities", "batch-preview", "scenario-versions", "files", "generated-documents"],
+            "features": ["invoiced-quantities", "batch-preview", "scenario-versions", "files", "generated-documents",
+                         "material-recall"],
         }
 
     @app.get("/v1/workspace")
@@ -1590,7 +1591,10 @@ def create_app(
         # below are then trimmed to server_routes.SERVER_ROUTES, which adds both automatically.
         self_managed = list(app.router.routes)
 
-    from . import agent_reads, blankets, desktop_access, documents, files, generated, job_certificates, maintenance, settings
+    from . import (
+        agent_reads, blankets, desktop_access, documents, files, generated, job_certificates, maintenance,
+        material_recall, settings,
+    )
 
     agent_reads.register(app)
     blankets.register(app)
@@ -1598,6 +1602,7 @@ def create_app(
     documents.register(app)
     job_certificates.register_local(app)
     maintenance.register(app)
+    material_recall.register(app)
     settings.register(app)
     if token is not None:
         files.register(app, server=False)

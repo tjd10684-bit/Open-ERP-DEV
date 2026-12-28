@@ -148,7 +148,7 @@ def test_a_database_from_before_job_links_upgrades_and_keeps_its_certificates(ro
         ensure_schema(connection)
         assert connection.execute(
             "SELECT version FROM schema_migrations WHERE module='material_certificates'"
-        ).fetchone()["version"] == 6
+        ).fetchone()["version"] == 7
 
 
 def test_concurrent_attaches_to_one_job_keep_exactly_one_certificate(root):

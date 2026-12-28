@@ -1410,6 +1410,9 @@ review rather than overwriting inspection records.
 New Job clears the active job but leaves the selected inspection plan available.
 Save Job finishes pending measurement saves and checks the loaded job details
 and counts against the file. Recorded measurements still save automatically.
+Save Job also records the job's material certificate for Material Recall (see
+Material Planner). If it says it could not record the material, the job is
+still saved; run Rebuild Index... in Material Recall later.
 Use Edit Job... to change job details and Save Plan for the reusable plan.
 Once a job is open, scan a material tag or use Choose from Library... to attach
 a certificate. The picker lists available materials only. Use the same search
@@ -2412,7 +2415,9 @@ What it is for
 Material Planner works out how many bars of each material to buy. Add parts from
 open POs or by hand, put lines cut from the same bar together, give them a
 material, and the planner totals bars, feet and drop by material. It has no menu
-of its own on the ribbon; every command is a button or right-click menu.
+of its own on the ribbon; every command is a button or right-click menu. The
+Plans tab holds the planner. The Material Recall tab lists every job that used a
+material (see Material Recall below).
 
 Saved plans
 The Saved Plans list shows each plan's sources, lines, total parts and last
@@ -2512,6 +2517,35 @@ The ERP copy goes in 400 PRODUCTION\MATERIAL PLANS, with a verified copy in
 Downloads > Open ERP - Material Plans. Click its path in the confirmation to
 open the folder. Replacing an ERP output asks first; an unavailable ERP folder
 offers Save As as an explicit exception.
+
+Material Recall
+The Material Recall tab lists every job that used the material on one Material
+Library certificate, for example to trace a bad heat lot. Scan the material tag
+into Material tag (press Enter or click Find if the scanner doesn't), or click
+Choose from Library... and pick the certificate; Used / Finished material is
+listed there too. The line below shows the cert number, heat / lot, supplier,
+material and Used / Finished. Only that certificate's jobs are listed, not other
+certificates with the same heat / lot. The list has one row per job, newest
+first: Source, PO, Customer, Part #, Rev, Qty, Date and Detail. Source says where
+the link came from, and one job can have several: Inspection (its Quality Builder
+workbook names the certificate), Saw scan (its material tag was scanned on a
+phone at the saw) or Planned (a saved Material Planner line has the certificate
+chosen; the material may not be cut yet). When Detail says the certificate PDF
+is shared by several material lines, the job is only a possible match (the
+status line counts them), so check the job. Select a row that includes
+Inspection and click Open in Quality Builder (or double-click it) to open the
+job there. Open Certificate PDF shows the certificate.
+
+Rebuild Index
+Saving a job in Quality Builder records its material for Material Recall. Jobs
+saved before Material Recall appear after Rebuild Index..., which asks first,
+then reads every job workbook in the document folder; it can take a few minutes.
+The status line says how many workbooks it read and how many named a library
+certificate, a shared PDF or a PDF not in the library; hover over it to list any
+it could not read. Run it once, and again after copying in older jobs. It never
+changes a workbook, and it keeps the jobs it could not read. On a shop server it
+reads the server's document folder only, so jobs kept on a PC are listed once
+they are saved again in Quality Builder. There is no export yet.
 
 BUSINESS OPERATIONS
 ===================

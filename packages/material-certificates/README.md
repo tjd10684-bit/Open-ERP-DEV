@@ -146,6 +146,21 @@ when. Press Enter or **Use Tag** to save it to the workbook through the usual co
 job's own certificate is never replaced until you confirm. A certificate that has a
 job link cannot be deleted from the library. Removing or correcting a link is not built yet.
 
+**Material Recall index.** Material Planner's **Material Recall** tab lists every job that used a
+certificate. Quality Builder jobs come from `inspection_certificate_links`
+(`material_certificates.inspection_links`): one row per job workbook, keyed by its
+folder-relative path, with the certificate ID, inspection record ID, PO, customer, part,
+revision, quantity and inspection date. **Save Job** records the row through the API when the
+job names one material certificate by its library ID, replacing that job's earlier row.
+**Rebuild Index...** reads every job workbook in the Document Folder, skipping templates,
+Office lock files and recycled files. A workbook that names a library ID links to it. An older
+job whose copied PDF has the same sha256 as a library PDF links to that certificate, or is a
+*possible* match when several material lines share the PDF. A blank customer comes from the
+job's `100 CUSTOMERS\CODE - Name` folder. Rebuild replaces only the rows of workbooks it read,
+keeps the rows of workbooks it could not see or read, and never replaces a Save Job row newer
+than the workbook. It never edits a workbook. The API adds saw scans and Material Planner
+lines; see the erp-api README.
+
 In the legacy editor, browsing/dropping a PDF registers it on Create/Save when a shared document
 root is available. A cert number is required for registration. Outside the configured root,
 the previous standalone copy-next-to-job workflow remains available.
@@ -157,6 +172,7 @@ Schema v4 removes PDF uniqueness while retaining existing UUIDs, timestamps, met
 planner links atomically. Shared-PDF lines are included in existing JSON/SQLite recovery.
 All PCs sharing the database should run the updated version before using multi-line packets.
 Schema v6 adds the job link table; it is included in the JSON/SQLite recovery export.
+Schema v7 adds the Material Recall table `inspection_certificate_links`; it is included too.
 
 Run from the master shell under **Quality & Tooling**, or use `material-certificates` from the
 shared virtual environment. Install this package before Quality Builder (after

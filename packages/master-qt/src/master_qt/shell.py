@@ -952,7 +952,11 @@ class MasterQtShell(RequestOwner, QMainWindow):
         elif module_id == "material_planner":
             from .material_planner import MaterialPlannerPage
 
-            return MaterialPlannerPage(self.session.client if self.session else None, open_part=open_part)
+            return MaterialPlannerPage(
+                self.session.client if self.session else None, open_part=open_part,
+                open_inspection=self._open_inspection if self.session and "inspection_front_end" in self.modules
+                else None,
+            )
         elif module_id in ("master_schedule", "shop_board"):
             from .master_schedule import MasterSchedulePage, ShopBoardPage
 
@@ -1062,6 +1066,10 @@ class MasterQtShell(RequestOwner, QMainWindow):
     def _open_part(self, customer: str, part_number: str, revision: str, build_id: str) -> None:
         if self.open_module("part_builder"):
             self.pages["part_builder"].open_part_for(customer, part_number, revision, build_id)
+
+    def _open_inspection(self, path: Path) -> None:
+        if self.open_module("inspection_front_end"):
+            self.pages["inspection_front_end"].job_info.open_path(path)
 
     def _open_job(self, po_id: str, line_id: str) -> None:
         if "job_traveler" in self.pages:

@@ -13,6 +13,7 @@ from datetime import date, datetime
 import logging
 import os
 from pathlib import Path
+from uuid import UUID
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
@@ -36,7 +37,7 @@ from job_traveler.scanning import traveler_id_from_scan
 from master_front_end import __version__, module_registry
 from material_certificates.labels import certificate_id_from_scan
 from material_certificates.persistence import Certificate
-from qms_common.document_store import DocumentRootNotConfigured, current_document_root
+from qms_common.document_store import DocumentRootNotConfigured, current_document_root, to_relative
 from qms_common.inspection_documents import ProductionCounts
 from qms_common.measurement_modules.host import start_measurement_modules
 from qms_common.number_input import positive_whole_number
@@ -108,6 +109,34 @@ def open_job(path: Path) -> InspectionWorkbook:
     except (BadZipFile, ParseError, ExcelStorageError, OSError, ValueError):
         logger.warning("Could not add the saved inspection plan to %s", path, exc_info=True)
     return inspection
+
+
+def record_material(client: ApiClient, path: Path, workbook: InspectionWorkbook) -> str:
+    """Tell Material Recall which certificate a saved job names; returns a warning, or "" when done.
+
+    Older jobs name a PDF copied beside the workbook instead of a Material Library certificate;
+    Rebuild Index matches those by the PDF's contents, so they are left to it."""
+    ids = [d.document_id for d in workbook.documents if d.document_type == "Material Certificate"]
+    try:
+        if len(ids) > 1 or (ids and str(UUID(ids[0])) != ids[0].lower()):
+            return ""
+    except ValueError:
+        return ""
+    batch, plan = workbook.batch, workbook.plan
+    try:
+        relative = to_relative(current_document_root(), path)
+        if relative is None:
+            return ""
+        client.record_inspection_certificate(
+            relative, ids[0] if ids else "", record_id=inspection_line_id(path), po_number=batch.po_number,
+            customer=plan.customer, part_number=batch.part_number or plan.part_number,
+            revision=batch.revision or plan.revision, quantity=batch.expected_quantity,
+            inspection_date=batch.inspection_date,
+        )
+    except (RuntimeError, OSError, ValueError) as error:
+        logger.warning("Material Recall could not record %s", path, exc_info=True)
+        return f"Job saved, but Material Recall could not record its material ({error}). Use Rebuild Index there."
+    return ""
 
 
 def inspection_for_line(order_id: str, line_id: str) -> Found | None:
@@ -596,6 +625,7 @@ class JobInfoPanel(RequestOwner, QWidget):
         if self.client is None or self.busy or not path or not self.before_write():
             return
         expected, original_counts = self._header, self.production.counts
+        client = self.client
 
         def write():
             signature, workbook = self._job_for_edit(path, expected, original_counts)
@@ -626,13 +656,14 @@ class JobInfoPanel(RequestOwner, QWidget):
             if signature != file_signature(path):
                 raise ValueError("The workbook changed during the edit. Reload it before saving.")
             save_workbook_data(path, workbook)
-            return workbook
+            return workbook, record_material(client, path, workbook)
 
-        def saved(workbook):
+        def saved(result):
+            workbook, warning = result
             self._show(path, workbook)
             if self.loaded:
                 self.loaded(path, workbook)
-            self.status.setText("Job saved.")
+            self.status.setText(warning or "Job saved.")
 
         def failed(error: Exception) -> None:
             self.inspection_date.setText(expected[6])  # Show the date the job still has.
@@ -697,14 +728,19 @@ class JobInfoPanel(RequestOwner, QWidget):
         path, _filter = QFileDialog.getOpenFileName(
             self, "Select Existing PO Inspection", start, "Excel Inspection Workbooks (*.xlsx)",
         )
-        if not path:
+        if path:
+            self.open_path(Path(path))
+
+    def open_path(self, path: Path) -> None:
+        """Load the job workbook at ``path``, as Load Job does with the file it asks for."""
+        if self.busy:
             return
         try:
-            inspection = open_job(Path(path))
+            inspection = open_job(path)
         except (ExcelStorageError, OSError, ValueError) as error:
             QMessageBox.critical(self, "Load Job Error", str(error))
             return
-        self._open(Path(path), inspection)
+        self._open(path, inspection)
 
     def choose_po_inspection(self) -> None:
         if self.busy or self.client is None:

@@ -71,3 +71,5 @@ Files are limited to 500 MB. An added file never replaces another: a taken name 
 - Server documents need their own backup; the nightly timer covers the database only.
 - Until phase 4, the other document actions still use a folder on the PC. On a trial server they
   reach the PC's own copy, not the server's. Generated documents already go to the server's.
+  Material Recall's **Rebuild Index** reads the server's folder, so until the documents move
+  there it lists a PC's jobs only once Quality Builder saves them.

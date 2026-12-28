@@ -26,6 +26,31 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Stopping point (2026-12-28, Material Recall):** The training server runs `f3a74e2`; the
+  owner made documents from a PC over Tailscale and they were filed on the server. Tryout bug
+  fixed: Load Part Build for another customer's build did nothing in Quote Builder and PO
+  Builder. `part_search.ask_to_switch_customer` now explains that a quote or PO links only its
+  own customer's builds, and offers to switch customer when the record has no lines. New owner
+  request, **Material Recall** (a second tab in Material Planner; the Plans tab is unchanged):
+  scan or choose a Material Library certificate and list every job that used it. Owner
+  choices: a database index plus a one-time Rebuild Index, exact certificate matches only,
+  plan lines shown as "Planned", no export yet. Built: material certificates schema v7 table
+  `inspection_certificate_links` (in the recovery export) and
+  `material_certificates.inspection_links` (store and workbook scanner); `erp_api.material_recall`
+  (`GET /v1/material-certificates/{id}/uses` merges Quality Builder links, saw scans and plan
+  lines into one row per job, `PUT /v1/inspection-certificate-links`, `POST
+  /v1/inspection-certificate-links/rebuild`, `/health` feature `material-recall`); Quality
+  Builder Save Job records the job's certificate (a failure keeps the save and suggests Rebuild
+  Index); the Qt tab `master_qt.material_recall`. Rebuild refreshes only the workbooks it reads,
+  keeps rows for workbooks it can't see or read, and never replaces a newer Save Job row.
+  Limitation: on a server, Rebuild reads only the server's document folder, so jobs kept on a PC
+  are listed once Quality Builder saves them, or after the documents move (ADR 0029 step 5).
+  Tests: 383 targeted; full suite 4,268 of 4,272 passed in 25 groups. The other 4 were the
+  Windows "Access is denied" (WinError 5) rename of a fresh snapshot folder, in snapshot tests
+  of erp-api, master-front-end and part-builder; all 4 passed when rerun alone. A throwaway
+  PostgreSQL 17 database ran the v7 schema, Save Job records, Rebuild Index (twice, same
+  result) and `certificate_uses` with an inspection, a saw scan and a plan line.
+  **Next:** update the training server, try Material Recall there, then plan the real-data move.
 - **Stopping point (2026-12-28, the API makes documents; ADR 0029 phase 3):** Owner decision,
   before moving the real data: the server makes and files the documents Open ERP prints. If
   the ERP folder can't be used, the person may **Save on this PC only** (`?file=false` returns
@@ -42,9 +67,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   the packet list go to the recycle area; messages show folder-relative paths; on a server,
   packet files the role can't read are left out with a warning. Still on the PC: the Shop
   Board card's document list (`kanban_board.card_documents`), Quality's inspection summary and
-  asset reports (`quality_results`), and the frozen Tk packet dialog. Not yet on the training
-  server. **Next:** update the training server, generate documents from a PC over Tailscale,
-  then plan the real-data move.
+  asset reports (`quality_results`), and the frozen Tk packet dialog. On the training server
+  since 2026-12-28; the owner's tryout from a PC over Tailscale passed.
 
 - **0.4.8 published (2026-12-28):** The connection-code button (next bullet) reaches the other
   PCs through the update check. Built and published from the owner's programming PC as the
@@ -580,6 +604,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Open work
 
+- [ ] **Material Recall on the training server (2026-12-28).** Update the server, run Rebuild
+  Index there (it reads only the server's document folder until the documents move), and save
+  a job in Quality Builder from a PC to see it listed. Not built (owner: not for now): export.
 - [ ] **Pin the build tools (owner decision, 2026-12-28; do it next time on the dev PC).**
   Setup bundles the Python and libraries of the PC that builds it. 0.4.1 to 0.4.7 were built on
   the dev PC with Python 3.14.7 and 0.4.8 on the programming PC with 3.12.10. No library versions

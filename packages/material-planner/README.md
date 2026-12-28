@@ -56,6 +56,22 @@ direct local mode continue to use SQLite.
    the Downloads folder; the PDF opens for printing. Replacement requires confirmation.
    If the ERP folder is unavailable, Save As is offered as an explicit exception.
 
+## Material Recall
+
+The **Material Recall** tab (Qt desktop) lists every job that used the material on one
+Material Library certificate. Scan the material tag or use **Choose from Library...**; finished
+material is listed too. Each job gets one row, with every source that links it:
+
+- **Inspection:** the job's Quality Builder workbook names the certificate. Save Job records it,
+  and **Rebuild Index...** reads jobs saved before Material Recall.
+- **Saw scan:** the job's material tag was scanned on a phone at the saw.
+- **Planned:** a saved plan line has the certificate chosen with **Choose Cert...**.
+
+Only exact certificate matches are listed. A job that names a PDF shared by several material
+lines is only a possible match. **Open in Quality Builder** opens the job and **Open Certificate
+PDF** shows the certificate. There is no export yet. The index is described in the Material
+Library README, and its API routes in the erp-api README.
+
 ## Notes
 
 - **Fixing a part's Part Builder data:** right-click a line and choose **Open in Part Builder...**. It opens that

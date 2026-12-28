@@ -15,13 +15,17 @@ from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 from erp_api.client import ApiClient
 from erp_api.local import LocalApiServer
 from erp_api.access import Access, FULL_ACCESS
-from master_qt import generated_files
+from inspection_front_end.modules.excel_storage import Batch, Document, InspectionPlan, InspectionWorkbook, create_workbook
+from master_qt import generated_files, material_recall
 from master_qt.connection import WorkspaceSession
+from master_qt.material_certificates import MaterialPicker
 from master_qt.material_planner import LineDialog, MaterialPlannerPage
 from master_qt.shell import MasterQtShell
 from master_qt.widgets import RecordPicker
+from material_certificates import labels
 from material_certificates.persistence import Certificate, CertificateStore
 from material_planner.model import MaterialPlan, PlanLine
+from material_planner.persistence import MaterialPlanStore
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
 from po_builder.persistence import OrderAction, PurchaseOrderStore
@@ -513,7 +517,97 @@ def test_layout_cannot_write_without_workspace(app, tmp_path):
         window.open_module("material_planner")
         page = window.stack.currentWidget()
         assert not page.save_button.isEnabled() and not page.po_button.isEnabled()
-        assert not page.name.isEnabled() and not page.busy
+        assert not page.name.isEnabled() and not page.busy and not page.recall.isEnabled()
         assert not any(action.isEnabled() for action in window.module_menus["material_planner"].actions())
+    finally:
+        window.close()
+
+
+def recall_rows(recall):
+    items = (recall.uses.topLevelItem(index) for index in range(recall.uses.topLevelItemCount()))
+    return sorted((item.text(0), item.text(1), item.text(3)) for item in items)
+
+
+def test_material_recall_finds_jobs_by_tag_or_library_and_opens_them(app, shop, tmp_path, monkeypatch):
+    server, _, _, standard = shop
+    heat, spare = tmp_path / "heat.pdf", tmp_path / "spare.pdf"
+    heat.write_bytes(b"%PDF heat")
+    spare.write_bytes(b"%PDF spare")
+    cert, _ = CertificateStore.register(Certificate(cert_number="C-7", material="316L", heat_number="H-1"), heat)
+    CertificateStore.register(Certificate(cert_number="C-8", material="304", is_finished=True), spare)
+    MaterialPlanStore.save(MaterialPlan(name="Week 1", lines=[PlanLine(
+        part_number="A100", revision="B", customer="Shop", quantity=3, certificate_id=cert.entity_id,
+        source="PO 200", source_order_id=standard.entity_id, source_line_id=standard.line_items[0].entity_id,
+    )]))
+    # A job saved before Material Recall: only Rebuild Index knows it.
+    job = document_store.current_document_root() / "100 CUSTOMERS" / "Shop" / "JOBS" / "A100 INSPECTION PO 200.xlsx"
+    job.parent.mkdir(parents=True)
+    create_workbook(job, InspectionWorkbook(
+        InspectionPlan(part_number="A100", revision="B", customer="Shop"),
+        Batch("B-1", part_number="A100", revision="B", po_number="200", expected_quantity=3),
+        documents=[Document(cert.entity_id, "B-1", "Material Certificate", "heat.pdf")],
+    ))
+    shown, opened = [], []
+    monkeypatch.setattr(QMessageBox, "information", lambda _parent, title, *_args: shown.append(title))
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(material_recall, "open_document", lambda _parent, _title, path, _what: opened.append(path))
+
+    def pick(picker):
+        table = picker.browser.table
+        assert not table.isColumnHidden(6)
+        table.selectRow(next(row for row in range(table.rowCount()) if table.item(row, 0).text() == "C-8"))
+        picker.open_selected()
+        return picker.result()
+
+    monkeypatch.setattr(MaterialPicker, "exec", pick)
+    window = MasterQtShell(session=WorkspaceSession(
+        ApiClient(server.base_url, server.token), FULL_ACCESS, "Training", local_server=server,
+    ))
+    window.resize(1000, 600)
+    window.show()
+    try:
+        assert window.open_module("material_planner")
+        page = window.stack.currentWidget()
+        wait_for(app, page)
+        recall = page.recall
+        page.tabs.setCurrentWidget(recall)
+        app.processEvents()
+        assert page.horizontalScrollBar().maximum() == 0
+        recall.scan.setText("C-7")
+        QTest.keyClick(recall.scan, Qt.Key.Key_Return)
+        assert "material tag" in recall.status.text() and recall.record is None
+        recall.scan.setText(labels.scan_payload(cert))
+        QTest.keyClick(recall.scan, Qt.Key.Key_Return)
+        wait_for(app, recall)
+        assert "C-7" in recall.certificate.text() and "H-1" in recall.certificate.text(), recall.status.text()
+        assert recall_rows(recall) == [("Planned", "200", "A100")]
+        assert recall.status.text() == "1 job used this material." and not recall.scan.text()
+
+        recall.rebuild_button.click()
+        wait_for(app, recall)
+        assert recall.status.text().startswith("Rebuild read 1 job workbooks: 1 named"), recall.status.text()
+        assert recall_rows(recall) == [("Inspection", "200", "A100"), ("Planned", "200", "A100")]
+        planned, inspection = (recall.uses.findItems(source, Qt.MatchFlag.MatchExactly)[0]
+                               for source in ("Planned", "Inspection"))
+        recall.uses.setCurrentItem(planned)
+        assert not recall.open_job_button.isEnabled()
+        recall.uses.setCurrentItem(inspection)
+        recall.open_job_button.click()
+        wait_for(app, recall)
+        quality = window.pages["inspection_front_end"]
+        assert window.stack.currentWidget() is quality and quality.job_info.current_job_path.samefile(job), (
+            recall.status.text()
+        )
+        assert shown == ["Job Loaded"]
+
+        window.open_module("material_planner")
+        recall.open_pdf_button.click()
+        wait_for(app, recall)
+        assert len(opened) == 1 and opened[0].samefile(CertificateStore.pdf(cert))
+        recall.choose()
+        wait_for(app, recall)
+        wait_for(app, recall)
+        assert "C-8" in recall.certificate.text() and "Used / Finished" in recall.certificate.text()
+        assert not recall_rows(recall) and recall.status.text().startswith("No jobs have used this material")
     finally:
         window.close()

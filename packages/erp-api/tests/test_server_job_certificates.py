@@ -12,6 +12,8 @@ from job_traveler.persistence import JobStore, JobTravelerStore
 from material_certificates.job_links import JobCertificateStore
 from material_certificates.labels import certificate_id_from_scan
 from material_certificates.persistence import Certificate, CertificateStore
+from material_planner.model import MaterialPlan, PlanLine
+from material_planner.persistence import MaterialPlanStore
 from part_builder.part_model import OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore
@@ -19,7 +21,7 @@ from po_builder.po_model import PurchaseOrder
 from qms_common import document_store
 from qms_common.database import DatabaseError
 
-from erp_api_testkit import NEW_PASSWORD, OPERATOR_PASSWORD, OWNER_PASSWORD, raw_request
+from erp_api_testkit import NEW_PASSWORD, OPERATOR_PASSWORD, OWNER_PASSWORD, raw_request, role_client
 
 
 @pytest.fixture
@@ -204,3 +206,46 @@ def test_server_job_certificate_attach_rolls_back_when_the_audit_fails(auth_api_
     link, created = phone.attach_job_certificate(saw_floor.traveler_scan, tag, record.updated_at)
     assert created and link.attached_by_account_id == account.account_id
     assert JobCertificateStore.for_job(saw_floor.job.entity_id) == link
+
+
+def test_material_recall_merges_inspection_saw_scan_and_plan_rows_per_job(auth_api_url, saw_floor):
+    owner, phone, _account = _saw_users(auth_api_url)
+    office, _ = role_client(auth_api_url, owner, "office", accounts.AccessRole.OFFICE)
+    record, tag = _saw_certificate(saw_floor.root, material="304 SS")
+    phone.attach_job_certificate(saw_floor.traveler_scan, tag, phone.lookup_job_certificate(tag)["certificate_version"])
+    line_id = saw_floor.line.entity_id
+    MaterialPlanStore.save(MaterialPlan(name="Saw week", lines=[
+        PlanLine(part_number="SAW-1", revision="A", customer="Synthetic", quantity=5, certificate_id=record.entity_id,
+                 source="PO SAW-PO", source_order_id=saw_floor.order.entity_id, source_line_id=line_id),
+        PlanLine(part_number="OTHER", quantity=2, certificate_id=record.entity_id),
+    ]))
+    workbook = "100 CUSTOMERS/Synthetic/PARTS/SAW-1/REV A/JOBS/SAW-1 INSPECTION PO SAW-PO.xlsx"
+    # Shop Floor saves jobs in Quality Builder, so it records the certificate a workbook names...
+    assert phone.record_inspection_certificate(
+        workbook, record.entity_id, record_id=line_id, po_number="SAW-PO", quantity=5, inspection_date="2027-01-15",
+    )
+    with pytest.raises(ValueError, match="not in the Material Library"):
+        phone.record_inspection_certificate(workbook, "no-such-certificate", record_id=line_id)
+    # ...but Material Recall is a Material Planner screen.
+    with pytest.raises(ApiError) as refused:
+        phone.certificate_uses(record.entity_id)
+    assert (refused.value.status, refused.value.detail) == (403, "Your business role cannot use this screen on the server.")
+
+    uses = {use["part_number"]: use for use in office.certificate_uses(record.entity_id)}
+    assert uses.keys() == {"SAW-1", "OTHER"}
+    job = uses["SAW-1"]
+    assert job["sources"] == ["Inspection", "Saw scan", "Planned"] and not job["possible"]
+    assert (job["record_id"], job["po_number"], job["customer"], job["revision"], job["quantity"], job["date"]) == (
+        line_id, "SAW-PO", "Synthetic", "A", 5, "2027-01-15",
+    )
+    assert job["workbook_path"] == workbook
+    assert job["detail"] == "Scanned at the saw by operator; Plan: Saw week"
+    assert (uses["OTHER"]["sources"], uses["OTHER"]["detail"]) == (["Planned"], "Plan: Saw week")
+    with pytest.raises(ValueError):
+        office.certificate_uses("no-such-certificate")
+
+    # The server's folder has no workbooks yet (ADR 0029 phase 4), so Rebuild keeps what PCs recorded.
+    assert office.rebuild_inspection_certificates() == {
+        "workbooks": 0, "linked": 0, "possible": 0, "unmatched": 0, "unreadable_count": 0, "unreadable": [],
+    }
+    assert "Inspection" in office.certificate_uses(record.entity_id)[0]["sources"]

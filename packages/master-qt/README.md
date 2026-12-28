@@ -320,6 +320,11 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   shows matching colors, bars, feet and drop. Set Bar Length accepts inches or feet and
   overrides the purchase length for this plan only. Cut Sheet PDF saves to the ERP document
   folder and opens a Downloads copy. Reload Plan asks before discarding unsaved edits.
+  The **Material Recall** tab (beside **Plans**) lists every job that used one certificate:
+  scan its tag or **Choose from Library...** (finished material included). Rows merge Quality
+  Builder jobs, saw scans and Planned plan lines per job, newest first. **Open in Quality
+  Builder** opens a job's workbook, **Open Certificate PDF** shows the PDF, and **Rebuild
+  Index...** asks, then indexes older job workbooks in the background.
 - **Crystal Ball:** the four Tk tabs, loaded through the API in the background. Shared filters
   (search, customer, year, Show inactive, Only parts that need building) and Tk's summary line.
   Projections: sortable part table with a totals row; the selected part shows its yearly history
@@ -338,7 +343,8 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   blocking material, counts or job details. Saving the revision's plan fills matching waiting
   jobs; reopening one also checks for a plan. Existing plans and measurements stay intact.
   **Save Job** finishes pending result saves and verifies job details and counts without
-  changing autosave. The new workbook is saved with its
+  changing autosave. It also records the job's certificate for Material Recall; if that fails,
+  the job stays saved and the status suggests Rebuild Index. The new workbook is saved with its
   hidden PO link in one write and never replaces a file another PC created meanwhile. Job fields sit
   in two columns, **Job** (PO, quantity, inspector, date) and **Material** (tag scan and
   certificate), which stack only on a narrow window. The Inspection Date picker saves to the job
