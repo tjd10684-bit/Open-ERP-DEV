@@ -26,6 +26,20 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Stopping point (2026-12-27 evening, remote tester):** Tailscale access rules are saved.
+  The owner and Tailscale admins reach the server on every port, members reach only their own
+  devices, and `group:open-erp-remote` reaches `192.168.68.73` on `tcp:8443` only. The policy's
+  `tests` check that the group is allowed 8443 and denied 22. Afterwards the dev PC still got HTTP 401
+  on 8443 and the SSH banner through Tailscale. User approval is on. The remote tester was invited
+  as a Member and added to the group. Their server account has the Admin role, is not a setup
+  administrator, and is linked to their employee. An install email was drafted: Tailscale, the
+  certificate (SHA-256 check code by phone), the 0.4.6 installer, the Private Server tab, and a
+  note to skip the document commands. Tailscale bills per person, not per device, so the server
+  uses the owner's seat. Next: approve the tester when Tailscale asks. Check from their PC that
+  Open ERP signs in and `Test-NetConnection 192.168.68.73 -Port 22` fails. Then add the rules
+  to the Linux guide. Its "Keep the Tailscale network to the owner's own devices" note and
+  "No Tailscale access rules yet" limit are now out of date. Also update the
+  [PostgreSQL server](./docs/postgresql-server.md) WAN checklist.
 - **0.4.7 desktop changes (2026-12-27):** Clicking a Shop Board card slides details in
   beside the board and keeps the selected column in view. Dragging doesn't open or switch
   details. Esc restores the full width. With Part Builder access, right-click a part in
