@@ -603,7 +603,8 @@ def test_material_recall_finds_jobs_by_tag_or_library_and_opens_them(app, shop, 
         window.open_module("material_planner")
         recall.open_pdf_button.click()
         wait_for(app, recall)
-        assert len(opened) == 1 and opened[0].samefile(CertificateStore.pdf(cert))
+        assert len(opened) == 1 and opened[0].is_relative_to(tmp_path / "opened-files")
+        assert opened[0].read_bytes() == b"%PDF heat"
         recall.choose()
         wait_for(app, recall)
         wait_for(app, recall)

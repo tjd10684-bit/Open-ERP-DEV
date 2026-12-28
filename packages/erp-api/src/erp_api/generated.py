@@ -60,7 +60,8 @@ from job_traveler.document_gathering import collect_documents
 from job_traveler.folders import ensure_job_folder_by_id
 from job_traveler.job_model import Job, JobTraveler
 from job_traveler.persistence import JobStore, JobTravelerStore
-from material_certificates.persistence import CertificateStore
+from material_certificates.labels import write_label_png
+from material_certificates.persistence import LABELS_FOLDER, CertificateStore
 from material_planner.model import plan_from_dict
 from material_planner.report import write_plan_pdf
 from po_builder.persistence import PurchaseOrderStore
@@ -96,6 +97,12 @@ class GeneratedFileOut(BaseModel):
 
 class GeneratedOut(BaseModel):
     files: list[GeneratedFileOut]
+
+
+class MaterialLabelIn(BaseModel):
+    certificate_id: str = Field(min_length=1, max_length=200)
+    # The certificate version the person saw (its updated_at); refused if it changed since.
+    updated_at: str = Field(default="", max_length=64)
 
 
 class ToolBuildSheetIn(BaseModel):
@@ -558,6 +565,54 @@ def register(app: FastAPI, *, server: bool) -> None:
             draw=draw,
         )
         return make(request, response, role, [document], file=file, replace=replace)
+
+    @app.post("/v1/generated/material-label", status_code=201)
+    def generated_material_label(body: MaterialLabelIn, request: Request) -> GeneratedOut:
+        """A material certificate's tag as a 300-DPI PNG for the label printer, filed in a ``Labels``
+        folder beside the certificate PDF. The same tag again reuses the label already filed; a changed
+        tag is filed as a new version (``-02``...), never replacing one."""
+        role = role_of(request)
+        _check_screen(role, server_routes.CERTS)
+        with _drawing():
+            try:
+                record = CertificateStore.load(body.certificate_id)
+            except ValueError as error:
+                raise HTTPException(404, files._detail("not_found", str(error))) from error
+        if body.updated_at and body.updated_at != record.updated_at:
+            raise files._invalid(
+                "This certificate changed on another computer. Refresh the registry before printing its label."
+            )
+
+        def folder(root: Path) -> Path:
+            certificate = to_absolute(root, record.file_path)
+            if not certificate.is_file():
+                raise DocumentStoreError(f"The certificate PDF is missing: {record.file_path}")
+            if file_sha256(certificate) != record.sha256:
+                raise DocumentStoreError(f"The certificate PDF has changed since it was registered: {record.file_path}")
+            labels = certificate.parent / LABELS_FOLDER
+            labels.mkdir(exist_ok=True)
+            return labels
+
+        name = f"Material Tag {record.entity_id}.png"
+        versions = re.compile(re.escape(name.removesuffix(".png")) + r"(-\d{2,})?\.png", re.IGNORECASE)
+        with tempfile.TemporaryDirectory(prefix="open-erp-material-label-") as temporary:
+            drawn = Path(temporary, name)
+            with _drawing():
+                write_label_png(record, drawn)
+            with files._file_errors():
+                root, sha256 = files._root(), file_sha256(drawn)
+                for existing in sorted(folder(root).iterdir()):
+                    if (
+                        versions.fullmatch(existing.name) and existing.is_file() and not existing.is_symlink()
+                        and file_sha256(existing) == sha256
+                    ):
+                        return GeneratedOut(files=[GeneratedFileOut(
+                            path=files._relative(root, existing), sha256=sha256, size=existing.stat().st_size,
+                        )])
+            document = Document(
+                folder=folder, name=name, draw=lambda path: shutil.copyfile(drawn, path), new_version=True,
+            )
+            return _file(request, role, [document], replace=False)
 
     @app.post("/v1/generated/tool-build-sheet", response_model=None)
     def generated_tool_build_sheet(

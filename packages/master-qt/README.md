@@ -477,7 +477,8 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   on the ribbon. Filter by both levels, click column headings to sort or search across fields.
   Close-spelling suggestions are labelled and appear only if no direct matches remain.
   **New Material Line** can share a registered PDF. Switching records prompts before discarding unfinished work.
-  **Material Label** generates a PNG.
+  **Material Label** has the workspace make and file a PNG, and **Open PDF** opens a downloaded copy, so no
+  certificate action needs the document folder on this PC.
 - **Tooling Library:** edit or duplicate catalog items, assemblies and reusable wear profiles
   through the workspace API. **Keep Draft** and **Resume Draft** hold unfinished work on each
   tab for the current Qt session only.

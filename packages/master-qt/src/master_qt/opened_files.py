@@ -119,6 +119,14 @@ def download_copy(client: ApiClient, path: str, home: Path | None = None) -> Ope
     return copy
 
 
+def read_only_copy(client: ApiClient, path: str, home: Path | None = None) -> OpenedCopy:
+    """Download a stored file that is only read, such as a registered certificate. Nothing is offered
+    back: the copy is marked discarded, so it is tidied once closed."""
+    copy = download_copy(client, path, home)
+    write_marker(copy, discarded=True)
+    return copy
+
+
 def fetch_copy(client: ApiClient, path: str, previous: OpenedCopy | None, home: Path | None = None) -> OpenedCopy:
     """The copy to open: the earlier one while it holds unsent changes or still matches the stored file,
     otherwise a fresh download."""

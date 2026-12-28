@@ -15,7 +15,7 @@ from qms_common.document_store import current_document_root, to_absolute
 
 from .editing import button
 from .flow_layout import flow_row
-from .material_certificates import MaterialPicker
+from .material_certificates import MaterialPicker, certificate_copy
 from .opening import open_document
 from .requests import RequestOwner, api_context
 from .widgets import PageLayout, SortItem, hint, tree
@@ -194,11 +194,11 @@ class MaterialRecallPanel(RequestOwner, QWidget):
         self._run("Opening the job...", resolve, self.open_inspection)
 
     def open_pdf(self) -> None:
-        record, store = self.record, self.store
-        if record is None or store is None or self.busy:
+        record, client = self.record, self.client
+        if record is None or client is None or self.busy:
             return
         self._run(
-            "Opening the certificate...", lambda: store.pdf(record),
+            "Opening the certificate...", lambda: certificate_copy(client, record),
             lambda path: open_document(self, "Material Certificate", path, "the material certificate"),
         )
 

@@ -1544,7 +1544,7 @@ def create_app(
         return {
             "status": "ok", "api_version": API_VERSION,
             "features": ["invoiced-quantities", "batch-preview", "scenario-versions", "files", "generated-documents",
-                         "material-recall"],
+                         "material-recall", "material-labels"],
         }
 
     @app.get("/v1/workspace")

@@ -72,7 +72,8 @@ from qms_common.company_profile import CompanyProfile
 from qms_common.todo_settings import TodoSettings
 from qms_common.part_stock import StockCounts, part_key
 from qms_common.document_store import (
-    MAX_DOCUMENT_BYTES, DocumentRootNotConfigured, DocumentRootSetting, DocumentStoreError, current_document_root,
+    MAX_DOCUMENT_BYTES, DocumentRootNotConfigured, DocumentRootSetting, DocumentRootUnavailable, DocumentStoreError,
+    current_document_root,
     ensure_folder, locate_document_root, to_relative,
 )
 from quote_builder.margin import MarginLimits
@@ -730,6 +731,15 @@ class ApiClient:
         payload = {"plan": plan_to_dict(plan)}
         self._download(destination, lambda save: self._generated("material-plan", payload, read=save))
         return Path(destination)
+
+    def generate_material_label(self, record: Certificate) -> list[GeneratedFile]:
+        """Make a saved certificate's tag (a PNG) and file it in a Labels folder beside its PDF. The same
+        tag again gives the label already filed; a changed one is a new version. Refused if the
+        certificate changed since ``record`` was loaded."""
+        if not self._supports("material-labels"):
+            raise ApiError("This Open ERP server cannot make material labels yet. Ask your administrator to update it.")
+        payload = {"certificate_id": record.entity_id, "updated_at": record.updated_at}
+        return _generated_files(self._generated("material-label", payload))
 
     def generate_tool_build_sheet(
         self, assemblies: list[ToolAssembly], *, include_cost: bool = False, replace: bool = False,
@@ -2000,11 +2010,29 @@ class ApiClient:
             "certificate": asdict(record), "filename": source.name,
             "sha256": hashlib.sha256(data).hexdigest(), "separate_material": separate_material,
         }
-        relative = to_relative(current_document_root(), source)
+        try:
+            relative = to_relative(current_document_root(), source)
+        except DocumentRootUnavailable:
+            relative = None  # This PC cannot see the shop's document folder, so the contents are sent.
         if relative is not None and relative.split("/")[0] == CERTS_FOLDER:
             body["existing_path"] = relative
         else:
             body["pdf_base64"] = base64.b64encode(data).decode("ascii")
+        return self._register_certificate(body)
+
+    def register_material_line(
+        self, record: Certificate, existing: Certificate, *, separate_material: bool = True,
+    ) -> tuple[Certificate, bool]:
+        """Register ``record`` with the PDF of the registered certificate ``existing``, such as another
+        material on the same certificate. The server already holds that PDF, so nothing is read here."""
+        if not record.cert_number.strip():
+            raise ValueError("Enter the supplier-issued certificate number before registering the PDF.")
+        return self._register_certificate({
+            "certificate": asdict(record), "filename": PurePosixPath(existing.file_path).name,
+            "existing_path": existing.file_path, "sha256": existing.sha256, "separate_material": separate_material,
+        })
+
+    def _register_certificate(self, body: dict[str, Any]) -> tuple[Certificate, bool]:
         try:
             payload = self._request(
                 "POST", "/v1/material-certificates/register", payload=body, timeout=max(self.timeout, 120.0),
@@ -2661,7 +2689,8 @@ class RemoteQuoteFollowUpStore:
 
 
 class RemoteCertificateStore:
-    """``CertificateStore`` for screens, backed by the API; PDFs are opened from the shared folder."""
+    """``CertificateStore`` for screens, backed by the API. Screens download PDF copies through the
+    API; ``pdf`` finds one in this PC's document folder, for Quality Builder's job workbooks."""
 
     def __init__(self, client: ApiClient) -> None:
         self._client = client
@@ -2684,6 +2713,11 @@ class RemoteCertificateStore:
         self, record: Certificate, source: Path, *, separate_material: bool = False,
     ) -> tuple[Certificate, bool]:
         return self._client.register_material_certificate(record, source, separate_material=separate_material)
+
+    def register_line(
+        self, record: Certificate, existing: Certificate, *, separate_material: bool = True,
+    ) -> tuple[Certificate, bool]:
+        return self._client.register_material_line(record, existing, separate_material=separate_material)
 
     def save_metadata(self, record: Certificate) -> None:
         record.updated_at = self._client.save_material_certificate(record).updated_at

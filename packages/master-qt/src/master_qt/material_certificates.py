@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+import tempfile
 from dataclasses import asdict, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
@@ -14,12 +15,14 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from erp_api.client import ApiClient, RemoteCertificateStore, RemoteCustomerStore
-from material_certificates.labels import copy_label_to_downloads, material_tag_lines, save_material_label
+from erp_api.client import ApiClient, ApiError, RemoteCertificateStore, RemoteCustomerStore
+from material_certificates.labels import copy_label_to_downloads, material_tag_lines
 from material_certificates.persistence import Certificate, ClassAction
 from material_certificates.search import registry_columns, search_certificates
+from qms_common.document_store import DocumentStoreError
 from qms_common.documents import open_file
 
+from . import opened_files
 from .editing import SupplierCombo, button, registry_combo, registry_search
 from .flow_layout import flow_row, labelled
 from .generated_files import GeneratedFilesDialog
@@ -31,6 +34,16 @@ _METADATA_FIELDS = (
     ("cert_number", "Cert Number"), ("supplier", "Supplier"), ("material", "Material / Spec"),
     ("material_tag", "Material Tag Line"), ("heat_number", "Heat / Lot"),
 )
+
+
+def certificate_copy(client: ApiClient, record: Certificate) -> Path:
+    """A copy of a registered certificate's PDF to open, downloaded through the API; refused if the
+    PDF has changed since it was registered."""
+    copy = opened_files.read_only_copy(client, record.file_path)
+    if copy.sha256 != record.sha256:
+        opened_files.remove_copy(copy.local.parent)
+        raise DocumentStoreError(f"Certificate PDF has changed since registration:\n{record.file_path}")
+    return copy.local
 
 
 def _choices(combo: QComboBox, names: Iterable[str], selected: str = "", *, placeholder: str = "") -> None:
@@ -183,6 +196,8 @@ class MaterialCertificatesPage(RequestOwner, MaterialBrowser):
         self.store = RemoteCertificateStore(client) if client is not None else None
         self.current: Certificate | None = None
         self.source = ""
+        # A new material line shares this registered certificate's PDF, which the server already holds.
+        self.shared: Certificate | None = None
         self.separate_material = False
         title = QLabel("Material Library")
         title.setStyleSheet("font-size: 18px; font-weight: bold")
@@ -268,7 +283,7 @@ class MaterialCertificatesPage(RequestOwner, MaterialBrowser):
     def dirty(self) -> bool:
         if self.current is None:
             return any(field.text().strip() for field in self.fields.values()) or bool(
-                self.notes.toPlainText().strip() or self.source or self.finished.isChecked()
+                self.notes.toPlainText().strip() or self.source or self.shared or self.finished.isChecked()
                 or self.separate_material or self.material_class.currentText() or self.material_subclass.currentText()
             )
         return (
@@ -290,6 +305,7 @@ class MaterialCertificatesPage(RequestOwner, MaterialBrowser):
             "entity_id": self.current.entity_id if self.current else None,
             "original_certificate": asdict(self.current) if self.current else None,
             "separate_material": self.separate_material,
+            "shared_certificate": asdict(self.shared) if self.shared else None,
             "fields": {
                 **{key: field.text() for key, field in self.fields.items()},
                 "material_class": self.material_class.currentText(),
@@ -315,7 +331,11 @@ class MaterialCertificatesPage(RequestOwner, MaterialBrowser):
         self.notes.setPlainText(fields["notes"])
         self.finished.setChecked(fields["is_finished"])
         self.source = fields["path"]
-        if self.source and original is None:
+        shared = draft.get("shared_certificate")
+        self.shared = Certificate(**shared) if shared and original is None else None
+        if self.shared is not None:
+            self.pdf_label.setText(PurePosixPath(self.shared.file_path).name)
+        elif self.source and original is None:
             self.pdf_label.setText(Path(self.source).name)
         self.separate.setChecked(bool(draft["separate_material"]) and original is None)
         self.status.setText("Recovered draft - check it, then Save.")
@@ -440,6 +460,7 @@ class MaterialCertificatesPage(RequestOwner, MaterialBrowser):
         self.current = record
         self._select_current()
         self.source = ""
+        self.shared = None
         self.separate_material = False
         self.separate.blockSignals(True)
         self.separate.setChecked(False)
@@ -475,7 +496,7 @@ class MaterialCertificatesPage(RequestOwner, MaterialBrowser):
                         "This certificate changed on another computer. Refresh the registry before creating "
                         "another material line."
                     )
-                return latest, store.pdf(latest)
+                return latest
             self._start(read_existing, self._prepare_material_line)
             return
         self.display(None)
@@ -485,13 +506,12 @@ class MaterialCertificatesPage(RequestOwner, MaterialBrowser):
         self.choose_pdf_button.setEnabled(True)
         self.status.setText("Choose the existing certificate PDF and enter the separate material / heat details.")
 
-    def _prepare_material_line(self, result) -> None:
-        record, path = result
+    def _prepare_material_line(self, record: Certificate) -> None:
         self.display(None)
         self.fields["cert_number"].setText(record.cert_number)
         self.fields["supplier"].setText(record.supplier)
-        self.source = str(path)
-        self.pdf_label.setText(path.name)
+        self.shared = record
+        self.pdf_label.setText(PurePosixPath(record.file_path).name)
         self.separate.setChecked(True)
         self.separate_material = True
         self.status.setText(
@@ -506,6 +526,7 @@ class MaterialCertificatesPage(RequestOwner, MaterialBrowser):
         source, _filter = QFileDialog.getOpenFileName(self, "Register Material Certificate", "", "PDF files (*.pdf)")
         if source:
             self.source = source
+            self.shared = None
             self.pdf_label.setText(Path(source).name)
 
     def _draft(self) -> Certificate:
@@ -522,7 +543,7 @@ class MaterialCertificatesPage(RequestOwner, MaterialBrowser):
         if self.store is None or self.busy:
             return
         new = self.current is None
-        if new and not self.source:
+        if new and not self.source and self.shared is None:
             self.status.setText("Choose an existing PDF certificate.")
             return
         try:
@@ -536,11 +557,14 @@ class MaterialCertificatesPage(RequestOwner, MaterialBrowser):
         except ValueError as error:
             self.status.setText(str(error))
             return
-        store, source, separate = self.store, self.source, self.separate_material
+        store, source, shared, separate = self.store, self.source, self.shared, self.separate_material
 
         def write() -> tuple[Certificate, str]:
             if new:
-                certificate, reused = store.register(record, Path(source), separate_material=separate)
+                certificate, reused = (
+                    store.register_line(record, shared, separate_material=separate) if shared is not None
+                    else store.register(record, Path(source), separate_material=separate)
+                )
                 if reused:
                     return certificate, "Existing certificate reused; its details were not changed."
                 return certificate, "Certificate saved."
@@ -555,11 +579,11 @@ class MaterialCertificatesPage(RequestOwner, MaterialBrowser):
         self._start(write, saved)
 
     def open_pdf(self) -> None:
-        if self.store is None or self.current is None or self.busy:
+        if self.client is None or self.current is None or self.busy:
             return
-        store, record = self.store, self.current
+        client, record = self.client, self.current
         def resolve():
-            return store.pdf(record)
+            return certificate_copy(client, record)
         def opened(path):
             try:
                 open_file(path)
@@ -574,21 +598,20 @@ class MaterialCertificatesPage(RequestOwner, MaterialBrowser):
         if self.dirty:
             self.status.setText("Save your changes before generating a label from the selected record.")
             return
-        if self.store is None or self.current is None:
+        if self.client is None or self.current is None:
             self.status.setText("Select a saved certificate before generating a material label.")
             return
-        store, record = self.store, Certificate(**asdict(self.current))
+        client, record = self.client, Certificate(**asdict(self.current))
 
         def generate():
-            latest = store.load(record.entity_id)
-            if latest.updated_at != record.updated_at:
-                raise ValueError(
-                    "This certificate changed on another computer. Refresh the registry before printing its label."
-                )
-            erp_path = save_material_label(latest)
+            # The API makes the label from the saved certificate, refusing it if that changed since.
+            erp_path = client.generate_material_label(record)[0].path
             try:
-                download_path = copy_label_to_downloads(erp_path)
-            except (OSError, RuntimeError, ValueError) as error:
+                with tempfile.TemporaryDirectory(prefix="open-erp-material-label-") as folder:
+                    local = Path(folder) / PurePosixPath(erp_path).name
+                    client.download_file(erp_path, local)
+                    download_path = copy_label_to_downloads(local)
+            except (ApiError, OSError, RuntimeError, ValueError) as error:
                 return erp_path, None, str(error)
             return erp_path, download_path, ""
 

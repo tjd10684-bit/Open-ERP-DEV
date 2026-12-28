@@ -319,7 +319,8 @@ through `ApiClient` (`list_files`, `file_info`, `download_file`, `add_file`, `re
   delete). A role may do what one of its screens may. Customer drawings are written only by
   Part Builder; other part files (programs, inspection plans, job files) also by Quality Builder
   and Job Builder; quotes, orders, invoices and pricing by their own screens. Material and
-  calibration certificates are read-only here (their screens check and record each file).
+  calibration certificates are read-only here (their screens check and record each file); a
+  `Labels` folder under `200 MATERIAL CERTS` holds material tags, which Material Library writes.
   Finance and Employees folders open only to their screens. `800 TEMPLATES` is read by every
   role and changed only by the Admin role. Anything else counts as office files.
 - **Sealed.** The `000 DATABASE` folder, the workspace database's own folder (or, when it sits
@@ -375,6 +376,7 @@ screen, and each filed file is recorded as `file.generate`.
 | POST | `/v1/generated/quote` | A quote PDF from the quote in the body, in the customer's `QUOTES/<year>`. Quote Builder. |
 | POST | `/v1/generated/material-plan` | A cut sheet (`{"plan"}`), in `400 PRODUCTION/MATERIAL PLANS`. Material Planner. |
 | POST | `/v1/generated/tool-build-sheet` | Tool build sheets (`{"assemblies", "include_cost"}`), in `400 PRODUCTION/TOOL BUILD SHEETS`. Tooling Library. |
+| POST | `/v1/generated/material-label` | A saved certificate's tag (`{"certificate_id", "updated_at"}`) as a 300-DPI PNG in a `Labels` folder beside its PDF. Refused (`400`) if the certificate changed since `updated_at`, or (`409`) if its PDF is missing or changed. The same tag again returns the label already filed; a changed one is a new version (`-02`...). Material Library. Servers that have it list `material-labels` in `/health` `features`. |
 | POST | `/v1/generated/invoice` | A saved invoice's PDF (`{"invoice_id"}`), in the customer's `INVOICES/<year>`. Invoicing. |
 | POST | `/v1/generated/packing-labels` | The labels PDF and its `Label NNN.png` folder, which is replaced as a whole. Invoicing. |
 | POST | `/v1/generated/traveler` | A saved job's traveler (`{"job_id", "reviewed_version"}`), in the job folder. Refused while it is out of sync with its PO, or if the records changed since `reviewed_version`. Job Builder, which the shop floor role has too. |
@@ -679,9 +681,12 @@ Screens moved to the API so far:
   picker uses the API-backed contact store. New PDFs are uploaded to the host, which deduplicates
   them by content hash and copies them into `200 MATERIAL CERTS` (50 MB limit). A PDF already in
   that folder is sent as a relative path plus sha256 and registered in place; a hash mismatch
-  means the desktop and API host are not using the same document folder. Opening certificate PDFs
-  and printing labels remain local. Material Planner uses the API-backed certificate store when
-  API mode is enabled.
+  means the desktop and API host are not using the same document folder; a PC that can't see the
+  folder sends the PDF's contents. **New Material Line** sends the shared certificate's stored
+  path and sha256, reading nothing on the PC. The Qt client opens certificate PDFs as downloaded
+  copies (`/v1/files/content`) and prints labels through `/v1/generated/material-label`, so no
+  certificate action needs the document folder on the PC. Material Planner uses the API-backed
+  certificate store when API mode is enabled.
   Certificate records include `material_class` and `material_subclass`. A metadata PUT that
   omits both preserves the stored choices; send two empty strings to clear them.
   `GET /v1/material-classes` returns a map from class names to lists of subclass names.

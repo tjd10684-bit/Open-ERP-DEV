@@ -440,7 +440,7 @@ def test_certificate_registration_separate_material_line_and_stale_metadata(app,
         page.new_material_line()
         wait_for(app, page)
         assert page.fields["cert_number"].text() == "CERT-100"
-        assert Path(page.source).is_relative_to(root)
+        assert page.shared.entity_id == first.entity_id and not page.source
         page.save_button.click()
         assert "Enter the Material / Spec" in page.status.text()
         page.fields["material"].setText("17-4 PH")
@@ -637,6 +637,57 @@ def test_material_label_uses_workspace_root_and_close_guard(app, workspace, tmp_
         page._set_controls()
         assert not page.confirm_close()
         assert not page.label_button.isEnabled()
+    finally:
+        page.close()
+
+
+def test_certificates_work_on_a_pc_that_cannot_see_the_document_folder(app, workspace, tmp_path, monkeypatch):
+    client, root = workspace
+
+    def unavailable():
+        raise document_store.DocumentRootUnavailable("This PC cannot see the ERP document folder.")
+
+    # Only this PC's side loses the folder; the API in this process still uses it.
+    monkeypatch.setattr("erp_api.client.current_document_root", unavailable)
+    monkeypatch.setattr(RemoteCertificateStore, "pdf", staticmethod(lambda record: pytest.fail("Read the folder")))
+    downloads, opened = tmp_path / "Downloads", []
+    monkeypatch.setattr("material_certificates.labels.downloads_folder", lambda: downloads)
+    monkeypatch.setattr(material_certificates.GeneratedFilesDialog, "show", lambda self: None)
+    monkeypatch.setattr(material_certificates, "open_file", opened.append)
+    pdf = tmp_path / "mill.pdf"
+    pdf.write_bytes(b"%PDF-1.4\nsent from a remote PC\n%%EOF")
+    page = MaterialCertificatesPage(client)
+    store = RemoteCertificateStore(client)
+    try:
+        wait_for(app, page)
+        page.new_certificate()
+        page.fields["cert_number"].setText("REMOTE-1")
+        page.fields["material"].setText("316L")
+        page.source = str(pdf)
+        page.save_button.click()
+        wait_for(app, page)
+        first = page.current
+        assert first is not None and (root / first.file_path).read_bytes() == pdf.read_bytes(), page.status.text()
+
+        page.open_pdf()
+        wait_for(app, page)
+        assert len(opened) == 1 and opened[0].is_relative_to(tmp_path / "opened-files"), page.status.text()
+        assert opened[0].read_bytes() == pdf.read_bytes()
+
+        page.new_material_line()
+        wait_for(app, page)
+        page.fields["material"].setText("17-4 PH")
+        page.fields["material_tag"].setText("17-4 bar")
+        page.save_button.click()
+        wait_for(app, page)
+        records = store.list_records()
+        assert len(records) == 2 and {record.file_path for record in records} == {first.file_path}
+
+        for _ in range(2):
+            page.material_label()
+            wait_for(app, page)
+        assert "Material label saved" in page.status.text(), page.status.text()
+        assert len(list(root.rglob("Material Tag *.png"))) == len(list(downloads.rglob("*.png"))) == 1
     finally:
         page.close()
 

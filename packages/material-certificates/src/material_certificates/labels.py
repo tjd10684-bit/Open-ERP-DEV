@@ -18,7 +18,7 @@ from reportlab.lib.units import mm
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas
 
-from .persistence import Certificate, CertificateStore
+from .persistence import LABELS_FOLDER, Certificate, CertificateStore
 
 SCAN_PREFIX = "OPEN-ERP:CERT:"
 LABEL_WIDTH = 62 * mm
@@ -223,7 +223,7 @@ def save_material_label(record: Certificate) -> Path:
     certificate = CertificateStore.pdf(record)
     with tempfile.TemporaryDirectory(prefix="open-erp-material-label-") as temporary:
         image = write_label_png(record, Path(temporary) / f"Material Tag {record.entity_id}.png")
-        folder = certificate.parent / "Labels"
+        folder = certificate.parent / LABELS_FOLDER
         folder.mkdir(parents=True, exist_ok=True)
         return copy_into_folder(image, folder).path
 

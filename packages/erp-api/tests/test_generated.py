@@ -229,6 +229,32 @@ def test_desktop_cut_sheet_is_filed_under_production_with_certificate_numbers(lo
     assert [path.relative_to(root).as_posix() for path in production.rglob("*.pdf")] == [filed.path]
 
 
+def test_desktop_material_label_is_filed_beside_its_certificate_and_reused_while_unchanged(local_client, local_root, tmp_path):
+    client, root = local_client, local_root
+    (tmp_path / "cert.pdf").write_bytes(b"%PDF certificate")
+    record, _ = CertificateStore.register(
+        Certificate(cert_number="C-21", material="316L", material_tag="316L bar"), tmp_path / "cert.pdf",
+    )
+    labels = f"{record.file_path.rsplit('/', 1)[0]}/Labels"
+
+    filed, = client.generate_material_label(record)
+    assert filed.path == f"{labels}/Material Tag {record.entity_id}.png"
+    assert (root / filed.path).read_bytes().startswith(b"\x89PNG")
+    assert client.generate_material_label(record) == [filed]
+
+    CertificateStore.save_metadata(replace(record, material_tag="Corrected bar"))
+    stale = _refused(lambda: client.generate_material_label(record), 400, "invalid")
+    assert "changed on another computer" in str(stale)
+    second, = client.generate_material_label(CertificateStore.load(record.entity_id))
+    assert second.path == f"{labels}/Material Tag {record.entity_id}-02.png" and (root / filed.path).is_file()
+
+    missing = {"certificate_id": "missing"}
+    _refused(lambda: client._request("POST", "/v1/generated/material-label", payload=missing), 404, "not_found")
+    (root / record.file_path).write_bytes(b"%PDF changed")
+    changed = _refused(lambda: client.generate_material_label(CertificateStore.load(record.entity_id)), 409, "document")
+    assert "changed since it was registered" in str(changed)
+
+
 def test_desktop_tool_build_sheet_is_filed_under_production_with_costs_only_when_asked(
     local_client, local_root, tmp_path,
 ):
@@ -421,6 +447,26 @@ def test_server_production_documents_need_their_screens_and_filing_is_audited(au
     cut, = office.generate_material_plan(plan)
     sheet, = office.generate_tool_build_sheet([assembly])
     assert _file_audit(owner) == sorted([("file.generate", cut.path), ("file.generate", sheet.path)])
+
+
+def test_server_material_labels_need_the_certificates_screen_and_only_labels_take_new_files(
+    auth_api_url, server_root, tmp_path,
+):
+    owner, shop, office = shop_and_office(auth_api_url)
+    (tmp_path / "cert.pdf").write_bytes(b"%PDF certificate")
+    record, _ = CertificateStore.register(
+        Certificate(cert_number="C-22", material="316L", material_tag="316L bar"), tmp_path / "cert.pdf",
+    )
+    folder = record.file_path.rsplit("/", 1)[0]
+
+    _refused(lambda: shop.generate_material_label(record), 403, "forbidden")
+    filed, = office.generate_material_label(record)
+    assert filed.path.startswith(f"{folder}/Labels/") and _file_audit(owner) == [("file.generate", filed.path)]
+
+    (tmp_path / "note.txt").write_text("note")
+    assert office.add_file(f"{folder}/Labels/note.txt", tmp_path / "note.txt").path == f"{folder}/Labels/note.txt"
+    _refused(lambda: office.add_file(f"{folder}/note.txt", tmp_path / "note.txt"), 403, "forbidden")
+    _refused(lambda: shop.add_file(f"{folder}/Labels/shop.txt", tmp_path / "note.txt"), 403, "forbidden")
 
 
 def test_server_invoice_documents_need_the_invoicing_screen_and_filing_is_audited(auth_api_url, server_root, tmp_path):

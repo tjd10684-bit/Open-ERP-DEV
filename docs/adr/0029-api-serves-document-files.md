@@ -56,9 +56,12 @@ Files are limited to 500 MB. An added file never replaces another: a taken name 
 3. **Mostly done (2026-12-28):** generated documents (decision 6). Still on the PC: the Shop
    Board card's document list and Quality's inspection summary and asset reports. The frozen Tk
    screens keep their own packet dialog.
-4. The rest: certificates, finance files, the inbox, folder cleanup, Crystal Ball reports, Quality
-   Builder workbooks, PO supporting files, Part Builder's Save As drawing copy and the board's
-   drawing lookup.
+4. **In progress (2026-12-28):** the rest, one area at a time. Done: material certificates
+   (registering, New Material Line, Open PDF and Material Label go through the API; labels are
+   filed in a `Labels` folder beside the certificate, which Material Library may write). Left:
+   Quality Builder workbooks and reports, the board's drawing lookup and card documents, PO
+   supporting files, finance files, the inbox, Part Builder's Save As drawing copy, folder
+   cleanup, Crystal Ball reports and folder moves after renames.
 5. Copy the Drive tree to the server, check every file's hash, and retire the Drive copy.
 
 ## Consequences

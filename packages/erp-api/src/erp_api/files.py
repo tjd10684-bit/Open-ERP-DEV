@@ -46,6 +46,7 @@ from employee_registry.folders import ensure_employee_folder
 from employee_registry.persistence import EmployeeStore
 from inspection_tools.certificates import CALIBRATION_CERTIFICATES_FOLDER
 from job_traveler.folders import ensure_job_folder_by_id
+from material_certificates.persistence import LABELS_FOLDER
 from part_builder.folders import ensure_part_build_folder_by_id
 from po_builder.folders import ensure_purchase_order_folder_by_id
 from qms_common.database import DatabaseError, begin_write, get_database_target, open_connection
@@ -123,6 +124,8 @@ ORDER_FILES = Area("orders", _on(ORDERS, INVOICES), _on(ORDERS), _on(ORDERS))
 INVOICE_FILES = Area("invoices", _on(INVOICES), _on(INVOICES), _on(INVOICES))
 # Certificates change only through their own screens, which check and record each file.
 MATERIAL_CERTS = Area("material certificates", _on(CERTS, QUALITY, JOBS, PLANNER))
+# Material tags are made from a certificate (in a Labels folder beside it) and can be made again.
+MATERIAL_LABELS = Area("material labels", _on(CERTS, QUALITY, JOBS, PLANNER), _on(CERTS), _on(CERTS))
 CALIBRATION_CERTS = Area("calibration certificates", _on(METROLOGY, QUALITY))
 QUALITY_FILES = Area("quality files", _on(METROLOGY, QUALITY), _on(METROLOGY), _on(METROLOGY))
 FINANCE_FILES = Area("finance files", _FINANCE, _FINANCE, _FINANCE, audit_downloads=True)
@@ -159,7 +162,7 @@ def area_for(parts: Sequence[str]) -> Area:
             return DRAWINGS if first == _key(DRAWINGS_FOLDER) else PART_FILES
         return _CUSTOMER_SECTIONS.get(customer_section, OFFICE_FILES)
     if top == _key(MATERIAL_CERTS_FOLDER):
-        return MATERIAL_CERTS
+        return MATERIAL_LABELS if _key(LABELS_FOLDER) in names[1:] else MATERIAL_CERTS
     if top == _key(FINANCE_FOLDER):
         return FINANCE_FILES
     if top == _key(PRODUCTION_FOLDER):

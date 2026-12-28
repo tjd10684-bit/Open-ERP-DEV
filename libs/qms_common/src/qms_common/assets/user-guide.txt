@@ -3207,7 +3207,8 @@ these or on Notes; matching cert numbers are suggested as you type. Click a
 heading to sort. Cert numbers may repeat between suppliers; supplier, heat/lot
 and Internal ID tell them apart. Select a row to load it into the form below.
 Refresh reloads the list. Open PDF opens the selected certificate and Show in
-Explorer opens the folder that holds it.
+Explorer opens the folder that holds it. In the Qt client, Open PDF opens a copy
+downloaded from the workspace; changes to that copy are not kept.
 Material / Spec is shown as a single-line preview; select a certificate to read
 its complete specification in the scrollable area below the list.
 
@@ -3222,7 +3223,8 @@ Save copies the PDF once into
 200 MATERIAL CERTS\<current year> in the Document Folder, which must be set
 up. A PDF already in that folder is registered where it is. If the same PDF
 is already registered, Save reuses that record and says so; its details are
-not overwritten.
+not overwritten. In the Qt client, the PDF is sent to the workspace, so a PC
+that can't see the Document Folder can still register certificates.
 
 Material / Spec and Material Tag Line
 Material / Spec is the full material description, such as alloy, condition,
@@ -3261,6 +3263,8 @@ Material labels
 Save and select a certificate, then click Material Label... to generate a 300-DPI PNG tag.
 The tag is stored in a Labels subfolder beside the certificate PDF, with an additional copy
 in Downloads > Open ERP - Material Labels. Click its path in the confirmation to open the folder.
+In the Qt client the workspace makes and stores the tag, so this works on any connected PC.
+Printing the same tag again reuses the stored one.
 The 62 x 88 mm tag uses fixed sizes: MATERIAL CERT heading (14 pt bold, in Company Color when
 packing labels are set to Color), Mat: (12 pt, two lines), Supplier: and Cert: (10 pt, one line,
 shrinking only if needed), and Heat / Lot (6 pt, one line), then a large high-damage-tolerance

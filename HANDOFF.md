@@ -26,6 +26,25 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Stopping point (2026-12-28, ADR 0029 phase 4: material certificates):** The training server
+  was updated to `201dd93` and the owner opened Material Recall from a PC; it worked. The owner's
+  plan for moving the real data is in Open work ("Move the real data to the server"); it starts
+  with phase 4, one area at a time. First area, Material Library: no certificate action needs
+  the document folder on the PC any more. Registering sends the PDF's contents when the PC
+  can't see the folder. **New Material Line** sends the shared certificate's stored path and
+  sha256 (`ApiClient.register_material_line`). **Open PDF** (Material Library and Material
+  Recall) downloads a copy (`master_qt.material_certificates.certificate_copy`, an
+  `opened_files.read_only_copy` that is never offered back, refused if its sha256 changed).
+  **Material Label** is made by the API (`POST /v1/generated/material-label`, `/health` feature
+  `material-labels`; older servers get "cannot make material labels yet") and filed in the
+  `Labels` folder beside the certificate, a new files area "material labels" that Material
+  Library writes and the certificate's readers read. Printing the same tag again reuses the
+  filed label, as before. Still on the PC: Quality Builder's Save Job reads the certificate PDF
+  (`quality_builder.py`, next area) and the frozen Tk screen writes its own labels.
+  Tests: 122 targeted (erp-api generated and files, material-certificates) and 25 Qt passed;
+  full suite 4,275 passed.
+  **Next:** update the training server, try the certificate actions from a PC, then phase 4's
+  Quality Builder area.
 - **Stopping point (2026-12-28, Material Recall):** The training server runs `f3a74e2`; the
   owner made documents from a PC over Tailscale and they were filed on the server. Tryout bug
   fixed: Load Part Build for another customer's build did nothing in Quote Builder and PO
@@ -50,7 +69,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   of erp-api, master-front-end and part-builder; all 4 passed when rerun alone. A throwaway
   PostgreSQL 17 database ran the v7 schema, Save Job records, Rebuild Index (twice, same
   result) and `certificate_uses` with an inspection, a saw scan and a plan line.
-  **Next:** update the training server, try Material Recall there, then plan the real-data move.
+  **Then:** the training server was updated to `201dd93` and Material Recall worked from a PC.
 - **Stopping point (2026-12-28, the API makes documents; ADR 0029 phase 3):** Owner decision,
   before moving the real data: the server makes and files the documents Open ERP prints. If
   the ERP folder can't be used, the person may **Save on this PC only** (`?file=false` returns
@@ -604,9 +623,24 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Open work
 
-- [ ] **Material Recall on the training server (2026-12-28).** Update the server, run Rebuild
-  Index there (it reads only the server's document folder until the documents move), and save
-  a job in Quality Builder from a PC to see it listed. Not built (owner: not for now): export.
+- [ ] **Move the real data to the server (owner plan, 2026-12-28).** The shop uses all nine
+  ADR 0029 phase 4 areas most weeks, so all of phase 4 comes before the move; the guard rails
+  stay (version check, "not on the server yet" messages). Order: (1) phase 4 area by area:
+  certificates (**done** 2026-12-28), Quality Builder workbooks and reports, the Shop Board's
+  drawing lookup and card documents, PO supporting files, then finance files, the inbox, Part
+  Builder's Save As drawing copy, Folder Cleanup, Crystal Ball reports, folder moves after
+  renames and phase 3's leftovers; (2) the retired marker, the Sales notes home and document
+  backups with an off-server copy (cutover steps 5 to 7); (3) the way back: turn the server's
+  data into a single-user SQLite workspace (module JSON exports and
+  `erp_api.recovery.restore_database_from_exports`), so the shop can fall back; (4) the version
+  check (item 11 below); (5) pin the build tools and release (the installed PCs run 0.4.8, which
+  lacks phase 3 and Material Recall); (6) a rehearsal on the training server with a fresh setup
+  (the move tool needs an empty database); (7) cutover day. The documents are 3,127 files,
+  1.82 GB.
+- [ ] **Material Recall on the training server (2026-12-28).** Updated to `201dd93`; the owner
+  opened Material Recall from a PC and it worked. Still to try: run Rebuild Index there (it reads
+  only the server's document folder until the documents move), and save a job in Quality
+  Builder from a PC to see it listed. Not built (owner: not for now): export.
 - [ ] **Pin the build tools (owner decision, 2026-12-28; do it next time on the dev PC).**
   Setup bundles the Python and libraries of the PC that builds it. 0.4.1 to 0.4.7 were built on
   the dev PC with Python 3.14.7 and 0.4.8 on the programming PC with 3.12.10. No library versions
@@ -820,10 +854,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      and finance files keep their roles and audit and phones can use the same routes later.
      Phases: 1 the file service and 2 the Qt record file lists are **done**; 3 generated
      documents is **mostly done** (2026-12-28; left: the Shop Board card's document list and
-     Quality's inspection summary and asset reports); 4 the rest (certificates,
-     finance files, the inbox, folder cleanup, Crystal Ball, Quality Builder workbooks, PO
-     supporting files, Part Builder's Save As drawing copy, the board's drawing lookup and folder
-     moves after renames); 5 copy the Drive tree, check every hash, retire the Drive copy. Until
+     Quality's inspection summary and asset reports); 4 the rest, **in progress** (certificates
+     done 2026-12-28; left: finance files, the inbox, folder cleanup, Crystal Ball, Quality
+     Builder workbooks, PO supporting files, Part Builder's Save As drawing copy, the board's
+     drawing lookup and folder moves after renames); 5 copy the Drive tree, check every hash, retire the Drive copy. Until
      phase 4 the other actions use the PC's folder, even on a server. Follow-ups found while
      building it: Shop Floor can't list the folder's top level (it counts as office files); the PC
      checks the 500 MB limit before sending, but a server with a lower limit would refuse while

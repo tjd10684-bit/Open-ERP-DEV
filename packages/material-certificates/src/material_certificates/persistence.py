@@ -33,6 +33,8 @@ _FIELDS = ("cert_number", "supplier", "material", "material_tag", "heat_number",
            "material_class", "material_subclass")
 ClassAction = Literal["add", "rename", "remove"]
 CERTS_FOLDER = "200 MATERIAL CERTS"
+# Material tags are kept in a folder of this name beside their certificate PDF.
+LABELS_FOLDER = "Labels"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 

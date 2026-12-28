@@ -75,7 +75,9 @@ A convenience copy goes to the current user's **Downloads > Open ERP - Material 
 and provides a clickable Downloads path that opens its folder. If that copy fails, an error identifies the managed
 label that was saved; no success confirmation is shown. Certificate PDFs are never replaced.
 Filenames include the internal UUID, so repeated cert numbers remain distinct. Identical labels
-are reused; changed labels receive a numbered filename, preserving previous files.
+are reused; changed labels receive a numbered filename, preserving previous files. The Qt client
+asks the workspace API to make and file the label (`/v1/generated/material-label`), so it works
+on a PC that can't see the document folder; the frozen Tk screen still writes it from the PC.
 
 Import the **PNG, not a PDF**, into **P-touch Editor** and size the image to **62 x 88 mm**.
 Print through the Brother Windows driver with **DK-2251 / 62 mm continuous** media, an **88 mm**
