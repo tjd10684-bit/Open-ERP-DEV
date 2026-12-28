@@ -26,6 +26,49 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Stopping point (2026-12-28, WORK IN PROGRESS, ADR 0029 phase 4: Quality Builder step 1,
+  job workbooks through the server):** Committed to branch `wip/qb1-job-workbooks` (not `main`;
+  the training server still runs `c4182c8` from `main`). Quality Builder's move is split into
+  3 steps: (1) job workbooks, (2) plans, drawings and images (`fill_waiting_jobs` moves to the
+  server), (3) reports. Step 1's code is done, its targeted tests pass, and its docs are not
+  written yet.
+  - **Server:** `inspection_front_end/job_service.py` (read/save a job by key, sha256 version
+    check, batch check, certificate attach) and `erp_api/inspection_jobs.py` (routes; every
+    save records the Material Recall link, `_record_material`, and returns a warning note if
+    that fails). `ApiClient` gained `inspection_job`, `open_inspection_job`,
+    `save_inspection_job`. Job keys are POSIX paths relative to the document root, and the
+    version is the workbook's sha256 (`document_store.file_sha256`).
+  - **Qt client:** `master_qt/job_store.py` is the one doorway to server-held jobs (`read`,
+    `open_job`, `current_version`, `save`, `save_in_background`, `local_path`). Rewired:
+    `quality_builder` (Load Job lists the server's folders in `JobBrowser`), `quality_inspection`,
+    `quality_in_process`, `production_counts`, `phone_tag`, `quality_results`,
+    `material_recall`, `material_planner`, `shell`, `kanban_board`, `batch_travelers`,
+    `job_builder`, `master_schedule`. Load Job needs a workspace (no server, no Load Job).
+  - **Tests reworked for the server:** they start a `LocalApiServer` and use job keys.
+    `test_quality_builder.py` 68 passed; `test_material_planner`, `test_kanban_board`,
+    `test_master_schedule`, `erp-api/tests/test_inspection_jobs.py`: 71 passed; erp-api,
+    inspection-front-end, job-traveler, `test_job_builder`, `test_shell`,
+    `test_blanket_closeout`, `test_access`: 764 passed. Pitfall found: restoring a draft queues
+    the Inspection tab start-up on a 0 ms timer; the test `api` fixture now runs
+    `app.processEvents()` before its server stops, or the next test gets a "Resume Inspection"
+    pop-up from a dead server.
+  - **Not yet run:** the full suite (open `tests\progress.html`, then
+    `.\.venv\Scripts\python.exe .\tests\run_parallel.py`) and the tour build
+    (`packages/master-front-end/tour/build_qt_core_tour.py`, changed). Not yet tested: a real
+    `JobBrowser` dialog (tests replace it); consider one small test.
+  - **Still to write (step 1 docs):** ADR 0029 phase 4 status, master-qt and erp-api READMEs,
+    the user guide (Load Job now browses the server), `stores.py` docstring, this file's Open
+    work list, then the cutover checklist if affected.
+  - **Notes:** each server save holds the write lock about 0.2 to 1 s and writes an audit row;
+    making a new job runs `rglob` under the lock; measurement saves are last-writer-wins, but
+    `current_version` catches a stale copy; `local_path` makes an API call plus a drive search
+    on the GUI thread once per load; old recovery drafts (from before this change) are refused;
+    `sync_inspection` dropped its traveler parameter; never touch the database inside a
+    `files._apply` callback. Still on the PC until steps 2 and 3: saving a plan fills waiting
+    jobs locally, and reports need this PC to see the document folder.
+  **Next (home PC):** `git fetch`, `git checkout wip/qb1-job-workbooks`, run the full suite,
+  fix anything it finds, write the step 1 docs, then merge to `main` and update the training
+  server.
 - **Stopping point (2026-12-28, ADR 0029 phase 4: material certificates):** The training server
   was updated to `201dd93` and the owner opened Material Recall from a PC; it worked. The owner's
   plan for moving the real data is in Open work ("Move the real data to the server"); it starts

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QHeaderView, QScrollArea, QTreeWidgetItem, QVBoxLayout, QWidget
@@ -118,13 +119,18 @@ class InProcessPanel(QWidget):
         self.results.header().setStretchLastSection(True)
         layout.addWidget(self.results, 2)
 
-    def set_job(self, plan: InspectionPlan, batch: Batch, job_path=None) -> None:
+    def set_job(
+        self, plan: InspectionPlan, batch: Batch, job_path: str | None = None, *, local_path: Path | None = None,
+        version: str | None = None,
+    ) -> None:
         self._job_loaded = True
         self._stock_plan = None
         self._restored_stock = False
         self.current_part_results.clear()
         self.mode.setText("Job check - results are temporary and are not saved.")
-        self.inspection.set_job(copy.deepcopy(plan), copy.deepcopy(batch), job_path)
+        self.inspection.set_job(
+            copy.deepcopy(plan), copy.deepcopy(batch), job_path, local_path=local_path, version=version,
+        )
         self._render_results()
 
     def clear_job(self) -> None:

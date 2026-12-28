@@ -1,7 +1,7 @@
 """Quality Builder > Inspection for the Qt client: one characteristic at a time (port of the Tk InspectionFrame).
 
-Results are written to the job workbook as they are taken; the workbook is held in memory and saved in
-the background, exactly as the Tk client does, so both clients can open the same job.
+Results are written to the job workbook as they are taken; the workbook is held in memory and saved to the
+Open ERP server in the background (see job_store), so this PC never needs to see the document folder.
 """
 
 from __future__ import annotations
@@ -13,8 +13,6 @@ from datetime import datetime
 import logging
 from pathlib import Path
 import re
-from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QKeyEvent
@@ -23,12 +21,12 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
+from erp_api.client import ApiClient, InspectionJob
 from inspection_front_end.modules.asset_traceability import asset_evidence, same_asset
 from inspection_front_end.modules.chimes import play_inspection_chime
 from inspection_front_end.modules.excel_storage import (
-    TWO_GAUGE_MEASUREMENT_TYPE, VISUAL_MEASUREMENT_TYPE, Batch, Characteristic, Document, ExcelStorageError,
-    InspectionPlan, InspectionWorkbook, Measurement, Part, file_signature, load_workbook_data, save_workbook_data,
-    save_workbook_in_background, two_gauge_result,
+    TWO_GAUGE_MEASUREMENT_TYPE, VISUAL_MEASUREMENT_TYPE, Batch, Characteristic, ExcelStorageError,
+    InspectionPlan, Measurement, Part, plan_from_dict, two_gauge_result, workbook_from_dict,
 )
 from inspection_front_end.modules.tool_lookup import (
     asset_option_matches, asset_options_for_method, load_asset_tag_options,
@@ -37,6 +35,7 @@ from master_front_end import __version__
 from qms_common.inspection_documents import ProductionCounts, tolerance_text
 from qms_common.session_core import DraftStore, SessionSaveResult, jsonable
 
+from . import job_store
 from . import result_colors as colors
 from .flow_layout import flow_row
 from .measurement_devices import show_measurement_devices
@@ -63,22 +62,6 @@ CHIME_POLL_MS = 50
 SAVE_POLL_MS = 100
 WORKBOOK_ERRORS = (ExcelStorageError, OSError, RuntimeError, ValueError)
 YES, NO = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
-
-
-def _plan_from_draft(data: dict) -> InspectionPlan:
-    values = dict(data)
-    characteristics = [Characteristic(**item) for item in values.pop("characteristics")]
-    return InspectionPlan(**values, characteristics=characteristics)
-
-
-def _workbook_from_draft(data: dict) -> InspectionWorkbook:
-    return InspectionWorkbook(
-        plan=_plan_from_draft(data["plan"]),
-        batch=Batch(**data["batch"]),
-        parts=[Part(**item) for item in data["parts"]],
-        measurements=[Measurement(**item) for item in data["measurements"]],
-        documents=[Document(**item) for item in data["documents"]],
-    )
 
 
 def is_value_within_tolerance(characteristic: Characteristic, value: float, decimal_places: int = 6) -> bool:
@@ -227,7 +210,9 @@ class InspectionPanel(QWidget):
         self.part_has_failed_result = False
         self.part_has_skipped_result = False
         self.active = False
-        self.job_path: Path | None = None
+        self.client: ApiClient | None = None
+        self.job_path: str | None = None  # the job's path in the document folder, which names it on the server
+        self.local_job_path: Path | None = None  # where this PC sees it, for the plan's drawing and images
         self.state = "Not Loaded"
         self.asset_tag_options: list[dict] = []
         self.indicator_tag_options: list[dict] = []
@@ -235,17 +220,17 @@ class InspectionPanel(QWidget):
         self._asset_categories: set[str] = set()
         self._chime_results: list[tuple[str, Future[None]]] = []
         self._workbook = None  # the job workbook as last read or queued for writing
-        self._workbook_path: Path | None = None
-        self._workbook_signature = None
+        self._workbook_path: str | None = None
+        self._workbook_signature: str | None = None  # the server's version (sha256) of that workbook
         self._save_future: Future | None = None
         self._save_error: Exception | None = None
-        self._loaded_signature: tuple[int, int] | None = None
+        self._loaded_signature: str | None = None
         self._recovery_pending = False
         self._restored_unsaved = False
         self._recovered_completion_pending = False
         self._hold_recovered_timer = False
         self._pending_decision: dict | None = None
-        self.restore_context: Callable[[InspectionPanel, Path | None, InspectionWorkbook | None], None] | None = None
+        self.restore_context: Callable[[InspectionPanel, str | None, InspectionJob | None], None] | None = None
         self.restore_finished: Callable[[InspectionPanel], None] | None = None
         self.drawing_window: DrawingWindow | None = None
         self.plan_changed: Callable[[], None] | None = None
@@ -490,8 +475,8 @@ class InspectionPanel(QWidget):
         return {
             "plan": jsonable(self.plan),
             "batch": jsonable(self.batch),
-            "job_path": str(self.job_path) if self.job_path is not None else None,
-            "source_signature": list(signature) if signature is not None else None,
+            "job_path": self.job_path,
+            "source_signature": signature,
             "pending_workbook": jsonable(self._workbook) if pending else None,
             "current_index": self.current_index,
             "active": self.active,
@@ -515,17 +500,18 @@ class InspectionPanel(QWidget):
     def session_restore(self, draft: dict) -> None:
         if self.equipment_setup_open or self._save_future is not None or self._save_error is not None:
             raise RuntimeError("Finish the current inspection workbook save before opening a draft.")
-        plan = _plan_from_draft(draft["plan"])
+        plan = plan_from_dict(draft["plan"])
         batch = Batch(**draft["batch"])
-        path = Path(draft["job_path"]) if draft["job_path"] is not None else None
+        key = draft["job_path"]
         signature = draft["source_signature"]
-        if signature is not None:
-            if not isinstance(signature, list) or len(signature) != 2 or not all(
-                isinstance(value, int) for value in signature
-            ):
-                raise ValueError("The inspection draft has an invalid workbook version.")
-            signature = tuple(signature)
-        pending = _workbook_from_draft(draft["pending_workbook"]) if draft["pending_workbook"] is not None else None
+        if isinstance(signature, list):
+            raise ValueError(
+                "This inspection draft was kept before inspection jobs moved to the Open ERP server, so it "
+                "can't be reopened. Open the job and continue from its saved results."
+            )
+        if (key is not None and not isinstance(key, str)) or (signature is not None and not isinstance(signature, str)):
+            raise ValueError("The inspection draft has an invalid workbook version.")
+        pending = workbook_from_dict(draft["pending_workbook"]) if draft["pending_workbook"] is not None else None
         if pending is not None and not self.requires_asset_category:
             raise ValueError("A temporary in-process check cannot recover a job workbook write.")
         index, state, active = draft["current_index"], draft["state"], draft["active"]
@@ -572,32 +558,30 @@ class InspectionPanel(QWidget):
             raise ValueError("The inspection draft has inconsistent activation information.")
         if draft["completion_pending"] and (not active or index != len(plan.characteristics)):
             raise ValueError("The inspection draft has inconsistent completion information.")
-        if pending is not None and (path is None or pending.batch.batch_id != batch.batch_id):
+        if pending is not None and (key is None or pending.batch.batch_id != batch.batch_id):
             raise ValueError("The pending workbook does not match the inspection draft.")
 
-        workbook = None
-        actual_signature = None
-        if path is not None:
+        job = None
+        if key is not None:
             if signature is None:
                 raise ValueError("The inspection draft has no original workbook version.")
-            actual_signature = file_signature(path)
-            if actual_signature is None:
-                raise ValueError("The inspection workbook is missing or unavailable; the draft was kept.")
-            workbook = load_workbook_data(path)
-            if file_signature(path) != actual_signature:
-                raise ValueError("The inspection workbook changed while opening the draft.")
-            if workbook.batch.batch_id != batch.batch_id:
+            if self.client is None:
+                raise ValueError("Connect to the workspace that keeps this inspection job, then open the draft.")
+            job = job_store.read(self.client, key)
+            if job.workbook.batch.batch_id != batch.batch_id:
                 raise ValueError("The inspection workbook belongs to a different job.")
-            if pending is not None and pending == workbook:
+            if pending is not None and pending == job.workbook:
                 pending = None
-            elif actual_signature != signature:
+            elif job.sha256 != signature:
                 raise ValueError("The inspection workbook changed; the draft was kept to avoid overwriting it.")
         elif signature is not None:
             raise ValueError("The inspection draft has inconsistent workbook information.")
 
         if self.restore_context is not None:
-            self.restore_context(self, path, workbook)
-        self.set_job(plan, batch, path)
+            self.restore_context(self, key, job)
+        self.set_job(
+            plan, batch, key, local_path=job_store.local_path(self.client, key), version=job.sha256 if job else None,
+        )
         self.active = active
         self.state = state
         self.equipment_reviewed = draft["equipment_reviewed"]
@@ -613,8 +597,8 @@ class InspectionPanel(QWidget):
         self._hold_recovered_timer = True
         self._recovered_completion_pending = draft["completion_pending"]
         if pending is not None:
-            self._workbook, self._workbook_path = pending, path
-            self._workbook_signature = actual_signature
+            self._workbook, self._workbook_path = pending, key
+            self._workbook_signature = job.sha256
             self._save_error = RuntimeError("Recovered inspection results have not been saved.")
             self._recovery_pending = True
             self.recover_button.show()
@@ -818,8 +802,13 @@ class InspectionPanel(QWidget):
         self.next_part_button.setEnabled(False)
         self.last_part_button.setEnabled(False)
 
-    def set_job(self, plan: InspectionPlan, batch: Batch, job_path: Path | None = None) -> None:
-        """Load a job without starting inspection until the tab is selected."""
+    def set_job(
+        self, plan: InspectionPlan, batch: Batch, job_path: str | None = None, *, local_path: Path | None = None,
+        version: str | None = None,
+    ) -> None:
+        """Load a job without starting inspection until the tab is selected. ``job_path`` names the job on the
+        server, ``version`` is the version its plan and batch came from and ``local_path`` is where this PC
+        sees it (None when it can't see the document folder)."""
         if self._recovery_pending:
             raise RuntimeError("Save the recovered inspection results before changing jobs.")
         self.capture.invalidate("Job changed; capture cancelled.")
@@ -833,12 +822,13 @@ class InspectionPanel(QWidget):
         self.plan = plan
         self.batch = batch
         self.job_path = job_path
+        self.local_job_path = local_path
         self.setEnabled(True)
-        self._loaded_signature = file_signature(job_path) if job_path is not None else None
+        self._loaded_signature = version if job_path is not None else None
         self._restored_unsaved = False
         self._recovered_completion_pending = False
         self._hold_recovered_timer = False
-        self.source.setText(str(job_path) if job_path else "Not specified")
+        self.source.setText(job_path or "Not specified")
         self.active = False
         self.state = "Ready"
         self.equipment_button.setEnabled(bool(plan.characteristics))
@@ -852,7 +842,7 @@ class InspectionPanel(QWidget):
         self.capture.refresh()
 
     def production_counts_saved(
-        self, path: Path, counts: ProductionCounts, previous: tuple[int, int], saved: tuple[int, int] | None,
+        self, path: str, counts: ProductionCounts, previous: str, saved: str | None,
     ) -> None:
         """Advance only our own matching draft/cache version, without restarting inspection."""
         if self.job_path != path or self.batch is None:
@@ -884,6 +874,7 @@ class InspectionPanel(QWidget):
         self.part_has_skipped_result = False
         self.active = False
         self.job_path = None
+        self.local_job_path = None
         self.setEnabled(True)
         self._loaded_signature = None
         self._restored_unsaved = False
@@ -981,30 +972,30 @@ class InspectionPanel(QWidget):
             )
 
     # -- workbook ------------------------------------------------------------------------
-    # The job workbook is kept in memory and written in the background, since a full save of a
-    # large workbook takes about a second. Changes are made to a copy and kept only once queued,
-    # so a cancelled entry never reaches the file; every write is the complete workbook, so a
-    # failed write is caught up by the next one.
+    # The job workbook is kept in memory and saved to the server in the background, since a full save of
+    # a large workbook takes about a second. Changes are made to a copy and kept only once queued, so a
+    # cancelled entry never reaches the job; every save is the complete workbook, so a failed save is
+    # caught up by the next one.
 
     def _job_workbook(self):
         if self._recovery_pending:
             raise RuntimeError("Save the recovered inspection results before recording more measurements.")
-        path = self.job_path
-        if self._workbook is not None and self._workbook_path == path:
+        key = self.job_path
+        if self._workbook is not None and self._workbook_path == key:
             if self._save_future is not None and not self._save_future.done():
                 return self._workbook
             self._settle_workbook_save()
-            if self._save_error is not None or file_signature(path) == self._workbook_signature:
+            # Another PC (such as the Shop Board saving counts) may have saved the job since.
+            if self._save_error is not None or job_store.current_version(self.client, key) == self._workbook_signature:
                 return self._workbook
-        self._workbook = load_workbook_data(path)
-        self._workbook_path = path
-        self._workbook_signature = file_signature(path)
+        job = job_store.read(self.client, key)
+        self._workbook, self._workbook_path, self._workbook_signature = job.workbook, key, job.sha256
         return self._workbook
 
     def _queue_workbook_save(self, inspection) -> None:
         self._workbook = inspection
         self._workbook_path = self.job_path
-        self._save_future = save_workbook_in_background(self.job_path, inspection)
+        self._save_future = job_store.save_in_background(self.client, self.job_path, inspection)
         if not self.save_timer.isActive():
             self.save_timer.start(SAVE_POLL_MS)
 
@@ -1062,14 +1053,22 @@ class InspectionPanel(QWidget):
         if self._workbook_path is None or self._workbook is None or self._workbook_signature is None:
             QMessageBox.critical(self, "Recover Inspection Results", "The recovered workbook is unavailable.")
             return
-        if file_signature(self._workbook_path) != self._workbook_signature:
+        try:
+            changed = job_store.current_version(self.client, self._workbook_path) != self._workbook_signature
+        except RuntimeError as error:
+            QMessageBox.critical(
+                self, "Recover Inspection Results",
+                f"Could not reach the inspection job:\n{error}\n\nThe recovered results remain in this window.",
+            )
+            return
+        if changed:
             QMessageBox.critical(
                 self, "Recover Inspection Results",
                 "The inspection workbook changed. The recovered results remain in this window; do not close it.",
             )
             return
-        self._save_future = save_workbook_in_background(
-            self._workbook_path, self._workbook, expected_signature=self._workbook_signature,
+        self._save_future = job_store.save_in_background(
+            self.client, self._workbook_path, self._workbook, self._workbook_signature,
         )
         self.recover_button.setEnabled(False)
         self.keep_draft_button.setEnabled(False)
@@ -1110,9 +1109,9 @@ class InspectionPanel(QWidget):
             logger.error("Inspection workbook save failed: %s", self._workbook_path, exc_info=error)
             answer = QMessageBox.warning(
                 self, "Measurement Save Error",
-                f"Could not save the inspection workbook:\n{error}\n\n"
-                "The results are still held in this window. If the workbook is open in Excel, "
-                "close it, then Retry.\n"
+                f"Could not save the inspection job:\n{error}\n\n"
+                "The results are still held in this window. Check the connection to the Open ERP server, "
+                "then Retry.\n"
                 + ("Cancel keeps Open ERP open with these unsaved results." if closing else
                    "Cancel discards these unsaved results." if leaving else
                    "Cancel keeps them here for now; they are written with the next measurement."),
@@ -1123,7 +1122,7 @@ class InspectionPanel(QWidget):
                 self._save_error = error
                 return
             try:
-                self._workbook_signature = file_signature(save_workbook_data(self._workbook_path, self._workbook))
+                self._workbook_signature = job_store.save(self.client, self._workbook_path, self._workbook).sha256
             except Exception as retry_error:  # the same writer errors as the background save
                 error = retry_error
                 continue
@@ -1284,8 +1283,7 @@ class InspectionPanel(QWidget):
                     if existing.balloon in assignments:
                         self._copy_asset_assignment(assignments[existing.balloon], existing)
                 if wait_for_save:
-                    path = save_workbook_data(self.job_path, inspection)
-                    self._workbook_signature = file_signature(path)
+                    self._workbook_signature = job_store.save(self.client, self.job_path, inspection).sha256
                     self._workbook, self._workbook_path = inspection, self.job_path
                     self._save_future = self._save_error = None
                 else:
@@ -1403,7 +1401,7 @@ class InspectionPanel(QWidget):
             self.part_id.setText(f"{batch.batch_id}-001")
         try:
             self._resume_saved_progress()
-        except (ExcelStorageError, OSError, RuntimeError, ValueError, BadZipFile, ParseError) as error:
+        except WORKBOOK_ERRORS as error:
             self.active = False
             self.state = "Ready"
             self.set_progress("Could not resume the saved inspection. Correct the workbook issue and try again.")
@@ -1417,7 +1415,7 @@ class InspectionPanel(QWidget):
     def _resume_saved_progress(self) -> None:
         if not self.job_path or self.part_id.text().strip() != f"{self.batch.batch_id}-001":
             return
-        workbook = load_workbook_data(self.job_path)
+        workbook = job_store.read(self.client, self.job_path).workbook
         measurements = [item for item in workbook.measurements if item.batch_id == self.batch.batch_id]
         if not measurements:
             return
@@ -1459,7 +1457,7 @@ class InspectionPanel(QWidget):
     # -- drawings ------------------------------------------------------------------------
 
     def inspection_pdf_path(self) -> Path | None:
-        return plan_pdf_path(self.plan, self.job_path)
+        return plan_pdf_path(self.plan, self.local_job_path)
 
     def open_inspection_pdf(self) -> None:
         """Open the plan PDF with the operating system's default viewer."""
@@ -1560,8 +1558,8 @@ class InspectionPanel(QWidget):
 
         characteristic = self.characteristics[self.current_index]
         image = Path(characteristic.image) if characteristic.image else None
-        if image is not None and not image.is_absolute() and self.job_path:
-            image = Path(self.job_path).parent / image
+        if image is not None and not image.is_absolute() and self.local_job_path:
+            image = self.local_job_path.parent / image
         self.image_panel.show_image(image or "")
         self.refresh_asset_tag_options(reload=False)
         self._set_value("Balloon", str(characteristic.balloon))
@@ -2040,7 +2038,7 @@ class InspectionPanel(QWidget):
                 part.status = part_status
                 part.completed_at = timestamp
             self._queue_workbook_save(inspection)
-        except (ExcelStorageError, OSError) as error:
+        except WORKBOOK_ERRORS as error:
             self.state = "Paused"
             self.set_progress("Could not mark the part complete. Correct the workbook issue before continuing.")
             QMessageBox.critical(self, "Part Save Error", f"Could not mark {part_id} {part_status}:\n{error}")

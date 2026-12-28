@@ -7,16 +7,19 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NamedTuple
 from zipfile import BadZipFile
 
 from part_builder.folders import ensure_part_build_folder
+from part_builder.part_model import PartBuild
+from po_builder.po_model import PurchaseOrder
 from qms_common.document_store import current_document_root, INSPECTION_PLAN_FOLDER, rename_no_overwrite
 from qms_common.inspection_documents import PLAN_NEEDED, ExcelStorageError, ProductionCounts
 from qms_common.part_stock import part_key
 from job_traveler.job_model import Job, JobTraveler
 
 from .document_folders import find_inspection_job, inspection_filename, inspection_line_id
-from .stores import ProductionLookups, active
+from .stores import ProductionLookups, QualityStores, active
 from .modules.excel_storage import (
     Batch, InspectionPlan, InspectionWorkbook, create_workbook, file_signature, load_plan_workbook,
     load_workbook_data, wait_for_background_save, write_erp_link, write_plan_sheets, write_production_counts,
@@ -114,19 +117,37 @@ def update_job_header(path: Path, *, line_id: str = "", po_number: str,
         workbook.close()
 
 
-def sync_traveler_inspection(job: Job, traveler: JobTraveler) -> tuple[Path | None, str]:
+class InspectionSource(NamedTuple):
+    """The records and part folder a job's inspection job is made from."""
+
+    order: PurchaseOrder
+    build: PartBuild
+    root: Path
+    folder: Path
+
+
+def inspection_source(job: Job, stores: QualityStores | None = None) -> InspectionSource:
+    """Read a job's PO and part build and make its part folder, which can link the folder in the database."""
+    stores = stores or active()
+    order = stores.purchase_orders.load(job.purchase_order_id)
+    build = stores.part_builds.load(job.part_build_id)
+    if order is None or build is None:
+        raise ValueError("The saved traveler's PO or part build is unavailable.")
+    root = current_document_root()
+    return InspectionSource(order, build, root, ensure_part_build_folder(root, build))
+
+
+def sync_traveler_inspection(
+    job: Job, traveler: JobTraveler, source: InspectionSource | None = None,
+) -> tuple[Path | None, str]:
     """Called after a traveler save. Missing plans do not prevent production paperwork.
 
     Without a saved plan the job is still created, so material and counts can be recorded; the note starts
-    with `PLAN_NEEDED` until QC saves the plan and it is added to the job.
+    with `PLAN_NEEDED` until QC saves the plan and it is added to the job. The API reads the records first
+    (`inspection_source`) and passes them as `source`, so the workbooks change without reaching the database.
     """
-    order = active().purchase_orders.load(job.purchase_order_id)
-    build = active().part_builds.load(job.part_build_id)
-    if order is None or build is None:
-        raise ValueError("The saved traveler's PO or part build is unavailable.")
+    order, build, root, folder = source or inspection_source(job)
     record_id = job.entity_id if job.parent_job_id else job.purchase_order_line_item_id
-    root = current_document_root()
-    folder = ensure_part_build_folder(root, build)
     # Choose the name before checking for existing jobs, not after the potentially long search.
     target = folder / inspection_filename(job.part_number, order.display_number)
     if target.exists():

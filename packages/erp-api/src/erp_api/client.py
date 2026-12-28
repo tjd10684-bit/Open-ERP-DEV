@@ -45,6 +45,7 @@ from finance.ledger_sync import CashPosting, PostingIssue, PostingPreview
 from finance.opening_balances import OpeningBalancePreview
 from finance.tax import TaxReport, TaxRow
 from inspection_front_end.modules.asset_traceability import AssetEvidence
+from inspection_front_end.modules.excel_storage import InspectionWorkbook, workbook_from_dict, workbook_to_dict
 from inspection_tools.asset_tags import TagSettings, TypeCode
 from inspection_tools.models import CalibrationEvent, InspectionTool
 from invoicing.invoice_model import CloseoutRow, Invoice, InvoiceLineItem
@@ -68,6 +69,7 @@ from po_builder.persistence import (
 )
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
 from qms_common.database import DatabaseError
+from qms_common.inspection_documents import ProductionCounts
 from qms_common.company_profile import CompanyProfile
 from qms_common.todo_settings import TodoSettings
 from qms_common.part_stock import StockCounts, part_key
@@ -357,6 +359,61 @@ class SavedPacket:
     path: str
     size: int
     modified: str
+
+
+@dataclass(frozen=True)
+class InspectionJob:
+    """An inspection job as saved in the document folder. ``path`` names it, ``sha256`` is the version
+    read, ``line_id`` is the PO line or component job it is linked to ("" for an older job), and ``note``
+    says what preparing it did. Plan links are written from the job's folder, as stored."""
+
+    path: str
+    sha256: str
+    line_id: str
+    workbook: InspectionWorkbook
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class SavedInspectionJob:
+    """A saved inspection job's new version; ``note`` warns when Material Recall could not record its material."""
+
+    path: str
+    sha256: str
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class SyncedInspectionJob:
+    """One job's inspection job after its traveler was saved; ``path`` is None when it could not be made."""
+
+    part_number: str
+    path: str | None
+    note: str
+    ready: bool
+
+
+@dataclass(frozen=True)
+class SyncedInspectionJobs:
+    """The saved job's inspection job first, then its component jobs'; ``note`` sums them up."""
+
+    jobs: tuple[SyncedInspectionJob, ...]
+    note: str
+    ready: bool
+
+
+@dataclass(frozen=True)
+class LinkedInspectionCounts:
+    """The hand counts in the inspection job linked to a Shop Board row, at version ``sha256``."""
+
+    path: str
+    line_id: str
+    sha256: str
+    counts: ProductionCounts
+
+
+class InspectionJobChangedError(ApiError):
+    """An inspection job was not saved because it changed after it was read; read it again."""
 
 
 def is_folder_problem(error: BaseException) -> bool:
@@ -1921,6 +1978,95 @@ class ApiClient:
             return Certificate(**self._get(f"/v1/material-certificates/{quote(entity_id, safe='')}"))
         except ApiError as error:
             raise _certificate_error(error) from error
+
+    # -- Inspection jobs -----------------------------------------------------------------------------
+
+    def _jobs(self, method: str, path: str = "", **kwargs: Any) -> Any:
+        """A /v1/inspection-jobs request, turning the server's explanation into the error message."""
+        if not self._supports("inspection-jobs"):
+            raise ApiError("This Open ERP server cannot keep inspection jobs yet. Ask your administrator to update it.")
+        try:
+            return self._request(method, "/v1/inspection-jobs" + path, timeout=FILE_TIMEOUT, **kwargs)
+        except ApiError as error:
+            message = _error_message(error)
+            if error.status == 409 and _error_kind(error) == "changed":
+                raise InspectionJobChangedError(message, status=409, detail=error.detail) from error
+            if isinstance(error.detail, dict) and message and message != str(error):
+                raise ApiError(message, status=error.status, detail=error.detail) from error
+            raise
+
+    def inspection_job(self, path: str) -> InspectionJob:
+        """An inspection job as saved, named by its path in the document folder."""
+        return _inspection_job(self._jobs("GET", params={"path": path}))
+
+    def open_inspection_job(self, path: str) -> InspectionJob:
+        """Open a job, such as one chosen in the document folder, adding the plan QC saved since it was made."""
+        return _inspection_job(self._jobs("POST", "/open", payload={"path": path}))
+
+    def find_inspection_job(self, *, po_id: str = "", line_id: str = "", scan: str = "") -> InspectionJob | None:
+        """Open the job of a PO line or a scanned traveler; None while it has none."""
+        data = self._jobs("POST", "/find", payload={"po_id": po_id, "line_id": line_id, "scan": scan})
+        if not isinstance(data, dict) or "job" not in data:
+            raise ApiError("The Open ERP API returned an invalid inspection job.")
+        return None if data["job"] is None else _inspection_job(data["job"])
+
+    def prepare_inspection_job(self, *, po_id: str = "", line_id: str = "", scan: str = "") -> InspectionJob:
+        """Make, or bring up to date, the job of a PO line's or a scanned traveler's saved traveler."""
+        return _inspection_job(self._jobs("POST", "/prepare", payload={"po_id": po_id, "line_id": line_id, "scan": scan}))
+
+    def sync_inspection_jobs(self, job_id: str) -> SyncedInspectionJobs:
+        """After a traveler is saved, make or update the inspection jobs of the job and its component jobs."""
+        data = self._jobs("POST", "/sync", payload={"job_id": job_id})
+        try:
+            return SyncedInspectionJobs(
+                jobs=tuple(SyncedInspectionJob(**item) for item in data["jobs"]), note=data["note"], ready=data["ready"],
+            )
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid inspection job update.") from error
+
+    def save_inspection_job(
+        self, path: str, workbook: InspectionWorkbook, expected_sha256: str | None = None, *,
+        certificate: Certificate | None = None,
+    ) -> SavedInspectionJob:
+        """Save the whole job. With ``expected_sha256``, a job changed since that version is not saved
+        (InspectionJobChangedError); without it, the last save wins. ``certificate``, chosen in the Material
+        Library, replaces the material the job names; the server checks it and its PDF."""
+        payload = {
+            "path": path, "workbook": workbook_to_dict(workbook), "expected_sha256": expected_sha256,
+            "certificate_id": certificate.entity_id if certificate else "",
+            "certificate_version": certificate.updated_at if certificate else "",
+        }
+        data = self._jobs("PUT", payload=payload)
+        sha256 = _sha256(data)
+        return SavedInspectionJob(path=data.get("path") or path, sha256=sha256, note=data.get("note") or "")
+
+    def save_inspection_counts(
+        self, path: str, counts: ProductionCounts, expected_sha256: str, line_id: str = "",
+    ) -> str:
+        """Save a job's hand counts on the version read; answers its new version."""
+        return _sha256(self._jobs("PUT", "/counts", payload={
+            "path": path, "counts": {"parts_cut": counts.parts_cut, "finished_pieces": counts.finished_pieces},
+            "expected_sha256": expected_sha256, "line_id": line_id,
+        }))
+
+    def linked_inspection_counts(
+        self, *, part_build_id: str, part_number: str, revision: str, po_number: str, line_id: str, customer: str,
+    ) -> LinkedInspectionCounts | None:
+        """The hand counts in the job explicitly linked to a Shop Board row; None when it has none."""
+        data = self._jobs("POST", "/linked-counts", payload={
+            "part_build_id": part_build_id, "part_number": part_number, "revision": revision,
+            "po_number": po_number, "line_id": line_id, "customer": customer,
+        })
+        if data is None:
+            return None
+        try:
+            counts = data["counts"]
+            return LinkedInspectionCounts(
+                path=data["path"], line_id=data["line_id"], sha256=data["sha256"],
+                counts=ProductionCounts(counts["parts_cut"], counts["finished_pieces"]),
+            )
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned invalid inspection counts.") from error
 
     # -- Material Recall ---------------------------------------------------------------------------
 
@@ -4059,6 +4205,23 @@ def _job_certificate_link(data: object) -> JobCertificateLink | None:
         return JobCertificateLink(**{**data, "checks_passed": tuple(data["checks_passed"])})
     except (KeyError, TypeError) as error:
         raise ApiError("The Open ERP API returned an invalid job certificate.") from error
+
+
+def _inspection_job(data: object) -> InspectionJob:
+    try:
+        return InspectionJob(
+            path=data["path"], sha256=data["sha256"], line_id=data["line_id"],
+            workbook=workbook_from_dict(data["workbook"]), note=data.get("note", ""),
+        )
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ApiError("The Open ERP API returned an invalid inspection job.") from error
+
+
+def _sha256(data: object) -> str:
+    sha256 = data.get("sha256") if isinstance(data, dict) else None
+    if not isinstance(sha256, str) or not sha256:
+        raise ApiError("The Open ERP API returned an invalid inspection job save.")
+    return sha256
 
 
 def _error_kind(error: ApiError) -> str:

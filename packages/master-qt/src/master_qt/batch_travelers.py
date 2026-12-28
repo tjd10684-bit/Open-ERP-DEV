@@ -10,15 +10,13 @@ from pathlib import Path, PurePosixPath
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QTableWidgetItem, QVBoxLayout, QWidget
 
 from erp_api.client import ApiClient, ApiError, RemoteProductionLookups, is_folder_problem
-from job_traveler.job_model import Job, JobTraveler
+from job_traveler.job_model import Job
 from job_traveler.po_review import CREATE, PDF_ONLY, SKIP, UPDATE, BatchLine, BatchPlan, ReviewStore
 from part_builder.part_model import PartBuild
 from po_builder.po_model import PurchaseOrder
 from qms_common.database import DatabaseError
 from qms_common.document_store import DocumentStoreError
-from qms_common.inspection_documents import inspection_ready
 
-from .requests import api_context
 from .widgets import hint, table
 
 FAILURES = (DatabaseError, DocumentStoreError, OSError, RuntimeError, ValueError)
@@ -49,22 +47,19 @@ def obsolete_builds(client: ApiClient, build_id: str) -> list[PartBuild]:
     return [build for build, _quantity in root.component_requirements(load) if build.is_obsolete]
 
 
-def sync_inspection(client: ApiClient, job: Job, traveler: JobTraveler, inspection_open: bool) -> tuple[str, bool]:
-    """Bring the job's inspections up to date with its saved traveler: (what happened, whether all are ready).
+def sync_inspection(client: ApiClient, job: Job, inspection_open: bool) -> tuple[str, bool]:
+    """Have the server bring the job's inspections up to date with its saved traveler: (what happened, whether
+    all are ready).
 
     Parts without a saved inspection plan still get an inspection job, flagged as waiting for QC's plan.
     """
     if inspection_open:
         return "Inspection open. Close the job and Update Traveler to sync inspection.", False
-    from master_front_end import module_registry
-
     try:
-        with api_context(client):
-            module_registry.set_api_client(client)
-            path, note = module_registry._sync_traveler_inspection(job, traveler)
-        return note, inspection_ready(path, note)
+        synced = client.sync_inspection_jobs(job.entity_id)
     except (RuntimeError, ValueError, OSError) as error:
         return f"Inspection not synced: {error}", False
+    return synced.note, synced.ready
 
 
 def write_pdfs(
@@ -113,11 +108,11 @@ def run_line(
         if not item.version or item.action == SKIP:
             raise ValueError("Review the line before running it.")
         if item.action in (CREATE, UPDATE):
-            job, traveler = store.save_reviewed(
+            job, _traveler = store.save_reviewed(
                 order.entity_id, item.line_id, item.traveler_id, reviewed_version=item.version,
             )
             result.done = "Created" if item.action == CREATE else "Updated"
-            note, synced = sync_inspection(client, job, traveler, inspection_open)
+            note, synced = sync_inspection(client, job, inspection_open)
             if not synced:
                 result.problems.append(note)
         elif item.action == PDF_ONLY and item.job is not None:

@@ -1,7 +1,6 @@
 """Production hand counts shared by Quality Builder and the Shop Board."""
 
 from collections.abc import Callable
-from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -9,12 +8,12 @@ from PySide6.QtWidgets import (
 )
 
 from erp_api.client import ApiClient, RemoteProductionLookups
-from inspection_front_end.document_folders import inspection_line_id
-from inspection_front_end.modules.excel_storage import Batch, InspectionWorkbook, load_workbook_data
+from inspection_front_end.modules.excel_storage import Batch, InspectionWorkbook
 from inspection_front_end.traveler_jobs import ordered_quantity
 from job_traveler.stock_check import stock_status
 from qms_common.inspection_documents import ProductionCounts
 
+from . import job_store
 from .editing import ValidatedDialog, button
 from .requests import RequestOwner
 from .widgets import ElidedLabel, hint, set_style_property
@@ -77,7 +76,7 @@ class StockAndScrap(RequestOwner, QGroupBox):
     def __init__(self, client: ApiClient | None, edit: Callable[[bool], None]) -> None:
         super().__init__("Stock and Scrap")
         self.client = client
-        self.path: Path | None = None
+        self.path: str | None = None  # the job's path in the document folder, which names it on the server
         self.batch: Batch | None = None
         self.ordered: int | None = None
         self.customer = ""
@@ -112,12 +111,12 @@ class StockAndScrap(RequestOwner, QGroupBox):
     def counts(self) -> ProductionCounts:
         return self.batch.counts if self.batch else ProductionCounts()
 
-    def set_job(self, path: Path | None, workbook: InspectionWorkbook | None) -> None:
+    def set_job(self, path: str | None, workbook: InspectionWorkbook | None, line_id: str = "") -> None:
         self._generation += 1
         self.path = path
         self.batch = workbook.batch if workbook else None
         self.customer = workbook.plan.customer if workbook else ""
-        self.line_id = ""
+        self.line_id = line_id
         self.stock_date.setText("")
         self.order.setText("")
         self.stock.setToolTip("")
@@ -164,19 +163,20 @@ class StockAndScrap(RequestOwner, QGroupBox):
         self.stock.setText("Checking...")
 
         def read():
-            counts = batch.counts
+            counts, link = batch.counts, previous_link
             if reload_counts:
                 # A Saw or Inspection move may have saved counts while Job Info was hidden.
-                job = load_workbook_data(path)
-                current = job.batch
-                if (current.batch_id, current.po_number, current.part_number, current.revision, job.plan.customer) != (
+                job = job_store.read(client, path)
+                current = job.workbook.batch
+                if (current.batch_id, current.po_number, current.part_number, current.revision,
+                        job.workbook.plan.customer) != (
                     batch.batch_id, batch.po_number, batch.part_number, batch.revision, customer,
                 ):
                     raise ValueError("The inspection job changed. Reload the workbook.")
                 counts = current.counts
-            link = inspection_line_id(path)
-            if previous_link and previous_link != link:
-                raise ValueError("The inspection link changed. Reload the workbook.")
+                if previous_link and previous_link != job.line_id:
+                    raise ValueError("The inspection link changed. Reload the workbook.")
+                link = job.line_id
             ordered, order_error = None, ""
             try:
                 ordered = ordered_quantity(RemoteProductionLookups(client), link, customer, batch)

@@ -595,9 +595,14 @@ def test_material_recall_finds_jobs_by_tag_or_library_and_opens_them(app, shop, 
         recall.open_job_button.click()
         wait_for(app, recall)
         quality = window.pages["inspection_front_end"]
-        assert window.stack.currentWidget() is quality and quality.job_info.current_job_path.samefile(job), (
-            recall.status.text()
-        )
+        deadline = time.monotonic() + 12
+        while quality.job_info.busy and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        app.processEvents()
+        current = quality.job_info.current_job_path
+        assert window.stack.currentWidget() is quality and current, recall.status.text()
+        assert (document_store.current_document_root() / current).samefile(job)
         assert shown == ["Job Loaded"]
 
         window.open_module("material_planner")

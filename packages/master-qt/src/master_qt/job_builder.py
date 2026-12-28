@@ -583,7 +583,7 @@ class JobBuilderPage(RequestOwner, QScrollArea):
                 received_overrides=received_overrides or None,
                 allow_component_removal=bool(removed_components),
             )
-            note, _synced = sync_inspection(client, job, traveler, inspection_open)
+            note, _synced = sync_inspection(client, job, inspection_open)
             folder_plan = plan_job_folder_move(client, job) if traveler_id else None
             return job, traveler, note, folder_plan
 

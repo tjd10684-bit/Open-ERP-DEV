@@ -44,6 +44,7 @@ from pydantic import BaseModel, Field
 from crystal_ball.pricing import PRICING_FOLDER
 from employee_registry.folders import ensure_employee_folder
 from employee_registry.persistence import EmployeeStore
+from inspection_front_end.job_service import is_job_workbook
 from inspection_tools.certificates import CALIBRATION_CERTIFICATES_FOLDER
 from job_traveler.folders import ensure_job_folder_by_id
 from material_certificates.persistence import LABELS_FOLDER
@@ -702,6 +703,11 @@ def register(app: FastAPI, *, server: bool) -> None:
             _require(role, root, target, parts, WRITE)
             if not parts or not target.is_file():
                 raise _not_found(path)
+            if is_job_workbook(target):
+                raise HTTPException(409, _detail(
+                    "inspection_job", "Inspection jobs are changed only in Quality Builder, so your copy was not "
+                    "sent. Make the change in Quality Builder instead.",
+                ))
             return root, parts, target, server_routes.signed_in_name(request) or ""
 
         with _file_errors():

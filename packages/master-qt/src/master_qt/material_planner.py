@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
-from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
@@ -186,7 +185,7 @@ class MaterialPlannerPage(BuilderPage):
 
     def __init__(
         self, client: ApiClient | None = None, *, open_part: Callable[[str, str, str, str], None] | None = None,
-        open_inspection: Callable[[Path], None] | None = None,
+        open_inspection: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(client)
         self.open_part = open_part

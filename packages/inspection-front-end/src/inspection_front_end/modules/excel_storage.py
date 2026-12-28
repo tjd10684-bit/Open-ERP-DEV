@@ -10,7 +10,7 @@ Requires the ``openpyxl`` package.
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 import os
 import threading
@@ -169,6 +169,27 @@ class InspectionWorkbook:
     parts: list[Part] = field(default_factory=list)
     measurements: list[Measurement] = field(default_factory=list)
     documents: list[Document] = field(default_factory=list)
+
+
+def plan_from_dict(data: dict[str, Any]) -> InspectionPlan:
+    """A plan sent as JSON, such as in a recovery draft or an API request."""
+    values = dict(data)
+    characteristics = [Characteristic(**item) for item in values.pop("characteristics")]
+    return InspectionPlan(**values, characteristics=characteristics)
+
+
+def workbook_from_dict(data: dict[str, Any]) -> InspectionWorkbook:
+    return InspectionWorkbook(
+        plan=plan_from_dict(data["plan"]),
+        batch=Batch(**data["batch"]),
+        parts=[Part(**item) for item in data["parts"]],
+        measurements=[Measurement(**item) for item in data["measurements"]],
+        documents=[Document(**item) for item in data["documents"]],
+    )
+
+
+def workbook_to_dict(inspection: InspectionWorkbook) -> dict[str, Any]:
+    return asdict(inspection)
 
 
 _MODEL_TYPES = SimpleNamespace(

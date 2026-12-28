@@ -17,7 +17,6 @@ import qtawesome  # after PySide6, so QtAwesome's qtpy layer binds to the same Q
 
 from erp_api.client import ApiClient, RemoteCrystalBallStore, RemoteQuoteFollowUpStore
 from erp_api.blankets import RemoteBlanketActions
-from master_front_end import module_registry
 from master_schedule.blanket_traveler import save_to_downloads
 from master_schedule.board_model import STAGES, BoardCard
 from master_schedule.calendar_model import (
@@ -33,7 +32,6 @@ from master_schedule.schedule_model import (
     OrderProgress, ScheduleRow, apply_stock, blanket_lines, filter_rows, highest_priority_tag,
     manual_status_choices, sort_key, summarize, summarize_blankets,
 )
-from qms_common.inspection_documents import inspection_ready
 from qms_common.part_stock import StockCounts
 
 from .flow_layout import flow_row, labelled
@@ -43,7 +41,6 @@ from .generated_files import GeneratedFilesDialog
 from .kanban_board import Board, KanbanBoard, UndoBar, drop_choices, needs_invoice, read_board
 from .part_search import PART_LINK_ROLE, OpenPart, bind_part_menu
 from .toggle_switch import ToggleSwitch
-from .requests import api_context
 from .widgets import PageLayout, SortItem, bold, colors_for, hint, restyle, segmented, set_notice, tree, tree_items
 
 ANY = "(All)"
@@ -1287,16 +1284,14 @@ class MasterSchedulePage(_PlanningPage):
 
         def sync_inspections():
             notes = []
-            with api_context(client):
-                module_registry.set_api_client(client)
-                for planned in plan.jobs:
-                    job, traveler = planned.tree.job, planned.tree.traveler
-                    try:
-                        path, note = module_registry._sync_traveler_inspection(job, traveler)
-                        if not inspection_ready(path, note):
-                            notes.append(f"{job.part_number}: {note}")
-                    except (RuntimeError, OSError, ValueError) as error:
-                        notes.append(f"{job.part_number}: {error}")
+            for planned in plan.jobs:
+                job = planned.tree.job
+                try:
+                    synced = client.sync_inspection_jobs(job.entity_id)
+                    if not synced.ready:
+                        notes.append(f"{job.part_number}: {synced.note}")
+                except (RuntimeError, OSError, ValueError) as error:
+                    notes.append(f"{job.part_number}: {error}")
             return notes
 
         self.board.launch(sync_inspections, finish, lambda error: finish([str(error)]))

@@ -1,7 +1,8 @@
 """Qt Quality Builder: open saved inspection jobs, inspect parts and generate the reports.
 
 Job Info opens a saved job (Load Job, Choose PO / Inspection or a traveler scan) and the Inspection Plan
-tab shows its plan read-only. New jobs use an existing plan; results stay in the shared workbook.
+tab shows its plan read-only. New jobs use an existing plan; results stay in the shared workbook, which
+the Open ERP server keeps: this PC reads and saves jobs through the API (see job_store).
 """
 
 from __future__ import annotations
@@ -11,41 +12,33 @@ import copy
 from dataclasses import astuple
 from datetime import date, datetime
 import logging
-import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import posixpath
 from uuid import UUID
-from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
-    QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget,
+    QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStyle,
+    QTabWidget, QVBoxLayout, QWidget,
 )
 
-from erp_api.client import ApiClient, RemoteJobReviewStore
-from inspection_front_end.document_folders import (
-    existing_part_folder, find_inspection_job, inspection_line_id, link_from_job,
-)
-from inspection_front_end.modules.excel_storage import (
-    Document, ExcelStorageError, InspectionWorkbook, file_signature, load_workbook_data, save_workbook_data,
-)
+from erp_api.client import ApiClient, InspectionJob
+from inspection_front_end.modules.excel_storage import Document, InspectionWorkbook
 from inspection_front_end.stores import active
-from inspection_front_end.traveler_jobs import adopt_waiting_plan, sync_traveler_inspection, update_production_counts
-from job_traveler import po_review
-from job_traveler.scanning import traveler_id_from_scan
 from master_front_end import __version__, module_registry
 from material_certificates.labels import certificate_id_from_scan
 from material_certificates.persistence import Certificate
-from qms_common.document_store import DocumentRootNotConfigured, current_document_root, to_relative
+from qms_common.document_store import DocumentStoreError, is_root_relative
 from qms_common.inspection_documents import ProductionCounts
 from qms_common.measurement_modules.host import start_measurement_modules
 from qms_common.number_input import positive_whole_number
 
+from . import job_store, opened_files
 from .date_field import DateField
 from .editing import button, edit_fields
 from .flow_layout import columns, flow_row
-from .material_certificates import MaterialPicker
+from .material_certificates import MaterialPicker, certificate_copy
 from .opening import open_document
 from .production_counts import CountDialog, StockAndScrap
 from .quality_in_process import InProcessPanel
@@ -63,8 +56,8 @@ CONNECTED_NOTICE = (
     "are saved in the inspection workbook."
 )
 NO_WORKSPACE = (
-    "No workspace connected. Load Job opens a saved inspection workbook; PO lines and traveler scans need a "
-    "workspace."
+    "No workspace connected. Inspection jobs are kept on the Open ERP server, so connect to a workspace "
+    "to open one."
 )
 SCAN_HINT = "Scan a traveler QR, then press Enter or Use Traveler."
 OPENED = "Opened the existing inspection job; measurements preserved."
@@ -76,7 +69,6 @@ WAITING_FOR_PLAN = (
     "This job has no inspection plan yet. Material, counts and job details can be recorded now; "
     "parts can be measured once QC saves the inspection plan."
 )
-CUSTOMER_MISMATCH = "The linked build's customer differs from the PO. Correct the build link first."
 CHANGE_PLAN = "Changing the inspection plan will clear the current plan and job information. Continue?"
 PO_PROMPT = (
     "Choose a PO line to open its inspection or prepare a new one. Uncheck the filter to show closed lines."
@@ -85,145 +77,21 @@ PO_COLUMNS = (
     ("PO", "po"), ("Customer", "customer"), ("Part", "part"), ("Rev", "revision"), ("Qty", "quantity"),
     ("Line", "line"), ("Status", "status"),
 )
-Found = tuple[Path, InspectionWorkbook]
 
 
-# -- background lookups (run inside api_context on a worker thread) ----------------------------
+def document_key(job_key: str, link: str) -> str:
+    """A document linked from a job, as its path in the document folder; an older absolute link as is."""
+    if not is_root_relative(link):
+        return link
+    return posixpath.normpath(posixpath.join(posixpath.dirname(job_key), link.replace("\\", "/")))
 
 
-def read_job(path: Path) -> InspectionWorkbook:
+def is_library_id(document_id: str) -> bool:
+    """Whether a job's certificate is a Material Library entry, rather than a PDF copied beside an older job."""
     try:
-        return load_workbook_data(path)
-    except (BadZipFile, ParseError) as error:
-        raise ExcelStorageError(f"Cannot read inspection workbook {path}:\n{error}") from error
-
-
-def open_job(path: Path) -> InspectionWorkbook:
-    """Read a job, first adding the inspection plan QC has saved since the job was made without one."""
-    inspection = read_job(path)
-    if inspection.plan.characteristics:
-        return inspection
-    try:
-        if adopt_waiting_plan(path, inspection):
-            return read_job(path)
-    except (BadZipFile, ParseError, ExcelStorageError, OSError, ValueError):
-        logger.warning("Could not add the saved inspection plan to %s", path, exc_info=True)
-    return inspection
-
-
-def record_material(client: ApiClient, path: Path, workbook: InspectionWorkbook) -> str:
-    """Tell Material Recall which certificate a saved job names; returns a warning, or "" when done.
-
-    Older jobs name a PDF copied beside the workbook instead of a Material Library certificate;
-    Rebuild Index matches those by the PDF's contents, so they are left to it."""
-    ids = [d.document_id for d in workbook.documents if d.document_type == "Material Certificate"]
-    try:
-        if len(ids) > 1 or (ids and str(UUID(ids[0])) != ids[0].lower()):
-            return ""
+        return str(UUID(document_id)) == document_id.lower()
     except ValueError:
-        return ""
-    batch, plan = workbook.batch, workbook.plan
-    try:
-        relative = to_relative(current_document_root(), path)
-        if relative is None:
-            return ""
-        client.record_inspection_certificate(
-            relative, ids[0] if ids else "", record_id=inspection_line_id(path), po_number=batch.po_number,
-            customer=plan.customer, part_number=batch.part_number or plan.part_number,
-            revision=batch.revision or plan.revision, quantity=batch.expected_quantity,
-            inspection_date=batch.inspection_date,
-        )
-    except (RuntimeError, OSError, ValueError) as error:
-        logger.warning("Material Recall could not record %s", path, exc_info=True)
-        return f"Job saved, but Material Recall could not record its material ({error}). Use Rebuild Index there."
-    return ""
-
-
-def inspection_for_line(order_id: str, line_id: str) -> Found | None:
-    """The saved inspection for a PO line, or None when an open line has none yet."""
-    stores = active()
-    order, line = stores.production.load_line(order_id, line_id)
-    build = po_review.build_for_line(line, store=stores.part_builds)
-    if build.customer.strip().casefold() != order.customer.strip().casefold():
-        raise ValueError(CUSTOMER_MISMATCH)
-    folder = existing_part_folder(build)
-    existing = (
-        find_inspection_job(folder, line.part_number, line.revision, order.display_number, line.entity_id)
-        if folder is not None else None
-    )
-    if existing is None:
-        if line.entity_id in stores.purchase_orders.closed_line_ids():
-            raise ValueError("No saved inspection was found for this closed PO line.")
-        return None
-    identity = (line.part_number.strip().casefold(), line.revision.strip().casefold())
-    matching = [
-        item for item in order.line_items
-        if (item.part_number.strip().casefold(), item.revision.strip().casefold()) == identity
-    ]
-    if len(matching) > 1 and not inspection_line_id(existing):
-        raise ValueError(
-            f"Several PO lines share this part and revision, and the inspection has no "
-            f"PO-line link:\n{existing}\nUse Load Job to review the file before choosing a line."
-        )
-    return existing, open_job(existing)
-
-
-def inspection_for_traveler(scan: str) -> Found | None:
-    """The saved inspection behind a scanned traveler, or None when its job has none yet."""
-    stores = active()
-    production = stores.production
-    traveler_id = traveler_id_from_scan(scan)
-    job, _traveler = production.require_current(traveler_id)
-    root_job = production.top_level_job(job.entity_id)
-    if root_job is None or not root_job.purchase_order_line_item_id:
-        raise ValueError("This traveler is not linked to an assembly PO line.")
-    version = production.source_version(root_job.purchase_order_id, root_job.purchase_order_line_item_id)
-    po, line = production.load_line(root_job.purchase_order_id, root_job.purchase_order_line_item_id)
-    if line.entity_id in stores.purchase_orders.closed_line_ids():
-        raise ValueError("This PO line is closed. Reopen it before starting a new inspection job.")
-    build = (
-        stores.part_builds.load(job.part_build_id) if job.parent_job_id
-        else po_review.build_for_line(line, store=stores.part_builds)
-    )
-    if build is None:
-        raise ValueError("The part build for this traveler is no longer available.")
-    if build.customer.strip() and build.customer.strip().casefold() != po.customer.strip().casefold():
-        raise ValueError(CUSTOMER_MISMATCH)
-    folder = existing_part_folder(build)
-    existing = (
-        find_inspection_job(
-            folder, job.part_number, job.revision, po.display_number,
-            job.purchase_order_line_item_id or job.entity_id, allow_legacy=not job.parent_job_id,
-        )
-        if folder is not None else None
-    )
-    if existing is None:
-        return None
-    production.require_current(traveler_id)
-    if production.source_version(po.entity_id, line.entity_id) != version:
-        raise ValueError("The PO or traveler changed. Scan again to review the latest data.")
-    return existing, open_job(existing)
-
-
-def prepare_inspection(client: ApiClient, order_id: str, line_id: str, scan: str = "") -> Found:
-    stores = active()
-    if scan:
-        job, traveler = stores.production.require_current(traveler_id_from_scan(scan))
-        root = stores.production.top_level_job(job.entity_id)
-        if not root:
-            raise ValueError("This traveler has no top-level job.")
-        order_id, line_id = root.purchase_order_id, root.purchase_order_line_item_id
-    else:
-        review = RemoteJobReviewStore(client).review_line(order_id, line_id)
-        if not review.tree or review.changes:
-            raise ValueError("Review the build and traveler in Job Builder before preparing an inspection.")
-        job, traveler = review.job or review.tree.job, review.traveler or review.tree.traveler
-    if line_id in stores.purchase_orders.closed_line_ids():
-        raise ValueError("Reopen the closed PO line before creating an inspection.")
-    path, note = sync_traveler_inspection(job, traveler)
-    if not path:
-        raise ValueError(note)
-    return path, read_job(path)
+        return False
 
 
 def start_measurement_helpers() -> None:
@@ -274,6 +142,84 @@ def group(title: str) -> tuple[QGroupBox, QFormLayout]:
     return box, fields
 
 
+class JobBrowser(RequestOwner, QDialog):
+    """Load Job's file picker: the folders and job workbooks in the server's document folder."""
+
+    def __init__(self, parent: QWidget, client: ApiClient, folder: str = "") -> None:
+        super().__init__(parent)
+        self.client = client
+        self.folder = ""
+        self.selected: str | None = None
+        self.setWindowTitle("Select Existing PO Inspection")
+        self.resize(560, 420)
+        layout = QVBoxLayout(self)
+        top = QHBoxLayout()
+        self.up_button = QPushButton("Up")
+        self.up_button.clicked.connect(lambda: self.show_folder(posixpath.dirname(self.folder)))
+        self.location = ElidedLabel()
+        self.location.setAccessibleName("Folder")
+        top.addWidget(self.up_button)
+        top.addWidget(self.location, 1)
+        layout.addLayout(top)
+        self.entries = QListWidget()
+        self.entries.setAccessibleName("Folders and inspection jobs")
+        self.entries.itemActivated.connect(self._choose)
+        self.entries.currentItemChanged.connect(self._update_buttons)
+        layout.addWidget(self.entries, 1)
+        self.status = hint("")
+        layout.addWidget(self.status)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Open | QDialogButtonBox.StandardButton.Cancel)
+        self.open_button = buttons.button(QDialogButtonBox.StandardButton.Open)
+        buttons.accepted.connect(lambda: self._choose(self.entries.currentItem()))
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.show_folder(folder)
+
+    def show_folder(self, folder: str) -> None:
+        if self.busy:
+            return
+        client = self.client
+        self.entries.clear()
+        self.up_button.setEnabled(False)
+        self.status.setText("Loading...")
+        self.launch(lambda: client.list_files(folder), lambda entries: self._listed(folder, entries), self._failed)
+
+    def _listed(self, folder: str, entries: list) -> None:
+        self.folder = folder
+        self.location.setText(folder or "Document folder")
+        style = self.style()
+        for entry in entries:
+            if not entry.is_folder and (not entry.name.lower().endswith(".xlsx") or entry.name.startswith("~$")):
+                continue
+            icon = style.standardIcon(
+                QStyle.StandardPixmap.SP_DirIcon if entry.is_folder else QStyle.StandardPixmap.SP_FileIcon
+            )
+            item = QListWidgetItem(icon, entry.name)
+            item.setData(Qt.ItemDataRole.UserRole, (entry.path, entry.is_folder))
+            self.entries.addItem(item)
+        self.up_button.setEnabled(bool(folder))
+        self.status.setText("" if self.entries.count() else "No folders or inspection workbooks here.")
+        self._update_buttons()
+
+    def _failed(self, error: Exception) -> None:
+        self.up_button.setEnabled(bool(self.folder))
+        self.status.setText(str(error))
+        self._update_buttons()
+
+    def _update_buttons(self, *_args) -> None:
+        self.open_button.setEnabled(not self.busy and self.entries.currentItem() is not None)
+
+    def _choose(self, item: QListWidgetItem | None) -> None:
+        if item is None or self.busy:
+            return
+        path, is_folder = item.data(Qt.ItemDataRole.UserRole)
+        if is_folder:
+            self.show_folder(path)
+            return
+        self.selected = path
+        self.accept()
+
+
 # -- Job Info -----------------------------------------------------------------------------------
 
 
@@ -287,8 +233,10 @@ class JobInfoPanel(RequestOwner, QWidget):
         super().__init__()
         self.client = client
         self.default_inspector = default_inspector
-        self.current_job_path: Path | None = None
-        self.loaded: Callable[[Path, InspectionWorkbook], None] | None = None
+        self.current_job_path: str | None = None
+        self.certificate_id = ""
+        self._browse_folder = ""
+        self.loaded: Callable[[InspectionJob], None] | None = None
         self.cleared: Callable[[], None] | None = None
         self.before_write: Callable[[], bool] = lambda: True
         self.before_save: Callable[[], bool] = lambda: True
@@ -410,7 +358,7 @@ class JobInfoPanel(RequestOwner, QWidget):
                        self.inspection_date, self.production.cut_button, self.production.finish_button):
             widget.setEnabled(workspace and not busy and self.current_job_path is not None)
         self.new_button.setEnabled(not busy)
-        self.load_button.setEnabled(not busy)
+        self.load_button.setEnabled(workspace and not busy)
         self.status.setText(status)
         self.busy_changed.emit(busy)
 
@@ -442,6 +390,7 @@ class JobInfoPanel(RequestOwner, QWidget):
 
     def clear_fields(self) -> None:
         self.current_job_path = None
+        self.certificate_id = ""
         for field in (self.po_number, self.quantity, self.cert_number, self.cert_path):
             field.clear()
         self.inspector.setText(self.default_inspector)
@@ -462,14 +411,16 @@ class JobInfoPanel(RequestOwner, QWidget):
             value.setText(getattr(document, key) if document else "")
         self.material_spec.setPlainText(document.material if document else "")
 
-    def _show(self, path: Path, inspection: InspectionWorkbook) -> None:
+    def _show(self, job: InspectionJob) -> None:
+        key, inspection = job.path, job.workbook
         batch = inspection.batch
         self._header = self._job_header(inspection)
         # A job with no inspector gets the signed-in employee, and the Inspection tab's copy of the batch
         # matches so measurements are stamped with what this form shows.
         if not batch.inspector.strip():
             batch.inspector = self.default_inspector
-        self.current_job_path = path
+        self.current_job_path = key
+        self._browse_folder = posixpath.dirname(key)
         self.po_number.setText(batch.po_number)
         self.quantity.setText(str(batch.expected_quantity))
         self.inspector.setText(batch.inspector)
@@ -478,13 +429,14 @@ class JobInfoPanel(RequestOwner, QWidget):
         document = next(
             (item for item in inspection.documents if item.document_type == "Material Certificate"), None,
         )
+        self.certificate_id = document.document_id if document else ""
         self.cert_path.setText(
-            os.path.normpath(path.parent / document.relative_path) if document and document.relative_path else ""
+            document_key(key, document.relative_path) if document and document.relative_path else ""
         )
         self._show_material(document)
         self.tag.clear()
-        self.phone_tag.set_job(path, document.document_id if document else "")
-        self.production.set_job(path, inspection)
+        self.phone_tag.set_job(job.line_id, self.certificate_id)
+        self.production.set_job(key, inspection, job.line_id)
         self._set_busy(False)
 
     @staticmethod
@@ -499,20 +451,19 @@ class JobInfoPanel(RequestOwner, QWidget):
 
     @classmethod
     def _job_for_edit(
-        cls, path: Path, header: tuple, counts: ProductionCounts,
-    ) -> tuple[tuple[int, int], InspectionWorkbook]:
-        signature = file_signature(path)
-        workbook = read_job(path)
-        if signature is None or cls._job_header(workbook) != header or workbook.batch.counts != counts:
+        cls, client: ApiClient, key: str, header: tuple, counts: ProductionCounts,
+    ) -> InspectionJob:
+        job = job_store.read(client, key)
+        if cls._job_header(job.workbook) != header or job.workbook.batch.counts != counts:
             raise ValueError("The job changed. Reload it before saving.")
-        return signature, workbook
+        return job
 
     def edit_counts(self, finish: bool) -> None:
-        path = self.current_job_path
-        if self.client is None or path is None or self.busy:
+        key, client = self.current_job_path, self.client
+        if client is None or key is None or self.busy:
             return
         expected, previous = self._header, self.production.counts
-        dialog = CountDialog(self, path.stem, previous, finish=finish)
+        dialog = CountDialog(self, PurePosixPath(key).stem, previous, finish=finish)
         accepted = dialog.exec()
         counts = dialog.result
         dialog.deleteLater()
@@ -521,13 +472,12 @@ class JobInfoPanel(RequestOwner, QWidget):
         line_id = self.production.line_id
 
         def write():
-            signature, _ = self._job_for_edit(path, expected, previous)
-            update_production_counts(path, counts, expected_signature=signature, line_id=line_id)
-            return signature, file_signature(path)
+            job = self._job_for_edit(client, key, expected, previous)
+            return job.sha256, client.save_inspection_counts(key, counts, job.sha256, line_id)
 
-        def saved(signatures) -> None:
+        def saved(versions) -> None:
             self.production.update_counts(counts)
-            self.counts_saved.emit(path, counts, *signatures)
+            self.counts_saved.emit(key, counts, *versions)
             self.status.setText("Counts saved.")
 
         self._start("Stock and Scrap", "Saving counts...", write, saved)
@@ -545,16 +495,18 @@ class JobInfoPanel(RequestOwner, QWidget):
     def save_job(self) -> None:
         """Peace of mind: results already save as they are recorded, so finish any write still waiting and
         check the job file on disk matches this screen."""
-        path = self.current_job_path
-        if self.client is None or path is None or self.busy or not self.before_save():
+        key, client = self.current_job_path, self.client
+        if client is None or key is None or self.busy or not self.before_save():
             return
         if self.inspection_date.iso_text() != self._header[6]:
             self.change_inspection_date()
             return
         expected, counts = self._header, self.production.counts
         self._start(
-            "Save Job", "Saving job...", lambda: self._job_for_edit(path, expected, counts),
-            lambda _result: self.status.setText(f"Job saved {datetime.now():%H:%M}. Everything is in {path.name}."),
+            "Save Job", "Saving job...", lambda: self._job_for_edit(client, key, expected, counts),
+            lambda _result: self.status.setText(
+                f"Job saved {datetime.now():%H:%M}. Everything is in {PurePosixPath(key).name}."
+            ),
         )
 
     def change_inspection_date(self) -> None:
@@ -621,14 +573,14 @@ class JobInfoPanel(RequestOwner, QWidget):
     def save_details(
         self, inspector: str, inspection_date: str, quantity: str, certificate: Certificate | None = None,
     ) -> None:
-        path = self.current_job_path
-        if self.client is None or self.busy or not path or not self.before_write():
+        key, client = self.current_job_path, self.client
+        if client is None or self.busy or not key or not self.before_write():
             return
         expected, original_counts = self._header, self.production.counts
-        client = self.client
 
         def write():
-            signature, workbook = self._job_for_edit(path, expected, original_counts)
+            job = self._job_for_edit(client, key, expected, original_counts)
+            workbook = job.workbook
             batch = workbook.batch
             count = positive_whole_number(quantity, "Quantity")
             # An overrun (more parts inspected than ordered) must not block saving other details.
@@ -637,33 +589,16 @@ class JobInfoPanel(RequestOwner, QWidget):
             batch.expected_quantity = count
             batch.inspector = inspector
             batch.inspection_date = date.fromisoformat(inspection_date).isoformat() if inspection_date else ""
-            if certificate:
-                store = active().certificates
-                record = store.load(certificate.entity_id)
-                store.require_available(record)
-                if record.updated_at != certificate.updated_at:
-                    raise ValueError("The certificate changed. Select it again.")
-                pdf = store.pdf(record)
-                batch.material_certificate = record.cert_number
-                workbook.documents = [d for d in workbook.documents if d.document_type != "Material Certificate"]
-                workbook.documents.append(Document(
-                    record.entity_id, batch.batch_id, "Material Certificate", pdf.name,
-                    link_from_job(path.parent, pdf), "Registered material certificate",
-                    supplier=record.supplier, material_class=record.material_class,
-                    material_subclass=record.material_subclass, material=record.material,
-                    heat_number=record.heat_number, material_tag=record.material_tag,
-                ))
-            if signature != file_signature(path):
-                raise ValueError("The workbook changed during the edit. Reload it before saving.")
-            save_workbook_data(path, workbook)
-            return workbook, record_material(client, path, workbook)
+            # The server checks a chosen certificate and its PDF, names it on the job and tells Material Recall.
+            saved = job_store.save(client, key, workbook, job.sha256, certificate=certificate)
+            return job_store.read(client, key), saved.note
 
         def saved(result):
-            workbook, warning = result
-            self._show(path, workbook)
+            job, note = result
+            self._show(job)
             if self.loaded:
-                self.loaded(path, workbook)
-            self.status.setText(warning or "Job saved.")
+                self.loaded(job)
+            self.status.setText(note or "Job saved.")
 
         def failed(error: Exception) -> None:
             self.inspection_date.setText(expected[6])  # Show the date the job still has.
@@ -671,21 +606,21 @@ class JobInfoPanel(RequestOwner, QWidget):
 
         self._start("Save Job", "Saving job...", write, saved, failed)
 
-    def _open(self, path: Path, inspection: InspectionWorkbook, *, scan_status: str = "") -> None:
+    def _open(self, job: InspectionJob, *, scan_status: str = "") -> None:
         if not self.before_change():
             return
-        self._show(path, inspection)
+        self._show(job)
         if self.loaded is not None:
-            self.loaded(path, inspection)
+            self.loaded(job)
         if scan_status:
             self.scan.clear()
             self.scan_status.setText(scan_status)
-        waiting = not inspection.plan.characteristics
+        waiting = not job.workbook.plan.characteristics
         if waiting:
             self.status.setText(WAITING_FOR_PLAN)
         QMessageBox.information(
             self, "Job Loaded",
-            f"Loaded:\n{path.name}\n\n" + (
+            f"Loaded:\n{PurePosixPath(job.path).name}\n\n" + (
                 WAITING_FOR_PLAN if waiting
                 else "Job information and the inspection plan are now available for review."
             ),
@@ -714,33 +649,22 @@ class JobInfoPanel(RequestOwner, QWidget):
             self.cleared()
 
     def load_job(self) -> None:
-        if self.busy:
+        if self.busy or self.client is None:
             return
-        start = ""
-        with api_context(self.client):
-            try:
-                start = str(current_document_root())
-            except DocumentRootNotConfigured:
-                pass
-            except (RuntimeError, OSError) as error:
-                QMessageBox.critical(self, "Load Job Error", str(error))
-                return
-        path, _filter = QFileDialog.getOpenFileName(
-            self, "Select Existing PO Inspection", start, "Excel Inspection Workbooks (*.xlsx)",
-        )
-        if path:
-            self.open_path(Path(path))
+        browser = JobBrowser(self, self.client, self._browse_folder)
+        accepted = browser.exec() == QDialog.DialogCode.Accepted
+        key = browser.selected
+        browser.deleteLater()
+        if accepted and key:
+            self._browse_folder = posixpath.dirname(key)
+            self.open_path(key)
 
-    def open_path(self, path: Path) -> None:
-        """Load the job workbook at ``path``, as Load Job does with the file it asks for."""
-        if self.busy:
+    def open_path(self, key: str) -> None:
+        """Load the job at ``key`` in the document folder, as Load Job does with the one picked."""
+        client = self.client
+        if self.busy or client is None:
             return
-        try:
-            inspection = open_job(path)
-        except (ExcelStorageError, OSError, ValueError) as error:
-            QMessageBox.critical(self, "Load Job Error", str(error))
-            return
-        self._open(path, inspection)
+        self._start("Load Job Error", "Opening the job...", lambda: job_store.open_job(client, key), self._open)
 
     def choose_po_inspection(self) -> None:
         if self.busy or self.client is None:
@@ -769,18 +693,19 @@ class JobInfoPanel(RequestOwner, QWidget):
             return
         line_id = picker.selected_id
         order_id = orders[line_id]
+        client = self.client
         self._start(
             "Choose PO / Inspection", "Finding the saved inspection...",
-            lambda: inspection_for_line(order_id, line_id),
+            lambda: client.find_inspection_job(po_id=order_id, line_id=line_id),
             lambda found: self._line_found(found, order_id, line_id),
         )
 
-    def _line_found(self, found: Found | None, order_id: str, line_id: str) -> None:
+    def _line_found(self, found: InspectionJob | None, order_id: str, line_id: str) -> None:
         if found is None:
             self.prepare(order_id, line_id)
             return
         if self._confirm_change():
-            self._open(*found)
+            self._open(found)
 
     def prepare(self, order_id: str, line_id: str, scan: str = "") -> None:
         client = self.client
@@ -795,12 +720,13 @@ class JobInfoPanel(RequestOwner, QWidget):
         scan_status = "Inspection ready for this traveler." if scan else ""
         self._start(
             "Create Job", "Preparing inspection...",
-            lambda: prepare_inspection(client, order_id, line_id, scan),
-            lambda result: self._open(*result, scan_status=scan_status),
+            lambda: client.prepare_inspection_job(po_id=order_id, line_id=line_id, scan=scan),
+            lambda job: self._open(job, scan_status=scan_status),
         )
 
     def scan_traveler(self) -> None:
-        if self.busy or self.client is None:
+        client = self.client
+        if self.busy or client is None:
             return
         if self.current_job_path is not None:
             self._scan_failed(ValueError(
@@ -809,7 +735,7 @@ class JobInfoPanel(RequestOwner, QWidget):
             return
         text = self.scan.text()
         self._start(
-            "Scan Traveler", "Reading the traveler...", lambda: inspection_for_traveler(text),
+            "Scan Traveler", "Reading the traveler...", lambda: client.find_inspection_job(scan=text),
             lambda result: self._traveler_found(result, text), self._scan_failed,
         )
 
@@ -817,27 +743,37 @@ class JobInfoPanel(RequestOwner, QWidget):
         self.scan_status.setText(str(error))
         QMessageBox.critical(self, "Scan Traveler", str(error))
 
-    def _traveler_found(self, found: Found | None, scan: str) -> None:
+    def _traveler_found(self, found: InspectionJob | None, scan: str) -> None:
         if found is None:
             self.scan_status.setText("No saved inspection found for this traveler.")
             self.prepare("", "", scan)
             return
         if not self._confirm_change():
             return
-        self._open(*found, scan_status=OPENED)
+        self._open(found, scan_status=OPENED)
 
     def open_certificate(self) -> None:
-        path = Path(self.cert_path.text())
-        if not path.is_file():
-            QMessageBox.critical(self, "Material Certificate", f"The material certificate could not be found:\n{path}")
+        link, certificate_id, client = self.cert_path.text(), self.certificate_id, self.client
+        if not link or client is None:
             return
-        open_document(self, "Material Certificate", path, "the material certificate")
+
+        def fetch() -> Path:
+            if is_library_id(certificate_id):
+                return certificate_copy(client, active().certificates.load(certificate_id))
+            if is_root_relative(link):
+                return opened_files.read_only_copy(client, link).local
+            # An older job may name a certificate outside the document folder.
+            if not Path(link).is_file():
+                raise DocumentStoreError(f"The material certificate could not be found:\n{link}")
+            return Path(link)
+
+        self._start(
+            "Material Certificate", "Opening the certificate...", fetch,
+            lambda path: open_document(self, "Material Certificate", path, "the material certificate"),
+        )
 
 
 # -- the page -----------------------------------------------------------------------------------
-
-
-
 
 
 class QualityBuilderPage(QScrollArea):
@@ -861,6 +797,7 @@ class QualityBuilderPage(QScrollArea):
         self.plan_view = PlanPanel(client)
         self.in_process = InProcessPanel(lambda: self.plan_view.get_current_plan())
         self.inspection = InspectionPanel()
+        self.inspection.client = self.in_process.inspection.client = client
         self.results = ResultsPanel(client)
         self.job_info.loaded = self._job_loaded
         self.job_info.before_write = self.inspection.confirm_close
@@ -924,34 +861,35 @@ class QualityBuilderPage(QScrollArea):
             return False
         return self.inspection.confirm_close() and self.in_process.inspection.confirm_close()
 
-    def _job_loaded(self, path: Path, inspection: InspectionWorkbook) -> None:
-        self.plan_view.display_plan(inspection.plan, path)
-        self.inspection.set_job(inspection.plan, inspection.batch, path)
-        self.in_process.set_job(inspection.plan, inspection.batch, path)
-        self.results.set_job(path, inspection)
+    def _job_loaded(self, job: InspectionJob) -> None:
+        inspection, local = job.workbook, job_store.local_path(self.client, job.path)
+        self.plan_view.display_plan(inspection.plan, local or Path(job.path))
+        self.inspection.set_job(inspection.plan, inspection.batch, job.path, local_path=local, version=job.sha256)
+        self.in_process.set_job(inspection.plan, inspection.batch, job.path, local_path=local, version=job.sha256)
+        self.results.set_job(job.path, inspection)
 
     def _before_job_change(self) -> bool:
         return self.inspection.confirm_close() and self.in_process.inspection.confirm_close()
 
     def _prepare_inspection_recovery(
-        self, panel: InspectionPanel, path: Path | None, workbook: InspectionWorkbook | None,
+        self, panel: InspectionPanel, key: str | None, job: InspectionJob | None,
     ) -> None:
         if self.busy:
             raise RuntimeError("Wait for Quality Builder to finish before opening an inspection draft.")
         current = self.job_info.current_job_path
         if current is not None:
-            if path is None or current.resolve() != path.resolve():
+            if key != current:
                 raise ValueError("Close the current inspection job before opening this draft.")
             return
         other = self.in_process.inspection if panel is self.inspection else self.inspection
         if other.has_unsaved_changes() or self.plan_view.has_unsaved_changes():
             raise ValueError("Save the other Quality Builder work before opening this draft.")
-        if path is not None:
-            if workbook is None:
-                raise ValueError("The inspection workbook is unavailable.")
-            snapshot = copy.deepcopy(workbook)
-            self.job_info._show(path, snapshot)
-            self._job_loaded(path, snapshot)
+        if key is not None:
+            if job is None:
+                raise ValueError("The inspection job is unavailable.")
+            snapshot = copy.deepcopy(job)
+            self.job_info._show(snapshot)
+            self._job_loaded(snapshot)
 
     def _inspection_recovered(self, panel: InspectionPanel) -> None:
         if panel is self.in_process.inspection:
@@ -968,7 +906,9 @@ class QualityBuilderPage(QScrollArea):
 
     def _plan_changed(self) -> None:
         if self.inspection.plan is not None and not self.plan_view.has_unsaved_changes():
-            self.plan_view.display_plan(self.inspection.plan, self.inspection.job_path)
+            key = self.inspection.job_path
+            local = self.inspection.local_job_path or (Path(key) if key else None)
+            self.plan_view.display_plan(self.inspection.plan, local)
 
     def _confirm_plan_replaced(self) -> bool:
         if self.job_info.current_job_path is None:
@@ -990,11 +930,16 @@ class QualityBuilderPage(QScrollArea):
     def _jobs_filled(self, paths: list[Path]) -> None:
         """Reload the open job when QC's newly saved plan was just added to it, so it can be measured."""
         current = self.job_info.current_job_path
-        if current is None or all(path.resolve() != current.resolve() for path in paths):
+        local = job_store.local_path(self.client, current)
+        if local is None or all(path.resolve() != local.resolve() for path in paths):
             return
-        workbook = read_job(current)
-        self.job_info._show(current, workbook)
-        self._job_loaded(current, workbook)
+        try:
+            job = job_store.read(self.client, current)
+        except RuntimeError as error:
+            self.job_info.status.setText(f"The saved inspection plan was added to this job. Reload it: {error}")
+            return
+        self.job_info._show(job)
+        self._job_loaded(job)
         self.job_info.status.setText("The saved inspection plan was added to this job. Parts can now be measured.")
 
     def _tab_changed(self, index: int) -> None:

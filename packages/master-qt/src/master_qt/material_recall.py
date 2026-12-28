@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QAbstractItemView, QLabel, QLineEdit, QMessageBox, QWidget
@@ -11,7 +10,6 @@ from PySide6.QtWidgets import QAbstractItemView, QLabel, QLineEdit, QMessageBox,
 from erp_api.client import ApiClient, RemoteCertificateStore
 from material_certificates.labels import certificate_id_from_scan
 from material_certificates.persistence import Certificate
-from qms_common.document_store import current_document_root, to_absolute
 
 from .editing import button
 from .flow_layout import flow_row
@@ -53,7 +51,7 @@ def describe(record: Certificate) -> str:
 class MaterialRecallPanel(RequestOwner, QWidget):
     """Scan or choose a certificate, then open the jobs that used it."""
 
-    def __init__(self, client: ApiClient | None, *, open_inspection: Callable[[Path], None] | None = None) -> None:
+    def __init__(self, client: ApiClient | None, *, open_inspection: Callable[[str], None] | None = None) -> None:
         super().__init__()
         self.client = client
         self.open_inspection = open_inspection
@@ -184,14 +182,7 @@ class MaterialRecallPanel(RequestOwner, QWidget):
         relative = self.selected_workbook()
         if not relative or self.open_inspection is None or self.busy:
             return
-
-        def resolve() -> Path:
-            path = to_absolute(current_document_root(), relative)
-            if not path.is_file():
-                raise FileNotFoundError(f"This PC's document folder does not have the job workbook:\n{relative}")
-            return path
-
-        self._run("Opening the job...", resolve, self.open_inspection)
+        self.open_inspection(relative)
 
     def open_pdf(self) -> None:
         record, client = self.record, self.client

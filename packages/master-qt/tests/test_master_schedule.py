@@ -3,7 +3,6 @@ import os
 import threading
 import time
 from datetime import date
-from pathlib import Path
 
 import fitz
 import pytest
@@ -21,7 +20,7 @@ from PySide6.QtWidgets import (
 from crystal_ball.persistence import CrystalBallStore
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
-from erp_api.client import ApiClient, RemoteBoardStore, RemoteProductionLookups
+from erp_api.client import ApiClient, RemoteBoardStore, RemoteProductionLookups, SyncedInspectionJobs
 from erp_api.local import LocalApiServer
 from inspection_front_end.modules.excel_storage import (
     Batch, InspectionPlan, InspectionWorkbook, create_workbook, load_workbook_data, save_workbook_data,
@@ -31,7 +30,6 @@ from invoicing.invoice_model import Invoice
 from invoicing.persistence import InvoiceStore
 from job_traveler.persistence import JobStore, save_job_tree
 from job_traveler.traveler_factory import build_job_tree
-from master_front_end import module_registry
 from erp_api.access import FULL_ACCESS
 from master_qt import kanban_board
 from master_qt.blanket_dialogs import BlanketCloseoutDialog, BlanketTravelerDialog
@@ -282,9 +280,8 @@ def test_blanket_closeout_revalidates_preview_and_opens_committed_invoice(app, s
     blanket = add_blanket_build()
     opened, errors, inspections = [], [], []
     monkeypatch.setattr(QMessageBox, "critical", lambda _parent, title, text: errors.append((title, text)))
-    monkeypatch.setattr(module_registry, "set_api_client", lambda _client: None)
-    monkeypatch.setattr(module_registry, "_sync_traveler_inspection",
-                        lambda job, traveler: (inspections.append((job, traveler)) or Path("inspection.xlsx"), ""))
+    monkeypatch.setattr(ApiClient, "sync_inspection_jobs",
+                        lambda _client, job_id: inspections.append(job_id) or SyncedInspectionJobs((), "", True))
     with LocalApiServer() as server:
         page = MasterSchedulePage(ApiClient(server.base_url, server.token),
                                   open_invoice=lambda *args: opened.append(args))
@@ -313,7 +310,7 @@ def test_blanket_closeout_revalidates_preview_and_opens_committed_invoice(app, s
             invoice_id, _number = InvoiceStore.closeout_invoices()[blanket.entity_id]
             assert opened == [(blanket.entity_id, "", invoice_id)]
             assert InvoiceStore.load(invoice_id).total == 172.5
-            assert len(inspections) == 1 and JobStore.load(inspections[0][0].entity_id) == inspections[0][0]
+            assert len(inspections) == 1 and JobStore.load(inspections[0]).part_number
         finally:
             page.close()
 
@@ -360,17 +357,18 @@ def test_blanket_closeout_sync_failure_reports_saved_invoice(app, shop, monkeypa
     opened, warnings = [], []
     monkeypatch.setattr(BlanketCloseoutDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
     monkeypatch.setattr(QMessageBox, "warning", lambda _parent, title, text: warnings.append((title, text)))
-    monkeypatch.setattr(module_registry, "set_api_client", lambda _client: None)
 
-    def fail_sync(_job, _traveler):
+    def fail_sync(_client, _job_id):
         started.set()
         if not release.wait(5):
             raise RuntimeError("Inspection test timed out")
         if problem.startswith("Inspection plan needed"):
-            return Path("assembly.xlsx"), f"Inspection job updated.\nComponent inspections ready: 0 of 1. {problem}"
+            return SyncedInspectionJobs(
+                (), f"Inspection job updated.\nComponent inspections ready: 0 of 1. {problem}", False,
+            )
         raise RuntimeError(problem)
 
-    monkeypatch.setattr(module_registry, "_sync_traveler_inspection", fail_sync)
+    monkeypatch.setattr(ApiClient, "sync_inspection_jobs", fail_sync)
     with LocalApiServer() as server:
         page = MasterSchedulePage(ApiClient(server.base_url, server.token),
                                   open_invoice=lambda *args: opened.append(args))
@@ -880,7 +878,7 @@ def test_board_count_cancel_conflict_skip_and_other_line(app, shop, count_job, m
             board.drop_card(line, "Inspection")
             assert "cancelled" in saved(app, board) and board.card_by_id(line).location == "Saw"
             board.drop_card(line, "Inspection")
-            assert "workbook changed" in saved(app, board)
+            assert "changed after you opened it" in saved(app, board)
             assert board.card_by_id(line).location == "Saw"
             batch = load_workbook_data(count_job).batch
             assert batch.notes == "Another operator" and batch.parts_cut is None

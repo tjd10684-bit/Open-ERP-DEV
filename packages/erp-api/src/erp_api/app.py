@@ -1544,7 +1544,7 @@ def create_app(
         return {
             "status": "ok", "api_version": API_VERSION,
             "features": ["invoiced-quantities", "batch-preview", "scenario-versions", "files", "generated-documents",
-                         "material-recall", "material-labels"],
+                         "material-recall", "material-labels", "inspection-jobs"],
         }
 
     @app.get("/v1/workspace")
@@ -1557,7 +1557,7 @@ def create_app(
             }
 
     if token is None:
-        from . import files, generated, job_certificates, server_pilot, server_schedule
+        from . import files, generated, inspection_jobs, job_certificates, server_pilot, server_schedule
         from .accounts import AccessRole
 
         auth.register(app)
@@ -1567,6 +1567,7 @@ def create_app(
         job_certificates.register_server(app)
         files.register(app, server=True)
         generated.register(app, server=True)
+        inspection_jobs.register(app, server=True)
 
         @app.get("/v1/pilot/schedule", response_model_exclude_unset=True)
         def pilot_schedule(
@@ -1592,8 +1593,8 @@ def create_app(
         self_managed = list(app.router.routes)
 
     from . import (
-        agent_reads, blankets, desktop_access, documents, files, generated, job_certificates, maintenance,
-        material_recall, settings,
+        agent_reads, blankets, desktop_access, documents, files, generated, inspection_jobs, job_certificates,
+        maintenance, material_recall, settings,
     )
 
     agent_reads.register(app)
@@ -1607,6 +1608,7 @@ def create_app(
     if token is not None:
         files.register(app, server=False)
         generated.register(app, server=False)
+        inspection_jobs.register(app, server=False)
 
     @app.post("/v1/workspace/prepare", status_code=204)
     def prepare_workspace() -> None:

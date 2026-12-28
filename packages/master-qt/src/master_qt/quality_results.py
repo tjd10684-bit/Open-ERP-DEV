@@ -25,6 +25,7 @@ from inspection_front_end.modules.report_generator import (
 )
 from qms_common.document_store import DocumentStoreError
 
+from . import job_store
 from .flow_layout import flow_row
 from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
 from .requests import RequestOwner, api_context
@@ -82,7 +83,7 @@ class ResultsPanel(RequestOwner, QWidget):
     def __init__(self, client: ApiClient | None = None) -> None:
         super().__init__()
         self.client = client
-        self.job_path: Path | None = None
+        self.job_path: str | None = None  # the job's path in the document folder, which names it on the server
         self.part_ids: list[str] = []
         self.current_part_index = 0
         self._measurements = []
@@ -148,9 +149,9 @@ class ResultsPanel(RequestOwner, QWidget):
         layout.addWidget(self.status)
         self._set_part_buttons()
 
-    def set_job(self, job_path: Path | None, workbook: InspectionWorkbook | None) -> None:
+    def set_job(self, job_path: str | None, workbook: InspectionWorkbook | None) -> None:
         self.job_path = job_path
-        self.source.setText(str(self.job_path) if self.job_path else NO_JOB)
+        self.source.setText(self.job_path or NO_JOB)
         self._clear_results()
         if workbook is not None:
             self._show_results(workbook)
@@ -178,8 +179,8 @@ class ResultsPanel(RequestOwner, QWidget):
             return
         self._wait_for_writes()
         try:
-            workbook = load_workbook_data(self.job_path)
-        except (ExcelStorageError, OSError, ValueError, BadZipFile, ParseError) as error:
+            workbook = job_store.read(self.client, self.job_path).workbook
+        except (ExcelStorageError, OSError, RuntimeError, ValueError) as error:
             self.status.setText("Unable to load results.")
             QMessageBox.critical(self, "Results Error", str(error))
             return
@@ -320,9 +321,11 @@ class ResultsPanel(RequestOwner, QWidget):
         if not self.job_path:
             QMessageBox.warning(self, "Generate Report", "Load or create a job before generating a report.")
             return
-        job_path = self.job_path
+        key = self.job_path
         self._wait_for_writes()
         try:
+            # Reports are still made on this PC from the job in the document folder.
+            job_path = job_store.local_file(self.client, key)
             inspection = load_workbook_data(job_path)
             destination = default_report_path(job_path, inspection)
             summary_destination = default_summary_report_path(job_path, inspection)
@@ -370,9 +373,10 @@ class ResultsPanel(RequestOwner, QWidget):
         if not self.job_path:
             QMessageBox.warning(self, "Asset List", "Load a job before generating its asset list.")
             return
-        job_path = self.job_path
+        key = self.job_path
         self._wait_for_writes()
         try:
+            job_path = job_store.local_file(self.client, key)
             inspection = load_workbook_data(job_path)
             destination = default_asset_report_path(job_path, inspection)
             result = self._report_destination("Generate Asset List", destination)

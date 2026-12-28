@@ -1067,9 +1067,9 @@ class MasterQtShell(RequestOwner, QMainWindow):
         if self.open_module("part_builder"):
             self.pages["part_builder"].open_part_for(customer, part_number, revision, build_id)
 
-    def _open_inspection(self, path: Path) -> None:
+    def _open_inspection(self, key: str) -> None:
         if self.open_module("inspection_front_end"):
-            self.pages["inspection_front_end"].job_info.open_path(path)
+            self.pages["inspection_front_end"].job_info.open_path(key)
 
     def _open_job(self, po_id: str, line_id: str) -> None:
         if "job_traveler" in self.pages:

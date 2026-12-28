@@ -1,13 +1,11 @@
 """Quality Builder's note that a phone scanned this job's material tag at the saw."""
 
 from datetime import datetime
-from pathlib import Path
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QHBoxLayout, QWidget
 
 from erp_api.client import ApiClient
-from inspection_front_end.document_folders import inspection_line_id
 from inspection_front_end.stores import active
 from material_certificates.job_links import JobCertificateLink
 from material_certificates.labels import SCAN_PREFIX
@@ -56,7 +54,7 @@ class PhoneTag(RequestOwner, QWidget):
     def __init__(self, client: ApiClient | None) -> None:
         super().__init__()
         self.client = client
-        self.path: Path | None = None
+        self.record_id: str | None = None  # the job's PO line link, which names its phone scans
         self.workbook_certificate_id = ""
         self.link: JobCertificateLink | None = None
         self._offered = ""
@@ -72,27 +70,26 @@ class PhoneTag(RequestOwner, QWidget):
     def on_job(self) -> bool:
         return self.link is not None and self.link.certificate_id == self.workbook_certificate_id
 
-    def set_job(self, path: Path | None, workbook_certificate_id: str) -> None:
+    def set_job(self, record_id: str | None, workbook_certificate_id: str) -> None:
         self._generation += 1
-        self.path = path
+        self.record_id = record_id
         self.workbook_certificate_id = workbook_certificate_id
         self.link = None
         self._offered = ""
         self._show(None, "")
-        if path is not None and self.client is not None:
+        if record_id and self.client is not None:
             self.refresh()
 
     def refresh(self) -> None:
-        client, path = self.client, self.path
-        if client is None or path is None:
+        client, record_id = self.client, self.record_id
+        if client is None or not record_id:
             return
         self._generation += 1
         generation = self._generation
 
         def read():
             with api_context(client):
-                record_id = inspection_line_id(path)
-                return active().job_certificates.for_inspection_record(record_id) if record_id else None
+                return active().job_certificates.for_inspection_record(record_id)
 
         def show(link: JobCertificateLink | None) -> None:
             if generation == self._generation:

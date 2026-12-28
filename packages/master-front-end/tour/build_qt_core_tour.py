@@ -50,11 +50,13 @@ class QtHarvester:
         from master_qt.connection import WorkspaceSession
         from master_qt.shell import MasterQtShell
         from qms_common.database import configure_database
+        from qms_common.document_store import to_relative
 
         self.configure_database = configure_database
         self.database = build_example_database(folder / "Tour Example.sqlite3", today=date.today())
         configure_database(self.database)
-        self.inspection_path = build_example_inspection(folder / "Tour Documents", today=date.today())
+        documents = folder / "Tour Documents"
+        self.inspection_key = to_relative(documents, build_example_inspection(documents, today=date.today()))
         self.server = LocalApiServer()
         self.client = ApiClient(self.server.base_url, self.server.token)
         self.app = QApplication.instance() or QApplication([])
@@ -144,11 +146,11 @@ class QtHarvester:
             page.board.select(card.row.line_id)
             self.wait_idle(page.board.panel)
         elif name == "inspection":
-            from master_qt.quality_builder import read_job
+            from master_qt import job_store
 
-            workbook = read_job(self.inspection_path)
-            page.job_info._show(self.inspection_path, workbook)
-            page._job_loaded(self.inspection_path, workbook)
+            job = job_store.read(self.client, self.inspection_key)
+            page.job_info._show(job)
+            page._job_loaded(job)
             page._start_in_process = lambda: None
             page._start_inspection = lambda: None
             page.results.refresh = lambda: None
