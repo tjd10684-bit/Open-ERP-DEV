@@ -424,10 +424,12 @@ trial (see below).
 > file lists: Part Builder's drawings, PO Builder's customer documents, Job Builder's job
 > documents and Employee Registry's files. **Open** downloads a private copy to the PC, and
 > **Send Back Changes** returns an edited copy. Removed files stay in the folder's hidden
-> `.open-erp-recycle` area for 90 days. Every other document action (generated PDFs,
-> certificates, finance files, the inbox and the rest) still uses a folder on the PC, such as the
-> Google Drive one, which Open ERP finds by the same hidden file. That is also true while you
-> try the server out: those actions save into the shop's real folder.
+> `.open-erp-recycle` area for 90 days. The server also makes and files the documents Open ERP
+> prints: quotes, cut sheets, tool build sheets, invoices, packing labels, travelers and
+> document packets. Every other document action (certificates, finance files, the inbox, the
+> Shop Board card's documents, Quality's reports and the rest) still uses a folder on the PC,
+> such as the Google Drive one, which Open ERP finds by the same hidden file. That is also true
+> while you try the server out: those actions save into the shop's real folder.
 
 ## 9. Make the HTTPS certificate
 
@@ -900,8 +902,8 @@ not PostgreSQL's.
   `Invoke-WebRequest` reject it even on a PC that trusts the shop's certificate authority, while
   Open ERP and `curl` on the server accept it. Web browsers weren't tried. Check the server with
   Open ERP (step 13).
-- **Only the record file lists use the server's document folder** (step 8); every other
-  document action still uses a folder on the PC.
+- **Only the record file lists and generated documents use the server's document folder**
+  (step 8); every other document action still uses a folder on the PC.
 - **Always start with a move** (step 6): a server started on an empty database doesn't create
   every table yet.
 - **One address only.** The API answers on the server's shop address only. PCs outside the shop

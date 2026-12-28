@@ -493,12 +493,17 @@ def _apply(
 
 
 def _tidy(root: Path) -> None:
-    """Empty recycle days past their 90 days, and uploads left behind by a dropped connection."""
+    """Empty recycle days past their 90 days, and uploads or drawn documents left behind by a dropped
+    connection or a stopped server."""
     try:
         purge_recycle(root)
         stale = time.time() - _STALE_STAGED_SECONDS
-        for staged in root.glob(f"{_STAGED_PREFIX}*.tmp"):
-            if staged.stat().st_mtime < stale:
+        for staged in root.glob(f"{_STAGED_PREFIX}*"):
+            if staged.lstat().st_mtime >= stale:
+                continue
+            if staged.is_dir() and not staged.is_symlink():
+                shutil.rmtree(staged, ignore_errors=True)
+            else:
                 staged.unlink(missing_ok=True)
     except (DocumentStoreError, OSError):
         logger.warning("Could not tidy the document folder's recycle area", exc_info=True)

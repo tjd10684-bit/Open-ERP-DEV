@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
-import re
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -14,17 +13,15 @@ from PySide6.QtWidgets import (
 )
 
 from erp_api.client import ApiClient, RemoteCustomerStore, RemoteToolingStore
-from qms_common.document_store import PRODUCTION_FOLDER, ensure_folder
 from qms_common.machines import Machine
 from tooling_library.catalog import matches_assembly
 from tooling_library.churn import ChurnProfile
 from tooling_library.fusion import FusionTool, machine_from_filename, read_library
 from tooling_library.model import ToolAssembly, ToolItem, format_money
-from tooling_library.report import write_build_sheets
 
 from .editing import button, confirm_discard
 from .flow_layout import flow_row
-from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
+from .generated_files import Delivered, generate_documents, show_generated
 from .requests import RequestOwner, api_context
 from .toggle_switch import ToggleSwitch
 from .tooling_assemblies import AssemblyDialog, FusionImportDialog, MachineCombo, stick_text
@@ -529,42 +526,31 @@ class ToolingLibraryPage(RequestOwner, QScrollArea):
         if not assemblies:
             QMessageBox.information(parent, "Tool Build Sheet", "Select one or more tool assemblies to print.")
             return
-        display_name = assemblies[0].label() if len(assemblies) == 1 else f"{len(assemblies)} assemblies"
-        safe_name = re.sub(r'[<>:"/\\|?*]+', "-", display_name).strip()
-        try:
-            with api_context(self.client):
-                destination = generated_destination(
-                    parent, "Tool Build Sheet",
-                    lambda root: ensure_folder(root, f"{PRODUCTION_FOLDER}/TOOL BUILD SHEETS"),
-                    f"Tool Build Sheet {safe_name}.pdf", extension=".pdf", filter="PDF files (*.pdf)",
-                )
-        except (OSError, RuntimeError, ValueError) as error:
-            (self.dialog.error if self.dialog else self.status).setText(str(error))
-            return
-        if destination is None:
-            return
-        target, managed = destination
-        if not confirm_generated_replacement(parent, "Replace Tool Build Sheet", [target]):
-            return
-        selected_items = dict(self.items)
-        start = self.dialog.run if self.dialog else self._start
-        start(
-            lambda: write_build_sheets(assemblies, selected_items, target, include_cost=include_cost),
-            lambda path: self._build_sheets_done(path, managed),
+        client = self.client
+        label = assemblies[0].label() if len(assemblies) == 1 else f"{len(assemblies)} assemblies"
+        report = (self.dialog.error if self.dialog else self.status).setText
+        previous = self.status.text()
+        generate_documents(
+            parent, client, self.dialog.run if self.dialog else self._start,
+            title="Tool Build Sheet", replace_title="Replace Tool Build Sheet",
+            filename=f"Tool Build Sheet {label}.pdf",
+            file=lambda replace: client.generate_tool_build_sheet(
+                assemblies, include_cost=include_cost, replace=replace,
+            ),
+            outside=lambda path: client.tool_build_sheet_pdf(assemblies, path, include_cost=include_cost),
+            after=lambda: None, finished=self._build_sheets_done,
+            failed=lambda error: report(str(error)), cancelled=lambda: self.status.setText(previous),
         )
 
-    def _build_sheets_done(self, path: Path, managed: bool) -> None:
-        erp_message = (
-            "ERP copy saved under Production / Tool Build Sheets." if managed
-            else f"Saved at the chosen location (not an ERP copy):\n{path}"
+    def _build_sheets_done(self, delivered: Delivered[None]) -> None:
+        copied = show_generated(
+            self.dialog or self, "Tool Build Sheet Generated", delivered,
+            downloads_subfolder="Open ERP - Tool Build Sheets", open_output=True,
         )
-        copies = complete_generated_files(
-            self.dialog or self, "Tool Build Sheet Generated", [path], downloads_subfolder="Open ERP - Tool Build Sheets",
-            erp_message=erp_message, open_output=True,
-        )
-        scope = "ERP-managed workspace" if managed else "local-only; not an ERP copy"
-        self.status.setText(f"Tool build sheet generated ({scope}): {path}" if copies else
-                            f"Saved {path}, but the Downloads copy failed.")
+        saved = ", ".join(delivered.saved_to)
+        scope = "ERP-managed workspace" if delivered.filed else "local-only; not an ERP copy"
+        self.status.setText(f"Tool build sheet generated ({scope}): {saved}" if copied else
+                            f"Saved {saved}, but the Downloads copy failed.")
 
     def _profile_editor(
         self, profile: ChurnProfile | None = None, *, resume: bool = False, duplicate: bool = False,

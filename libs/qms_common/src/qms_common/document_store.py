@@ -806,6 +806,14 @@ def _numbered_names(file_name: str) -> Iterator[str]:
     raise DocumentStoreError(f"Too many files named like {file_name}.")
 
 
+def free_version_name(folder: Path, file_name: str) -> str:
+    """The first of ``file_name``, ``<stem>-02``, ``<stem>-03``... not yet taken in ``folder``."""
+    for name in _numbered_names(file_name):
+        if not os.path.lexists(folder / name):
+            return name
+    raise DocumentStoreError(f"Could not find a free name for {file_name}.")
+
+
 def publish_new_version(staged: Path, target: Path) -> Path:
     """Claim the first available numbered name without replacing an existing file."""
     for name in _numbered_names(target.name):

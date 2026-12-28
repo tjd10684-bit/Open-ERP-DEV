@@ -1,17 +1,15 @@
-"""Choose saved PDFs and a packet destination for Qt document workflows."""
+"""Choose which saved PDFs the API combines into a document packet, from those it gathered."""
 
 from dataclasses import replace
-from pathlib import Path
+from pathlib import PurePosixPath
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QMessageBox, QPushButton,
+    QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QMessageBox, QPushButton,
     QTextBrowser, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from qms_common.document_gathering import GatheredDocuments
-from qms_common.document_store import DocumentStoreError, file_sha256
-from qms_common.pdf_packet import PdfDocument
+from erp_api.client import ApiClient, ApiError, PacketSource, PacketSources
 
 from .editing import button
 from .flow_layout import flow_row
@@ -19,18 +17,21 @@ from .widgets import hint, tree
 
 
 def choose_documents(
-    parent: QWidget, title: str, found: GatheredDocuments, documents: list[PdfDocument],
-) -> list[PdfDocument]:
+    parent: QWidget, title: str, client: ApiClient, sources: PacketSources,
+) -> list[PacketSource]:
+    """The documents the person checks, in packet order; empty if they cancel. Highlighted rows can
+    be deleted from the document folder (to its recycle area) without leaving the dialog."""
+    documents = list(sources.documents)
     if not documents:
-        QMessageBox.warning(parent, title, "No PDFs found.\n" + "\n".join(found.warnings))
+        QMessageBox.warning(parent, title, "No PDFs found.\n" + "\n".join(sources.warnings))
         return []
     dialog = QDialog(parent)
     dialog.setWindowTitle(title)
     dialog.resize(820, 520)
     layout = QVBoxLayout(dialog)
-    if found.warnings:
+    if sources.warnings:
         warnings = QTextBrowser()
-        warnings.setPlainText("\n".join(found.warnings))
+        warnings.setPlainText("\n".join(sources.warnings))
         warnings.setAccessibleName("Document warnings")
         warnings.setMaximumHeight(110)
         layout.addWidget(warnings)
@@ -41,7 +42,7 @@ def choose_documents(
     listing.setSortingEnabled(False)
     listing.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
     groups: dict[str, QTreeWidgetItem] = {}
-    rows: list[tuple[PdfDocument, QTreeWidgetItem]] = []
+    rows: list[tuple[PacketSource, QTreeWidgetItem]] = []
     count = hint()
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
     combine = buttons.addButton("Combine and Open", QDialogButtonBox.ButtonRole.AcceptRole)
@@ -49,10 +50,10 @@ def choose_documents(
     buttons.accepted.connect(dialog.accept)
     buttons.rejected.connect(dialog.reject)
 
-    def checked() -> list[PdfDocument]:
+    def checked() -> list[PacketSource]:
         return [doc for doc, row in rows if row.checkState(0) == Qt.CheckState.Checked]
 
-    def highlighted() -> list[PdfDocument]:
+    def highlighted() -> list[PacketSource]:
         return [doc for doc, row in rows if row.isSelected() and row.parent().isExpanded()]
 
     def update_delete() -> None:
@@ -65,10 +66,9 @@ def choose_documents(
 
     def populate(included: set[str] | None = None) -> None:
         expanded = {name for name, group in groups.items() if group.isExpanded()}
-        by_category: dict[str, list[PdfDocument]] = {}
+        by_category: dict[str, list[PacketSource]] = {}
         for document in documents:
-            category = found.categories.get(document.path, "Other Documents")
-            by_category.setdefault(category, []).append(document)
+            by_category.setdefault(document.category, []).append(document)
         with QSignalBlocker(listing):
             listing.clear()
             groups.clear()
@@ -83,11 +83,9 @@ def choose_documents(
                 group.setFont(0, font)
                 groups[name] = group
                 for document in files:
-                    path = document.path
-                    item = QTreeWidgetItem(group, [path.name])
-                    item.setToolTip(0, str(path))
-                    include = (path not in found.initially_excluded_paths if included is None
-                               else document.sha256 in included)
+                    item = QTreeWidgetItem(group, [PurePosixPath(document.path).name])
+                    item.setToolTip(0, document.path)
+                    include = document.include if included is None else document.sha256 in included
                     item.setCheckState(0, Qt.CheckState.Checked if include else Qt.CheckState.Unchecked)
                     rows.append((document, item))
                 group.setExpanded(name in expanded or len(by_category) == 1)
@@ -118,7 +116,7 @@ def choose_documents(
     delete_selected = QPushButton("Delete Selected Documents")
     delete_selected.setObjectName("deleteSelectedDocuments")
     delete_selected.setAutoDefault(False)
-    delete_selected.setToolTip("Permanently delete highlighted files from disk, not the checked packet contents.")
+    delete_selected.setToolTip("Delete the highlighted files (kept 90 days in the recycle area), not the checked packet contents.")
     actions.addWidget(delete_selected)
     actions.addWidget(count, 1)
     actions.addWidget(buttons)
@@ -129,38 +127,37 @@ def choose_documents(
         if not targets:
             QMessageBox.information(dialog, title, "Highlight the document rows to delete first.")
             return
-        paths = [document.path for document in targets]
         if QMessageBox.question(
             dialog, "Delete Selected Documents",
-            "Permanently delete these files from disk?\n\n"
-            + "\n".join(str(path) for path in paths)
+            "Delete these files from the ERP document folder?\n\n"
+            + "\n".join(document.path for document in targets)
             + "\n\nOnly the displayed copies will be deleted. Other identical copies remain."
-            "\nThis cannot be undone. Inspection plans or records linked to these files may need repair."
-            "\nDatabase records are not deleted. Continue?",
+            "\nThey are kept in the recycle area for 90 days. Inspection plans or records linked to these "
+            "files may need repair.\nDatabase records are not deleted. Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
             return
         try:
             for document in targets:
-                if file_sha256(document.path) != document.sha256:
-                    raise DocumentStoreError(
+                if client.file_info(document.path).sha256 != document.sha256:
+                    raise ApiError(
                         f"The file changed after gathering:\n{document.path}\nGather again before deleting."
                     )
-        except (OSError, RuntimeError, ValueError) as error:
+        except (ApiError, OSError) as error:
             QMessageBox.critical(dialog, "Delete Documents", str(error))
             return
 
         included = {document.sha256 for document in checked()}
-        deleted: set[Path] = set()
+        deleted: set[str] = set()
         errors: list[str] = []
         for document in targets:
             try:
-                document.path.unlink()
+                client.delete_file(document.path)
                 deleted.add(document.path)
-            except OSError as error:
+            except (ApiError, OSError) as error:
                 errors.append(f"{document.path}\n{error}")
-        remaining: list[PdfDocument] = []
+        remaining: list[PacketSource] = []
         for document in documents:
             copies = tuple(path for path in document.copies if path not in deleted)
             if copies:
@@ -180,12 +177,3 @@ def choose_documents(
     finally:
         dialog.deleteLater()
 
-
-def choose_packet(
-    parent: QWidget, title: str, found: GatheredDocuments, documents: list[PdfDocument], destination: Path,
-) -> tuple[list[PdfDocument], Path] | None:
-    selected = choose_documents(parent, title, found, documents)
-    if not selected:
-        return None
-    target, _ = QFileDialog.getSaveFileName(parent, "Save Packet", str(destination), "PDF (*.pdf)")
-    return (selected, Path(target)) if target else None

@@ -22,15 +22,13 @@ from material_planner.model import (
     parse_inches, plan_from_dict,
 )
 from material_planner.persistence import check_order_can_be_added, part_builder_stock, refresh_from_part_builder
-from material_planner.report import write_plan_pdf
-from qms_common.document_store import PRODUCTION_FOLDER, ensure_folder
 from qms_common.number_input import positive_whole_number
 from qms_common.session_core import jsonable
 
 from .editing import BuilderPage, ValidatedDialog, add_buttons, button, confirm_discard
 from .flow_layout import flow_row
-from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
-from .requests import RequestOwner, api_context
+from .generated_files import generate_documents, show_generated
+from .requests import RequestOwner
 from .widgets import PO_CUSTOMER_FILTER, PageLayout, RecordPicker, hint, tree
 
 ROLE = Qt.ItemDataRole.UserRole
@@ -791,28 +789,15 @@ class MaterialPlannerPage(BuilderPage):
     def cut_sheet(self) -> None:
         if not self.client or self.busy or not self.plan.lines:
             return
-        plan = deepcopy(self.plan)
-        name = plan.name.strip() or "Untitled"
+        client, plan = self.client, deepcopy(self.plan)
         title = "Material Plan Cut Sheet"
-        with api_context(self.client):
-            result = generated_destination(
-                self, title, lambda root: ensure_folder(root, f"{PRODUCTION_FOLDER}/MATERIAL PLANS"),
-                f"Material Plan {name}.pdf", extension=".pdf", filter="PDF (*.pdf)",
-            )
-        if not result:
-            return
-        target, managed = result
-        if target.suffix.lower() != ".pdf":
-            self.update_status("Choose a PDF filename for the cut sheet.")
-            return
-        if not confirm_generated_replacement(self, title, [target]):
-            return
-
-        def written(path):
-            complete_generated_files(
-                self, title, [path], downloads_subfolder="Open ERP - Material Plans", open_output=True,
-                erp_message=f"ERP copy saved: {path}" if managed else f"Saved outside ERP: {path}",
-            )
-
-        numbers = self.cert_numbers.copy()
-        self.run(lambda: write_plan_pdf(plan, target, lambda key: numbers.get(key, key)), written)
+        generate_documents(
+            self, client, self.run, title=title, replace_title=title,
+            filename=f"Material Plan {plan.name.strip() or 'Untitled'}.pdf",
+            file=lambda replace: client.generate_material_plan(plan, replace=replace),
+            outside=lambda path: client.material_plan_pdf(plan, path), after=lambda: None,
+            finished=lambda delivered: show_generated(
+                self, title, delivered, downloads_subfolder="Open ERP - Material Plans", open_output=True,
+            ),
+            failed=self.failed, cancelled=lambda: None,
+        )

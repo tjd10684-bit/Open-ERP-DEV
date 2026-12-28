@@ -12,7 +12,9 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable
+import shutil
+import zipfile
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
@@ -306,6 +308,120 @@ class FileChangedError(ApiError):
         self.sha256 = sha256
 
 
+@dataclass(frozen=True)
+class GeneratedFile:
+    """A document the API made and filed; ``download_file(path, ...)`` saves a copy of it."""
+
+    path: str
+    sha256: str
+    size: int
+    recycled: str | None = None
+
+
+class DocumentExistsError(ApiError):
+    """A generated document is already filed at ``paths``; ask again with ``replace=True`` to replace it."""
+
+    def __init__(self, message: str, *, paths: tuple[str, ...], detail: Any = None) -> None:
+        super().__init__(message, status=409, detail=detail)
+        self.paths = paths
+
+
+@dataclass(frozen=True)
+class PacketSource:
+    """A saved PDF a document packet can hold: its path in the document folder and sha256, the
+    category it is listed under, whether it starts checked, and every identical copy found (``path``
+    first). Send it back as gathered; the API refuses it if the file changed since."""
+
+    path: str
+    sha256: str
+    category: str
+    include: bool
+    copies: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PacketSources:
+    """What a packet can hold, in packet order, and what was noticed while gathering it."""
+
+    documents: list[PacketSource]
+    warnings: list[str]
+
+
+@dataclass(frozen=True)
+class SavedPacket:
+    """A filed packet; ``modified`` is when it was saved, in UTC (ISO 8601)."""
+
+    path: str
+    size: int
+    modified: str
+
+
+def is_folder_problem(error: BaseException) -> bool:
+    """The API could not use the document folder (not set up, unreachable, or no place for this
+    document), so a screen may offer to save outside the ERP instead."""
+    return (
+        isinstance(error, ApiError) and error.status in (409, 503)
+        and _error_kind(error) in ("no_folder", "unavailable", "document")
+    )
+
+
+def _generated_files(data: object) -> list[GeneratedFile]:
+    entries = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(entries, list) or not entries or not all(
+        isinstance(entry, dict) and isinstance(entry.get("path"), str) and isinstance(entry.get("sha256"), str)
+        and type(entry.get("size")) is int
+        and (entry.get("recycled") is None or isinstance(entry.get("recycled"), str))
+        for entry in entries
+    ):
+        raise ApiError("The Open ERP API returned an invalid generated document result.")
+    return [GeneratedFile(entry["path"], entry["sha256"], entry["size"], entry.get("recycled")) for entry in entries]
+
+
+def _packet_sources(data: object) -> PacketSources:
+    documents = data.get("documents") if isinstance(data, dict) else None
+    warnings = data.get("warnings") if isinstance(data, dict) else None
+    if not isinstance(documents, list) or not isinstance(warnings, list) or not all(
+        isinstance(warning, str) for warning in warnings
+    ) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("path"), str) and isinstance(entry.get("sha256"), str)
+        and isinstance(entry.get("category"), str) and isinstance(entry.get("include"), bool)
+        and isinstance(entry.get("copies"), list) and entry["copies"]
+        and all(isinstance(copy, str) for copy in entry["copies"])
+        for entry in documents
+    ):
+        raise ApiError("The Open ERP API returned an invalid list of packet documents.")
+    return PacketSources([
+        PacketSource(entry["path"], entry["sha256"], entry["category"], entry["include"], tuple(entry["copies"]))
+        for entry in documents
+    ], list(warnings))
+
+
+def _packet_documents(documents: Sequence[PacketSource]) -> list[dict[str, str]]:
+    return [{"path": document.path, "sha256": document.sha256} for document in documents]
+
+
+def _save_download(response: HTTPResponse, staged: Path, target: Path) -> str:
+    """Stream a download into ``staged``, checked against the version the API says it sent."""
+    expected = (response.headers.get("X-Content-SHA256") or "").strip().lower()
+    if not expected:
+        raise ApiError("The Open ERP API did not say which version of the file it sent.")
+    digest = hashlib.sha256()
+    try:
+        stream = staged.open("xb")
+    except OSError as error:
+        raise ApiError(f"Could not save {target.name} in {target.parent}: {error}") from error
+    with stream:
+        for block in iter(lambda: response.read(_FILE_CHUNK), b""):
+            digest.update(block)
+            try:
+                stream.write(block)
+            except OSError as error:
+                raise ApiError(f"Could not save {target.name} in {target.parent}: {error}") from error
+    if digest.hexdigest() != expected:
+        raise ApiError(f"The download of {target.name} was incomplete. Try again.")
+    return expected
+
+
 def _file_upload(source: Path) -> tuple[int, str]:
     """A file's size and sha256 before sending it, refusing files the document folder will not take."""
     try:
@@ -486,31 +602,16 @@ class ApiClient:
 
         The copy is written beside the destination first, so a failed download leaves nothing behind.
         """
+        return self._download(
+            destination, lambda save: self._files("GET", "/content", params={"path": path}, read=save),
+        )
+
+    def _download(self, destination: str | Path, fetch: Callable[[Callable[[HTTPResponse], str]], str]) -> str:
+        """Save what ``fetch`` streams to ``destination`` (replacing it), verified; returns its sha256."""
         target = Path(destination)
         staged = target.with_name(f".open-erp-copy-{uuid4().hex}.tmp")
-
-        def save(response: HTTPResponse) -> str:
-            expected = (response.headers.get("X-Content-SHA256") or "").strip().lower()
-            if not expected:
-                raise ApiError("The Open ERP API did not say which version of the file it sent.")
-            digest = hashlib.sha256()
-            try:
-                stream = staged.open("xb")
-            except OSError as error:
-                raise ApiError(f"Could not save {target.name} in {target.parent}: {error}") from error
-            with stream:
-                for block in iter(lambda: response.read(_FILE_CHUNK), b""):
-                    digest.update(block)
-                    try:
-                        stream.write(block)
-                    except OSError as error:
-                        raise ApiError(f"Could not save {target.name} in {target.parent}: {error}") from error
-            if digest.hexdigest() != expected:
-                raise ApiError(f"The download of {target.name} was incomplete. Try again.")
-            return expected
-
         try:
-            sha256 = self._files("GET", "/content", params={"path": path}, read=save)
+            sha256 = fetch(lambda response: _save_download(response, staged, target))
             try:
                 os.replace(staged, target)
             except OSError as error:
@@ -577,6 +678,193 @@ class ApiClient:
         if not (isinstance(path, str) and path or path is None and not create):
             raise ApiError("The Open ERP API returned an invalid record folder.")
         return path
+
+    # -- Generated documents ---------------------------------------------------------------------
+
+    def _generated(
+        self, kind: str, payload: Any, *, replace: bool = False, read: Callable[[HTTPResponse], Any] | None = None,
+    ) -> Any:
+        """A /v1/generated request. With ``read`` the API files nothing and sends the PDF, or a ZIP of
+        the files when there are several, to ``read``."""
+        params = {"replace": "true" if replace else "false", "file": "false" if read is not None else "true"}
+        return self._generated_request("POST", kind, params=params, payload=payload, read=read)
+
+    def _generated_request(self, method: str, kind: str, **kwargs: Any) -> Any:
+        """A /v1/generated request, turning the server's explanation into the error message."""
+        if not self._supports("generated-documents"):
+            raise ApiError("This Open ERP server cannot make documents yet. Ask your administrator to update it.")
+        try:
+            return self._request(method, f"/v1/generated/{kind}", timeout=FILE_TIMEOUT, **kwargs)
+        except ApiError as error:
+            if error.status == 409 and _error_kind(error) == "exists":
+                paths = error.detail.get("paths")
+                raise DocumentExistsError(
+                    _error_message(error), detail=error.detail,
+                    paths=tuple(path for path in paths if isinstance(path, str)) if isinstance(paths, list) else (),
+                ) from error
+            message = _error_message(error) if isinstance(error.detail, dict) else error.detail
+            if isinstance(message, str) and message and message != str(error):
+                raise ApiError(message, status=error.status, detail=error.detail) from error
+            raise
+
+    def generate_quote(self, draft: Quote, *, replace: bool = False) -> list[GeneratedFile]:
+        """Make the quote's PDF and file it in the customer's QUOTES folder; the quote need not be saved.
+
+        DocumentExistsError means it is already filed: ask, then call again with ``replace=True``.
+        """
+        return _generated_files(self._generated("quote", _quote_to_json(draft), replace=replace))
+
+    def quote_pdf(self, draft: Quote, destination: str | Path) -> Path:
+        """Make the quote's PDF and save it at ``destination`` only, filing nothing in the ERP."""
+        self._download(destination, lambda save: self._generated("quote", _quote_to_json(draft), read=save))
+        return Path(destination)
+
+    def generate_material_plan(self, plan: MaterialPlan, *, replace: bool = False) -> list[GeneratedFile]:
+        """Make the plan's cut sheet and file it in Production / Material Plans; the plan need not be saved."""
+        return _generated_files(self._generated("material-plan", {"plan": plan_to_dict(plan)}, replace=replace))
+
+    def material_plan_pdf(self, plan: MaterialPlan, destination: str | Path) -> Path:
+        """Make the plan's cut sheet and save it at ``destination`` only, filing nothing in the ERP."""
+        payload = {"plan": plan_to_dict(plan)}
+        self._download(destination, lambda save: self._generated("material-plan", payload, read=save))
+        return Path(destination)
+
+    def generate_tool_build_sheet(
+        self, assemblies: list[ToolAssembly], *, include_cost: bool = False, replace: bool = False,
+    ) -> list[GeneratedFile]:
+        """Make one PDF of build sheets for ``assemblies`` (saved or not) and file it in Production /
+        Tool Build Sheets."""
+        payload = {"assemblies": [asdict(assembly) for assembly in assemblies], "include_cost": include_cost}
+        return _generated_files(self._generated("tool-build-sheet", payload, replace=replace))
+
+    def tool_build_sheet_pdf(
+        self, assemblies: list[ToolAssembly], destination: str | Path, *, include_cost: bool = False,
+    ) -> Path:
+        """Make the build sheets and save them at ``destination`` only, filing nothing in the ERP."""
+        payload = {"assemblies": [asdict(assembly) for assembly in assemblies], "include_cost": include_cost}
+        self._download(destination, lambda save: self._generated("tool-build-sheet", payload, read=save))
+        return Path(destination)
+
+    def generate_invoice(self, invoice_id: str, *, replace: bool = False) -> list[GeneratedFile]:
+        """Make the saved invoice's PDF and file it in the customer's INVOICES folder.
+
+        DocumentExistsError means it is already filed: ask, then call again with ``replace=True``.
+        """
+        return _generated_files(self._generated("invoice", {"invoice_id": invoice_id}, replace=replace))
+
+    def invoice_pdf(self, invoice_id: str, destination: str | Path) -> Path:
+        """Make the saved invoice's PDF and save it at ``destination`` only, filing nothing in the ERP."""
+        payload = {"invoice_id": invoice_id}
+        self._download(destination, lambda save: self._generated("invoice", payload, read=save))
+        return Path(destination)
+
+    def generate_packing_labels(self, invoice_id: str, *, replace: bool = False) -> list[GeneratedFile]:
+        """Make the saved invoice's packing labels and file them in the customer's INVOICES folder: one
+        PDF, then the same labels as images in a folder of the same name (``.../Label 001.png``...).
+        Replacing replaces the whole folder."""
+        return _generated_files(self._generated("packing-labels", {"invoice_id": invoice_id}, replace=replace))
+
+    def packing_labels_files(self, invoice_id: str, folder: str | Path) -> list[Path]:
+        """Make the saved invoice's packing labels and save them in ``folder``, such as a temporary
+        folder, filing nothing in the ERP. Returns the files laid out as they would be filed: the PDF,
+        then each label image in a folder of the same name."""
+        payload = {"invoice_id": invoice_id}
+        return self._unpack(folder, lambda save: self._generated("packing-labels", payload, read=save))
+
+    def generate_traveler(
+        self, job_id: str, *, reviewed_version: str = "", replace: bool = False,
+    ) -> list[GeneratedFile]:
+        """Make the saved job's traveler PDF and file it in the job's folder. With ``reviewed_version``,
+        the review stamp of the PO line it is printed from, the API refuses if the PO line, part build
+        or traveler changed since.
+
+        DocumentExistsError means it is already filed: ask, then call again with ``replace=True``.
+        """
+        payload = {"job_id": job_id, "reviewed_version": reviewed_version}
+        return _generated_files(self._generated("traveler", payload, replace=replace))
+
+    def traveler_pdf(self, job_id: str, destination: str | Path, *, reviewed_version: str = "") -> Path:
+        """Make the saved job's traveler PDF and save it at ``destination`` only, filing nothing in the ERP."""
+        payload = {"job_id": job_id, "reviewed_version": reviewed_version}
+        self._download(destination, lambda save: self._generated("traveler", payload, read=save))
+        return Path(destination)
+
+    def traveler_packet_sources(self, job_id: str, *, reviewed_version: str = "") -> PacketSources:
+        """The saved PDFs the saved job's traveler packet can hold, each once, in packet order."""
+        payload = {"job_id": job_id, "reviewed_version": reviewed_version}
+        return _packet_sources(self._generated_request("POST", "traveler-packet/sources", payload=payload))
+
+    def generate_traveler_packet(
+        self, job_id: str, documents: Sequence[PacketSource], *, reviewed_version: str = "", replace: bool = False,
+    ) -> list[GeneratedFile]:
+        """Combine ``documents``, in order, into the job's traveler packet, filed in its job folder's
+        DOCUMENT PACKETS folder. ``reviewed_version`` is checked as for ``generate_traveler``.
+
+        DocumentExistsError means it is already filed: ask, then call again with ``replace=True``.
+        """
+        payload = {"job_id": job_id, "reviewed_version": reviewed_version, "documents": _packet_documents(documents)}
+        return _generated_files(self._generated("traveler-packet", payload, replace=replace))
+
+    def traveler_packet_pdf(
+        self, job_id: str, documents: Sequence[PacketSource], destination: str | Path, *, reviewed_version: str = "",
+    ) -> Path:
+        """Combine ``documents`` into the job's traveler packet and save it at ``destination`` only."""
+        payload = {"job_id": job_id, "reviewed_version": reviewed_version, "documents": _packet_documents(documents)}
+        self._download(destination, lambda save: self._generated("traveler-packet", payload, read=save))
+        return Path(destination)
+
+    def invoice_packet_sources(self, invoice_id: str) -> PacketSources:
+        """The saved PDFs the saved invoice's packet can hold, each once, in packet order."""
+        payload = {"invoice_id": invoice_id}
+        return _packet_sources(self._generated_request("POST", "invoice-packet/sources", payload=payload))
+
+    def generate_invoice_packet(self, invoice_id: str, documents: Sequence[PacketSource]) -> list[GeneratedFile]:
+        """Combine ``documents``, in order, into a new version of the invoice's packet; earlier ones are kept."""
+        payload = {"invoice_id": invoice_id, "documents": _packet_documents(documents)}
+        return _generated_files(self._generated("invoice-packet", payload))
+
+    def invoice_packet_pdf(self, invoice_id: str, documents: Sequence[PacketSource], destination: str | Path) -> Path:
+        """Combine ``documents`` into the invoice's packet and save it at ``destination`` only."""
+        payload = {"invoice_id": invoice_id, "documents": _packet_documents(documents)}
+        self._download(destination, lambda save: self._generated("invoice-packet", payload, read=save))
+        return Path(destination)
+
+    def invoice_packets(self, invoice_id: str) -> list[SavedPacket]:
+        """The saved invoice's filed packets, newest first."""
+        data = self._generated_request("GET", "invoice-packets", params={"invoice_id": invoice_id})
+        packets = data.get("packets") if isinstance(data, dict) else None
+        if not isinstance(packets, list) or not all(
+            isinstance(entry, dict) and isinstance(entry.get("path"), str) and type(entry.get("size")) is int
+            and isinstance(entry.get("modified"), str)
+            for entry in packets
+        ):
+            raise ApiError("The Open ERP API returned an invalid list of saved packets.")
+        return [SavedPacket(entry["path"], entry["size"], entry["modified"]) for entry in packets]
+
+    def _unpack(self, folder: str | Path, fetch: Callable[[Callable[[HTTPResponse], str]], str]) -> list[Path]:
+        """Save the ZIP ``fetch`` streams, then unpack it into ``folder``; returns the files, in order."""
+        target = Path(folder)
+        archive = target / f".open-erp-copy-{uuid4().hex}.zip"
+        try:
+            self._download(archive, fetch)
+            saved = []
+            with zipfile.ZipFile(archive) as unpacking:
+                for entry in unpacking.infolist():
+                    if entry.is_dir():
+                        continue
+                    parts = entry.filename.split("/")
+                    if any(part in ("", ".", "..") or "\\" in part or ":" in part for part in parts):
+                        raise ApiError(f"The Open ERP API sent a file with an unsafe name: {entry.filename}")
+                    path = target.joinpath(*parts)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with unpacking.open(entry) as source, path.open("xb") as copy:
+                        shutil.copyfileobj(source, copy)
+                    saved.append(path)
+            return saved
+        except (OSError, zipfile.BadZipFile) as error:
+            raise ApiError(f"Could not save the documents in {target}: {error}") from error
+        finally:
+            archive.unlink(missing_ok=True)
 
     def login(self, username: str, password: str) -> dict[str, Any]:
         data = self._request("POST", "/v1/auth/login", payload={"username": username, "password": password})

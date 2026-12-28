@@ -276,7 +276,7 @@ what = "Search saved purchase orders and select a PO line for traveler review."
 kind = "button"
 target = "Traveler Packet..."
 label = "Traveler packet"
-what = "Expand a category to check individual PDFs, or check the whole group. Combine and Open asks where to save the packet, then opens a verified copy in Downloads. Generate the traveler PDF first if it is missing."
+what = "Expand a category to check individual PDFs, or check the whole group. Combine and Open saves it in the job's Document Packets folder, asking before it replaces one, then opens a verified copy in Downloads. Generate the traveler PDF first if it is missing."
 
 [[page]]
 replace = "Job Builder: Assembly Components"

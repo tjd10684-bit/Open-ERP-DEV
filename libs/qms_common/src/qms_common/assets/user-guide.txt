@@ -1233,12 +1233,16 @@ and the part revision's PDFs (drawings, inspection reports and
 linked certificates), job PDFs, quotes and the PO's attachments (and the parent
 blanket's, for a release). In Qt, expand a category to check individual files
 or use its checkbox for the whole group. Other PO Documents start unchecked.
-Review any missing or unreadable file warnings. Combine and Open asks where to
-save the packet; the suggested location is the job's DOCUMENT PACKETS folder.
+Review any missing or unreadable file warnings. In Qt, Combine and Open saves
+<part> TRAVELER PACKET.pdf in the job's DOCUMENT PACKETS folder and asks before
+replacing an earlier one. If the ERP folder cannot be used, you may choose
+another location on this PC instead (no ERP copy). The older Tk screen asks
+where to save the packet.
 Only the finished PDF is copied to Downloads > Open ERP - Document Packets.
 Print from your PDF viewer or click the confirmation's path to open the folder.
 Combining leaves sources unchanged and skips previously saved packet folders.
-Delete Selected Documents permanently deletes highlighted files after confirmation.
+In Qt, Delete Selected Documents moves highlighted files to the recycle area
+for 90 days after confirmation; the older Tk screen deletes them permanently.
 To leave a PDF out of the packet without deleting it, just uncheck it.
 
 Once the traveler is saved, drop files anywhere on Job Builder to open Job
@@ -1805,8 +1809,8 @@ Check a heading to include the whole group, or expand it and check individual
 files. Expand All and Collapse All do not change what is checked. Shared drawings
 start checked; other or unmatched orders start unchecked under Other PO Documents.
 Select All includes those orders too. Identical files appear once.
-Uncheck a file to leave it out. Delete Selected Documents permanently removes
-the highlighted files from disk after confirmation, regardless of checkboxes.
+Uncheck a file to leave it out. Delete Selected Documents moves the highlighted
+files to the recycle area for 90 days after confirmation, regardless of checkboxes.
 
 Combine and Open saves a new PDF in DOCUMENT PACKETS under the customer's
 invoice folder. A verified copy opens from Downloads > Open ERP - Document Packets.

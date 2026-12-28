@@ -116,8 +116,10 @@ of shipped features. Mark items complete after their acceptance checks pass.
   follows its screens' roles; deletes and replaced versions go to a 90-day recycle area; changes
   are audited, and downloads too for finance and employee files. Done (2026-12-26): the file
   service and the Qt record file lists (Part Builder drawings, PO customer documents, job
-  documents, employee files), which open a private copy and send changes back. Still to move:
-  generated documents, then the remaining document actions.
+  documents, employee files), which open a private copy and send changes back. Done
+  (2026-12-28): the API makes and files generated documents, including document packets
+  (`/v1/generated`). Still to move: the Shop Board card's document list, Quality's inspection
+  reports, then the remaining document actions.
 
 Master Schedule follows the local roles; refine it later if needed:
 

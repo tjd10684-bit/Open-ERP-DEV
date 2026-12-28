@@ -714,27 +714,30 @@ def test_tooling_where_used_navigation_and_build_sheet_paths(app, workspace, tmp
         def unavailable_root():
             raise document_store.DocumentRootUnavailable("The server document folder is not mounted here.")
 
-        monkeypatch.setattr(generated_files, "current_document_root", unavailable_root)
+        monkeypatch.setattr("erp_api.files.current_document_root", unavailable_root)
         monkeypatch.setattr(
             QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.Yes,
         )
+        suggested = []
         monkeypatch.setattr(
-            QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(local_sheet), "PDF files (*.pdf)"),
+            QFileDialog, "getSaveFileName",
+            lambda *args, **kwargs: suggested.append(Path(args[2]).name) or (str(local_sheet), "PDF files (*.pdf)"),
         )
         page.assemblies_table.selectRow(selected_row)
         page.edit_assembly()
         editor = page.dialog
-        editor.name.setText("Unsaved bench setup")
+        editor.name.setText("Unsaved bench/setup")
         editor.include_cost.setChecked(False)
         editor._print()
         wait_for(app, page)
+        assert suggested == ["Tool Build Sheet T7 Unsaved bench-setup.pdf"]
         assert local_sheet.is_file()
         assert "not an ERP copy" in page.status.text()
         assert opened[-1].is_relative_to(downloads)
         with fitz.open(opened[-1]) as document:
             assert document.page_count == 1
-            assert "Unsaved bench setup" in document[0].get_text() and "$" not in document[0].get_text()
-        assert page.dialog is editor and all(a.name != "Unsaved bench setup" for a in store.assemblies())
+            assert "Unsaved bench/setup" in document[0].get_text() and "$" not in document[0].get_text()
+        assert page.dialog is editor and all(a.name != "Unsaved bench/setup" for a in store.assemblies())
         editor.keep_draft()
     finally:
         page.close()

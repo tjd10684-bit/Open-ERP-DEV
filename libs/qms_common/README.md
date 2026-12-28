@@ -88,10 +88,14 @@ remain Downloads-only. CSV exports, backups and editable Sales notes retain expl
 Combined packets use the selected record's `DOCUMENT PACKETS` subfolder and a verified copy in
 `Downloads\Open ERP - Document Packets`. Only the combined PDF is copied, not its sources.
 Document collection skips generated packet subfolders so packets do not contain old packets.
-Qt Invoice Builder opts into `combine_pdfs(..., keep_versions=True)`: `publish_new_version`
+The toolkit-free combining (`unique_pdfs`, `combine_pdfs`) lives in `qms_common.pdf_combine`,
+which the API uses to make packets (`/v1/generated`, ADR 0029); the Qt screens send their
+choices there. Invoice packets use `combine_pdfs(..., keep_versions=True)`: `publish_new_version`
 uses `rename_no_overwrite` to claim the original name or the next numbered name without
 replacing a previous packet. Other callers keep the default replacement behavior.
 
+The legacy Tk Gather Documents dialog below deletes permanently; the Qt chooser
+(`master_qt.pdf_packet`) moves deleted files to the API's 90-day recycle area instead.
 Gather Documents includes **Delete Selected Documents** for highlighted rows (Ctrl/Shift
 selection), independently of packet inclusion checkboxes. Confirmation lists full displayed
 file paths and defaults to No. Deletion is permanent and removes only the displayed copy,
@@ -357,8 +361,8 @@ resolves the folder (creating it on first use) and opens the window. Sources are
 copied, never moved. `register_file_drop(..., with_position=True)` passes the drop's screen
 position to the handler.
 
-`qms_common.pdf_packet` provides the legacy **Gather Documents** checklist and shared PDF
-combiner. `master_qt.pdf_packet` groups the Qt invoice and traveler checklists by category.
+`qms_common.pdf_packet` provides the legacy Tk **Gather Documents** checklist; the shared PDF
+combiner is in `qms_common.pdf_combine`. `master_qt.pdf_packet` groups the Qt invoice and traveler checklists by category.
 Callers supply discovered PDFs; identical SHA-256 contents are collapsed into one row while
 retaining all source paths for overwrite protection. Both clients combine checked PDFs using
 PyMuPDF; the legacy checklist also offers source preview. Combining verifies the sources have not
@@ -386,7 +390,8 @@ the shared part/PO/job/quote discovery; Invoicing adds invoice and packing-label
 - `src/qms_common/record_folders.py`, `folder_actions.py` — record folder links and GUI actions.
 - `src/qms_common/documents.py`, `document_window.py` — adding and browsing record documents.
 - `src/qms_common/part_stock.py` — shelf stock counts shared by Crystal Ball and Job Builder.
-- `src/qms_common/pdf_packet.py` — unique PDF checklist and atomic combined-document output.
+- `src/qms_common/pdf_packet.py` — legacy Tk PDF checklist dialog.
+- `src/qms_common/pdf_combine.py` — unique PDF list and atomic combined-document output (no toolkit).
 - `src/qms_common/measurement_accessory.py`, `measurement_modules/` — the optional capture-provider
   contract, and the host that installs and runs measurement modules as separate helper programs
   (public protocol: `PROTOCOL.md` in the Open-ERP-Module-SDK repository). The modules window

@@ -725,8 +725,9 @@ def test_pdf_cancel_failure_and_partial_success_do_not_lose_the_quote(app, works
     try:
         page.load_quote(saved.entity_id)
         wait_for(app, lambda: not page.busy)
-        page.actions["Generate Quote"].click()
-        assert not page.busy and not client.quote_follow_up(saved.entity_id).sent_date
+        page.actions["Generate Quote"].click()  # Walk-in has no customer folder; decline saving elsewhere.
+        wait_for(app, lambda: not page.busy)
+        assert not client.quote_follow_up(saved.entity_id).sent_date and not list(root.rglob("*.pdf"))
         monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
         monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(local), "PDF"))
         page.actions["Generate Quote"].click()
@@ -771,6 +772,13 @@ def test_regenerating_keeps_existing_reminder_and_not_sent_clears_it(app, worksp
         wait_for(app, lambda: not page.busy)
         assert list(root.rglob("QUOTE Reminder.pdf"))
         assert client.quote_follow_up(saved.entity_id) == reminder
+        with monkeypatch.context() as patch:
+            patch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+            page.actions["Generate Quote"].click()
+            wait_for(app, lambda: not page.busy)
+        replaced = list(root.rglob("QUOTE Reminder.pdf"))  # The new PDF, and the old one in the recycle area.
+        assert sorted(document_store.RECYCLE_FOLDER_NAME in path.parts for path in replaced) == [False, True]
+        assert "ERP copy saved" in page.notice.text() and client.quote_follow_up(saved.entity_id) == reminder
         transitions = []
 
         def change_status(dialog):
@@ -788,6 +796,7 @@ def test_regenerating_keeps_existing_reminder_and_not_sent_clears_it(app, worksp
         assert transitions == [(False, ""), (True, default_follow_up_date(date.today())), (False, "")]
         assert not client.sent_quote_follow_ups()
         page.actions["Generate Quote"].click()  # Decline replacing the existing PDF.
-        assert not page.busy and not client.sent_quote_follow_ups()
+        wait_for(app, lambda: not page.busy)
+        assert len(list(root.rglob("QUOTE Reminder.pdf"))) == 2 and not client.sent_quote_follow_ups()
     finally:
         page.close()

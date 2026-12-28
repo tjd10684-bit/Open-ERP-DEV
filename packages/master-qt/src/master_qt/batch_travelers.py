@@ -1,25 +1,23 @@
-"""Create or update every ready traveler on a PO and write the traveler PDFs, skipping lines that need a person.
+"""Create or update every ready traveler on a PO and have the API file the traveler PDFs, skipping lines that need
+a person.
 
-The server plans the batch; `BatchPlanDialog` is the Qt preview.
+The server plans the batch and makes the PDFs; `BatchPlanDialog` is the Qt preview.
 """
 
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QTableWidgetItem, QVBoxLayout, QWidget
 
-from erp_api.client import ApiClient, RemoteProductionLookups
-from job_traveler.folders import ensure_job_folder_by_id
+from erp_api.client import ApiClient, ApiError, RemoteProductionLookups, is_folder_problem
 from job_traveler.job_model import Job, JobTraveler
 from job_traveler.po_review import CREATE, PDF_ONLY, SKIP, UPDATE, BatchLine, BatchPlan, ReviewStore
-from job_traveler.report_generator import default_report_filename, generate_report, report_component_context
 from part_builder.part_model import PartBuild
 from po_builder.po_model import PurchaseOrder
 from qms_common.database import DatabaseError
 from qms_common.document_store import DocumentStoreError
 from qms_common.inspection_documents import inspection_ready
 
-from .generated_files import resolve_destination
 from .requests import api_context
 from .widgets import hint, table
 
@@ -30,6 +28,8 @@ FAILURES = (DatabaseError, DocumentStoreError, OSError, RuntimeError, ValueError
 class BatchResult:
     label: str
     done: str = ""
+    # Where the API filed the PDFs, and this PC's copies of them.
+    filed: list[str] = field(default_factory=list)
     pdfs: list[Path] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     error: str = ""
@@ -67,48 +67,46 @@ def sync_inspection(client: ApiClient, job: Job, traveler: JobTraveler, inspecti
         return f"Inspection not synced: {error}", False
 
 
-def write_pdfs(client: ApiClient, job: Job, reference: str) -> tuple[list[Path], list[str]]:
-    """Write the traveler PDF of `job` and of each of its component jobs into their job folders."""
+def write_pdfs(
+    client: ApiClient, job: Job, *, reviewed_version: str = "", downloads: Path | None = None,
+) -> tuple[list[str], list[Path], list[str]]:
+    """Have the API file the traveler PDF of `job` and of each of its component jobs in their job
+    folders, replacing older copies: (paths filed, this PC's copies in `downloads`, problems)."""
     production = RemoteProductionLookups(client)
-    company = client.company_profile()
-    written: list[Path] = []
+    filed: list[str] = []
+    local: list[Path] = []
     problems: list[str] = []
     pending = [job]
     while pending:
         current = pending.pop(0)
         name = f"{current.part_number} Rev {current.revision or '-'}"
         try:
-            travelers = production.travelers_for_job(current.entity_id)
-            if len(travelers) != 1:
-                raise ValueError("it needs exactly one saved traveler.")
-            saved_job, traveler = production.require_current(travelers[0].entity_id)
-            with api_context(client):
-                target, error = resolve_destination(
-                    lambda root: ensure_job_folder_by_id(root, saved_job.entity_id),
-                    default_report_filename(traveler, reference), ".pdf",
-                )
-            if error:
-                raise ValueError(f"the job folder is not available ({error}).")
-            parent, rows = report_component_context(saved_job, production)
-            written.append(generate_report(
-                traveler, target, company, order_reference=reference,
-                assembly_reference=parent, component_requirements=rows,
-            ))
-        except PermissionError:
-            problems.append(f"{name}: PDF not written - it is open in another program. Close it and run again.")
+            made = client.generate_traveler(current.entity_id, reviewed_version=reviewed_version, replace=True)
         except FAILURES as error:
-            problems.append(f"{name}: PDF not written - {error}")
+            reason = f"the job folder is not available ({error})." if is_folder_problem(error) else error
+            problems.append(f"{name}: PDF not written - {reason}")
+        else:
+            filed.extend(item.path for item in made)
+            try:
+                for item in made if downloads is not None else []:
+                    target = downloads / PurePosixPath(item.path).name
+                    client.download_file(item.path, target)
+                    local.append(target)
+            except (ApiError, OSError) as error:
+                problems.append(f"{name}: PDF saved in the ERP, but this PC's copy failed - {error}")
         try:
             pending.extend(production.child_jobs(current.entity_id))
         except FAILURES as error:
             problems.append(f"{name}: component PDFs not written - {error}")
-    return written, problems
+    return filed, local, problems
 
 
 def run_line(
     store: ReviewStore, client: ApiClient, plan: BatchPlan, index: int, *, inspection_open: bool = False,
+    downloads: Path | None = None,
 ) -> BatchResult:
-    """Save the planned traveler, sync its inspection and write its PDFs; failures are reported, not raised."""
+    """Save the planned traveler, sync its inspection and have its PDFs filed, downloading copies into
+    `downloads`; failures are reported, not raised."""
     order, item = plan.order, plan.lines[index]
     result = BatchResult(item.label)
     try:
@@ -129,7 +127,9 @@ def run_line(
             result.done = "Up to date"
         else:
             raise ValueError("No reviewed traveler is available for this line.")
-        result.pdfs, problems = write_pdfs(client, job, order.display_number)
+        result.filed, result.pdfs, problems = write_pdfs(
+            client, job, reviewed_version=item.version if item.action == PDF_ONLY else "", downloads=downloads,
+        )
         result.problems.extend(problems)
     except FAILURES as error:
         result.error = str(error)
@@ -142,7 +142,7 @@ def summary_text(plan: list[BatchLine], results: list[BatchResult]) -> str:
     failed = [result for result in results if result.error]
     lines = [
         f"Created {counts['Created']}, updated {counts['Updated']}, already up to date {counts['Up to date']}, "
-        f"skipped {len(skipped)}, failed {len(failed)}. PDFs written: {sum(len(result.pdfs) for result in results)}."
+        f"skipped {len(skipped)}, failed {len(failed)}. PDFs written: {sum(len(result.filed) for result in results)}."
     ]
     if skipped:
         lines += ["", "Skipped (open the line in Job Builder):"] + [f"  {item.label} - {item.reason}" for item in skipped]
@@ -165,8 +165,8 @@ class BatchPlanDialog(QDialog):
         ready = sum(item.action != SKIP for item in plan)
         layout.addWidget(hint(
             "Travelers are created or updated from the PO and part build, and each traveler PDF (with its "
-            "component travelers) is written to its job folder, replacing any older copy. Skipped lines need "
-            "a person - open them in Job Builder afterwards."
+            "component travelers) is filed in its job folder, replacing any older copy (kept in the recycle area). "
+            "Skipped lines need a person - open them in Job Builder afterwards."
         ))
         self.lines = table(["PO Line", "Action", "Details"])
         self.lines.setRowCount(len(plan))

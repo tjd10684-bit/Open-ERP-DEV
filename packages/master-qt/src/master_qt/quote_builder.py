@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
 import qtawesome
 
 from customer_registry.customer_model import Customer
-from customer_registry.folders import ensure_quotes_folder
 from erp_api.access import ADMIN_PERMISSION, FULL_ACCESS, Access
 from erp_api.client import ApiClient, RemoteOperationRates
 from part_builder.part_model import ASSEMBLY_PRICING_POLICIES, PartBuild
@@ -27,16 +26,15 @@ from qms_common.number_input import positive_whole_number
 from quote_builder.followup import OPEN, STATUSES, FollowUp, default_follow_up_date
 from quote_builder.margin import MARGIN_FILLS, MarginLimits, margin, margin_band, margin_text
 from quote_builder.quote_model import QUANTITY_PRESETS, QuantityTier, Quote
-from quote_builder.report_generator import default_report_filename, generate_report
+from quote_builder.report_generator import default_report_filename
 
 from .editing import BuilderPage, RefreshCombo, add_buttons, edit_fields
 from .cpi import update_cpi
 from .date_field import DateField, ISO_DATE_FORMAT
-from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
+from .generated_files import Delivered, generate_documents, show_generated
 from .part_search import PartCompleter, load_active_part, pick_active_part
 from .quote_dialogs import QuoteSettingsDialog, choose_markup, rounding_increment, show_assembly
 from .quote_history import QuoteHistoryDialog
-from .requests import api_context
 from .widgets import RecordPicker, hint, table
 
 
@@ -682,57 +680,42 @@ class QuoteBuilderPage(BuilderPage):
 
     def generate(self) -> None:
         title = "Generate Quote"
-        today = date.today()
         try:
             draft = self.draft()
             if not draft.line_items:
                 raise ValueError("Add at least one quote line before generating a PDF.")
             if not self.is_new and draft.customer != self.saved_customer:
                 raise ValueError("Save the customer change first so the PDF uses the correct address.")
-            with api_context(self.client):
-                destination = generated_destination(
-                    self, title, lambda root: ensure_quotes_folder(root, draft.customer, today),
-                    default_report_filename(draft), extension=".pdf", filter="PDF (*.pdf)",
-                )
-            if destination is None:
-                return
-            target, managed = destination
-            if target.suffix.lower() != ".pdf":
-                raise ValueError("Choose a PDF filename ending in .pdf.")
         except (OSError, RuntimeError, ValueError) as error:
             self.failed(error)
             return
-        if not confirm_generated_replacement(self, "Replace Quote", [target]):
-            return
+        client = self.client
         new = self.is_new
-        sent = self.pending_sent_date or today
+        sent = self.pending_sent_date or date.today()
+        previous = self.notice.text()
 
-        def write():
-            with api_context(self.client):
-                path = generate_report(
-                    draft, target, self.client.company_profile(),
-                    closing_messages=self.client.quote_settings()["closing_messages"],
-                )
-            warning = "" if new else record_sent(self.client, draft.entity_id, sent)
-            return path, warning
-
-        def written(result):
-            path, warning = result
+        def written(delivered: Delivered[str]) -> None:
+            warning = delivered.extra
             self.pending_sent_date = sent if new or warning else None
             if not new and not warning:
                 self.changed.emit()
-            location = f"ERP copy saved: {path}" if managed else f"Saved outside ERP: {path}"
+            location = delivered.location
             details = "Save this quote to start its follow-up reminder." if new else warning
-            copies = complete_generated_files(
-                self, "Quote Generated", [path], downloads_subfolder="Open ERP - Quotes",
-                erp_message=location, details=details,
-            )
-            if not copies:
+            if not show_generated(
+                self, "Quote Generated", delivered, downloads_subfolder="Open ERP - Quotes", details=details,
+            ):
                 location += " (Downloads copy failed.)"
             self.notice.setText(f"{location} {details}".strip())
 
         self.notice.setText("Generating quote PDF...")
-        self.run(write, written)
+        generate_documents(
+            self, client, self.run, title=title, replace_title="Replace Quote",
+            filename=default_report_filename(draft),
+            file=lambda replace: client.generate_quote(draft, replace=replace),
+            outside=lambda path: client.quote_pdf(draft, path),
+            after=lambda: "" if new else record_sent(client, draft.entity_id, sent),
+            finished=written, failed=self.failed, cancelled=lambda: self.notice.setText(previous),
+        )
 
     def follow_up(self) -> None:
         key = self.quote.entity_id

@@ -5,7 +5,7 @@ Invoice packing labels and Shop Board job tags share one label layout.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date
 from io import BytesIO
 import os
@@ -24,6 +24,7 @@ from .invoice_model import Invoice
 LABEL_SIZE_MM = 62
 LABEL_DPI = 300
 JOB_TAGS_FOLDER = "Open ERP - Job Tags"
+LABEL_IMAGE = re.compile(r"Label \d{3,}\.png")
 
 
 def copy_labels_to_downloads(invoice: Invoice, source: Path) -> Path:
@@ -36,7 +37,7 @@ def copy_labels_to_downloads(invoice: Invoice, source: Path) -> Path:
         raise ValueError(f"The Downloads batch path is not a regular directory: {destination}")
     if destination.exists() and any(
         item.is_symlink() or not item.is_file()
-        or not (re.fullmatch(r"Label \d{3,}\.png", item.name) or item.name == "Packing Labels.pdf"
+        or not (LABEL_IMAGE.fullmatch(item.name) or item.name == "Packing Labels.pdf"
                 or item.name.casefold() == "desktop.ini")
         for item in destination.iterdir()
     ):
@@ -91,9 +92,31 @@ def job_tag_path(order: PurchaseOrder, line_id: str) -> Path:
     return downloads_folder() / JOB_TAGS_FOLDER / f"{name}.png"
 
 
-def _publish_label_images(output_path: str | Path, write_pdf: Callable[[Path], Path]) -> Path:
+def write_label_images(pdf: Path, folder: Path) -> None:
+    """Each page of a labels PDF as ``Label 001.png``, ``Label 002.png``... in ``folder``, at 300 DPI."""
     import fitz
 
+    with fitz.open(pdf) as document:
+        for index, page in enumerate(document, 1):
+            page.get_pixmap(dpi=LABEL_DPI, alpha=False).save(str(folder / f"Label {index:03d}.png"))
+
+
+def save_label_files(output_path: str | Path, pdf: Path, images: Sequence[Path]) -> Path:
+    """Labels made elsewhere, such as by the Open ERP API, saved as ``generate_packing_images`` saves them."""
+    if not images or not all(LABEL_IMAGE.fullmatch(image.name) for image in images):
+        raise ValueError("The packing labels did not arrive as Label 001.png, Label 002.png...")
+
+    def copy_images(_pdf: Path, folder: Path) -> None:
+        for image in images:
+            shutil.copy2(image, folder / image.name)
+
+    return _publish_label_images(output_path, lambda staged: Path(shutil.copy2(pdf, staged)), copy_images)
+
+
+def _publish_label_images(
+    output_path: str | Path, write_pdf: Callable[[Path], Path],
+    write_images: Callable[[Path, Path], None] = write_label_images,
+) -> Path:
     target = Path(output_path)
     folder = target.with_suffix("")
     pdf_path = target.with_suffix(".pdf")
@@ -101,7 +124,7 @@ def _publish_label_images(output_path: str | Path, write_pdf: Callable[[Path], P
         raise ValueError(f"The label image folder is not a regular directory: {folder}")
     if folder.exists() and any(
         item.is_symlink() or not item.is_file()
-        or not (re.fullmatch(r"Label \d{3,}\.png", item.name) or item.name.casefold() == "desktop.ini")
+        or not (LABEL_IMAGE.fullmatch(item.name) or item.name.casefold() == "desktop.ini")
         for item in folder.iterdir()
     ):
         raise ValueError(f"The label folder contains other files. Choose another filename: {folder}")
@@ -115,10 +138,7 @@ def _publish_label_images(output_path: str | Path, write_pdf: Callable[[Path], P
             for item in folder.iterdir():
                 if item.name.casefold() == "desktop.ini":
                     shutil.copy2(item, staged_images / item.name)
-        with fitz.open(staged_pdf) as document:
-            for index, page in enumerate(document, 1):
-                image = page.get_pixmap(dpi=LABEL_DPI, alpha=False)
-                image.save(str(staged_images / f"Label {index:03d}.png"))
+        write_images(staged_pdf, staged_images)
         backup = staging / "previous-images"
         if folder.exists():
             os.replace(folder, backup)

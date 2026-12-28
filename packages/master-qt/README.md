@@ -240,8 +240,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   **Generate PDF** prints the saved instructions and QR to the job folder and Downloads.
   Select a manufactured component for **Component PDF...** with its own QR and parent assembly.
   **Traveler Packet...** shares the invoice checklist's expandable categories and checkboxes.
-  It warns if the traveler PDF is missing. Choose where to save the combined PDF and Qt
-  opens the verified Downloads copy. Refresh and review any changed records before printing.
+  It warns if the traveler PDF is missing. The API files the combined PDF in the job's
+  `DOCUMENT PACKETS` folder, asking before it replaces one, and Qt opens the verified Downloads
+  copy. Refresh and review any changed records before printing.
   Updating a traveler does not replace its PDF; use Generate PDF again for a fresh copy.
 - **Invoice Builder:** open a saved invoice, select a PO or scan a traveler. Both line tables
   show Part Build descriptions; Purchase Order Lines also shows the PO due date. Drag a heading
@@ -254,6 +255,7 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   **Gather Documents...** lists saved PDFs by category with file counts. Check the group or
   expand it to pick individual files. Other orders start unchecked. Delete Selected Documents
   requires confirmation and targets highlighted files in expanded groups, not checkboxes.
+  Deleted files go to the recycle area for 90 days.
   **Combine and Open** keeps each version in ERP and opens a verified Downloads copy.
   **Saved Packets...** lists [previous versions](../invoicing/README.md) newest first.
   Double-click or choose **Open a Copy** to retrieve one without gathering again.

@@ -1,6 +1,6 @@
 # ADR 0029: The Open ERP API serves the document folder
 
-**Status:** Accepted; phases 1 and 2 built (2026-12-26)
+**Status:** Accepted; phases 1 and 2 built (2026-12-26), phase 3 mostly built (2026-12-28)
 **Date:** 2026-12-26
 **Builds on:** ADR 0020 (app-managed document storage), ADR 0025 (one API for every client)
 **Replaces:** the network-share option in HANDOFF's "Decide file security"
@@ -39,13 +39,23 @@ it either. The API already checks every request and records every change.
 
 Files are limited to 500 MB. An added file never replaces another: a taken name gets `-02`, `-03`.
 
+6. **The API makes generated documents.** Quotes, cut sheets, tool build sheets, invoices,
+   packing labels, travelers and document packets are drawn by the API from saved records and
+   filed in their usual place (`/v1/generated`, `erp_api.generated`). It asks before replacing a
+   file, and the old one goes to the recycle area. If the document folder can't be used, the
+   person may **Save on this PC only**: the API sends the document back without filing it. For a
+   packet, the API lists the saved PDFs the role can read, the person checks the ones to
+   include, and the API combines only files it gathered that haven't changed since.
+
 ## Rollout
 
 1. **Done (2026-12-26):** the file service: routes, `ApiClient` methods and tests.
 2. **Done (2026-12-26):** the Qt record file lists: Part Builder drawings, PO Builder customer
    documents, Job Builder job documents and Employee Registry files (`master_qt.document_panel`,
    `master_qt.opened_files`).
-3. Generated documents (quotes, invoices, travelers, packets, reports) saved through the service.
+3. **Mostly done (2026-12-28):** generated documents (decision 6). Still on the PC: the Shop
+   Board card's document list and Quality's inspection summary and asset reports. The frozen Tk
+   screens keep their own packet dialog.
 4. The rest: certificates, finance files, the inbox, folder cleanup, Crystal Ball reports, Quality
    Builder workbooks, PO supporting files, Part Builder's Save As drawing copy and the board's
    drawing lookup.
@@ -60,4 +70,4 @@ Files are limited to 500 MB. An added file never replaces another: a taken name 
 - A server workspace's folder can't be browsed in File Explorer from a PC.
 - Server documents need their own backup; the nightly timer covers the database only.
 - Until phase 4, the other document actions still use a folder on the PC. On a trial server they
-  reach the PC's own copy, not the server's.
+  reach the PC's own copy, not the server's. Generated documents already go to the server's.

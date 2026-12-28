@@ -1,5 +1,7 @@
 """PO-driven traveler review, version-checked saves and shop-floor documents."""
 
+import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from pathlib import PurePosixPath
@@ -15,25 +17,21 @@ from PySide6.QtWidgets import (
 
 from master_front_end import __version__
 from erp_api.client import ApiClient, RemoteCrystalBallStore, RemoteJobReviewStore, RemoteProductionLookups
-from job_traveler.document_gathering import collect_documents
-from job_traveler.folders import ensure_job_folder_by_id, job_target
+from job_traveler.folders import job_target
 from job_traveler.job_model import Job, JobTraveler, JobTree
 from job_traveler.po_review import (
     BatchPlan, LineReview, OrderReview, ReviewStore, expected_header, needs_rebuild, review_stamp,
 )
-from job_traveler.report_generator import default_report_filename, generate_report, report_component_context
+from job_traveler.report_generator import default_report_filename
 from job_traveler.stock_check import stock_status
 from job_traveler.traveler_factory import validate_due_date
 from part_builder.part_model import PartBuild
 from po_builder.po_model import PurchaseOrder
 from qms_common.database import DatabaseError
-from qms_common.document_gathering import DocumentPart
 from qms_common.document_store import (
-    DOCUMENT_PACKETS_FOLDER, DocumentRootNotConfigured, DocumentRootUnavailable, DocumentStoreError,
-    current_document_root, ensure_folder, sanitize_component,
+    DocumentRootNotConfigured, DocumentRootUnavailable, DocumentStoreError, current_document_root,
 )
 from qms_common.part_stock import StockCounts, part_key as stock_key
-from qms_common.pdf_packet import combine_pdfs
 from qms_common.record_folders import JOB, move_record_folder, planned_move
 from qms_common.session_core import DraftRecord, DraftStore, SessionSaveResult
 
@@ -41,10 +39,8 @@ from .date_field import date_input_dialog
 from .batch_travelers import SKIP, BatchPlanDialog, obsolete_builds, run_line, summary_text, sync_inspection
 from .document_panel import DocumentSource, DocumentStrip
 from .editing import button
-from .generated_files import (
-    choose_destination, complete_generated_files, confirm_generated_replacement, resolve_destination,
-)
-from .pdf_packet import choose_packet
+from .generated_files import Delivered, complete_generated_files, generate_documents, show_generated
+from .pdf_packet import choose_documents
 from .part_search import PART_LINK_ROLE, OpenPart, PartPicker, bind_part_menu
 from .requests import RequestOwner, api_context
 from .widgets import PO_CUSTOMER_FILTER, DrawerBox, RecordPicker, set_notice, set_style_property, table
@@ -630,10 +626,12 @@ class JobBuilderPage(RequestOwner, QScrollArea):
         work = [i for i, item in enumerate(plan.lines) if item.action != SKIP]
         results = []
         inspection_open = self.inspection_open()
+        # This PC's copies of the filed PDFs, for the Downloads copy once the batch ends.
+        downloads = Path(tempfile.mkdtemp(prefix="open-erp-generated-"))
 
         def step(index: int) -> None:
             if index == len(work):
-                self._batch_finished(plan.order, plan.lines, results)
+                self._batch_finished(plan.order, plan.lines, results, downloads)
                 return
             line_index = work[index]
 
@@ -644,27 +642,34 @@ class JobBuilderPage(RequestOwner, QScrollArea):
 
             self._start(
                 f"Batch {index + 1} of {len(work)}: {plan.lines[line_index].label}...",
-                lambda: run_line(store, client, plan, line_index, inspection_open=inspection_open), done,
+                lambda: run_line(
+                    store, client, plan, line_index, inspection_open=inspection_open, downloads=downloads,
+                ),
+                done,
             )
 
         step(0)
 
-    def _batch_finished(self, order: PurchaseOrder, plan, results) -> None:
-        text = summary_text(plan, results)
-        self.notice.setText(text.splitlines()[0])
-        if any(result.done in ("Created", "Updated") for result in results):
-            self.changed.emit()
-        selected = self.line_id if any(line.entity_id == self.line_id for line in order.line_items) else ""
-        self.load_order(order.entity_id, selected)
-        pdfs = [path for result in results for path in result.pdfs]
-        if pdfs:
-            copies = complete_generated_files(
-                self, "Batch Travelers + PDFs", pdfs, downloads_subfolder="Open ERP - Travelers",
-                erp_message="ERP copies were saved in each job's folder.", details=text,
-            )
-            if copies is not None:
-                return
-        QMessageBox.information(self, "Batch Travelers + PDFs", text)
+    def _batch_finished(self, order: PurchaseOrder, plan, results, downloads: Path) -> None:
+        try:
+            text = summary_text(plan, results)
+            self.notice.setText(text.splitlines()[0])
+            if any(result.done in ("Created", "Updated") for result in results):
+                self.changed.emit()
+            selected = self.line_id if any(line.entity_id == self.line_id for line in order.line_items) else ""
+            self.load_order(order.entity_id, selected)
+            pdfs = [path for result in results for path in result.pdfs]
+            if pdfs:
+                copies = complete_generated_files(
+                    self, "Batch Travelers + PDFs", pdfs, downloads_subfolder="Open ERP - Travelers",
+                    erp_message="ERP copies were saved in each job's folder.", details=text,
+                    saved_to=[path for result in results for path in result.filed],
+                )
+                if copies is not None:
+                    return
+            QMessageBox.information(self, "Batch Travelers + PDFs", text)
+        finally:
+            shutil.rmtree(downloads, ignore_errors=True)
 
     def _confirm_obsolete_part_use(self, builds: list[PartBuild]) -> bool:
         for build in builds:
@@ -752,98 +757,82 @@ class JobBuilderPage(RequestOwner, QScrollArea):
             self.set_status("Select a manufactured component first.", "warning")
             return
         production = RemoteProductionLookups(client)
-        reference = review.order.display_number
         title = "Component Traveler PDF" if component else "Traveler PDF"
 
-        def prepare():
-            job, traveler = current_output(production, review, line_id, component_id)
-            with api_context(client):
-                destination = resolve_destination(
-                    lambda root: ensure_job_folder_by_id(root, job.entity_id),
-                    default_report_filename(traveler, reference), ".pdf",
-                )
-            return job, destination
-
-        def choose(result):
-            self._set_busy(False)
-            self.set_status("Saved traveler matches the PO.", "hint")
-            job, destination = result
-            choice = choose_destination(self, f"Generate {title}", destination, extension=".pdf", filter="PDF (*.pdf)")
-            if not choice:
-                return
-            target, managed = choice
-            if target.suffix.lower() != ".pdf":
-                self.set_status("Choose a filename with a .pdf extension.", "warning")
-                return
-            if not confirm_generated_replacement(self, f"Replace {title}", [target]):
-                return
-
-            def write():
-                company = client.company_profile()
-                parent, rows = report_component_context(job, production)
-                _, traveler = current_output(production, review, line_id, component_id)
-                return generate_report(
-                    traveler, target, company, order_reference=reference,
-                    assembly_reference=parent, component_requirements=rows,
-                )
-
-            def written(path: Path):
+        def run(action, done) -> None:
+            def finished(result) -> None:
                 self._set_busy(False)
-                self.set_status(f"Saved {title}: {path}", "hint")
-                complete_generated_files(
-                    self, f"{title} Generated", [path], downloads_subfolder="Open ERP - Travelers",
-                    erp_message=f"ERP copy saved: {path}" if managed else f"Saved outside ERP: {path}",
-                )
+                done(result)
 
-            self._start(f"Generating {title}...", write, written)
+            self._start(f"Generating {title}...", action, finished)
 
-        self._start("Checking saved traveler...", prepare, choose)
+        def generate(result: tuple[Job, JobTraveler]) -> None:
+            self._set_busy(False)
+            job, traveler = result
+
+            def finished(delivered: Delivered[None]) -> None:
+                self.set_status(f"Saved {title}: {', '.join(delivered.saved_to)}", "hint")
+                show_generated(self, f"{title} Generated", delivered, downloads_subfolder="Open ERP - Travelers")
+
+            # The server checks again, as it draws, that nothing changed since this review.
+            generate_documents(
+                self, client, run, title=f"Generate {title}", replace_title=f"Replace {title}",
+                filename=default_report_filename(traveler, review.order.display_number),
+                file=lambda replace: client.generate_traveler(
+                    job.entity_id, reviewed_version=review.version, replace=replace,
+                ),
+                outside=lambda path: client.traveler_pdf(job.entity_id, path, reviewed_version=review.version),
+                after=lambda: None, finished=finished, failed=self.failed, cancelled=self._restore_component_status,
+            )
+
+        self._start(
+            "Checking saved traveler...", lambda: current_output(production, review, line_id, component_id), generate,
+        )
 
     def traveler_packet(self) -> None:
         client, review, line_id = self.client, self.line_review, self.line_id
         if not client or not review or self.busy:
             return
         production = RemoteProductionLookups(client)
+        title = "Traveler Packet"
 
         def gather():
-            job, traveler = current_output(production, review, line_id)
-            with api_context(client):
-                root = current_document_root().resolve()
-                part = DocumentPart(job.part_number, job.revision, line_id, job.part_build_id)
-                found = collect_documents(root, job.customer, [part], review.order.entity_id)
-                filename = default_report_filename(traveler, review.order.display_number)
-                if not any(path.name.casefold() == filename.casefold() for path in found.paths):
-                    found.warnings.append(
-                        "No saved PDF for this traveler was found. Use Generate PDF to save it "
-                        "in the ERP job folder, then gather documents again."
-                    )
-                folder = ensure_job_folder_by_id(root, job.entity_id).resolve()
-                packets = ensure_folder(root, (folder.relative_to(root) / DOCUMENT_PACKETS_FOLDER).as_posix())
-                suggested = packets / f"{sanitize_component(job.part_number)} TRAVELER PACKET.pdf"
-                return found, found.unique_documents(), suggested
+            job, _traveler = current_output(production, review, line_id)
+            return job, client.traveler_packet_sources(job.entity_id, reviewed_version=review.version)
 
-        def choose(result):
+        def choose(result) -> None:
             self._set_busy(False)
             self.set_status("Saved traveler matches the PO.", "hint")
-            found, documents, suggested = result
-            choice = choose_packet(self, "Traveler Packet", found, documents, suggested)
-            if not choice:
+            job, sources = result
+            selected = choose_documents(self, title, client, sources)
+            if not selected:
                 return
-            selected, target = choice
 
-            def write():
-                current_output(production, review, line_id)
-                return combine_pdfs(selected, target, protected_paths=found.paths)
+            def run(action, done) -> None:
+                def finished(value) -> None:
+                    self._set_busy(False)
+                    done(value)
 
-            def written(path: Path):
-                self._set_busy(False)
-                self.set_status(f"Saved traveler packet: {path}", "hint")
-                complete_generated_files(
-                    self, "Traveler Packet", [path], downloads_subfolder="Open ERP - Document Packets",
-                    erp_message=f"Saved packet: {path}", open_output=True,
+                self._start("Combining traveler documents...", action, finished)
+
+            def finished(delivered: Delivered[None]) -> None:
+                self.set_status(f"Saved traveler packet: {', '.join(delivered.saved_to)}", "hint")
+                show_generated(
+                    self, title, delivered, downloads_subfolder="Open ERP - Document Packets", open_output=True,
                 )
 
-            self._start("Combining traveler documents...", write, written)
+            # The server gathers again and checks, as it combines, that nothing changed since this review.
+            generate_documents(
+                self, client, run, title=title, replace_title="Replace Traveler Packet",
+                filename=f"{job.part_number} TRAVELER PACKET.pdf",
+                file=lambda replace: client.generate_traveler_packet(
+                    job.entity_id, selected, reviewed_version=review.version, replace=replace,
+                ),
+                outside=lambda target: client.traveler_packet_pdf(
+                    job.entity_id, selected, target, reviewed_version=review.version,
+                ),
+                after=lambda: None, finished=finished, failed=self.failed, cancelled=self._restore_component_status,
+            )
 
         self._start("Gathering traveler documents...", gather, choose)
 

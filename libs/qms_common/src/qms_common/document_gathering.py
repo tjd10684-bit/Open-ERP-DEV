@@ -12,7 +12,7 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from .document_store import DOCUMENT_PACKETS_FOLDER, is_system_file, read_folder_tag
-from .pdf_packet import PdfDocument, unique_pdfs
+from .pdf_combine import PdfDocument, unique_pdfs
 from .record_folders import PURCHASE_ORDER
 
 

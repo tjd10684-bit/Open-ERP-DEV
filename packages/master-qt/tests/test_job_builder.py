@@ -12,7 +12,7 @@ from PySide6.QtCore import QEvent, QMimeData, Qt, QUrl
 from PySide6.QtGui import QContextMenuEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QGroupBox, QInputDialog, QMenu, QMessageBox, QPushButton, QTextBrowser,
+    QApplication, QDialog, QGroupBox, QInputDialog, QMenu, QMessageBox, QPushButton, QTextBrowser,
     QTreeWidget, QWidget,
 )
 
@@ -35,7 +35,6 @@ from po_builder.folders import ensure_purchase_order_folder_by_id
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common import database, document_store
-from qms_common.document_gathering import GatheredDocuments
 from qms_common.part_stock import part_key as stock_key
 from job_traveler.folders import ensure_job_folder_by_id
 from qms_common.session_core import DraftStore
@@ -797,7 +796,7 @@ def test_packet_warns_for_missing_traveler_and_revalidates_after_selection(app, 
     with fitz.open() as pdf:
         pdf.new_page().insert_text((72, 72), "Customer instructions")
         pdf.save(attachment)
-    prompts, outputs, warnings_shown = [], [], []
+    prompts, warnings_shown, changed = [], [], []
 
     def choose(dialog):
         warnings = dialog.findChild(QTextBrowser)
@@ -808,16 +807,16 @@ def test_packet_warns_for_missing_traveler_and_revalidates_after_selection(app, 
                 item.setCheckState(0, Qt.CheckState.Unchecked)
         return QDialog.DialogCode.Accepted
 
-    def save(_parent, _title, path, _filter):
-        outputs.append(Path(path))
-        if len(outputs) == 2:
+    def replace(*_args):
+        # The part build changes while the first replacement is confirmed.
+        if not changed:
             build = PartBuildStore.load(shop.line_items[0].part_build_id)
             build.operation_lines[0].description = "Changed after review"
             PartBuildStore.save(build)
-        return path, "PDF"
+            changed.append(build)
+        return QMessageBox.StandardButton.Yes
 
     monkeypatch.setattr(QDialog, "exec", choose)
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", save)
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings_shown.append(args[2]))
     with LocalApiServer() as server:
         page = JobBuilderPage(ApiClient(server.base_url, server.token))
@@ -827,47 +826,52 @@ def test_packet_warns_for_missing_traveler_and_revalidates_after_selection(app, 
             packet.click()
             wait_for(app, lambda: not page.busy)
             assert prompts and "No saved PDF for this traveler" in prompts[0], page.review_status.text()
-            assert outputs[0].parent.name == document_store.DOCUMENT_PACKETS_FOLDER
+            output, = documents.rglob("* TRAVELER PACKET.pdf")
+            assert output.parent.name == document_store.DOCUMENT_PACKETS_FOLDER
             assert not list(documents.rglob("TRAVELER *.pdf"))
-            with fitz.open(outputs[0]) as pdf:
+            with fitz.open(output) as pdf:
                 assert "Customer instructions" in pdf[0].get_text()
-            before = outputs[0].read_bytes()
+            before = output.read_bytes()
             page.actions["Generate PDF"].click()
             wait_for(app, lambda: not page.busy)
+            monkeypatch.setattr(QMessageBox, "question", replace)
             packet.click()
             wait_for(app, lambda: not page.busy)
-            assert not warnings_shown
+            assert changed and not warnings_shown
             assert "changed since review" in page.review_status.text()
-            assert outputs[0].read_bytes() == before
+            assert output.read_bytes() == before
             page.refresh()
             wait_for(app, lambda: not page.busy)
             packet.click()
             wait_for(app, lambda: not page.busy)
             assert "No saved PDF" not in prompts[-1]
-            with fitz.open(outputs[0]) as pdf:
+            with fitz.open(output) as pdf:
                 assert len(pdf) == 1 and "Mill the profile" in pdf[0].get_text()
-            assert attachment.exists()
+            assert attachment.exists() and "Saved traveler packet" in page.review_status.text()
         finally:
             page.close()
 
 
-def test_packet_groups_toggle_files_but_only_highlighted_documents_are_deleted(app, tmp_path, monkeypatch):
-    from master_qt.pdf_packet import choose_packet
+def test_packet_groups_toggle_files_but_only_highlighted_documents_are_deleted(app, monkeypatch):
+    from erp_api.client import PacketSource, PacketSources
+    from master_qt.pdf_packet import choose_documents
 
-    first = tmp_path / "first.pdf"
-    second = tmp_path / "second.pdf"
-    duplicate = tmp_path / "duplicate.pdf"
-    other = tmp_path / "other.pdf"
-    first.write_bytes(b"first PDF")
-    second.write_bytes(b"second PDF")
-    duplicate.write_bytes(first.read_bytes())
-    other.write_bytes(b"other PO")
-    found = GatheredDocuments(
-        paths=[second, other, first, duplicate],
-        categories={first: "Travelers", second: "Travelers", duplicate: "Other Documents",
-                    other: "Other PO Documents - B"},
-        initially_excluded_paths={other},
-    )
+    def source(name, sha, category, include=True, copies=()):
+        path = f"100 CUSTOMERS/EX - Example/{name}"
+        return PacketSource(path, sha * 64, category, include, (path, *copies))
+
+    first = source("first.pdf", "a", "Travelers", copies=("100 CUSTOMERS/EX - Example/duplicate.pdf",))
+    second = source("second.pdf", "b", "Travelers")
+    other = source("other.pdf", "c", "Other PO Documents - B", include=False)
+
+    class Client:
+        deleted = []
+
+        def file_info(self, path):
+            return next(document for document in (first, second, other) if path in document.copies)
+
+        def delete_file(self, path):
+            self.deleted.append(path)
 
     def run_dialog(dialog):
         listing = dialog.findChild(QTreeWidget)
@@ -875,7 +879,7 @@ def test_packet_groups_toggle_files_but_only_highlighted_documents_are_deleted(a
         assert travelers.text(0) == "Travelers  (2)" and excluded.text(0) == "Other PO Documents - B  (1)"
         assert not travelers.flags() & Qt.ItemFlag.ItemIsSelectable
         assert excluded.checkState(0) == Qt.CheckState.Unchecked
-        assert travelers.child(0).text(0) == first.name and travelers.child(0).toolTip(0) == str(first)
+        assert travelers.child(0).text(0) == "first.pdf" and travelers.child(0).toolTip(0) == first.path
         travelers.child(0).setCheckState(0, Qt.CheckState.Unchecked)
         assert travelers.checkState(0) == Qt.CheckState.PartiallyChecked
         controls = {b.text(): b for b in dialog.findChildren(QPushButton)}
@@ -897,20 +901,18 @@ def test_packet_groups_toggle_files_but_only_highlighted_documents_are_deleted(a
         controls["Expand All"].click()
         delete.click()
         groups = {item.text(0): item for item in tree_items(listing) if item.parent() is None}
-        assert groups["Travelers  (1)"].isExpanded() and not delete.isEnabled()
-        promoted = groups["Other Documents  (1)"].child(0)
-        assert promoted.text(0) == duplicate.name and promoted.checkState(0) == Qt.CheckState.Unchecked
+        assert groups["Travelers  (2)"].isExpanded() and not delete.isEnabled()
+        # The identical copy takes the deleted file's place and stays unchecked.
+        promoted = groups["Travelers  (2)"].child(0)
+        assert promoted.text(0) == "duplicate.pdf" and promoted.checkState(0) == Qt.CheckState.Unchecked
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(QDialog, "exec", run_dialog)
     monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
-    target = tmp_path / "packet.pdf"
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args: (str(target), "PDF (*.pdf)"))
-    selected, output = choose_packet(QWidget(), "Traveler Packet", found, found.unique_documents(), target)
-    assert not first.exists()
-    assert second.exists() and duplicate.exists() and other.exists()
-    assert [document.path for document in selected] == [second]
-    assert output == target
+    client = Client()
+    selected = choose_documents(QWidget(), "Traveler Packet", client, PacketSources([first, second, other], []))
+    assert client.deleted == [first.path]
+    assert [document.path for document in selected] == [second.path]
 
 
 def test_relink_search_keeps_only_active_exact_candidates_and_defaults_to_po_customer(app, shop, monkeypatch):
@@ -1275,7 +1277,7 @@ def test_batch_continues_after_layout_error_and_reports_problems_when_downloads_
             wait_for(app, lambda: not page.busy)
             page.batch_button.click()
             wait_for(app, lambda: not page.busy)
-            assert len(calls) == 2 and Path(calls[1]).is_file()
+            assert len(calls) == 2 and len(list(documents.rglob("TRAVELER *.pdf"))) == 1
             assert "Downloads offline" in errors[0]
             assert "PDFs written: 1" in reports[0] and "could not fit" in reports[0]
             assert "Inspection plan needed" in reports[0]

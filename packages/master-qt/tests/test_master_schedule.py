@@ -14,7 +14,7 @@ from PySide6.QtCore import QDate, QMimeData, QPoint, QSettings, Qt, QTimer
 from PySide6.QtGui import QContextMenuEvent
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QDialogButtonBox, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
+    QApplication, QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
     QStackedWidget, QTableWidget,
 )
 
@@ -1348,7 +1348,7 @@ def test_board_to_invoice_partial_shipment_payment_and_pdf(app, shop, tmp_path, 
     import fitz
 
     from invoicing import packing_labels
-    from master_qt import invoice_documents
+    from master_qt import generated_files, invoice_documents
 
     errors = []
     monkeypatch.setattr(QMessageBox, "critical", lambda parent, title, message: errors.append(message))
@@ -1356,6 +1356,8 @@ def test_board_to_invoice_partial_shipment_payment_and_pdf(app, shop, tmp_path, 
     monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
     monkeypatch.setattr(QMessageBox, "information", lambda *args: QMessageBox.StandardButton.Ok)
     monkeypatch.setattr(packing_labels, "downloads_folder", lambda: tmp_path / "Downloads")
+    monkeypatch.setattr(generated_files, "downloads_folder", lambda: tmp_path / "Downloads")
+    monkeypatch.setattr(generated_files.GeneratedFilesDialog, "show", lambda self: None)
     monkeypatch.setattr(invoice_documents, "complete_generated_files", lambda *args, **kwargs: None)
     document_store.setup_document_root(tmp_path / "Documents")
     line = shop.line_items[1].entity_id
@@ -1409,8 +1411,10 @@ def test_board_to_invoice_partial_shipment_payment_and_pdf(app, shop, tmp_path, 
             page.generate.click()
             ready()
             assert len(list((tmp_path / "Documents").rglob("*.pdf"))) == 1
+            assert list((tmp_path / "Downloads" / "Open ERP - Invoices").glob("INVOICE *.pdf"))
             page.labels.click()
             ready()
+            assert list((tmp_path / "Documents").rglob("PACKING LABELS */Label 001.png"))
             assert list((tmp_path / "Downloads").rglob("Label 001.png"))
             monkeypatch.setattr(QDialog, "exec", lambda dialog: QDialog.DialogCode.Accepted)
             page.gather.click()
@@ -1449,6 +1453,41 @@ def test_board_to_invoice_partial_shipment_payment_and_pdf(app, shop, tmp_path, 
         finally:
             monkeypatch.setattr(QMessageBox, "warning", lambda *args: QMessageBox.StandardButton.Discard)
             window.close()
+
+
+def test_packing_labels_without_an_erp_folder_can_be_saved_on_this_pc(app, shop, tmp_path, monkeypatch):
+    from invoicing import packing_labels
+    from master_qt.invoice_builder import InvoiceBuilderPage
+
+    invoice = Invoice(
+        invoice_number="EX-2", purchase_order_id=shop.entity_id, customer=shop.customer,
+        customer_po_number=shop.po_number,
+    )
+    invoice.add_line_item(shop.line_items[0].entity_id, "P-1", "A", 2, 10)
+    InvoiceStore.save(invoice, as_new=True)
+    local = tmp_path / "Labels" / "Shipment.pdf"
+    local.parent.mkdir()
+    messages = []
+    monkeypatch.setattr(packing_labels, "downloads_folder", lambda: tmp_path / "Downloads")
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "information", lambda parent, title, text: messages.append(text))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(local), "PDF"))
+
+    with LocalApiServer() as server:
+        page = InvoiceBuilderPage(ApiClient(server.base_url, server.token))
+        try:
+            page.load_invoice(invoice.entity_id)
+            wait_for(app, lambda: not page.busy)
+            page.labels.click()  # No document folder is set up, so the labels are saved here instead.
+            wait_for(app, lambda: not page.busy)
+        finally:
+            page.close()
+
+    assert sorted(path.name for path in local.parent.iterdir()) == ["Shipment", "Shipment.pdf"]
+    assert [path.name for path in (local.parent / "Shipment").iterdir()] == ["Label 001.png"]
+    assert messages[-1].startswith(f"Saved outside ERP: {local.parent / 'Shipment'}\nDownloads copy: ")
+    batch, = (tmp_path / "Downloads" / "Open ERP - Packing Slips").iterdir()
+    assert sorted(path.name for path in batch.iterdir()) == ["Label 001.png", "Packing Labels.pdf"]
 
 
 def test_invoice_packets_keep_versions_and_reopen_without_the_source_files(app, shop, tmp_path, monkeypatch):

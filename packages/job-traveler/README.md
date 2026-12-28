@@ -116,7 +116,8 @@ files are retained. The date-override flag, hierarchy and receipts are included 
    Its suggested filename includes part/revision, PO number and the stable job UUID
    (not an incrementing copy number). Repeated exports of the same job suggest the same
    filename; distinct jobs remain identifiable even when their parts/POs match. Replacing
-   an existing PDF requires confirmation. Existing older PDFs are not renamed or deleted.
+   an existing PDF requires confirmation; the replaced PDF goes to the recycle area for 90 days.
+   Older PDFs with other names are not renamed or deleted.
    Every newly generated traveler PDF includes a QR identifying its saved traveler UUID.
    In Inspection's Job Info tab, scan it into **Scan Traveler** to load the exact PO line's
    number/quantity and the linked build's inspection plan/drawing workflow. The QR contains
@@ -132,9 +133,12 @@ files are retained. The date-override flag, hierarchy and receipts are included 
    Inspection's UI/report modules; gathering reads the saved workbook/document contract only.
    In Qt each heading shows the file count. Check a category or expand it to choose individual
    PDFs. Other or unmatched PO files start unchecked; **Select All** includes them too.
-   **Combine and Open** asks where to save the packet, suggesting the job's `DOCUMENT PACKETS`
-   subfolder, and opens a verified copy in `Downloads\Open ERP - Document Packets`.
-   Unlike Invoice Builder, Traveler Packet still uses a save dialog rather than version history.
+   **Combine and Open** has the API save the packet as `<part> TRAVELER PACKET.pdf` in the
+   job's `DOCUMENT PACKETS` subfolder and opens a verified copy in
+   `Downloads\Open ERP - Document Packets`. It asks before replacing an earlier packet, which
+   goes to the recycle area for 90 days. If the ERP folder cannot be used, a message offers to
+   save it on this PC instead. Unlike Invoice Builder, Traveler Packet keeps one packet per job
+   rather than version history.
    Only the finished packet is copied; existing source files are unchanged. Generated packet
    folders are excluded from later gathering. Gathering warnings are shown;
    identical contents appear only once. If the selected traveler's PDF is missing, use

@@ -26,6 +26,26 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Stopping point (2026-12-28, the API makes documents; ADR 0029 phase 3):** Owner decision,
+  before moving the real data: the server makes and files the documents Open ERP prints. If
+  the ERP folder can't be used, the person may **Save on this PC only** (`?file=false` returns
+  the document unfiled). Built: `erp_api.generated` (`/v1/generated/*`, `/health` feature
+  `generated-documents`) for quotes, cut sheets, tool build sheets, invoices, packing labels
+  (the PDF and its PNG folder, replaced as a whole), travelers and document packets, with
+  `ApiClient` `generate_*` and `*_pdf` methods; the Qt screens use
+  `master_qt.generated_files.generate_documents`. Packets: the API lists the saved PDFs the
+  role can read, the person checks them, and the API combines only files it gathered that
+  haven't changed. Invoice packets are new versions; a traveler packet is one file in the
+  job's `DOCUMENT PACKETS` folder (no more Save As). Toolkit-free combining moved to
+  `qms_common.pdf_combine`, so `qms_common.generated_files` and `qms_common.pdf_packet` no
+  longer load Tk into Qt. Differences from before: replaced files and documents deleted from
+  the packet list go to the recycle area; messages show folder-relative paths; on a server,
+  packet files the role can't read are left out with a warning. Still on the PC: the Shop
+  Board card's document list (`kanban_board.card_documents`), Quality's inspection summary and
+  asset reports (`quality_results`), and the frozen Tk packet dialog. Not yet on the training
+  server. **Next:** update the training server, generate documents from a PC over Tailscale,
+  then plan the real-data move.
+
 - **0.4.8 published (2026-12-28):** The connection-code button (next bullet) reaches the other
   PCs through the update check. Built and published from the owner's programming PC as the
   standard Latest (see Latest tester release). No schema change from 0.4.7; the API version is
@@ -772,7 +792,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      ([ADR 0029](./docs/adr/0029-api-serves-document-files.md)), not a Samba share, so employee
      and finance files keep their roles and audit and phones can use the same routes later.
      Phases: 1 the file service and 2 the Qt record file lists are **done**; 3 generated
-     documents (quotes, invoices, travelers, packets, reports); 4 the rest (certificates,
+     documents is **mostly done** (2026-12-28; left: the Shop Board card's document list and
+     Quality's inspection summary and asset reports); 4 the rest (certificates,
      finance files, the inbox, folder cleanup, Crystal Ball, Quality Builder workbooks, PO
      supporting files, Part Builder's Save As drawing copy, the board's drawing lookup and folder
      moves after renames); 5 copy the Drive tree, check every hash, retire the Drive copy. Until

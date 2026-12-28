@@ -14,9 +14,9 @@ module's schema follows.
 ## What's built
 
 - **Gather Documents cleanup** - highlight unwanted saved PDF rows and use **Delete Selected
-  Documents**. A confirmation lists exact paths, defaults to No and warns about permanent
-  deletion and linked records. Only the displayed copy is deleted; other identical copies
-  remain. Packet inclusion checkboxes are separate. Category headings are not documents and
+  Documents**. A confirmation lists exact paths, defaults to No and warns about linked records.
+  Deleted files go to the document folder's recycle area for 90 days. Only the displayed copy
+  is deleted; other identical copies remain. Packet inclusion checkboxes are separate. Category headings are not documents and
   cannot be selected for deletion or included in a packet. Database/workbook references are not
   automatically removed when a PDF is deleted.
 - **Scan Traveler** - scan the QR from a newly generated traveler into this field and press
@@ -121,10 +121,10 @@ module's schema follows.
   Import the PNGs into P-touch Editor, set their printed size to **62 x 62 mm**, and use
   appropriate printer color mode. Verify with one physical label before printing a batch.
   A matching standard-named PDF is saved beside the image folder for Gather Documents.
-  Re-export asks before replacing the image set/PDF and removes stale labels from a longer
-  previous batch. Windows `desktop.ini` folder metadata is preserved and does not
-  block regeneration, including in the Downloads copy. Folders containing other
-  unrelated files are refused, not overwritten.
+  Re-export asks before replacing the image set/PDF. The old PDF and the whole old image folder,
+  including any Windows `desktop.ini`, go to the recycle area for 90 days, so no stale labels
+  from a longer previous batch remain. `desktop.ini` does not block regeneration, including in
+  the Downloads copy. Folders containing other unrelated files are refused, not overwritten.
   All labels are rendered before replacing outputs; a failed PDF replacement restores
   the   previous image set. Saving outside the standard invoice folder prevents automatic gathering.
   An additional convenience copy is automatically saved under the
@@ -199,13 +199,16 @@ module's schema follows.
   A missing, changed, corrupt, or password-protected selected PDF prevents combining rather
   than silently dropping it. Source documents cannot be overwritten.
   Gathering does not generate missing reports or search arbitrary external folders.
+  In Qt the API gathers and combines the documents. On a shop server, files your business role
+  cannot read are left out, with a warning.
 - **Combine and Open** (Qt) saves a separate version each time under the customer's
   `INVOICES/<year>/DOCUMENT PACKETS/<invoice number> - <invoice ID>` folder. The first file
   is `<invoice number> DOCUMENTS.pdf`; subsequent packets get `-02`, `-03`, etc. The ID
   keeps new versions separate if an invoice number is later reused. Previous packet folders
   are excluded from gathering. Only the finished PDF is copied to
   `Downloads\Open ERP - Document Packets`, verified and opened. If copying fails the ERP
-  original remains available. An explicit **Save As** outside ERP creates no history entry.
+  original remains available. If the ERP folder cannot be used, **Save on this PC only** saves
+  the packet where you choose instead; that copy creates no history entry.
 - **Saved Packets...** (Qt) lists versions for the open invoice, newest first. Double-click
   a row or use **Open a Copy** to retrieve the saved PDF without rebuilding it or saving
   current edits. The search includes earlier invoice years after a date correction and the

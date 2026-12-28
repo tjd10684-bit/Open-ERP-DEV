@@ -1,14 +1,23 @@
-"""Destination and confirmation helpers for generated convenience copies (Qt port of qms_common.generated_files)."""
+"""Destination and confirmation helpers for generated convenience copies (Qt port of qms_common.generated_files).
+
+``generate_documents`` is the API flow: the API makes and files the documents, and this PC keeps
+copies. The older helpers below it make documents on this PC, for screens not moved to it yet.
+"""
 
 from __future__ import annotations
 
+import shutil
+import tempfile
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from html import escape
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import Any, Generic, TypeVar
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QFileDialog, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
+from erp_api.client import ApiClient, ApiError, DocumentExistsError, GeneratedFile, is_folder_problem
 from qms_common.database import DatabaseError
 from qms_common.document_store import (
     PATH_LIMIT, DocumentStoreError, copy_into_folder, current_document_root, sanitize_component,
@@ -18,6 +27,7 @@ from qms_common.documents import downloads_folder, open_file
 from .widgets import colors_for
 
 YES, NO = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+T = TypeVar("T")
 
 
 def _ask(parent: QWidget, title: str, text: str) -> bool:
@@ -27,6 +37,163 @@ def _ask(parent: QWidget, title: str, text: str) -> bool:
 def _documents_folder() -> Path:
     documents = Path.home() / "Documents"
     return documents if documents.is_dir() else Path.home()
+
+
+@dataclass(frozen=True)
+class Delivered(Generic[T]):
+    """Generated documents: this PC's copies, where the ERP filed them (nothing when saved outside
+    the ERP), and what ``after`` returned. ``download_error`` says why this PC has no copies."""
+
+    local: tuple[Path, ...]
+    filed: tuple[GeneratedFile, ...]
+    extra: T
+    temporary: Path | None = None
+    download_error: str = ""
+
+    @property
+    def saved_to(self) -> tuple[str, ...]:
+        return tuple(item.path for item in self.filed) if self.filed else tuple(str(path) for path in self.local)
+
+    @property
+    def location(self) -> str:
+        return ("ERP copy saved: " if self.filed else "Saved outside ERP: ") + ", ".join(self.saved_to)
+
+
+@dataclass(frozen=True)
+class _Exists:
+    paths: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _FolderProblem:
+    message: str
+
+
+def generate_documents(
+    page: QWidget, client: ApiClient, run: Callable[[Callable[[], Any], Callable[[Any], None]], None], *,
+    title: str, replace_title: str, filename: str,
+    file: Callable[[bool], Sequence[GeneratedFile]],
+    outside: Callable[[Path], object] | None,
+    after: Callable[[], T],
+    finished: Callable[[Delivered[T]], None],
+    failed: Callable[[Exception], None],
+    cancelled: Callable[[], None],
+    replace: bool = False,
+) -> None:
+    """Have the API make documents and file them in the ERP, then download this PC's copies.
+
+    ``file(replace)`` asks the API to make and file them; ``run(action, done)`` runs ``action`` in
+    the background and sends its failures to the screen. If they are already filed, the person is
+    asked before replacing them. If the ERP folder cannot be used and ``outside`` is given, the
+    person may choose a PDF on this PC instead, and ``outside(path)`` saves an unfiled copy there.
+    ``after`` runs in the background once the documents are saved, such as recording a quote as
+    sent. ``finished`` gets the result; the downloaded copies are removed once it returns, so it
+    must copy any it keeps (``show_generated`` copies them to Downloads).
+    """
+
+    def make() -> Delivered[T] | _Exists | _FolderProblem:
+        try:
+            made = tuple(file(replace))
+        except DocumentExistsError as error:
+            return _Exists(error.paths)
+        except ApiError as error:
+            if outside is not None and is_folder_problem(error):
+                return _FolderProblem(str(error))
+            raise
+        folder = Path(tempfile.mkdtemp(prefix="open-erp-generated-"))
+        try:
+            local: list[Path] = []
+            problem = ""
+            try:
+                for index, item in enumerate(made):
+                    target = folder / str(index) / PurePosixPath(item.path).name
+                    target.parent.mkdir()
+                    client.download_file(item.path, target)
+                    local.append(target)
+            except (ApiError, OSError) as error:
+                problem = str(error) or type(error).__name__
+            return Delivered(tuple(local), made, after(), folder, problem)
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+
+    def save_outside(path: Path) -> Delivered[T]:
+        outside(path)  # type: ignore[misc]
+        return Delivered((path,), (), after())
+
+    def done(result: Delivered[T] | _Exists | _FolderProblem) -> None:
+        if isinstance(result, _Exists):
+            names = "\n".join(PurePosixPath(path).name for path in result.paths)
+            if _ask(page, replace_title, "Replace the existing generated document(s)?\n\n" + names):
+                generate_documents(
+                    page, client, run, title=title, replace_title=replace_title, filename=filename, file=file,
+                    outside=outside, after=after, finished=finished, failed=failed, cancelled=cancelled,
+                    replace=True,
+                )
+            else:
+                cancelled()
+            return
+        if isinstance(result, _FolderProblem):
+            path = _choose_outside(page, title, replace_title, result.message, filename)
+            if isinstance(path, Exception):
+                failed(path)
+            elif path is None:
+                cancelled()
+            else:
+                run(lambda: save_outside(path), done)
+            return
+        try:
+            finished(result)
+        finally:
+            if result.temporary is not None:
+                shutil.rmtree(result.temporary, ignore_errors=True)
+
+    run(make, done)
+
+
+def _choose_outside(
+    page: QWidget, title: str, replace_title: str, message: str, filename: str,
+) -> Path | Exception | None:
+    """The PDF on this PC the person chooses when the ERP folder cannot be used; None if they stop."""
+    if not _ask(
+        page, title,
+        f"The ERP document folder could not be used:\n{message}\n\n"
+        "Choose another location instead? This will not create an ERP copy.",
+    ):
+        return None
+    stem = filename.removesuffix(".pdf")
+    destination, _filter = QFileDialog.getSaveFileName(
+        page, title, str(_documents_folder() / f"{sanitize_component(stem, limit=len(stem))}.pdf"), "PDF (*.pdf)",
+        options=QFileDialog.Option.DontConfirmOverwrite,
+    )
+    if not destination:
+        return None
+    path = Path(destination)
+    path = path if path.suffix else path.with_suffix(".pdf")
+    if path.suffix.lower() != ".pdf":
+        return ValueError("Choose a PDF filename ending in .pdf.")
+    if path.exists() and not _ask(page, replace_title, f"Replace the existing generated document(s)?\n\n{path.name}"):
+        return None
+    return path
+
+
+def show_generated(
+    parent: QWidget, title: str, delivered: Delivered[Any], *, downloads_subfolder: str, details: str = "",
+    open_output: bool = False,
+) -> bool:
+    """Say where the documents were saved and give the person a Downloads copy; False if that copy failed."""
+    if delivered.download_error:
+        QMessageBox.critical(
+            parent, f"{title} - Downloads Copy Failed",
+            "The generated documents were saved to:\n" + "\n".join(delivered.saved_to)
+            + f"\n\nThe Downloads copy failed:\n{delivered.download_error}\n\n"
+            "Saved originals remain available. Downloads may be incomplete or out of date.",
+        )
+        return False
+    return complete_generated_files(
+        parent, title, delivered.local, downloads_subfolder=downloads_subfolder, erp_message=delivered.location,
+        details=details, open_output=open_output, saved_to=delivered.saved_to,
+    ) is not None
 
 
 def generated_destination(
@@ -93,9 +260,12 @@ def confirm_generated_replacement(parent: QWidget, title: str, paths: Sequence[P
 
 def complete_generated_files(
     parent: QWidget, title: str, paths: Sequence[Path], *, downloads_subfolder: str,
-    erp_message: str, details: str = "", open_output: bool = False,
+    erp_message: str, details: str = "", open_output: bool = False, saved_to: Sequence[str] | None = None,
 ) -> tuple[Path, ...] | None:
-    """Verify convenience copies before reporting success; retain saved originals on failure."""
+    """Verify convenience copies before reporting success; retain saved originals on failure.
+
+    ``saved_to`` names where the originals are kept when ``paths`` are only temporary downloads.
+    """
     if not paths:
         raise ValueError("At least one generated document is required.")
     try:
@@ -103,9 +273,10 @@ def complete_generated_files(
         folder.mkdir(parents=True, exist_ok=True)
         copies = tuple(copy_into_folder(path, folder).path for path in paths)
     except (DocumentStoreError, OSError) as error:
+        originals = saved_to if saved_to is not None else [str(path) for path in paths]
         QMessageBox.critical(
             parent, f"{title} - Downloads Copy Failed",
-            "The generated documents were saved to:\n" + "\n".join(str(path) for path in paths)
+            "The generated documents were saved to:\n" + "\n".join(originals)
             + f"\n\nThe Downloads copy failed:\n{error}\n\n"
             "Saved originals remain available. Downloads may be incomplete or out of date.",
         )

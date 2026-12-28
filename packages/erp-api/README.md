@@ -355,6 +355,39 @@ Failures return `{"error": <kind>, "message": ...}`:
 | 428 | `version_required` | A send-back without `If-Match`. |
 | 503 | `unavailable` | The folder can't be reached, or the change could not be recorded. |
 
+### Generated documents
+
+`erp_api.generated` makes the documents Open ERP prints and files them in the document folder,
+so no PC writes there ([ADR 0029](../../docs/adr/0029-api-serves-document-files.md), phase 3).
+`ApiClient` has a method pair for each: `generate_*` files the document, and `*_pdf` (or
+`packing_labels_files`) saves an unfiled copy on this PC. On a server, each route needs its
+screen, and each filed file is recorded as `file.generate`.
+
+- **Filing.** The reply lists each filed file (`path`, `sha256`, `size`, and `recycled` when it
+  replaced one). If a name is taken the answer is `409` `exists` with the `paths`. `?replace=true`
+  replaces them, and the old files go to the recycle area.
+- **Save on this PC only.** `?file=false` returns the document itself and files nothing. Packing
+  labels come back as a ZIP laid out as they would be filed. The desktop offers this only when
+  the document folder can't be used.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/v1/generated/quote` | A quote PDF from the quote in the body, in the customer's `QUOTES/<year>`. Quote Builder. |
+| POST | `/v1/generated/material-plan` | A cut sheet (`{"plan"}`), in `400 PRODUCTION/MATERIAL PLANS`. Material Planner. |
+| POST | `/v1/generated/tool-build-sheet` | Tool build sheets (`{"assemblies", "include_cost"}`), in `400 PRODUCTION/TOOL BUILD SHEETS`. Tooling Library. |
+| POST | `/v1/generated/invoice` | A saved invoice's PDF (`{"invoice_id"}`), in the customer's `INVOICES/<year>`. Invoicing. |
+| POST | `/v1/generated/packing-labels` | The labels PDF and its `Label NNN.png` folder, which is replaced as a whole. Invoicing. |
+| POST | `/v1/generated/traveler` | A saved job's traveler (`{"job_id", "reviewed_version"}`), in the job folder. Refused while it is out of sync with its PO, or if the records changed since `reviewed_version`. Job Builder, which the shop floor role has too. |
+| POST | `/v1/generated/traveler-packet/sources` | The saved PDFs a traveler packet can hold: `documents` (`path`, `sha256`, `category`, `include`, `copies`) and `warnings`. |
+| POST | `/v1/generated/traveler-packet` | Combines the chosen `documents` (`path`, `sha256`) into `<part> TRAVELER PACKET.pdf` in the job's `DOCUMENT PACKETS` folder. |
+| POST | `/v1/generated/invoice-packet/sources` | The same for a saved invoice (`{"invoice_id"}`), including its labels PDF and invoice PDF. Invoicing. |
+| POST | `/v1/generated/invoice-packet` | Combines them into a new version in `INVOICES/<year>/DOCUMENT PACKETS/<number> - <invoice ID>` (`-02`, `-03` after the first). It never replaces one. |
+| GET | `/v1/generated/invoice-packets?invoice_id=` | The invoice's saved packets, newest first (`path`, `size`, `modified`). |
+
+For a packet, the server gathers the documents again as it combines, and takes only gathered
+files whose `sha256` hasn't changed (`400` otherwise). On a server, files the role can't read
+are left out of the list, with a warning.
+
 ## Endpoints (version 1, pilot)
 
 Business requests need `Authorization: Bearer <token>`; in server mode, login and the
@@ -402,6 +435,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/master-schedule/blankets/temporary-traveler` | Temporary traveler data by `key`, without creating jobs. |
 | GET, PUT, POST | `/v1/documents/*` | Inbox, job and calibration lookups, folder links, moves, reminders and cleanup checks. In server mode the cleanup reminder and cleanup routes are Admin role only, and calibration lookups are not served. |
 | GET, POST, PUT, DELETE | `/v1/files/*` | The document folder's files, by each area's role rules; see [Document files](#document-files). Servers that have them list `files` in `/health` `features`. |
+| GET, POST | `/v1/generated/*` | Make and file quotes, cut sheets, tool build sheets, invoices, packing labels, travelers and document packets; see [Generated documents](#generated-documents). Servers that have them list `generated-documents` in `/health` `features`. |
 | GET, PUT | `/v1/backups/policy` | Host backup settings and retention. Setup administrator only in server mode. |
 | GET, POST | `/v1/backups/snapshots` | List or create host snapshots. In server mode setup administrators can create one; listing is not served. |
 | POST | `/v1/backups/restore` | Restore a host JSON export to a new database. Rejects unsupported manifest modules, unknown tables, malformed records and incomplete required table groups. Not served in server mode; restore on the server PC. |
