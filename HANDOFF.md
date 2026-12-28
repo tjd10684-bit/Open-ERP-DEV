@@ -30,8 +30,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   job workbooks through the server):** Committed to branch `wip/qb1-job-workbooks` (not `main`;
   the training server still runs `c4182c8` from `main`). Quality Builder's move is split into
   3 steps: (1) job workbooks, (2) plans, drawings and images (`fill_waiting_jobs` moves to the
-  server), (3) reports. Step 1's code is done, its targeted tests pass, and its docs are not
-  written yet.
+  server), (3) reports. **3:30 PM checkpoint:** step 1 code (`0142566`) and tests are done.
+  The full suite passed. The step 1 documentation and deployment are still pending.
   - **Server:** `inspection_front_end/job_service.py` (read/save a job by key, sha256 version
     check, batch check, certificate attach) and `erp_api/inspection_jobs.py` (routes; every
     save records the Material Recall link, `_record_material`, and returns a warning note if
@@ -44,18 +44,24 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
     `quality_in_process`, `production_counts`, `phone_tag`, `quality_results`,
     `material_recall`, `material_planner`, `shell`, `kanban_board`, `batch_travelers`,
     `job_builder`, `master_schedule`. Load Job needs a workspace (no server, no Load Job).
-  - **Tests reworked for the server:** they start a `LocalApiServer` and use job keys.
-    `test_quality_builder.py` 68 passed; `test_material_planner`, `test_kanban_board`,
-    `test_master_schedule`, `erp-api/tests/test_inspection_jobs.py`: 71 passed; erp-api,
-    inspection-front-end, job-traveler, `test_job_builder`, `test_shell`,
-    `test_blanket_closeout`, `test_access`: 764 passed. Pitfall found: restoring a draft queues
+  - **Tests:** all 70 in `test_quality_builder.py` passed, including navigating the real
+    `JobBrowser`, measuring without a local document folder, retrying a disconnected recovery
+    save and retaining old PC-based drafts that cannot be reopened. Restoring a draft queues
     the Inspection tab start-up on a 0 ms timer; the test `api` fixture now runs
     `app.processEvents()` before its server stops, or the next test gets a "Resume Inspection"
     pop-up from a dead server.
-  - **Not yet run:** the full suite (open `tests\progress.html`, then
-    `.\.venv\Scripts\python.exe .\tests\run_parallel.py`) and the tour build
-    (`packages/master-front-end/tour/build_qt_core_tour.py`, changed). Not yet tested: a real
-    `JobBrowser` dialog (tests replace it); consider one small test.
+  - **Full suite:** 4,282 passed, none skipped, in 25 groups with
+    `.\.venv\Scripts\python.exe .\tests\run_parallel.py --workers 3` (399 s). The default run
+    first had two WinError 5 snapshot renames and the Tk visual-check focus failure; all three
+    passed in isolation before the clean run. `build_qt_core_tour.py` built a temporary copy
+    (21 Qt pages, 49 total); the tour content, images and hotspot checks passed. The bundled
+    tour was not replaced.
+  - **Extra checks on throwaway data:** raced version-checked job edits against count edits
+    from two API clients 62 times. Each time one saved and the other got a 409. This does not
+    cover unversioned measurement saves. With the client's job-folder lookup disabled, 33 of
+    34 checks passed; the other expected a picture that correctly showed `Missing: b2.png`
+    until step 2. Verified separately that editing the job preserved its image link, the
+    picture returned on reconnect, and both report actions explained the folder requirement.
   - **Still to write (step 1 docs):** ADR 0029 phase 4 status, master-qt and erp-api READMEs,
     the user guide (Load Job now browses the server), `stores.py` docstring, this file's Open
     work list, then the cutover checklist if affected.
@@ -66,9 +72,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
     `sync_inspection` dropped its traveler parameter; never touch the database inside a
     `files._apply` callback. Still on the PC until steps 2 and 3: saving a plan fills waiting
     jobs locally, and reports need this PC to see the document folder.
-  **Next (home PC):** `git fetch`, `git checkout wip/qb1-job-workbooks`, run the full suite,
-  fix anything it finds, write the step 1 docs, then merge to `main` and update the training
-  server.
+  **Next (home PC):** `git fetch origin`, `git switch wip/qb1-job-workbooks`, then
+  `git pull --ff-only`. Finish the step 1 docs and refresh the bundled tour as needed.
+  Get approval before merging to `main` or updating the training server.
 - **Stopping point (2026-12-28, ADR 0029 phase 4: material certificates):** The training server
   was updated to `201dd93` and the owner opened Material Recall from a PC; it worked. The owner's
   plan for moving the real data is in Open work ("Move the real data to the server"); it starts

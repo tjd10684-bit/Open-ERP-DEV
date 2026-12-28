@@ -26,7 +26,7 @@ from erp_api.local import LocalApiServer
 from inspection_front_end.modules.excel_storage import (
     TWO_GAUGE_MEASUREMENT_TYPE, Batch, Characteristic, Document, InspectionPlan, InspectionWorkbook,
     Measurement, Part, create_plan_workbook, create_workbook, load_plan_workbook, load_workbook_data,
-    save_workbook_data,
+    file_signature, save_workbook_data,
 )
 from inspection_front_end.document_folders import inspection_line_id
 from inspection_front_end.modules.general_inspection import get_inspection_filename
@@ -481,6 +481,18 @@ def test_failed_workbook_write_is_recovered_before_more_inspection(app, shop, ap
         assert not restored.confirm_close()
         assert not restored.record_measurement(restored.characteristics[0], 1.0, "PASS")
         assert load_workbook_data(path).measurements == []
+
+        def offline(*_args, **_kwargs):
+            raise ApiError("Connection lost during recovery")
+
+        with monkeypatch.context() as disconnected:
+            disconnected.setattr(api, "save_inspection_job", offline)
+            restored.save_recovered_results()
+            wait_for(app, lambda: restored._save_future is None)
+            assert messages.shown[-1] == ("critical", "Recover Inspection Results", "Connection lost during recovery")
+            assert restored._recovery_pending and restored.recover_button.isEnabled()
+            assert load_workbook_data(path).measurements == []
+
         restored.save_recovered_results()
         wait_for(app, lambda: not restored._recovery_pending)
         recovered = load_workbook_data(path)
@@ -681,7 +693,7 @@ def test_recovery_refuses_a_workbook_changed_since_pending_save(app, shop, api, 
         restored_page.close()
 
 
-@pytest.mark.parametrize("problem", ["changed", "missing", "corrupt_workbook", "corrupt_draft"])
+@pytest.mark.parametrize("problem", ["changed", "missing", "corrupt_workbook", "corrupt_draft", "legacy_draft"])
 def test_inspection_draft_stays_in_store_on_recovery_error(app, shop, messages, monkeypatch, problem):
     from master_qt.drafts import DraftsDialog
     from qms_common.session_core import DraftStore, SessionSaveResult
@@ -697,6 +709,9 @@ def test_inspection_draft_stays_in_store_on_recovery_error(app, shop, messages, 
         draft = source.inspection.session_draft()
         if problem == "corrupt_draft":
             draft["current_index"] = "invalid"
+        elif problem == "legacy_draft":
+            draft["job_path"] = str(path)
+            draft["source_signature"] = list(file_signature(path))
         store.save("inspection_front_end", SessionSaveResult(
             source.inspection.session_key, "Inspection", "draft", "Timed out", draft,
         ))
@@ -720,10 +735,47 @@ def test_inspection_draft_stays_in_store_on_recovery_error(app, shop, messages, 
                     assert load_workbook_data(path).batch.notes == "Changed elsewhere"
                 elif problem == "corrupt_workbook":
                     assert path.read_bytes() == b"not an Excel workbook"
+                elif problem == "legacy_draft":
+                    assert "before inspection jobs moved" in messages.shown[-1][2]
+                    assert store.list()[0].draft["inputs"]["measurement"] == "1.234"
             finally:
                 window.close()
     finally:
         source.close()
+
+
+def test_load_job_browses_server_folders_and_opens_the_selected_workbook(app, shop, api, messages, monkeypatch):
+    folder = shop.root / "Inspection jobs"
+    folder.mkdir()
+    path = job_workbook(folder, Characteristic(1, "Length", nominal=1))
+    (folder / "drawing.pdf").touch()
+    (folder / "~$locked.xlsx").touch()
+
+    def choose(browser):
+        def open_entry(name):
+            wait_for(app, lambda: not browser.busy)
+            [entry] = browser.entries.findItems(name, Qt.MatchFlag.MatchExactly)
+            browser.entries.setCurrentItem(entry)
+            browser.open_button.click()
+
+        browser.show()
+        open_entry(folder.name)
+        wait_for(app, lambda: not browser.busy)
+        assert browser.entries.count() == 1 and browser.entries.item(0).text() == path.name
+        browser.up_button.click()
+        open_entry(folder.name)
+        open_entry(path.name)
+        return browser.result()
+
+    monkeypatch.setattr(quality_builder.JobBrowser, "exec", choose)
+    page = QualityBuilderPage(api)
+    try:
+        page.job_info.load_job()
+        wait_for(app, lambda: not page.job_info.busy)
+        assert page.job_info.current_job_path == f"{folder.name}/{path.name}", messages.shown
+        assert page.job_info.po_number.text() == "PO-9"
+    finally:
+        page.close()
 
 
 def test_load_job_fills_job_info_plan_inspection_and_results(app, shop, api, messages, monkeypatch):
@@ -2388,6 +2440,10 @@ def test_scan_traveler_opens_inspection_and_needs_new_job_before_another(app, sh
 
 
 def test_inspection_records_pass_remeasure_and_fail_then_results_show_them(app, shop, api, messages, monkeypatch):
+    def no_local_folder():
+        raise document_store.DocumentRootUnavailable("Only the server can see the document folder.")
+
+    monkeypatch.setattr(quality_inspection.job_store, "current_document_root", no_local_folder)
     monkeypatch.setattr(quality_inspection, "load_asset_tag_options", lambda: [CALIPER])
     monkeypatch.setattr("master_qt.quality_equipment.load_asset_tag_options", lambda: [CALIPER])
     monkeypatch.setattr(quality_inspection, "asset_evidence", lambda tag, _when, _method, asset_id="": SimpleNamespace(
@@ -2413,6 +2469,7 @@ def test_inspection_records_pass_remeasure_and_fail_then_results_show_them(app, 
     inspection = page.inspection
     try:
         load(page, path, monkeypatch)
+        assert inspection.local_job_path is None
         page.tabs.setCurrentWidget(page.inspection_scroll)
         wait_for(app, lambda: inspection.active)
         assert [item.asset_tag for item in page.plan_view.plan.characteristics] == ["CAL-1", "CAL-1"]
