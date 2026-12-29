@@ -60,6 +60,29 @@ class BoardStep:
     machine_id: str = ""  # "" = any machine of the work-center type
 
 
+@dataclass(frozen=True)
+class BoardDocumentKey:
+    """Which documents a card refers to, independent of progress, prices and comments."""
+
+    purchase_order_id: str
+    line_id: str
+    customer: str
+    order_reference: str
+    part_number: str
+    revision: str
+    part_build_id: str
+    job_id: str
+    root_line_id: str
+    is_component_job: bool
+
+    @classmethod
+    def from_row(cls, row: ScheduleRow) -> BoardDocumentKey:
+        return cls(
+            row.purchase_order_id, row.line_id, row.customer, row.display_number, row.part_number,
+            row.revision, row.part_build_id, row.job_id, row.root_line_id, row.is_component_job,
+        )
+
+
 @dataclass
 class BoardCard:
     row: ScheduleRow

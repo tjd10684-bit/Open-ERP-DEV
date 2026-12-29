@@ -228,16 +228,18 @@ report or database record is required or created. A loaded job takes priority; u
 
 In the Qt suite, the [inspection job API](../erp-api/README.md#inspection-jobs) keeps the
 workbook in the connected workspace's document folder. This is the local API for single-user
-work and the shop server for a server workspace. The PC can record measurements and review
-results without a shared drive. Keep Excel copies for viewing only; Send Back cannot replace
+work and the shop server for a server workspace. The PC can record measurements, review
+results and generate reports without a shared drive. Keep Excel copies for viewing only; Send Back cannot replace
 an inspection job. Use one measuring station per job: routine measurement saves replace the
 whole workbook, unlike version-checked edits, counts and recovered results.
 
 In the main Open ERP suite, **Create Traveler / Update Traveler** also creates or updates
 the inspection workbook. **Inspection plan needed** means the job can record material,
 production counts and job details while QC prepares the characteristics. In Qt, saving the
-part revision's plan fills matching waiting jobs in the PC's folder. Opening a waiting job or
-updating the traveler checks for a plan on the API host. Jobs with a plan or measurements keep them.
+part revision's standard plan fills matching waiting jobs on the API host. Counts, material
+and the PO link are preserved. A problem with one job is reported without undoing the plan
+save or blocking other jobs. Opening a waiting job or updating the traveler also checks for a
+plan there. Jobs with a plan or measurements keep them.
 An unrelated plan with a different part, revision or customer is not substituted.
 New workbooks are prefilled with the available PO, part, revision and ordered quantity;
 inspection date and material certificate remain for the user to enter, and the inspector is
@@ -321,7 +323,7 @@ does not need a separate visit to Inspection Plan first. Plans may be unfinished
 or characteristics yet); a part number, PO number and positive whole-number job quantity are
 still required. A plan-save failure is reported and stops the job save.
 
-Inspection Plan has **Save Plan**, not Save As. Save Plan creates the first workbook in the
+In Tk, Inspection Plan has **Save Plan**, not Save As. Save Plan creates the first workbook in the
 managed revision folder, then updates it in place; loaded legacy plans keep their location.
 Without a configured document folder, a folder is requested only for the first save.
 
@@ -367,9 +369,10 @@ python -m inspection_front_end
   POs, jobs/travelers, certificates, customers, employees, Metrology assets). Defaults use the
   selected database; in API mode (the default) the Open ERP shell swaps in API-backed stores.
 - `src/inspection_front_end/job_service.py` — toolkit-independent job lookup, preparation,
-  synchronization and versioned workbook reads and writes for the API. Reusable plan editing,
-  drawings, images and report generation still use the PC's document folder.
-- `modules/report_paths.py` owns the shared inspection-report filenames. Asset reports use
+  synchronization and versioned workbook reads and writes for the API.
+- `src/inspection_front_end/plan_service.py` — reusable plan lookup, identity checks and
+  version-checked workbook saves on the API host.
+- `modules/report_paths.py` re-exports the shared inspection-report filenames. Asset reports use
   these names without importing the full report generator; the full generator reuses the
   asset-list content. Existing report paths and PDF contents are unchanged.
 - `src/inspection_front_end/assets/` — icons, sounds, and starter inspection images bundled with the package.
@@ -378,18 +381,26 @@ python -m inspection_front_end
 
 ## Results
 
+- In Qt, the [workspace API](../erp-api/README.md#generated-documents) makes the PDFs
+  from the saved job shown in Results. Finish any pending measurement save first. If someone
+  changes the workbook, **Refresh** and review the results before generating again. The
+  server must support `inspection-reports`; no shared folder or local Excel file is needed.
 - **Generate Report** saves two PDFs beside the inspection workbook:
   - **Full** (`... INSPECTION REPORT PO ...pdf`): the front page, every part's detailed
     record, the batch asset list, then the exact calibration certificate PDFs recorded with
-    the measurements. Assets without a certificate PDF on file are noted in the report and
-    in the completion message.
+    the measurements. Missing or unreadable certificates are noted in the report and in the
+    completion message. The API only attaches PDFs the user can read in the managed
+    calibration certificate folder. It never substitutes a newer calibration.
   - **Summary** (`... INSPECTION SUMMARY REPORT PO ...pdf`): only the front page (lot
     information and the characteristic summary tables).
+- **Asset List...** makes a separate PDF of the equipment used for recorded Pass/Fail
+  measurements. Skipped and visual checks do not count.
 - Full/Summary reports and **Asset List...** also create verified copies in
   `Downloads\Open ERP - Inspection Reports`. The confirmation describes the ERP location
-  and links to the Downloads folder. If the workbook is outside the configured ERP folder
-  or that folder is unavailable, an explicit Save As fallback is offered and identified
-  as not creating an ERP copy. Keep managed reports beside their workbook for gathering.
+  and links to the Downloads folder. If the API can read the job but cannot file a report,
+  **Save As** can save it on this PC only. For a pair, choose the Full PDF's name; the
+  Summary keeps its usual name in the same folder. Neither is filed for gathering.
+  The standalone application can also use Save As for workbooks outside the ERP folder.
 - Filenames are deterministic, based on the inspection workbook's part and PO/release.
   Quantity changes keep the same report target. Repeated generation asks once before
   replacing either existing report (default No); it no longer creates `(2)`, `(3)` copies.
@@ -439,7 +450,12 @@ python -m inspection_front_end
 
 ## Drawing attachments and portable links
 
-- **Select Part...** beside Part Number uses Part Builder's searchable/sortable saved-part
+- In connected Qt, [inspection plans](../erp-api/README.md#inspection-plans) live in the
+  workspace. **Load Plan** browses that workspace. **Save Plan** updates only the version
+  opened; a new plan cannot replace an existing one. **Save Plan As...** takes a new filename
+  in the revision folder. Use it to keep a draft if another user saved first. An alternate
+  plan does not fill waiting jobs.
+- **Part Number** in Qt (**Select Part...** in Tk) uses Part Builder's searchable/sortable saved-part
   picker (Customer, Part #, Revision, Description, Last Saved). Selecting a build loads its
   revision's existing `inspection_plan_<revision>.xlsx`, preferring the revision folder and
   then the legacy `INSPECTION PLAN` folder. Existing plans keep their save location.
@@ -448,9 +464,10 @@ python -m inspection_front_end
   is more than one). No drawing is required to select the part; Browse/manual entry remain
   available. Switching confirms clearing current plan/job information. An unavailable document
   root, unreadable plan, or mismatched plan is reported without clearing the current work.
-- Use **Browse** or drop a PDF on Plan Setup to select the Inspection PDF. The picker starts
-  in the part revision's `DRAWINGS` folder and follows the same saved/moved Part Builder
-  folder as the other builders.
+- In Qt use **PDF > Browse...** to select a workspace drawing or **Upload PDF...** to copy
+  a local PDF to the revision folder. The picker starts in the revision's `DRAWINGS` folder
+  and follows the same saved/moved Part Builder folder as the other builders. The older Tk
+  client also accepts a PDF dropped on Plan Setup.
 - New plans and PO inspection workbooks use the part's revision folder directly, without
   inspection-specific subfolders. Save Plan targets this folder. Workbooks are named
   `inspection_plan_<revision>.xlsx` and `<part> INSPECTION PO <number/release>.xlsx`.
@@ -459,17 +476,21 @@ python -m inspection_front_end
 - Selecting a clean customer drawing creates a separate `BALLOONED` working copy in
   the revision folder; the original in `DRAWINGS` is never modified. Existing working copies
   can be reused, and conflicting files get a numbered suffix rather than being overwritten.
-- On Save Plan (also Create Job or Save Job in the older Tk client), a PDF outside the Document Folder is copied
-  into inspection storage using the shared verified-copy helper. PDFs already inside the
-  Document Folder remain linked without redundant copies. Standalone plans/jobs keep
-  local copies beside their workbooks.
-- Inspection PDFs and material certificates are stored with **workbook-relative links**,
+- In Qt, **Open PDF** on the plan opens an editable copy of the working drawing. Use Send Back
+  to update it. Viewing, highlighting and scanning use private downloads. **Set Image...**
+  selects a shared stock image or a custom image from the revision's `INSPECTION PLAN`
+  folder. Custom uploads are copied there without deleting the source. The workspace plan
+  and recovery draft keep document keys, never the downloaded filenames.
+- In Tk, Save Plan, Create Job and Save Job copy an outside PDF into inspection storage using
+  the shared verified-copy helper. PDFs already inside the Document Folder remain linked.
+  Standalone plans/jobs keep local copies beside their workbooks.
+- Inspection PDFs, characteristic images and material certificates use **workbook-relative links**,
   not drive-specific links. This is intentional for Excel workbooks: the app resolves them
   when loading and rebases the PDF link when making a job from a plan. Moving the entire
   Document Folder or mapping it to another drive letter does not break these new links.
   The layout between the workbook and the attachment must remain intact.
-- Legacy absolute PDF links remain readable; saving a plan/job files its accessible PDF
-  and writes a portable link. If an old link is already broken, reselect the PDF first.
+- Connected Qt does not follow an old link to a file outside the workspace on someone's PC.
+  File the PDF with the part and repair the link before using that plan on the server.
   This does not bulk-migrate existing workbooks or legacy files.
 - Existing nested plans/jobs remain readable and Save updates them in place. New jobs from
   an old managed `INSPECTION PLAN` folder go directly into its parent revision folder.

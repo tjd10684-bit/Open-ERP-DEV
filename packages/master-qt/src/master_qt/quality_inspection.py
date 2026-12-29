@@ -43,6 +43,7 @@ from .opening import open_document
 from .quality_capture import CaptureControls
 from .quality_drawing import DrawingError, DrawingWindow, plan_pdf_path
 from .quality_equipment import EquipmentSetupDialog, in_process_categories
+from .quality_files import PlanCopies, document_key
 from .quality_image import ImagePanel
 from .toggle_switch import ToggleSwitch
 from .widgets import PageLayout, bold, hint, segmented
@@ -211,6 +212,7 @@ class InspectionPanel(QWidget):
         self.part_has_skipped_result = False
         self.active = False
         self.client: ApiClient | None = None
+        self.copies: PlanCopies | None = None
         self.job_path: str | None = None  # the job's path in the document folder, which names it on the server
         self.local_job_path: Path | None = None  # where this PC sees it, for the plan's drawing and images
         self.state = "Not Loaded"
@@ -579,9 +581,7 @@ class InspectionPanel(QWidget):
 
         if self.restore_context is not None:
             self.restore_context(self, key, job)
-        self.set_job(
-            plan, batch, key, local_path=job_store.local_path(self.client, key), version=job.sha256 if job else None,
-        )
+        self.set_job(plan, batch, key, version=job.sha256 if job else None)
         self.active = active
         self.state = state
         self.equipment_reviewed = draft["equipment_reviewed"]
@@ -802,13 +802,21 @@ class InspectionPanel(QWidget):
         self.next_part_button.setEnabled(False)
         self.last_part_button.setEnabled(False)
 
+    def use_plan_copies(self, copies: PlanCopies | None) -> None:
+        self.copies = copies
+        if copies is not None:
+            copies.ready.connect(self._copies_ready)
+
+    def _copies_ready(self) -> None:
+        self._sync_drawing()
+        if self.active and (item := self._current()) is not None:
+            self._show_image(item)
+
     def set_job(
         self, plan: InspectionPlan, batch: Batch, job_path: str | None = None, *, local_path: Path | None = None,
         version: str | None = None,
     ) -> None:
-        """Load a job without starting inspection until the tab is selected. ``job_path`` names the job on the
-        server, ``version`` is the version its plan and batch came from and ``local_path`` is where this PC
-        sees it (None when it can't see the document folder)."""
+        """Load a job without starting inspection. Its version and workbook-relative links stay intact."""
         if self._recovery_pending:
             raise RuntimeError("Save the recovered inspection results before changing jobs.")
         self.capture.invalidate("Job changed; capture cancelled.")
@@ -823,6 +831,8 @@ class InspectionPanel(QWidget):
         self.batch = batch
         self.job_path = job_path
         self.local_job_path = local_path
+        if self.copies is not None:
+            self.copies.load(plan, job_path or "")
         self.setEnabled(True)
         self._loaded_signature = version if job_path is not None else None
         self._restored_unsaved = False
@@ -834,7 +844,6 @@ class InspectionPanel(QWidget):
         self.equipment_button.setEnabled(bool(plan.characteristics))
         self.part_id.setText(f"{batch.batch_id}-001" if batch else "")
         self._reset_inputs_for_job()
-        self.open_pdf_button.setEnabled(self.inspection_pdf_path() is not None)
         self._sync_drawing()
         self.set_progress("Select the Inspection tab to begin")
         self.image_panel.show_image("")
@@ -1164,12 +1173,6 @@ class InspectionPanel(QWidget):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
         ) == QMessageBox.StandardButton.Yes
 
-    def wait_for_saves(self) -> None:
-        """Let a queued background write land so another reader sees the latest results."""
-        if self._save_future is not None:
-            wait([self._save_future])
-            self._settle_workbook_save()
-
     def finish_workbook_saves(self) -> None:
         """Write any queued results before the panel lets go of the workbook."""
         if self._save_future is not None:
@@ -1457,13 +1460,22 @@ class InspectionPanel(QWidget):
     # -- drawings ------------------------------------------------------------------------
 
     def inspection_pdf_path(self) -> Path | None:
+        if self.copies is not None and self.plan is not None:
+            return self.copies.path(document_key(self.job_path or "", self.plan.inspection_pdf))
         return plan_pdf_path(self.plan, self.local_job_path)
+
+    def _pdf_problem(self) -> str:
+        if self.plan is None or not self.plan.inspection_pdf:
+            return "No inspection PDF is stored in the active inspection plan."
+        if self.copies is not None:
+            return self.copies.problem(document_key(self.job_path or "", self.plan.inspection_pdf))
+        return ""
 
     def open_inspection_pdf(self) -> None:
         """Open the plan PDF with the operating system's default viewer."""
         pdf_path = self.inspection_pdf_path()
         if not pdf_path:
-            QMessageBox.warning(self, "Inspection PDF", "No inspection PDF is stored in the active inspection plan.")
+            QMessageBox.warning(self, "Inspection PDF", self._pdf_problem())
             return
         if not pdf_path.is_file():
             QMessageBox.critical(self, "Inspection PDF", f"The inspection PDF could not be found:\n{pdf_path}")
@@ -1477,7 +1489,7 @@ class InspectionPanel(QWidget):
             QMessageBox.critical(
                 self, "Inspection Drawing",
                 f"The inspection PDF could not be found:\n{pdf_path}"
-                if pdf_path else "No inspection PDF is stored in the active inspection plan.",
+                if pdf_path else self._pdf_problem(),
             )
             return
         if self.drawing_window is None:
@@ -1505,12 +1517,14 @@ class InspectionPanel(QWidget):
     def _sync_drawing(self) -> None:
         """Enable Inspection Drawing and move the open drawing window to the current balloon."""
         pdf_path = self.inspection_pdf_path()
-        self.show_drawing_button.setEnabled(pdf_path is not None)
+        linked = bool(self.plan and self.plan.inspection_pdf)
+        self.show_drawing_button.setEnabled(linked)
+        self.open_pdf_button.setEnabled(linked)
         window = self.drawing_window
         if window is None:
             return
         if not pdf_path:
-            window.show_message("No inspection drawing for the loaded job.")
+            window.show_message(self._pdf_problem())
             return
         try:
             window.show_pdf(pdf_path)
@@ -1520,6 +1534,16 @@ class InspectionPanel(QWidget):
         window.highlight(self._current() if self.active else None)
 
     # -- the current characteristic -----------------------------------------------------
+
+    def _show_image(self, characteristic: Characteristic) -> None:
+        if self.copies is not None:
+            key = document_key(self.job_path or "", characteristic.image)
+            self.image_panel.show_image(self.copies.path(key) or "", problem=self.copies.problem(key))
+            return
+        image = Path(characteristic.image) if characteristic.image else None
+        if image is not None and not image.is_absolute() and self.local_job_path:
+            image = self.local_job_path.parent / image
+        self.image_panel.show_image(image or "")
 
     def show_current_characteristic(self) -> None:
         self.capture.invalidate("Characteristic changed; capture again.")
@@ -1557,10 +1581,7 @@ class InspectionPanel(QWidget):
             return
 
         characteristic = self.characteristics[self.current_index]
-        image = Path(characteristic.image) if characteristic.image else None
-        if image is not None and not image.is_absolute() and self.local_job_path:
-            image = self.local_job_path.parent / image
-        self.image_panel.show_image(image or "")
+        self._show_image(characteristic)
         self.refresh_asset_tag_options(reload=False)
         self._set_value("Balloon", str(characteristic.balloon))
         self._set_value("Description", characteristic.description or "-")

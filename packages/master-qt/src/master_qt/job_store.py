@@ -9,41 +9,15 @@ job first waits for that job's queued save, so nothing in this process sees an o
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor, wait as wait_all
-from pathlib import Path
 import threading
 
 from erp_api.client import ApiClient, InspectionJob, SavedInspectionJob
 from inspection_front_end.modules.excel_storage import InspectionWorkbook
 from material_certificates.persistence import Certificate
-from qms_common.document_store import DocumentStoreError, current_document_root, to_absolute
-
-from .requests import api_context
 
 _writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="inspection-job")
 _queued: dict[str, Future] = {}
 _queued_lock = threading.Lock()
-
-
-def local_path(client: ApiClient | None, key: str | None) -> Path | None:
-    """Where this PC sees the job, or None when it cannot see the document folder. Plans, drawings and
-    images beside a job are still opened from there until they move to the server too."""
-    if not key:
-        return None
-    try:
-        with api_context(client):
-            return to_absolute(current_document_root(), key)
-    except (RuntimeError, OSError, ValueError):
-        return None
-
-
-def local_file(client: ApiClient | None, key: str) -> Path:
-    """The job's workbook on this PC, for the reports still made here."""
-    path = local_path(client, key)
-    if path is None or not path.is_file():
-        raise DocumentStoreError(
-            f"This PC can't see the document folder, so it can't make this report yet:\n{key}"
-        )
-    return path
 
 
 def wait(key: str) -> None:

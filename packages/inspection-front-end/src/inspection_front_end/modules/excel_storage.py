@@ -17,7 +17,7 @@ import threading
 from pathlib import Path
 import sys
 from types import SimpleNamespace
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from qms_common import inspection_documents as _reader
 from qms_common.inspection_documents import (
@@ -243,6 +243,17 @@ def _add_table(sheet: Any, reference: str, name: str, Table: Any, TableStyleInfo
     sheet.add_table(table)
 
 
+def map_plan_links(plan: InspectionPlan, link: Callable[[str], str]) -> InspectionPlan:
+    """Copy a plan with its drawing and image links expressed from a different base."""
+    return replace(
+        plan,
+        inspection_pdf=link(plan.inspection_pdf) if plan.inspection_pdf else "",
+        characteristics=[
+            replace(item, image=link(item.image) if item.image else "") for item in plan.characteristics
+        ],
+    )
+
+
 def _stored_plan(plan: InspectionPlan, workbook_path: Path) -> InspectionPlan:
     """Workbook-relative links travel with both the plan and its PO inspections."""
     def relative_link(value: str) -> str:
@@ -254,14 +265,7 @@ def _stored_plan(plan: InspectionPlan, workbook_path: Path) -> InspectionPlan:
             # External files on another drive cannot have a workbook-relative link.
             return value
 
-    return replace(
-        plan,
-        inspection_pdf=relative_link(plan.inspection_pdf),
-        characteristics=[
-            replace(characteristic, image=relative_link(characteristic.image))
-            for characteristic in plan.characteristics
-        ],
-    )
+    return map_plan_links(plan, relative_link)
 
 
 def write_erp_link(workbook: Any, line_id: str) -> None:
@@ -321,18 +325,23 @@ def create_plan_workbook(path: str | Path, plan: InspectionPlan) -> Path:
     return output_path
 
 
-def load_plan_workbook(path: str | Path) -> InspectionPlan:
+def load_plan_workbook(path: str | Path, *, reusable_only: bool = False) -> InspectionPlan:
     """Load reusable plan metadata and characteristics from one workbook."""
     _, load_workbook, _, _ = _openpyxl()
     workbook_path = Path(path)
     if not workbook_path.is_file():
         raise ExcelStorageError(f"Excel plan workbook does not exist: {workbook_path}")
     workbook = load_workbook(workbook_path, data_only=False)
-    plan_sheet = _require_sheet(workbook, SHEET_PLAN)
-    characteristics_sheet = _require_sheet(workbook, SHEET_CHARACTERISTICS)
-    return _loaded_plan(
-        _read_plan_metadata(plan_sheet, _read_characteristics(characteristics_sheet)), workbook_path
-    )
+    try:
+        if reusable_only and (SHEET_BATCH in workbook.sheetnames or "ERP Link" in workbook.sheetnames):
+            raise ExcelStorageError("This is an inspection job. Choose a reusable plan or use Load Job.")
+        plan_sheet = _require_sheet(workbook, SHEET_PLAN)
+        characteristics_sheet = _require_sheet(workbook, SHEET_CHARACTERISTICS)
+        return _loaded_plan(
+            _read_plan_metadata(plan_sheet, _read_characteristics(characteristics_sheet)), workbook_path
+        )
+    finally:
+        workbook.close()
 
 
 def save_plan_workbook(path: str | Path, plan: InspectionPlan) -> Path:

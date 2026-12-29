@@ -28,17 +28,19 @@ from qms_common.document_store import (
 )
 from qms_common.record_folders import PART_BUILD, locate_record_folder, relative_folder
 
-from .stores import active
+from .stores import QualityStores, active
 
 
-def _revision_subfolder(customer: str, part_number: str, revision: str, name: str = "") -> Path | None:
+def _revision_subfolder(
+    customer: str, part_number: str, revision: str, name: str = "", *, stores: QualityStores | None = None,
+) -> Path | None:
     if not part_number.strip():
         return None
     try:
         root = current_document_root()
     except DocumentRootNotConfigured:
         return None
-    store = active().part_builds
+    store = (stores or active()).part_builds
     build_id = store.find_id(customer, part_number, revision)
     build = store.load(build_id) if build_id else None
     if build is not None and build.customer.strip().casefold() == customer.strip().casefold():
@@ -48,10 +50,12 @@ def _revision_subfolder(customer: str, part_number: str, revision: str, name: st
     return ensure_folder(root, relative_folder(root, folder) / name) if name else folder
 
 
-def inspection_plan_folder(customer: str, part_number: str, revision: str) -> Path | None:
+def inspection_plan_folder(
+    customer: str, part_number: str, revision: str, *, stores: QualityStores | None = None,
+) -> Path | None:
     """The part revision folder, or None when it cannot be worked out
     (no configured document folder or no part number). Other storage errors are reported."""
-    return _revision_subfolder(customer, part_number, revision)
+    return _revision_subfolder(customer, part_number, revision, stores=stores)
 
 
 def drawings_folder(customer: str, part_number: str, revision: str) -> Path | None:

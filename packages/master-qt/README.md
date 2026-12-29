@@ -215,7 +215,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   prevents direct due-date edits, and offers to move an existing document folder when PO details change.
   **Customer Documents** holds the customer's PO files: files dropped before the first save are
   filed through the API on Save, and a saved PO's files are listed, added, opened, sent back and
-  removed through it.
+  removed through it. Supporting files for quantity changes, due dates and cancellations
+  go to the same list through the API. If any upload fails, the line change stops. Copies
+  already filed remain in **Customer Documents**, even if the PO change is refused.
   Permanently delete a PO from the module menu after checking references; deletion requires an
   employee, a reason and typed confirmation, creates a recovery snapshot, and keeps document folders.
 - **Job Builder:** PO-driven traveler review. Opens the newest open PO on entry, or another one
@@ -253,7 +255,8 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   quantity and add partial or full shipments. Pricing uses the PO price, a matching quote, or a
   pricing preview from a quote or build. Edit prices, shipped quantities and header details;
   Save assigns the invoice number. Generate PDFs and packing labels, record or clear payment
-  and link a payment document. Deletion checks references and requires typed confirmation
+  and upload a payment PDF or image. **Open Payment Document** opens a verified private copy.
+  Clearing payment keeps the file. Deletion checks references and requires typed confirmation
   and a recovery snapshot.
   **Gather Documents...** lists saved PDFs by category with file counts. Check the group or
   expand it to pick individual files. Other orders start unchecked. Delete Selected Documents
@@ -298,8 +301,11 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   The board scrolls just enough to keep the selected column visible. Dragging does not open or
   switch details. Esc or the close button restores the board's full width. The panel shows the
   main action, route (right-click an operation to finish through it), one comment per line,
-  Traveler/Drawing/document list from the document folder, and board history. Filters: All
-  cards, Late, Due this week, Needs review; a Read-only switch that locks the board on this PC;
+  board history and existing PDFs the account can read. **Traveler**, **Drawing** and a
+  double-click on a listed file open a verified viewing copy, not the original. **Reload**
+  picks up new or changed files. Drawings work even before a traveler is saved. Older servers
+  need an update; the board never searches a folder on the PC instead.
+  Filters: All cards, Late, Due this week, Needs review; a Read-only switch that locks the board on this PC;
   Add Work Center... Delivered and Paid are always visible in Qt. Paid is a derived view of
   Delivered cards whose full invoice coverage is paid; their saved board location remains Delivered.
   After 60 days in Paid a line closes automatically when a full-access user opens or refreshes
@@ -341,9 +347,10 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   `.xlsx` files on the API host, starting at the document root or the last job's folder.
   Select the job, not a plan template. If the role cannot list the root, scan the traveler or
   use **Choose PO / Inspection...** (Hide closed lines on by default). These can also prepare
-  a missing job after confirmation. Material, counts and job details need no plan. Saving a
-  revision's plan fills matching waiting jobs in the PC's folder; reopening a waiting job
-  checks the API host's folder for a plan. Existing plans and measurements stay intact.
+  a missing job after confirmation. Material, counts and job details need no plan. Saving the
+  revision's standard plan fills matching waiting jobs on the API host and refreshes the
+  open job. If a job could not be updated, reopen it to pick up the plan. Existing job
+  plans, measurements and counts stay intact.
   `master_qt.job_store` exchanges [job JSON](../erp-api/README.md#inspection-jobs) using
   folder-relative paths and sha256 versions. Excel copies are for viewing, not Send Back.
   **Save Job** finishes pending result saves and verifies job details and counts without
@@ -371,11 +378,19 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   Expected stock change is finished minus the linked PO line or component quantity, not the
   inspection sample. Returning to Job Info refreshes the counts and Crystal Ball shelf reading;
   neither action adjusts stock.
-  Inspection Plan: the **Part Number** button selects a saved part build (**Include obsolete**
-  reveals retired builds). The **Plan** menu (New, Load, Save, Save Plan As), **Balloons** menu (add, remove, refresh, set
-  location, set or clear image) and **PDF** menu (Browse, Show Drawing, Open PDF, Scan PDF, Review
-  Extracted) replace the row of buttons. Show Drawing opens a PyMuPDF page view with the selected
-  balloon outlined (zoom, pan, Fit), and Open PDF launches the drawing. Double-click an
+  Inspection Plan: **Part Number** selects a saved part build (**Include obsolete** reveals
+  retired builds). Use it to load the standard plan or start one from an attached drawing.
+  **Plan > Load Plan** browses workspace workbooks. **Save Plan** checks the version opened;
+  if someone else saved first, reload or use **Save Plan As...** with a new filename in the
+  revision folder. An alternate plan does not fill waiting jobs. See the
+  [inspection plan API](../erp-api/README.md#inspection-plans).
+  **PDF > Browse...** selects a workspace PDF or uploads one from the PC. Choosing a customer
+  original in `DRAWINGS` offers a separate `BALLOONED` working copy. **Open PDF** opens the
+  working copy for editing; use Send Back to keep changes. **Show Drawing** outlines the
+  selected balloon (zoom, pan, Fit). **Balloons** adds, removes and refreshes balloons and
+  sets locations and images. Select a stock image or choose or upload a custom image for the
+  part. Uploads leave the source alone. Plan, Inspection and In Process share private viewing
+  copies of drawings and images; saved links do not point to this PC. Double-click an
   **Inspection Method** (or two-gauge **Indicator Method**) cell for an editable dropdown of the
   Metrology Library categories, refreshed each time it opens; picking a method, Enter or Tab keeps
   it and Esc cancels. Typed and historical methods are kept. Double-click any other cell to open
@@ -401,11 +416,14 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   asset dropdowns filter by Metrology category, separately for each gauge. In Process allows
   all eligible assets only for blank or unrecognized methods; a known category with no eligible
   tools has an empty list. Multi-selection offers only assets compatible with every selected row.
-  Results: statistics and per-part measurements come from the API. **Generate Report** (full
-  and summary PDFs) and **Asset List** still need the job file on this PC. Reusable plan
-  editing, drawings and images also need local file access. Settings > Measurement
+  Results: **Generate Report** files the full and summary PDFs together. **Asset List...**
+  files a separate equipment list. The [API](../erp-api/README.md#generated-documents)
+  uses the job version shown, not a local file. If it has changed, **Refresh** and review
+  before printing. Missing calibration PDFs are flagged. Confirm before replacing existing
+  reports; the old copies go to the recycle area. Verified copies go to
+  `Downloads\Open ERP - Inspection Reports`. Settings > Measurement
   Devices... shows installed measurement modules and their setup windows. Settings > Stock
-  Inspection Images... manages the shared stock-image library.
+  Inspection Images... manages the shared library. On a server only Admin can upload stock images.
 - **Employee Registry:** search and edit employee profiles through the API, with stale-edit
   protection and the existing access rules. A header names the employee; fields are grouped
   into Employee, Contact (Work beside Personal), Emergency Contact, Pay and Notes boxes. The
@@ -427,7 +445,8 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
 - **Expense Tracker:** manage purchases and receipts through the API. Entry groups Purchase,
  Payment and Receipt side by side above the Item editor and Lines; narrow windows stack them.
  The Item editor previews the line total, and its price label reads Amount for flat pricing.
- Receipt file operations are limited to paths under the configured local workspace root.
+ Save uploads a selected receipt or credit memo to the workspace. Opening a saved receipt
+ downloads a verified private copy; before saving, Open shows the file you selected.
 - **Finance:** the API-backed P&L Overview compares monthly revenue and expenses and charts
   cumulative net. Choose a year, period and timing basis. Order and payment estimates are
   labelled separately from actuals; Reconciled Cash is provisional. Review timing exclusions,
@@ -466,8 +485,10 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   Use **Transaction** to match, classify, add notes or evidence, or create an expense after
   checking same-total candidates. **Payments** requires explicit confirmation for owner-paid sources
   and invoice paid dates. Use **Review** to inspect warnings and open items or mark a balanced
-  statement reviewed. Use **Reports** to export a CSV review or create a portable interactive
-  report with linked documents.
+  statement reviewed. **Transaction > Attach Evidence...** uploads the file to the workspace.
+  Use **Reports** to export a CSV review or create a portable interactive report in a folder
+  you choose. It downloads verified copies of linked documents and warns about missing files
+  or changed bank originals.
   Bank rules and payee hints suggest posting accounts and matches but never post automatically.
   Period reopen permissions follow the administrator access rule.
 - **Metrology Library:** combine **Search** and **Category** to filter the inventory. Search
@@ -518,8 +539,8 @@ Local startup uses the same preparation routine as Tk, which can upgrade schemas
 workspace data. **Saves affect the connected workspace.** Use a disposable training copy and
 document folder for migration evaluation. The editors use existing API routes. The four record
 file lists (Part Builder drawings, PO customer documents, Job Documents and Employee Files) use
-the API's file routes; inspection results, plans and other document files remain in the shared
-document folder.
+the API's file routes. Inspection workbooks and reusable plans stay on the API host. Back up
+the workspace document folder separately from its database.
 
 Out-of-date or possibly already-open local copies require explicit confirmation before opening.
 Opening an out-of-date copy anyway can overwrite newer work. Server setup/admin screens remain
@@ -539,10 +560,18 @@ Folder Cleanup and the CPI update need the Admin role; Create Recovery Snapshot 
 Settings need a server setup administrator; Browse and Restore Host Snapshots and Users &
 Permissions stay greyed out because those are done on the server PC. Each greyed-out command's
 tooltip says why. Document Folder only finds the folder the server PC set up. The record file
-lists show the server's own document folder ([Document files](../erp-api/README.md#document-files));
-other document actions still use the folder on this PC. Drafts are kept on
-this PC per server workspace and account, and the idle lock uses the server's timeout, read at
-sign-in.
+lists, PO supporting files, Shop Board PDFs, Finance attachments and Document Inbox use the
+server's own folder ([Document files](../erp-api/README.md#document-files)). Actions not yet
+moved, such as Folder Cleanup, still use the folder on this PC. Drafts are kept on this PC per
+server workspace and account, and the idle lock uses the server's timeout, read at sign-in.
+
+**Database > Document Inbox...** needs access to Contact Registry, Part Builder, PO Builder
+and Job Builder. Drop files or use **Add Files...**. **Open** views a private copy; **Open
+Inbox Folder** is local only. Select files, choose a saved part build, PO, job or contact,
+then **File Selected**. Drawings, programs and inspection spreadsheets go into their usual
+subfolders when available. Review the results before confirming removal. Only successful
+copies are eligible, and both copies must still match the selected version. Removed originals
+go to the recycle area for 90 days.
 
 ## Tests
 
@@ -564,10 +593,11 @@ tooling churn and drawings, quote tiers, history, PDFs, follow-ups and stable pr
 through Quote, PO, traveler and Invoice creation, partial billing, payments, invoice documents and
 deletion, material plan imports, stock refresh, bar overrides, certificates, cut sheets and stale
 edits, Master Schedule loading (including server and shop-floor tab visibility), Kanban board
-drops, Undo, comments, refusals, stale-card reloads and document lookup, Crystal Ball projections,
+drops, Undo, comments, refusals, stale-card reloads and verified PDF viewing without a shared drive,
+Crystal Ball projections,
 edits, rankings, forecasts, customer comparison and background pricing, Quality Builder job opening
 and creation, certificate attachment, plan setup and drawing, inspection with remeasure and failed
-parts, In Process checks, results and the close guard, employee/time (including calendar totals,
+parts, In Process checks, results, report filing and Save As, the close guard, employee/time (including calendar totals,
 overnight splits, 12-hour entry and employee scoping), contact and sales/expense/finance pages,
 metrology/certificate/tooling workflows, picker selection, the user guide's search and topic jumps,
 update checks and downloads, Company Profile and icon cropping, the Database menu commands (drafts,
@@ -608,7 +638,9 @@ others follow the account's role there.
    - [ ] Idle timeout for local workspaces, with a two-minute warning and draft report.
      - [x] 1. Recover Quality Builder plans, measurements and pending workbook writes.
        - [x] Inspection-plan drafts preserve unfinished fields, balloons and extracted dimensions.
-         A changed source plan is not overwritten; Save Plan As saves the draft to a new file.
+         Workspace drafts keep the plan's sha256 and portable file links, including an image
+         in an unfinished balloon. A changed source plan is not overwritten; Save Plan As
+         saves the draft to a new file.
        - [x] Inspection and in-process drafts preserve unfinished readings and temporary results.
          **Save Recovered Results** checks the job's sha256 on the server. A lost connection
          allows retry; **Keep Recovery Draft** retains unsaved results. Drafts with old local
@@ -634,7 +666,7 @@ others follow the account's role there.
 7. [x] **To Do** (ribbon button, Master Schedule users) and **To Do Settings...** (administrators),
    including Tk's automatic To Do at start-up.
 8. [x] **Document Folder...** and **Open Document Folder**
-9. [x] **Document Inbox...**
+9. [x] **Document Inbox...** - local and server workspaces, with version-checked filing and removal.
 10. [x] **Folder Cleanup...** - plus Tk's monthly reminder, shown in the status bar.
 11. [x] **Create Recovery Snapshot Now** and **Browse and Restore Host Snapshots...** (restore is *local*;
     local Tk without the API shows **Restore Database from JSON Exports...** and **Open Backup

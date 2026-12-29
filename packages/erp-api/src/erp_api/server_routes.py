@@ -191,7 +191,7 @@ SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     ("GET", "/v1/quality/orders/{po_id}/lines/{line_id}/version"): _on(JOBS, QUALITY),
     ("GET", "/v1/quality/travelers/{traveler_id}/current"): _on(JOBS, INVOICES, QUALITY),
     ("GET", "/v1/quality/po-lines"): _on(SCHEDULE, QUALITY),
-    # Quality Builder. Inspection workbooks stay on the user's PC; these are its record lookups.
+    # Quality Builder's record lookups. Workbook and report routes check their own access.
     ("GET", "/v1/quality/orders/{po_id}/lines/{line_id}"): _on(QUALITY),
     ("GET", "/v1/metrology/asset-options"): _on(QUALITY),
     ("GET", "/v1/metrology/inspection-methods"): _on(QUALITY),
@@ -263,8 +263,7 @@ SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     ("GET", _PLAN + "/{entity_id}"): _on(PLANNER),
     ("PUT", _PLAN + "/{entity_id}"): _on(PLANNER),
     ("DELETE", _PLAN + "/{entity_id}"): _on(PLANNER),
-    # Expense Tracker; Finance also opens and adds purchases. The PC copies receipts into the shared
-    # document folder that /v1/finance/document-root names.
+    # Expense Tracker; Finance also opens and adds purchases. Qt uses the file routes for receipts.
     ("GET", _EXPENSE + "/purchases"): _on(EXPENSES, FINANCE),
     ("PUT", _EXPENSE + "/purchases"): _on(EXPENSES, FINANCE),
     ("POST", _EXPENSE + "/purchases/duplicate-references"): _on(EXPENSES, FINANCE),

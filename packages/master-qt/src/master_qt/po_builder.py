@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 import qtawesome  # after PySide6, so QtAwesome's qtpy layer binds to the same Qt
-from erp_api.client import ApiClient, RemotePurchaseOrderStore
+from erp_api.client import ApiClient, ApiError, RemotePurchaseOrderStore
 from part_builder.part_model import PartBuild
 from po_builder.folders import ensure_purchase_order_folder_by_id, purchase_order_target
 from po_builder.persistence import (
@@ -26,13 +26,12 @@ from qms_common.database import DatabaseError
 from qms_common.document_store import (
     DocumentRootNotConfigured, DocumentRootUnavailable, DocumentStoreError, current_document_root,
 )
-from qms_common.documents import add_documents, describe_added
 from qms_common.number_input import positive_whole_number
 from qms_common.part_stock import part_key
 from qms_common.record_folders import PURCHASE_ORDER, move_record_folder, planned_move
 from qms_common.session_core import jsonable
 
-from .document_panel import DocumentSource, DocumentStrip
+from .document_panel import DocumentSource, DocumentStrip, file_documents
 from .editing import BuilderPage, RefreshCombo, confirm_discard
 from .date_field import DateField
 from .opening import open_local_or_alert
@@ -284,18 +283,17 @@ class QuantityDialog(LineChangeDialog):
         super().accept()
 
 
-def file_supporting_files(client: ApiClient, order_id: str, paths: list[Path], filed: list[str], what: str) -> None:
-    """Copy supporting files into the PO folder, adding the stored names to ``filed``."""
+def file_supporting_files(client: ApiClient, order_id: str, paths: list[Path], filed: list[str], refusal: str) -> None:
+    """File once per PO change. Only submit the change if every attachment was filed."""
     if not paths:
         return
+    message = f"{refusal} Check the supporting files:"
     try:
-        folder = purchase_order_folder(client, order_id)
-        results = add_documents(folder, paths, folder)
-    except (DatabaseError, DocumentStoreError, OSError, ValueError) as error:
-        raise ValueError(f"{what} not changed. Check the supporting files:\n{error}") from error
-    filed.extend(item.result.path.name for item in results if item.result)
-    if any(item.result is None for item in results):
-        raise ValueError(f"{what} not changed. Check the supporting files:\n" + describe_added(results, folder))
+        failed, details = file_documents(client, CUSTOMER_DOCUMENTS, order_id, paths, stored_names=filed)
+    except ApiError as error:
+        raise ValueError(f"{message}\n{error}") from error
+    if failed:
+        raise ValueError(f"{message}\n{details}")
 
 
 def purchase_order_folder(client: ApiClient, po_id: str) -> Path:
@@ -1410,19 +1408,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
             filed_documents: list[str] = []
 
             def record():
-                if files:
-                    try:
-                        folder = purchase_order_folder(client, order_id)
-                        results = add_documents(folder, files, folder)
-                    except (DatabaseError, DocumentStoreError, OSError, ValueError) as error:
-                        raise ValueError(f"Cancellation not recorded. Check the supporting files:\n{error}") from error
-                    filed_documents.extend(item.result.path.name for item in results if item.result)
-                    failures = [item for item in results if item.result is None]
-                    if failures:
-                        raise ValueError(
-                            "Cancellation not recorded. Check the supporting files:\n"
-                            + describe_added(results, folder)
-                        )
+                file_supporting_files(client, order_id, files, filed_documents, "Cancellation not recorded.")
                 return store.cancel_line(
                     order_id, line.entity_id, version, action, finalize=latest is not None,
                     documents=filed_documents,
@@ -1541,7 +1527,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
             filed_documents: list[str] = []
 
             def update_dates() -> list[str]:
-                file_supporting_files(client, order_id, dialog.supporting_files, filed_documents, "Date")
+                file_supporting_files(client, order_id, dialog.supporting_files, filed_documents, "Date not changed.")
                 changes = [
                     (line.entity_id, DueDateChange(
                         line.due_date, due, self.employee_id, self.employee_name, filed_documents,
@@ -1647,7 +1633,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
             filed_documents: list[str] = []
 
             def update_quantities() -> None:
-                file_supporting_files(client, order_id, dialog.supporting_files, filed_documents, "Quantity")
+                file_supporting_files(client, order_id, dialog.supporting_files, filed_documents, "Quantity not changed.")
                 client.change_purchase_order_quantities(
                     order_id, [(line.entity_id, change(line, filed_documents)) for line in changed_lines],
                 )

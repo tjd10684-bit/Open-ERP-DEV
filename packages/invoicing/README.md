@@ -222,18 +222,18 @@ module's schema follows.
   **Owner personal account** when the customer paid into the owner's personal account, which
   Finance Reconciliation then treats as needing no bank deposit), and an
   optional PDF/image of a check or remittance. The same dialog is used by Master Schedule.
-  Documents are copied, never moved or overwritten, into `300 FINANCE/PAYMENTS/<year>` in
-  the configured document folder; portable links are stored on the invoice (schema version 5).
-  No document folder is required for a date-only or cash payment. **Open Payment Document**
-  reopens the attachment; use **Mark Paid...** again to change the method/document or remove
-  its link. **Clear Paid** clears the date, method and document link without deleting files.
+  Documents are copied, never moved or overwritten, into `300 FINANCE/PAYMENTS/<year>`.
+  Qt Invoice Builder uploads through the workspace API and stores the returned portable
+  link on the invoice (schema version 5). **Open Payment Document** downloads a verified
+  private copy. No shared drive is needed. A payment without an attachment does not need a
+  document folder. Use **Mark Paid...** again to change the method/document or remove its
+  link. **Clear Paid** clears the date, method and document link without deleting files.
   Payment fields are written separately from Save, so re-saving an open invoice never clears
   a payment recorded from Master Schedule.
   A dialog opened before another payment edit refuses to overwrite it; reopen the dialog to
   review the current record. Editing only the date/method preserves an unchanged attachment
-  link even when its file or shared drive is unavailable. New attachments still must be available.
-  Database exports/recovery include the links; document files remain in the shared folder
-  and need to be backed up with that folder.
+  link even when its file is unavailable. New attachments still must be available.
+  Database exports/recovery include the links; back up the Document Folder separately.
 - **Delete Invoice...** permanently deletes a saved invoice only after typing `DELETE` and
   confirming it was not sent to the customer and no goods have shipped. It creates a recovery
   snapshot first and preserves invoice PDFs and other document files. Paid invoices, payment or

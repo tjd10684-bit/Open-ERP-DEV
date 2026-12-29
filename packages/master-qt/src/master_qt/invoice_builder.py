@@ -1,6 +1,7 @@
 """PO-driven Invoice Builder. Billing and shop-board moves are separate operations."""
 
 from copy import deepcopy
+from pathlib import Path
 
 from PySide6.QtCore import QDate, Signal
 from PySide6.QtWidgets import (
@@ -12,20 +13,21 @@ from PySide6.QtWidgets import (
 from erp_api.client import ApiClient
 from customer_registry.customer_model import Contact, Customer
 from invoicing.invoice_model import CloseoutRow, Invoice, InvoiceLineItem
-from invoicing.payment_documents import file_payment_document
+from invoicing.payment_documents import check_payment_document
 from invoicing.persistence import PAYMENT_METHODS, PaidInvoiceError
 from invoicing.pricing import PricingBasis
 from po_builder.po_model import PurchaseOrder, PurchaseOrderLineItem
-from qms_common.document_store import current_document_root, resolve_link
-from qms_common.documents import open_file
+from qms_common.document_store import workspace_file_key
 from qms_common.session_core import jsonable
 
+from . import opened_files
 from .editing import add_buttons, button, confirm_discard
 from .date_field import DateField, ISO_DATE_FORMAT
 from .flow_layout import flow_row, labelled
 from .invoice_data import InvoiceData, line_price, read_invoice, read_scan, save_invoice
+from .opening import open_local_or_alert
 from .order_lines import ORDER_COLUMNS
-from .requests import RequestOwner, api_context
+from .requests import RequestOwner
 from .widgets import PO_CUSTOMER_FILTER, ColumnMemory, PageLayout, RecordPicker, hint, table
 
 
@@ -535,8 +537,9 @@ class InvoiceBuilderPage(RequestOwner, QScrollArea):
             if not paid:
                 self.client.set_invoice_paid_date(key, "", expected=expected)
                 return ""
-            with api_context(self.client):
-                link = document if document == expected[2] else file_payment_document(document, paid, invoice.invoice_number)
+            link = document if document == expected[2] else self.client.file_payment_document(
+                document, paid, invoice.invoice_number,
+            )
             self.client.record_invoice_payment([key], paid, method, link, expected_payments={key: expected})
             return link
 
@@ -549,11 +552,15 @@ class InvoiceBuilderPage(RequestOwner, QScrollArea):
         self.run(write, saved, "Updating payment...")
 
     def open_payment(self) -> None:
-        def show():
-            with api_context(self.client):
-                open_file(resolve_link(self.invoice.payment_document, current_document_root()))
+        link = self.invoice.payment_document
 
-        self.run(show, lambda _: None, "Opening payment document...")
+        def download() -> Path:
+            key = workspace_file_key(link)
+            check_payment_document(Path(key))
+            return opened_files.read_only_copy(self.client, key).local
+
+        self.run(download, lambda path: open_local_or_alert(self, "Invoice Builder", path, "the payment document"),
+                 "Opening payment document...")
 
     def delete_invoice(self) -> None:
         key = self.invoice.entity_id

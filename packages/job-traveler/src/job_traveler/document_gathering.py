@@ -21,6 +21,7 @@ from .inspection_documents import collect_workbook_documents
 
 def collect_documents(
     root: Path, customer: str, parts: Iterable[DocumentPart], purchase_order_id: str = "",
+    *, separate_jobs: bool = False,
 ) -> GatheredDocuments:
     order_store = document_records.orders()
     selected_order = order_store.load(purchase_order_id) if purchase_order_id else None
@@ -32,13 +33,23 @@ def collect_documents(
     wanted = {(part.part_number.strip().casefold(), part.revision.strip().casefold()) for part in requested}
     line_ids = {part.line_id for part in requested if part.line_id}
     selected_jobs = []
+    excluded_job_ids = set()
     if purchase_order_id:
         for summary in document_records.job_summaries(purchase_order_id):
             if summary["purchase_order_line_item_id"] not in line_ids:
+                # A card is for one line or component, even when another on this PO uses the same revision.
+                if separate_jobs and summary["id"] not in line_ids:
+                    excluded_job_ids.add(summary["id"])
                 continue
             job = document_records.load_job(summary["id"])
             if job is None:
                 raise DocumentStoreError("A linked job is no longer saved in the database.")
+            if separate_jobs and (
+                job.customer.strip().casefold() != customer.strip().casefold()
+                or (job.part_number.strip().casefold(), job.revision.strip().casefold()) not in wanted
+            ):
+                excluded_job_ids.add(job.entity_id)
+                continue
             folder = locate_record_folder(root, JOB, job.entity_id)
             if folder is None:
                 folder = root.joinpath(*job_target(root, job).parts)
@@ -64,6 +75,7 @@ def collect_documents(
         root, collect_workbook,
         order_reference=selected_order.display_number if selected_order else "",
         selected_order_folders=selected_job_folders,
+        excluded_job_ids=excluded_job_ids,
     )
     gathered = collector.gathered
     build_store = document_records.builds()

@@ -1544,7 +1544,8 @@ def create_app(
         return {
             "status": "ok", "api_version": API_VERSION,
             "features": ["invoiced-quantities", "batch-preview", "scenario-versions", "files", "generated-documents",
-                         "material-recall", "material-labels", "inspection-jobs"],
+                         "material-recall", "material-labels", "inspection-jobs", "inspection-plans",
+                         "inspection-reports", "shop-board-documents", "document-inbox"],
         }
 
     @app.get("/v1/workspace")
@@ -1557,7 +1558,7 @@ def create_app(
             }
 
     if token is None:
-        from . import files, generated, inspection_jobs, job_certificates, server_pilot, server_schedule
+        from . import files, generated, inspection_jobs, inspection_plans, job_certificates, server_pilot, server_schedule
         from .accounts import AccessRole
 
         auth.register(app)
@@ -1568,6 +1569,7 @@ def create_app(
         files.register(app, server=True)
         generated.register(app, server=True)
         inspection_jobs.register(app, server=True)
+        inspection_plans.register(app, server=True)
 
         @app.get("/v1/pilot/schedule", response_model_exclude_unset=True)
         def pilot_schedule(
@@ -1593,7 +1595,7 @@ def create_app(
         self_managed = list(app.router.routes)
 
     from . import (
-        agent_reads, blankets, desktop_access, documents, files, generated, inspection_jobs, job_certificates,
+        agent_reads, blankets, desktop_access, documents, files, generated, inspection_jobs, inspection_plans, job_certificates,
         maintenance, material_recall, settings,
     )
 
@@ -1609,6 +1611,7 @@ def create_app(
         files.register(app, server=False)
         generated.register(app, server=False)
         inspection_jobs.register(app, server=False)
+        inspection_plans.register(app, server=False)
 
     @app.post("/v1/workspace/prepare", status_code=204)
     def prepare_workspace() -> None:
@@ -3266,7 +3269,7 @@ def create_app(
             raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
         return CertificateModel.from_certificate(CertificateStore.load(entity_id))
 
-    # Quality Builder: read-only lookups. Inspection workbooks stay on the user's PC.
+    # Quality Builder's record lookups. Workbook routes are registered separately.
     production = LocalProductionLookups()
     metrology = LocalMetrologyLookups()
 

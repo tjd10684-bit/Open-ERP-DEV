@@ -89,9 +89,11 @@ Backup Settings and Server Accounts need a server setup administrator. Restore
 snapshots on the server PC. Document Folder only finds the folder the server PC
 set up; it cannot set one up, rename it or change it. The file lists (Part
 Builder drawings, PO customer documents, Job Documents and Employee Files) show
-the server's own files; see Stored files. Quality Builder also opens and saves
-inspection jobs on the server. Some tasks, including editing reusable plans
-and making inspection reports, still need files on this PC. Unsaved drafts stay on
+the server's own files; see Stored files. In Qt, Quality Builder plans, jobs,
+drawings, images and reports, Shop Board PDFs, PO supporting files, Finance
+attachments and Document Inbox also use the server. Some tasks, including Folder
+Cleanup and copying drawings with Part Builder's Save As, still need the document
+folder on this PC. Unsaved drafts stay on
 this PC, kept separately for each server workspace and account. The older Tk
 window opens only the Master Schedule.
 Open ERP locks the server session after the shop's idle timeout (Database >
@@ -293,8 +295,24 @@ document folder's recycle area, where they are kept for 90 days; an
 administrator can put one back. Show in Explorer works only when the document
 folder is on this computer. On a server, each list follows your role, and
 opening finance or employee files is recorded.
-Inspection job workbooks are an exception: use Excel copies for viewing only.
-Send Back cannot replace an inspection job. Make changes in Quality Builder.
+Inspection job and plan workbooks are exceptions: use Excel copies for viewing
+only. Send Back cannot replace them. Make changes in Quality Builder.
+
+Document Inbox (Qt)
+Use Database > Document Inbox... to sort incoming scans and other files. You need
+access to Contact Registry, Part Builder, PO Builder and Job Builder.
+1. Drop files here or use Add Files... to copy them to the workspace's 900 INBOX.
+   Refresh also finds files in subfolders. Open shows a private viewing copy.
+   Open Inbox Folder works only in a local workspace.
+2. Select one or more files, choose Part Build, Purchase Order, Job or Contact,
+   and search for the saved record. Select the record and click File Selected.
+   Drawings, programs and spreadsheets go to DRAWINGS, PROGRAMS and INSPECTION
+   PLAN when those subfolders exist. A taken name gets a number instead of
+   overwriting another file. Retrying with the same name and contents reuses it.
+3. Review what was filed. Choose No to keep the inbox originals. Yes moves only
+   successfully filed originals to the 90-day recycle area. If either copy has
+   changed or the filed copy is missing, the inbox file stays. Refresh and check
+   it before trying again.
 
 SIGNING IN AND PERMISSIONS
 --------------------------
@@ -1068,6 +1086,12 @@ been invoiced, and blanket and release limits still apply. Closed, cancelled and
 on-hold lines can't be changed. Existing jobs, travelers and material plans keep
 their quantities until reviewed in Job Builder and Material Planner.
 
+Supporting files (Qt)
+Change Quantity..., Change Due Date... and Cancel / Review Line... file your
+attachments under Customer Documents. Each line's history records the stored
+filenames. If an upload fails, the line change stops. Files already uploaded
+stay with the PO; retrying with the same names and contents reuses them.
+
 Customer documents before saving
 Drop the customer's emailed/faxed PO onto Customer Documents, or use Add
 Documents..., before entering the order. Open or double-click the file to read
@@ -1288,24 +1312,27 @@ job: simultaneous measurement saves can overwrite each other.
 Scan a traveler or use Choose PO / Inspection... to open or prepare the job.
 If the plan is missing or empty, you can still enter job details, scan material
 tags and record cut and finished counts. On Inspection Plan, save the matching
-part revision's plan with characteristics. Save Plan fills waiting jobs in
-the part folder on this PC. For a server job, the plan must be in the matching
-folder on the server. Reopen the job or use Update Traveler to check for it. Jobs that
-already have a plan or measurements keep them. Use In Process for temporary
+part revision's plan with characteristics. In Qt, saving the standard plan
+fills waiting jobs in that workspace, even on a server. Reopen the job or use
+Update Traveler to check for the plan. Jobs that already have a plan or
+measurements keep them. Use In Process for temporary
 checks or Inspection for recorded measurements, and Results for reports.
 
 Inspection Plan
-- Editing reusable plans and viewing linked drawings and images still need
-  access to those files on this PC. A missing image does not mean the job is lost.
 - Part Number, Revision and Customer identify the part and report recipient.
   Use the Part Number button (Select Part... in the older client) to load the
   reusable inspection plan and drawing. Include obsolete shows retired builds.
-- Inspection PDF / Browse chooses the drawing. You can also drop a PDF or a saved
-  plan (.xlsx) from File Explorer onto the tab. "Not found" marks a missing PDF.
-- New Plan clears the editor; Load Plan opens a saved plan. Save Plan creates the
-  first workbook in the managed revision folder, then updates it in place.
-  Loaded legacy plans keep their location. Without a configured document folder,
-  the first save asks for a folder. Use Plan > Save Plan As for another copy.
+- In Qt, PDF > Browse... lists workspace drawings. Use Upload PDF... for a file
+  on this PC. Choosing a customer original from DRAWINGS makes a separate
+  BALLOONED working copy. Use Open PDF to edit that copy, then Send Back to keep
+  the changes. The original stays untouched.
+- New Plan clears the editor. In Qt, Plan > Load Plan browses the workspace.
+  Save Plan creates the standard workbook in the revision folder or updates the
+  version you opened. Older plans keep their location. If someone else saved
+  first, reload to see their changes or use Save Plan As... with a new filename
+  to keep your copy. An alternate plan does not fill waiting jobs.
+- In the standalone screen, you can also drop a PDF or saved plan (.xlsx) onto
+  the tab. Without a configured document folder, the first save asks for a folder.
 - Double-click a balloon cell to edit it. Enter keeps a typed value; Esc cancels.
   Inspection Method and Indicator Method open a dropdown in the cell; other cells
   open Edit Characteristic (the older client edits every cell in place).
@@ -1380,22 +1407,24 @@ Image expanded. Choose Set Image, or use Balloons > Set Image directly:
 The Image column stays compact. Inspection and In Process show the picture on
 the right inside Current Characteristic; click it to enlarge.
 Image files are separate from the workbook. Links are saved relative to the
-workbook where possible, so back up the images with plans and jobs. Without a
-shared document root, stock choices come from the bundled starters; saving the
-plan files the selected image with that part.
+workbook where possible, so back up the images with plans and jobs. Qt downloads
+private copies for viewing. In standalone use without a shared document root,
+stock choices come from the bundled starters; saving the plan files the selected
+image with that part.
 Open ERP 0.2.9 and earlier drop Image links when saving workbooks. Upgrade every
 PC that edits these plans or jobs before using this feature.
 
 Stock image settings
 In Inspection, Settings > Stock Inspection Images... manages the shared library
 under <document root>\800 TEMPLATES\INSPECTION IMAGES, not a part's folder.
-Select Stock Image browses and previews; use the file picker's search to find
-images. Upload Stock Image copies into the library root or a category subfolder
-you choose, without overwriting existing files or changing the original.
+Select Stock Image browses and previews images. Upload Stock Image copies into
+the library root or a category subfolder you choose, without overwriting existing
+files or changing the original. In Qt, choose "." for the library itself.
+On a server only the Admin role can upload stock images.
 Uploads are available to all parts immediately, but do not assign an image to a
-characteristic. Open Library Folder opens the location in the file manager.
-A configured, available shared document root is required. In the suite, set it
-through Database > Document Folder.... Settings never writes into installed assets.
+characteristic. Qt uses the workspace's library without a shared drive. In the
+standalone screen, Open Library Folder opens the location in the file manager.
+Settings never writes into installed assets.
 There are no in-app rename/delete controls: moving, renaming or deleting files
 externally can break existing inspection-plan links. Starter images are seeded
 once; reopening the library does not overwrite replacements or restore starters
@@ -1651,8 +1680,9 @@ Legacy measurements without these snapshots stay readable and are explicitly
 flagged as incomplete, rather than guessed from today's inventory.
 
 Batch asset list
-In Qt, Asset List and Generate Report still need this PC to see the job
-workbook in the document folder. If it cannot, you can still review Results.
+In Qt, the workspace makes the asset list and inspection reports from the job
+version you reviewed. If the job changed, click Refresh and check the results
+before generating again. You do not need a copy of the workbook on this PC.
 Under Results, choose Asset List... to generate the BATCH ASSET LIST PDF beside
 the inspection workbook. It lists Asset Tag / Asset Name / Calibration Certificate #
 and the characteristics measured, with repeated uses of the same asset/calibration
@@ -1675,7 +1705,8 @@ Results > Generate Report saves two PDFs beside the inspection workbook:
   the batch asset list and the recorded calibration certificate PDFs at the end.
   Assets with no certificate PDF on file are noted in the report.
 - Summary report (... INSPECTION SUMMARY REPORT PO ...): the front page only.
-Regenerating asks once before replacing either file.
+In Qt, both reports are filed together or neither is filed. Regenerating asks
+once before replacing either file. Replaced reports go to the recycle area.
 Full/Summary reports and Asset List also create verified copies in Downloads >
 Open ERP - Inspection Reports. Click the Downloads path to open the folder.
 Managed reports remain beside the workbook for gathering. If Save As is
@@ -1792,9 +1823,10 @@ personal account) and
 an optional PDF or image of the check or remittance. Owner personal account means
 the customer paid into the owner's personal account: Finance Reconciliation then
 needs no bank deposit for it (see FINANCE, Owner Paid...). Record Payment saves at
-once, separately from Save; a document from outside the Document Folder is
-copied into 300 FINANCE\PAYMENTS\<year>. Paid then shows the date; Open Payment
-Document opens the file. Clear Paid asks, then clears the date, method and link
+once, separately from Save. Qt uploads a selected document to the workspace's
+300 FINANCE\PAYMENTS\<year> folder. Open Payment Document opens a verified
+private copy. Changing only the date or method keeps the existing link, even if
+the file is unavailable. Clear Paid asks, then clears the date, method and link
 without deleting the file. Payments can also be recorded on the Master Schedule;
 if one changed while your window was open, yours is refused so you can review.
 
@@ -2269,8 +2301,10 @@ Reviewing a route again confirms a reset to New; history remains available.
 A card with completed operations cannot be moved back to New without reopening
 those operations or explicitly resetting its route.
 
-In Qt, click a card and use Traveler, Drawing or the Documents list in the
-details panel. In Tk, Documents (or double-click a card) opens existing PDFs, drawings first, then
+In Qt, click a card and use Traveler, Drawing or double-click a PDF in the
+Documents list. These open private viewing copies from the workspace. Use Reload
+to check for new or changed files. You can open a drawing even before a traveler
+exists. In Tk, Documents (or double-click a card) opens existing PDFs, drawings first, then
 travelers and PO paperwork. Missing drawing/traveler warnings are explicit.
 Files are looked up on demand, not while refreshing every card. No file deletion
 or automatic report generation is offered here.
@@ -2816,11 +2850,13 @@ Type Tax and Shipping below the lines as the actual amounts on the receipt;
 nothing is calculated or spread over the items. Leave a box blank if there was
 none; an entered 0.00 is kept. The totals row shows Items and the Purchase
 Total. Reports list tax and shipping under the TAX and SHIPPING categories.
-Click Browse, or drop a file anywhere on the Purchase box, to attach the
-receipt (PDF or picture). On Save it is copied into 300 FINANCE\RECEIPTS\<year>
-in the Document Folder, named with the date and supplier; the original stays
-where it is. Open shows the receipt and Clear removes it. If Open cannot find
-the file, check Database > Document Folder... or attach it again.
+In Qt, use Receipt > Attach... to choose a receipt or credit memo. Before Save,
+Open shows the file on your PC. Save uploads a copy to the workspace under
+300 FINANCE\RECEIPTS\<year>, named with the date and supplier. A failed upload
+stops the save so you can retry. Open on a saved receipt shows a verified
+private copy. If an old link points to a PC, attach the file again. Clear and
+Save remove the link without deleting the file. In the standalone screen, use
+Browse or drop a file on the Purchase box to attach it.
 
 Rules and safeguards
 Save needs a supplier, a valid date and at least one item. Prices and amounts
@@ -2934,7 +2970,8 @@ available on the other report tabs, with the prior aggregate selection restored.
 The board shows only the selected calendar month's transactions. Whole-statement
 balance checks retain the bank's actual dates, even across months. Empty days are
 normal; the last transaction date does not define the statement's end.
-Statements contains statement exports and interactive reports. Statement dates and
+Find statement exports and interactive reports under Reports in Qt or Statements
+in the standalone screen. Statement dates and
 balances come from the selected month and bank files, not manual entry.
 Mark Reviewed... records your review of a whole statement after checking its balances,
 choosing one if several overlap. Until a statement is verified, it explains the next step.
@@ -3035,7 +3072,11 @@ the bank card flags them, and selecting it shows their details. Match Sources ca
 still review those expenses. Cards may abbreviate long text.
 After a fully eligible invoice match, you may separately confirm
 marking the invoice paid; partial invoice payments are not marked paid.
-Statements > Interactive Report... creates a portable folder for the chosen statement. Open its
+In Qt, select a bank transaction and use Transaction > Attach Evidence... to
+upload a supporting file. If someone changed the transaction, refresh and review
+it before retrying. Files already uploaded stay in the workspace.
+Interactive Report... creates a portable folder for the chosen statement. Qt
+downloads verified copies of linked files into the folder you choose. Open the
 HTML report to expand matched purchase or invoice details and follow document links.
 The report clearly marks partial and unresolved matches. It includes a printable PDF
 summary followed by available PDF and image attachments. Other supported attachments

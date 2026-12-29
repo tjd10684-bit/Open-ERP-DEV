@@ -212,9 +212,10 @@ menu's settings, document and backup commands follow the role too (see below).
 - **Company Profile** can be read by any account with a role, because printed quotes, invoices
   and travelers need it; only setup administrators can change it.
 - **Documents** live in the folder registered with `--document-folder`, and the PCs reach its
-  files through the API ([Document files](#document-files)): so far the Part Builder, PO
-  Builder, Job Builder and Employee Registry file lists. The other document actions still open a
-  folder on the PC. Document Folder on a PC only finds the folder the server PC set up
+  files through the API ([Document files](#document-files)), including the Part Builder, PO
+  Builder, Job Builder and Employee Registry file lists, Shop Board PDFs, Finance attachments
+  and the Document Inbox. Actions not yet moved still use the PC's folder. Document Folder
+  on a PC only finds the folder the server PC set up
   (including a share mapped straight to it, such as `Z:\`) and remembers where it is; it can't
   set one up, rename it or mark another folder (`PUT /v1/settings/document-root` answers 405).
   Document Inbox needs the four screens it files into (Contact Registry, Part Builder, PO
@@ -311,9 +312,24 @@ through `ApiClient` (`list_files`, `file_info`, `download_file`, `add_file`, `re
 | POST | `/v1/files/folder` | Make a folder (`{"path"}`) and any missing parents; `201`, or `200` if it was there. |
 | POST | `/v1/files/move` | Rename or move a file or folder (`{"path", "to"}`). Nothing is replaced; the top folders can't be moved. |
 | DELETE | `/v1/files?path=` | Move a file or folder to the recycle area. The top folders can't be deleted. |
-| GET | `/v1/files/record-folder?record_type=&record_id=` | Where a saved part build, PO, job or employee (`part_build`, `purchase_order`, `job`, `employee`) keeps its files, or `path: null` if it has no folder yet. Creates nothing. |
+| GET | `/v1/files/record-folder?record_type=&record_id=` | Where a saved contact, part build, PO, job or employee (`customer`, `part_build`, `purchase_order`, `job`, `employee`) keeps its files, or `path: null` if it has no folder yet. Creates nothing. |
 | POST | `/v1/files/record-folder` | Make that folder where Open ERP files the record (`{"record_type", "record_id"}`); `201`, or `200` if it existed. |
+| GET | `/v1/files/inbox` | List files under `900 INBOX`, including subfolders. Each entry includes the workspace `path` and `sha256`. |
+| POST | `/v1/files/inbox/file` | Copy `{"path", "record_type", "record_id"}` on the host. `If-Match` names the listed version. Returns the actual saved path (`201` added, `200` reused). Keeps the inbox original. |
+| POST | `/v1/files/inbox/recycle` | After confirmation, send `{"path", "filed_path"}` and the same `If-Match`. Recycle the original only if it and the filed copy outside the inbox still match. |
 
+- **Document Inbox** requires `document-inbox` in `/health` features. On a server the three
+  inbox routes require Contact Registry, Part Builder, PO Builder and Job Builder, as well as
+  access to the actual file locations. `ApiClient.inbox_files` lists the selection versions;
+  `add_to_inbox` uses the normal upload route. `file_from_inbox` accepts `part_build`,
+  `purchase_order`, `job` or `customer`, not an arbitrary destination path. It uses `DRAWINGS`,
+  `PROGRAMS` or `INSPECTION PLAN` where appropriate. Use `recycle_inbox_file` with the saved
+  result, not a generic delete: failed or changed files must stay in the inbox.
+- **Finance attachments** use the normal upload route. `ApiClient.file_receipt` files receipts,
+  credit memos and bank evidence under `300 FINANCE/RECEIPTS/<year>`; `file_payment_document`
+  files payment PDFs and images under `300 FINANCE/PAYMENTS/<year>` or checks an existing
+  link. Save the returned path, not the PC's filename. Upload and record save are separate:
+  a stale edit leaves the uploaded file available for retry.
 - **Areas.** On a server, every path belongs to an area (`area_for`), and each area names the
   screens that may read it, write it (add, send back, make folders) or manage it (rename, move,
   delete). A role may do what one of its screens may. Customer drawings are written only by
@@ -352,9 +368,10 @@ Failures return `{"error": <kind>, "message": ...}`:
 | 409 | `document` | The document folder refused the change (for example a record folder outside it). |
 | 409 | `exists` | Something already has the folder or move's new name. |
 | 409 | `inspection_job` | Send Back cannot replace an inspection job. Use the [inspection job routes](#inspection-jobs). |
-| 412 | `changed` | The stored file changed since it was downloaded; the reply's `sha256` is the current version. Nothing was replaced. |
+| 409 | `inspection_plan` | Send Back cannot replace a reusable plan. Use the [inspection plan routes](#inspection-plans). |
+| 412 | `changed` | The stored file changed since download or an inbox copy no longer matches the selection. The reply's `sha256` is the current version. Nothing was replaced or recycled. |
 | 413 | `too_large` | Over 500 MB. |
-| 428 | `version_required` | A send-back without `If-Match`. |
+| 428 | `version_required` | Send Back, inbox filing or inbox recycling without a valid `If-Match`. |
 | 503 | `unavailable` | The folder can't be reached, or the change could not be recorded. |
 
 ### Inspection jobs
@@ -388,12 +405,40 @@ prepare and whole-job saves also need Quality Builder. Either Quality Builder or
 Schedule can use the counts routes; either of those or Job Builder can sync. Changes are
 audited as `inspection_job.plan`, `.prepare`, `.sync`, `.save` or `.counts`.
 
+### Inspection plans
+
+Local and server workspaces advertise `inspection-plans` in `/health`. On a server all five
+routes require Quality Builder and the relevant file permissions. A part is identified by
+`build_id` or `customer`, `part_number` and `revision`. Paths use `/` relative to the
+workspace document folder, **including** `plan.inspection_pdf` and each characteristic's
+`image`. In contrast, [job JSON](#inspection-jobs) keeps the workbook-relative links used
+in Excel. Resolve those against the job's folder before requesting files.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/v1/inspection-plans?path=...` | Read a reusable plan, not a job workbook. |
+| POST | `/v1/inspection-plans/part` | Send the part. Find its standard plan in the revision folder or legacy `INSPECTION PLAN` folder. If absent, return a blank plan with its intended `path`, `sha256: null` and available customer PDF paths in `drawings`. |
+| PUT | `/v1/inspection-plans` | Send `plan`. For an update include `path` and `expected_sha256`. Without a version the file must be new. For Save As send only `plan` and a new `.xlsx` filename in `name`, not a path. |
+| POST | `/v1/inspection-plans/drawing` | Send the part and a PDF `path` in its `DRAWINGS` folder. Returns `path` and `existing` for a `BALLOONED` working copy. Set `new_copy: true` to copy again rather than select the existing one. No overwrite. |
+| POST | `/v1/inspection-plans/images` | Send `stock: true` with optional `method` and `description` for the shared library, or `stock: false` and the part for custom images. Returns `folder`, `images`, `suggested` and `can_upload`. |
+
+Plan reads and saves return `path`, `sha256`, `plan`, `drawings`, `filled` and `problems`.
+A stale version or create-only collision returns `409 changed`; reload or choose a new name.
+Only the standard `inspection_plan_<REVISION>.xlsx` fills waiting jobs. `filled` lists updated
+job paths; `problems` lists individual failures, not a failed plan save. Jobs with measurements
+or an existing plan are left alone. Server audit actions are `inspection_plan.save`,
+`inspection_plan.drawing`, `inspection_plan.seed_images` and `inspection_job.plan` per filled job.
+
+Use the file routes for verified downloads and uploads. Put an uploaded working PDF in the
+revision folder and custom images in its `INSPECTION PLAN` folder. Stock images are under
+`800 TEMPLATES/INSPECTION IMAGES`; on a server only the Admin business role may upload there.
+
 ### Generated documents
 
 `erp_api.generated` makes the documents Open ERP prints and files them in the document folder,
 so no PC writes there ([ADR 0029](../../docs/adr/0029-api-serves-document-files.md), phase 3).
-`ApiClient` has a method pair for each: `generate_*` files the document, and `*_pdf` (or
-`packing_labels_files`) saves an unfiled copy on this PC. On a server, each route needs its
+`ApiClient` uses `generate_*` to file documents and `*_pdf`, `inspection_report_pdfs` or
+`packing_labels_files` to save unfiled copies on this PC. On a server, each route needs its
 screen, and each filed file is recorded as `file.generate`.
 
 - **Filing.** The reply lists each filed file (`path`, `sha256`, `size`, and `recycled` when it
@@ -411,12 +456,32 @@ screen, and each filed file is recorded as `file.generate`.
 | POST | `/v1/generated/material-label` | A saved certificate's tag (`{"certificate_id", "updated_at"}`) as a 300-DPI PNG in a `Labels` folder beside its PDF. Refused (`400`) if the certificate changed since `updated_at`, or (`409`) if its PDF is missing or changed. The same tag again returns the label already filed; a changed one is a new version (`-02`...). Material Library. Servers that have it list `material-labels` in `/health` `features`. |
 | POST | `/v1/generated/invoice` | A saved invoice's PDF (`{"invoice_id"}`), in the customer's `INVOICES/<year>`. Invoicing. |
 | POST | `/v1/generated/packing-labels` | The labels PDF and its `Label NNN.png` folder, which is replaced as a whole. Invoicing. |
+| POST | `/v1/generated/inspection-reports` | Full and summary PDFs together, or just the batch asset list, beside the saved job workbook. Requires Quality Builder and `inspection-reports` in `/health` `features`. |
 | POST | `/v1/generated/traveler` | A saved job's traveler (`{"job_id", "reviewed_version"}`), in the job folder. Refused while it is out of sync with its PO, or if the records changed since `reviewed_version`. Job Builder, which the shop floor role has too. |
+| POST | `/v1/generated/shop-board/sources` | Lists a card's saved PDFs, even without a traveler. Requires Master Schedule and `shop-board-documents` in `/health` `features`. Generates nothing. |
 | POST | `/v1/generated/traveler-packet/sources` | The saved PDFs a traveler packet can hold: `documents` (`path`, `sha256`, `category`, `include`, `copies`) and `warnings`. |
 | POST | `/v1/generated/traveler-packet` | Combines the chosen `documents` (`path`, `sha256`) into `<part> TRAVELER PACKET.pdf` in the job's `DOCUMENT PACKETS` folder. |
 | POST | `/v1/generated/invoice-packet/sources` | The same for a saved invoice (`{"invoice_id"}`), including its labels PDF and invoice PDF. Invoicing. |
 | POST | `/v1/generated/invoice-packet` | Combines them into a new version in `INVOICES/<year>/DOCUMENT PACKETS/<number> - <invoice ID>` (`-02`, `-03` after the first). It never replaces one. |
 | GET | `/v1/generated/invoice-packets?invoice_id=` | The invoice's saved packets, newest first (`path`, `size`, `modified`). |
+
+**Inspection reports.** Send the [inspection job](#inspection-jobs) `path` and `expected_sha256`
+from Results. Set `asset_list_only: true` for just the asset list. The host reads the job once
+for both reports, checks the version again before publishing, and files both or neither.
+`409 changed` means refresh and review the job, not retry with `replace=true`. The `201` reply
+includes `files` and `warnings` (calibration gaps also printed in the full report). Only
+readable PDFs in `400 QUALITY/CALIBRATION CERTIFICATES` may be attached. An unreadable
+source job cannot be bypassed with Save As. When only filing fails, `?file=false` returns the
+asset PDF or a ZIP with the full and summary PDFs in that order, followed by `warnings.json`
+if there are gaps. `ApiClient.inspection_report_pdfs` returns those notes, not a third file.
+
+**Shop Board.** `ApiClient.shop_board_documents(card)` sends a `BoardDocumentKey`:
+`purchase_order_id`, `line_id`, `customer`, `order_reference`, `part_number`, `revision`,
+`part_build_id`, `job_id`, `root_line_id` and `is_component_job`. The host looks up the open
+line or component and compares the key before gathering from the saved row. `409 changed`
+means refresh the board. The reply uses the packet sources format but lists each readable
+path separately. `include: false` marks other or unmatched PO documents, not shortcut targets.
+Qt downloads through `/v1/files/content` and checks the copy against the listed `sha256`.
 
 For a packet, the server gathers the documents again as it combines, and takes only gathered
 files whose `sha256` hasn't changed (`400` otherwise). On a server, files the role can't read
@@ -472,7 +537,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/master-schedule/blankets/temporary-traveler` | Temporary traveler data by `key`, without creating jobs. |
 | GET, PUT, POST | `/v1/documents/*` | Inbox, job and calibration lookups, folder links, moves, reminders and cleanup checks. In server mode the cleanup reminder and cleanup routes are Admin role only, and calibration lookups are not served. |
 | GET, POST, PUT, DELETE | `/v1/files/*` | The document folder's files, by each area's role rules; see [Document files](#document-files). Servers that have them list `files` in `/health` `features`. |
-| GET, POST | `/v1/generated/*` | Make and file quotes, cut sheets, tool build sheets, invoices, packing labels, travelers and document packets; see [Generated documents](#generated-documents). Servers that have them list `generated-documents` in `/health` `features`. |
+| GET, POST | `/v1/generated/*` | Make and file quotes, cut sheets, tool build sheets, invoices, packing labels, travelers, inspection reports, asset lists and document packets; see [Generated documents](#generated-documents). Servers that have them list `generated-documents` in `/health` `features`. |
 | GET, PUT | `/v1/backups/policy` | Host backup settings and retention. Setup administrator only in server mode. |
 | GET, POST | `/v1/backups/snapshots` | List or create host snapshots. In server mode setup administrators can create one; listing is not served. |
 | POST | `/v1/backups/restore` | Restore a host JSON export to a new database. Rejects unsupported manifest modules, unknown tables, malformed records and incomplete required table groups. Not served in server mode; restore on the server PC. |
@@ -605,7 +670,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET/PUT | `/v1/finance/tax-report`, `/v1/finance/tax-mapping` | Loads the accountant-preparation report or saves an expense-category mapping. |
 | POST | `/v1/finance/reconciliation/action` | Executes an allowlisted reconciliation-store read or write operation. |
 | POST | `/v1/finance/reconciliation/import`, `/v1/finance/reconciliation/attach-files` | Uploads bank originals for API-host import or attachment; verified files are stored in the API host's configured Document Folder. |
-| GET | `/v1/finance/document-root` | Identifies the shared Document Folder so the desktop can resolve it without database access. |
+| GET | `/v1/finance/document-root` | Legacy desktop folder lookup. Qt uses the file routes instead for attachments and interactive reports. |
 | GET | `/v1/finance/ledger/report-accounts`, `/v1/finance/ledger/report`, `/v1/finance/ledger/accounts` | Reads ledger report context, report rows, or the chart of accounts. |
 | POST | `/v1/finance/ledger/journals`, `/v1/finance/ledger/journals/{id}/reverse` | Posts balanced manual journals or creates reversing entries. |
 | GET/POST | `/v1/finance/ledger/cash-postings` | Previews source postings or posts them with a matching preview signature. |
@@ -652,7 +717,7 @@ Screens moved to the API so far:
   sent quotes and edit follow-up dates and status. Blanket stock displays and temporary traveler
   stock lookups use Crystal Ball's API store. Salesperson visibility is still filtered by the
   screen, not enforced by the pilot's shared token. Blanket previews, closeout saves and linked
-  record lookups use the API. Shop-floor files and follow-up notes stay local.
+  record lookups use the API. The Qt board gets its PDFs through the API; follow-up notes stay local.
 - **Part Builder:** part search, open, create, edit, status changes, assembly-component lookups and
   operation rates use the API. Deletion reference checks and recovery snapshots also use the API;
   the API host must be able to access the configured document root to scan inspection folders.
@@ -680,8 +745,11 @@ Screens moved to the API so far:
 - **PO Builder:** list, open, create, edit, check line usage, record quantity changes, due-date
   changes and cancellations, and delete (including blocker and recovery-snapshot checks) use the API.
   Part Builder lookups and exact historical Quote line-price lookups also use the API.
-  Customer Documents use the [file routes](#document-files); supporting files and folder moves
-  after renames remain local. PostgreSQL deletion requires
+  Qt uses the [file routes](#document-files) for Customer Documents and supporting files.
+  It requests the saved PO's folder, uploads each attachment once and sends the returned
+  basenames in `documents` for each affected line. Uploads and the line change are separate:
+  a refused line change does not undo uploads. Folder moves after renames remain local.
+  PostgreSQL deletion requires
   [backup configuration on the API host](../../docs/postgresql-server.md#4-set-up-server-side-backups).
 - **Job Builder:** production PO search, saved job/traveler review, component previews, build
   relinking, and Create/Update Traveler use the API. Shelf stock counts are read and updated
@@ -690,21 +758,22 @@ Screens moved to the API so far:
   [inspection jobs](#inspection-jobs) on the API host, including component jobs.
 - **Shop Board:** board reads, route review, production progress, history, work-center setup and
   machine capacity use the API. Production mutations revalidate current server-side board state;
-  linked cut and finished counts use the inspection job routes. The card's other documents
-  and drawing lookup still use the desktop's folder.
+  linked cut and finished counts use the inspection job routes. Qt uses the
+  [Shop Board sources route](#generated-documents) for drawings, travelers and other card PDFs.
 - **Invoicing:** list, open, create, edit, quantity checks, invoice numbering, closeout history,
   payment-date changes, payment recording and recovery-protected deletion use the API. The
   screen also uses API-backed PO and customer stores. Exact Quote line prices, latest-Quote
   cost snapshots, Part Build fallback
   pricing, operation rates and rounding settings also use the API. Traveler scans use API-backed
-  lookups to verify the current traveler and PO line. Report/label generation and gathering
-  document files stay local, using the API for record lookups.
+  lookups to verify the current traveler and PO line. Qt uses the [file routes](#document-files)
+  for payment attachments and [generated documents](#generated-documents) for invoices,
+  labels and document packets.
 
 - **To Do:** PO, invoice and quote reminders use the API's schedule and quote follow-up reads.
   Shared reminder settings use the API; hiding reminders for today stays local.
 - **Backups:** SQLite snapshots and retention run on the API host. PostgreSQL uses server
   backups and manual dumps, not the desktop schedule.
-- **Documents:** the four record file lists use the [file routes](#document-files). For actions
+- **Documents:** the four record file lists and Document Inbox use the [file routes](#document-files). For actions
   not yet moved to the API, the desktop handles root markers and files, and the API stores the shared identity and
   folder links. Cleanup checks run before local deletion; filesystem changes and database
   acknowledgments are separate operations.
@@ -744,15 +813,17 @@ Screens moved to the API so far:
 
 - **Expense Tracker:** `RemoteExpenseStore` handles entry and overview data, including bills,
   credit allocations and totals, duplicate references, supplier choices, and category management.
-  The desktop still handles receipt files and CSV exports.
+  Qt uses the [file routes](#document-files) for receipts and credit memos. CSV exports stay local.
 
 - **Finance:** All six tabs share the API data source in API mode. Staff still need the desktop
   administrator permission to reopen a period. Like other privileged writes, direct local API
   access trusts the application token rather than authenticating the individual employee; keep
   that token restricted to trusted clients. On a server workspace the API checks the role itself
   and records the signed-in person (see
-  [what the server workspace opens](#what-the-server-workspace-opens)). Bank-original uploads run on the API host; desktop
-  exports and report packets with supporting files use the shared Document Folder.
+  [what the server workspace opens](#what-the-server-workspace-opens)). The API host stores
+  bank originals and Qt bank evidence. Qt builds interactive reports in a local folder from
+  a reconciliation snapshot and verified downloads, checking bank originals against their
+  import hashes. Unavailable documents produce warnings, not a fallback to the PC's files.
 
 - **Metrology:** inventory, asset-tag settings, shared lookup lists and calibration history use
   the API through `RemoteMetrologyStore`. Calibration PDFs upload to the API host; certificate
@@ -763,8 +834,9 @@ Screens moved to the API so far:
   employee stores plus `RemoteProductionLookups` (`/v1/quality/...` PO lines, line versions and
   current travelers; `/v1/jobs/...`) and `RemoteMetrologyLookups` (`/v1/metrology/...` asset
   choices, inspection methods, calibration evidence on the measurement date and tag history).
-  The Qt client reads and saves [inspection jobs](#inspection-jobs) through the API.
-  Reusable plan editing, drawings, images and report generation still use the PC's folder.
+  The Qt client uses [inspection jobs](#inspection-jobs) and [inspection plans](#inspection-plans)
+  for workbooks, drawings and images. [Reports and asset lists](#generated-documents) are
+  made on the API host; the PC does not need the workbook or the calibration PDFs.
   Metrology inventory lookups now work against PostgreSQL through the API.
 
 `ApiError` is a `qms_common.database.DatabaseError`, so screens report an unreachable or

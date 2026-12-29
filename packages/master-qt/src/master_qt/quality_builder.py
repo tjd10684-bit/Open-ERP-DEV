@@ -1,8 +1,7 @@
 """Qt Quality Builder: open saved inspection jobs, inspect parts and generate the reports.
 
-Job Info opens a saved job (Load Job, Choose PO / Inspection or a traveler scan) and the Inspection Plan
-tab shows its plan read-only. New jobs use an existing plan; results stay in the shared workbook, which
-the Open ERP server keeps: this PC reads and saves jobs through the API (see job_store).
+Job Info opens a saved job (Load Job, Choose PO / Inspection or a traveler scan). The Inspection Plan
+tab can save a reusable plan separately from the job's results. Both workbooks stay on the API host.
 """
 
 from __future__ import annotations
@@ -18,8 +17,8 @@ from uuid import UUID
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStyle,
+    QDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -41,6 +40,7 @@ from .flow_layout import columns, flow_row
 from .material_certificates import MaterialPicker, certificate_copy
 from .opening import open_document
 from .production_counts import CountDialog, StockAndScrap
+from .quality_files import InspectionBrowser as JobBrowser, document_key
 from .quality_in_process import InProcessPanel
 from .quality_inspection import InspectionPanel
 from .quality_plan import PlanPanel, show_stock_image_manager
@@ -77,13 +77,6 @@ PO_COLUMNS = (
     ("PO", "po"), ("Customer", "customer"), ("Part", "part"), ("Rev", "revision"), ("Qty", "quantity"),
     ("Line", "line"), ("Status", "status"),
 )
-
-
-def document_key(job_key: str, link: str) -> str:
-    """A document linked from a job, as its path in the document folder; an older absolute link as is."""
-    if not is_root_relative(link):
-        return link
-    return posixpath.normpath(posixpath.join(posixpath.dirname(job_key), link.replace("\\", "/")))
 
 
 def is_library_id(document_id: str) -> bool:
@@ -140,84 +133,6 @@ def group(title: str) -> tuple[QGroupBox, QFormLayout]:
     fields = form()
     box.setLayout(fields)
     return box, fields
-
-
-class JobBrowser(RequestOwner, QDialog):
-    """Load Job's file picker: the folders and job workbooks in the server's document folder."""
-
-    def __init__(self, parent: QWidget, client: ApiClient, folder: str = "") -> None:
-        super().__init__(parent)
-        self.client = client
-        self.folder = ""
-        self.selected: str | None = None
-        self.setWindowTitle("Select Existing PO Inspection")
-        self.resize(560, 420)
-        layout = QVBoxLayout(self)
-        top = QHBoxLayout()
-        self.up_button = QPushButton("Up")
-        self.up_button.clicked.connect(lambda: self.show_folder(posixpath.dirname(self.folder)))
-        self.location = ElidedLabel()
-        self.location.setAccessibleName("Folder")
-        top.addWidget(self.up_button)
-        top.addWidget(self.location, 1)
-        layout.addLayout(top)
-        self.entries = QListWidget()
-        self.entries.setAccessibleName("Folders and inspection jobs")
-        self.entries.itemActivated.connect(self._choose)
-        self.entries.currentItemChanged.connect(self._update_buttons)
-        layout.addWidget(self.entries, 1)
-        self.status = hint("")
-        layout.addWidget(self.status)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Open | QDialogButtonBox.StandardButton.Cancel)
-        self.open_button = buttons.button(QDialogButtonBox.StandardButton.Open)
-        buttons.accepted.connect(lambda: self._choose(self.entries.currentItem()))
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        self.show_folder(folder)
-
-    def show_folder(self, folder: str) -> None:
-        if self.busy:
-            return
-        client = self.client
-        self.entries.clear()
-        self.up_button.setEnabled(False)
-        self.status.setText("Loading...")
-        self.launch(lambda: client.list_files(folder), lambda entries: self._listed(folder, entries), self._failed)
-
-    def _listed(self, folder: str, entries: list) -> None:
-        self.folder = folder
-        self.location.setText(folder or "Document folder")
-        style = self.style()
-        for entry in entries:
-            if not entry.is_folder and (not entry.name.lower().endswith(".xlsx") or entry.name.startswith("~$")):
-                continue
-            icon = style.standardIcon(
-                QStyle.StandardPixmap.SP_DirIcon if entry.is_folder else QStyle.StandardPixmap.SP_FileIcon
-            )
-            item = QListWidgetItem(icon, entry.name)
-            item.setData(Qt.ItemDataRole.UserRole, (entry.path, entry.is_folder))
-            self.entries.addItem(item)
-        self.up_button.setEnabled(bool(folder))
-        self.status.setText("" if self.entries.count() else "No folders or inspection workbooks here.")
-        self._update_buttons()
-
-    def _failed(self, error: Exception) -> None:
-        self.up_button.setEnabled(bool(self.folder))
-        self.status.setText(str(error))
-        self._update_buttons()
-
-    def _update_buttons(self, *_args) -> None:
-        self.open_button.setEnabled(not self.busy and self.entries.currentItem() is not None)
-
-    def _choose(self, item: QListWidgetItem | None) -> None:
-        if item is None or self.busy:
-            return
-        path, is_folder = item.data(Qt.ItemDataRole.UserRole)
-        if is_folder:
-            self.show_folder(path)
-            return
-        self.selected = path
-        self.accept()
 
 
 # -- Job Info -----------------------------------------------------------------------------------
@@ -812,8 +727,9 @@ class QualityBuilderPage(QScrollArea):
         self.plan_view.plan_replaced = self._plan_replaced
         self.plan_view.jobs_filled = self._jobs_filled
         self.inspection.plan_changed = self._plan_changed
-        self.results.before_read = self.inspection.wait_for_saves
+        self.results.before_read = self.inspection.confirm_workbook_saved
         for inspection in (self.inspection, self.in_process.inspection):
+            inspection.use_plan_copies(self.plan_view.copies)
             self.job_info.counts_saved.connect(inspection.production_counts_saved)
             inspection.restore_context = self._prepare_inspection_recovery
             inspection.restore_finished = self._inspection_recovered
@@ -850,7 +766,7 @@ class QualityBuilderPage(QScrollArea):
         """Do not close until recorded measurements are safely written."""
         if self.plan_view.busy:
             QMessageBox.information(
-                self, "Inspection Plan", "Wait for the part selection to finish before closing Quality Builder.",
+                self, "Inspection Plan", "Wait for the inspection plan request to finish before closing Quality Builder.",
             )
             return False
         if check_plan and self.plan_view.has_unsaved_changes() and QMessageBox.question(
@@ -861,14 +777,18 @@ class QualityBuilderPage(QScrollArea):
             return False
         return self.inspection.confirm_close() and self.in_process.inspection.confirm_close()
 
-    def _job_loaded(self, job: InspectionJob) -> None:
-        inspection, local = job.workbook, job_store.local_path(self.client, job.path)
-        self.plan_view.display_plan(inspection.plan, local or Path(job.path))
-        self.inspection.set_job(inspection.plan, inspection.batch, job.path, local_path=local, version=job.sha256)
-        self.in_process.set_job(inspection.plan, inspection.batch, job.path, local_path=local, version=job.sha256)
-        self.results.set_job(job.path, inspection)
+    def _job_loaded(self, job: InspectionJob, *, keep_plan: bool = False) -> None:
+        inspection = job.workbook
+        if not keep_plan:
+            self.plan_view.display_job_plan(inspection.plan, job.path, refresh=True)
+        self.inspection.set_job(inspection.plan, inspection.batch, job.path, version=job.sha256)
+        self.in_process.set_job(inspection.plan, inspection.batch, job.path, version=job.sha256)
+        self.results.set_job(job)
 
     def _before_job_change(self) -> bool:
+        if self.plan_view.busy:
+            QMessageBox.information(self, "Inspection Plan", "Wait for the inspection plan request to finish first.")
+            return False
         return self.inspection.confirm_close() and self.in_process.inspection.confirm_close()
 
     def _prepare_inspection_recovery(
@@ -902,13 +822,12 @@ class QualityBuilderPage(QScrollArea):
         # Like Tk, New Job keeps the plan on view and clears the job's inspection and results.
         self.inspection.clear_job()
         self.in_process.clear_job()
-        self.results.set_job(None, None)
+        self.results.set_job(None)
 
     def _plan_changed(self) -> None:
-        if self.inspection.plan is not None and not self.plan_view.has_unsaved_changes():
-            key = self.inspection.job_path
-            local = self.inspection.local_job_path or (Path(key) if key else None)
-            self.plan_view.display_plan(self.inspection.plan, local)
+        if (self.inspection.plan is not None and self.inspection.job_path and not self.plan_view.busy
+                and not self.plan_view.has_unsaved_changes() and self.plan_view.current_plan_file is None):
+            self.plan_view.display_job_plan(self.inspection.plan, self.inspection.job_path)
 
     def _confirm_plan_replaced(self) -> bool:
         if self.job_info.current_job_path is None:
@@ -927,20 +846,24 @@ class QualityBuilderPage(QScrollArea):
             self.job_info.clear_fields()
             self._job_cleared()
 
-    def _jobs_filled(self, paths: list[Path]) -> None:
+    def _jobs_filled(self, paths: tuple[str, ...]) -> None:
         """Reload the open job when QC's newly saved plan was just added to it, so it can be measured."""
         current = self.job_info.current_job_path
-        local = job_store.local_path(self.client, current)
-        if local is None or all(path.resolve() != local.resolve() for path in paths):
+        client = self.client
+        if client is None or current is None or current not in paths:
             return
-        try:
-            job = job_store.read(self.client, current)
-        except RuntimeError as error:
+
+        def updated(job: InspectionJob) -> None:
+            if self.job_info.current_job_path != current:
+                return
+            self.job_info._show(job)
+            self._job_loaded(job, keep_plan=True)
+            self.job_info.status.setText("The saved inspection plan was added to this job. Parts can now be measured.")
+
+        def failed(error: Exception) -> None:
             self.job_info.status.setText(f"The saved inspection plan was added to this job. Reload it: {error}")
-            return
-        self.job_info._show(job)
-        self._job_loaded(job)
-        self.job_info.status.setText("The saved inspection plan was added to this job. Parts can now be measured.")
+
+        self.plan_view.launch(lambda: job_store.read(client, current), updated, failed, freeze=True)
 
     def _tab_changed(self, index: int) -> None:
         widget = self.tabs.widget(index)

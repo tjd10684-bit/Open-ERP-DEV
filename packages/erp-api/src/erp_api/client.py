@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import shutil
+import tempfile
 import zipfile
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
@@ -45,15 +46,18 @@ from finance.ledger_sync import CashPosting, PostingIssue, PostingPreview
 from finance.opening_balances import OpeningBalancePreview
 from finance.tax import TaxReport, TaxRow
 from inspection_front_end.modules.asset_traceability import AssetEvidence
-from inspection_front_end.modules.excel_storage import InspectionWorkbook, workbook_from_dict, workbook_to_dict
+from inspection_front_end.modules.excel_storage import (
+    InspectionPlan, InspectionWorkbook, plan_from_dict as inspection_plan_from_dict, workbook_from_dict, workbook_to_dict,
+)
 from inspection_tools.asset_tags import TagSettings, TypeCode
 from inspection_tools.models import CalibrationEvent, InspectionTool
 from invoicing.invoice_model import CloseoutRow, Invoice, InvoiceLineItem
+from invoicing.payment_documents import check_payment_document
 from invoicing.persistence import MissingInvoiceError, PaidInvoiceError, PaymentConflictError, StalePaymentError
 from job_traveler.job_model import Job, JobTraveler, JobTree, PurchasedComponentRequirement, TravelerOperationStep
 from job_traveler.po_review import CREATE, PDF_ONLY, SKIP, UPDATE, BatchLine, BatchPlan, LineReview, OrderReview
 from ledger.persistence import JournalLine
-from master_schedule.board_model import BoardCard, BoardStep
+from master_schedule.board_model import BoardCard, BoardDocumentKey, BoardStep
 from master_schedule.capacity import Machine
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
 from material_planner.model import MaterialPlan, PlanLine, plan_from_dict, plan_to_dict
@@ -74,9 +78,10 @@ from qms_common.company_profile import CompanyProfile
 from qms_common.todo_settings import TodoSettings
 from qms_common.part_stock import StockCounts, part_key
 from qms_common.document_store import (
-    MAX_DOCUMENT_BYTES, DocumentRootNotConfigured, DocumentRootSetting, DocumentRootUnavailable, DocumentStoreError,
-    current_document_root,
-    ensure_folder, locate_document_root, to_relative,
+    INBOX_FOLDER, MAX_DOCUMENT_BYTES, DocumentRootNotConfigured, DocumentRootSetting, DocumentRootUnavailable,
+    DocumentStoreError,
+    current_document_root, ensure_folder, is_root_relative, locate_document_root, payments_folder, receipts_folder,
+    safe_file_name, to_relative, workspace_file_key,
 )
 from quote_builder.margin import MarginLimits
 from quote_builder.quote_model import Quote
@@ -323,6 +328,14 @@ class GeneratedFile:
     recycled: str | None = None
 
 
+@dataclass(frozen=True)
+class InspectionReports:
+    """Full and summary PDFs (or one asset list), plus any calibration gaps noted in the full PDF."""
+
+    files: list[GeneratedFile]
+    warnings: tuple[str, ...]
+
+
 class DocumentExistsError(ApiError):
     """A generated document is already filed at ``paths``; ask again with ``replace=True`` to replace it."""
 
@@ -413,7 +426,41 @@ class LinkedInspectionCounts:
 
 
 class InspectionJobChangedError(ApiError):
-    """An inspection job was not saved because it changed after it was read; read it again."""
+    """The inspection job changed after it was read; review it again before saving or reporting."""
+
+
+@dataclass(frozen=True)
+class InspectionPlanFile:
+    """A reusable plan with document-root-relative links. No version means an unsaved part plan."""
+
+    path: str
+    sha256: str | None
+    plan: InspectionPlan
+    drawings: tuple[str, ...] = ()
+    filled: tuple[str, ...] = ()
+    problems: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class InspectionDrawing:
+    path: str
+    existing: bool
+
+
+@dataclass(frozen=True)
+class InspectionImages:
+    folder: str
+    images: tuple[str, ...]
+    suggested: str
+    can_upload: bool
+
+
+class InspectionPlanChangedError(ApiError):
+    """The reusable plan changed, or a new plan would replace an existing file."""
+
+
+def _plan_part(plan: InspectionPlan) -> dict[str, str]:
+    return {"customer": plan.customer, "part_number": plan.part_number, "revision": plan.revision}
 
 
 def is_folder_problem(error: BaseException) -> bool:
@@ -435,6 +482,12 @@ def _generated_files(data: object) -> list[GeneratedFile]:
     ):
         raise ApiError("The Open ERP API returned an invalid generated document result.")
     return [GeneratedFile(entry["path"], entry["sha256"], entry["size"], entry.get("recycled")) for entry in entries]
+
+
+def _inspection_warnings(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ApiError("The Open ERP API returned invalid calibration certificate notes.")
+    return tuple(value)
 
 
 def _packet_sources(data: object) -> PacketSources:
@@ -657,6 +710,51 @@ class ApiClient:
         """Details of one file or folder; files include their version (sha256)."""
         return FileEntry.from_response(self._files("GET", "/info", params={"path": path}))
 
+    def _require_inbox(self) -> None:
+        if not self._supports("document-inbox"):
+            raise ApiError("Update the Open ERP server to use the Document Inbox.")
+
+    def inbox_files(self) -> list[FileEntry]:
+        """All inbox files, including subfolders, with the version the user is selecting."""
+        self._require_inbox()
+        data = self._files("GET", "/inbox")
+        if not isinstance(data, list):
+            raise ApiError("The Open ERP API returned an invalid inbox listing.")
+        entries = [FileEntry.from_response(item) for item in data]
+        for entry in entries:
+            path = PurePosixPath(entry.path)
+            if (entry.is_folder or not entry.path.startswith(f"{INBOX_FOLDER}/") or ".." in path.parts
+                    or "\\" in entry.path or ":" in entry.path or path.name != entry.name
+                    or not re.fullmatch("[0-9a-f]{64}", entry.sha256 or "")):
+                raise ApiError("The Open ERP API returned an invalid inbox file.")
+        return entries
+
+    def add_to_inbox(self, source: Path) -> SavedFile:
+        self._require_inbox()
+        return self.add_file(f"{INBOX_FOLDER}/{safe_file_name(source.name)}", source)
+
+    def file_from_inbox(self, entry: FileEntry, record_type: str, record_id: str) -> SavedFile:
+        """File a copy on the host, retaining the original until removal is confirmed."""
+        self._require_inbox()
+        data = self._files(
+            "POST", "/inbox/file", headers={"If-Match": f'"{entry.sha256}"'},
+            payload={"path": entry.path, "record_type": record_type, "record_id": record_id},
+        )
+        saved = _saved_file(data, changed_key="created")
+        if saved.sha256 != entry.sha256:
+            raise ApiError("The filed copy did not match the selected inbox file. Refresh before trying again.")
+        return saved
+
+    def recycle_inbox_file(self, entry: FileEntry, filed: SavedFile) -> str:
+        self._require_inbox()
+        data = self._files(
+            "POST", "/inbox/recycle", headers={"If-Match": f'"{entry.sha256}"'},
+            payload={"path": entry.path, "filed_path": filed.path},
+        )
+        if not isinstance(data, dict) or not isinstance(data.get("recycled"), str):
+            raise ApiError("The Open ERP API returned an invalid inbox removal result.")
+        return data["recycled"]
+
     def download_file(self, path: str, destination: str | Path) -> str:
         """Download a document to ``destination`` (replacing it), verified; returns its version (sha256).
 
@@ -695,6 +793,27 @@ class ApiClient:
         """Add a file as ``path`` (folder and name). A taken name gets -02, -03...; ``path`` in the
         result is where it went. Identical content already there is reused (``changed`` False)."""
         return _saved_file(self._send_file("POST", path, Path(source), {}), changed_key="created")
+
+    def file_receipt(self, source: str | Path, expense_date: str, label: str) -> str:
+        """Upload a receipt, credit memo or bank evidence and return the stored link."""
+        path = Path(source).expanduser()
+        name = safe_file_name(f"{expense_date} - {label} - {path.name}")
+        return self.add_file((receipts_folder(expense_date) / name).as_posix(), path).path
+
+    def file_payment_document(self, document: str, paid_date: str, invoice_number: str) -> str:
+        """Keep an existing workspace link or upload a selected payment PDF or image."""
+        document = document.strip()
+        if not document:
+            return ""
+        source = Path(document)
+        check_payment_document(source)
+        if is_root_relative(document):
+            entry = self.file_info(workspace_file_key(document))
+            if entry.is_folder:
+                raise ValueError("Select a payment document, not a folder.")
+            return entry.path
+        name = safe_file_name(f"{paid_date} - {invoice_number} - {source.name}")
+        return self.add_file((payments_folder(paid_date) / name).as_posix(), source).path
 
     def replace_file(self, path: str, source: str | Path, expected_sha256: str) -> SavedFile:
         """Send back a changed file. ``expected_sha256`` is the version downloaded; if the server's
@@ -798,6 +917,70 @@ class ApiClient:
         payload = {"certificate_id": record.entity_id, "updated_at": record.updated_at}
         return _generated_files(self._generated("material-label", payload))
 
+    def _inspection_reports(
+        self, path: str, expected_sha256: str, *, asset_list_only: bool = False, replace: bool = False,
+        read: Callable[[HTTPResponse], str] | None = None,
+    ) -> Any:
+        if not self._supports("inspection-reports"):
+            raise ApiError(
+                "This Open ERP server cannot make inspection reports yet. Ask your administrator to update it."
+            )
+        payload = {"path": path, "expected_sha256": expected_sha256, "asset_list_only": asset_list_only}
+        try:
+            return self._generated("inspection-reports", payload, replace=replace, read=read)
+        except ApiError as error:
+            if error.status == 409 and _error_kind(error) == "changed":
+                raise InspectionJobChangedError(str(error), status=409, detail=error.detail) from error
+            raise
+
+    def generate_inspection_reports(
+        self, path: str, expected_sha256: str, *, asset_list_only: bool = False, replace: bool = False,
+    ) -> InspectionReports:
+        """File the reports beside the saved inspection job, only for the version reviewed in Results."""
+        data = self._inspection_reports(path, expected_sha256, asset_list_only=asset_list_only, replace=replace)
+        files = _generated_files(data)
+        if len(files) != (1 if asset_list_only else 2):
+            raise ApiError("The Open ERP API returned an incomplete set of inspection reports.")
+        return InspectionReports(files, _inspection_warnings(data.get("warnings")))
+
+    def inspection_asset_pdf(self, path: str, expected_sha256: str, destination: str | Path) -> Path:
+        """Save just the batch asset list outside the ERP."""
+        self._download(destination, lambda save: self._inspection_reports(
+            path, expected_sha256, asset_list_only=True, read=save,
+        ))
+        return Path(destination)
+
+    def inspection_report_pdfs(
+        self, path: str, expected_sha256: str, destination: str | Path, summary: str | Path,
+    ) -> tuple[str, ...]:
+        """Save both PDFs outside the ERP at the confirmed destinations; return the calibration notes."""
+        full, brief = Path(destination), Path(summary)
+        if full.parent != brief.parent or full.resolve() == brief.resolve():
+            raise ValueError("Choose different filenames in the same folder for the Full and Summary reports.")
+        with tempfile.TemporaryDirectory(prefix=".open-erp-reports-", dir=full.parent) as folder:
+            made = self._unpack(folder, lambda save: self._inspection_reports(path, expected_sha256, read=save))
+            warnings: tuple[str, ...] = ()
+            if made and made[-1].name == "warnings.json":
+                try:
+                    warnings = _inspection_warnings(json.loads(made.pop().read_text(encoding="utf-8")))
+                except ValueError as error:
+                    raise ApiError("The Open ERP API returned unreadable calibration certificate notes.") from error
+            if len(made) != 2 or not all(item.suffix.lower() == ".pdf" for item in made):
+                raise ApiError("The Open ERP API did not send both inspection report PDFs.")
+            backup = Path(folder) / "previous.bak"
+            if full.is_file():
+                os.replace(full, backup)
+            try:
+                os.replace(made[0], full)
+                os.replace(made[1], brief)
+            except OSError:
+                if backup.exists():
+                    os.replace(backup, full)
+                elif not made[0].exists():
+                    full.unlink()
+                raise
+            return warnings
+
     def generate_tool_build_sheet(
         self, assemblies: list[ToolAssembly], *, include_cost: bool = False, replace: bool = False,
     ) -> list[GeneratedFile]:
@@ -857,6 +1040,19 @@ class ApiClient:
         payload = {"job_id": job_id, "reviewed_version": reviewed_version}
         self._download(destination, lambda save: self._generated("traveler", payload, read=save))
         return Path(destination)
+
+    def shop_board_documents(self, card: BoardCard) -> PacketSources:
+        """The saved PDFs for this PO line or component, with each readable file listed separately."""
+        if not self._supports("shop-board-documents"):
+            raise ApiError("Update the Open ERP server to open Shop Board documents.")
+        payload = asdict(BoardDocumentKey.from_row(card.row))
+        sources = _packet_sources(self._generated_request("POST", "shop-board/sources", payload=payload))
+        for item in sources.documents:
+            path = PurePosixPath(item.path)
+            if (path.is_absolute() or ".." in path.parts or "\\" in item.path or ":" in item.path
+                    or path.suffix.lower() != ".pdf"):
+                raise ApiError("The Open ERP API returned an invalid Shop Board PDF path.")
+        return sources
 
     def traveler_packet_sources(self, job_id: str, *, reviewed_version: str = "") -> PacketSources:
         """The saved PDFs the saved job's traveler packet can hold, each once, in packet order."""
@@ -1979,21 +2175,67 @@ class ApiClient:
         except ApiError as error:
             raise _certificate_error(error) from error
 
-    # -- Inspection jobs -----------------------------------------------------------------------------
+    # -- Inspection plans and jobs -------------------------------------------------------------------
 
-    def _jobs(self, method: str, path: str = "", **kwargs: Any) -> Any:
-        """A /v1/inspection-jobs request, turning the server's explanation into the error message."""
-        if not self._supports("inspection-jobs"):
-            raise ApiError("This Open ERP server cannot keep inspection jobs yet. Ask your administrator to update it.")
+    def _inspection(self, kind: str, method: str, path: str, **kwargs: Any) -> Any:
+        if not self._supports(f"inspection-{kind}"):
+            raise ApiError(f"This Open ERP server cannot keep inspection {kind} yet. Ask your administrator to update it.")
         try:
-            return self._request(method, "/v1/inspection-jobs" + path, timeout=FILE_TIMEOUT, **kwargs)
+            return self._request(method, f"/v1/inspection-{kind}" + path, timeout=FILE_TIMEOUT, **kwargs)
         except ApiError as error:
             message = _error_message(error)
             if error.status == 409 and _error_kind(error) == "changed":
-                raise InspectionJobChangedError(message, status=409, detail=error.detail) from error
+                changed = InspectionPlanChangedError if kind == "plans" else InspectionJobChangedError
+                raise changed(message, status=409, detail=error.detail) from error
             if isinstance(error.detail, dict) and message and message != str(error):
                 raise ApiError(message, status=error.status, detail=error.detail) from error
             raise
+
+    def inspection_plan(self, path: str) -> InspectionPlanFile:
+        return _inspection_plan(self._inspection("plans", "GET", "", params={"path": path}))
+
+    def inspection_plan_for_part(
+        self, build_id: str = "", *, part: InspectionPlan | None = None,
+    ) -> InspectionPlanFile:
+        """The revision's current or legacy plan, or a blank plan and the attached customer PDFs."""
+        payload = _plan_part(part) if part is not None else {"build_id": build_id}
+        return _inspection_plan(self._inspection("plans", "POST", "/part", payload=payload), allow_new=True)
+
+    def save_inspection_plan(
+        self, plan: InspectionPlan, path: str = "", expected_sha256: str | None = None, *, name: str = "",
+    ) -> InspectionPlanFile:
+        """Update a version read, or create only. A new name stays in the part revision's folder."""
+        return _inspection_plan(self._inspection("plans", "PUT", "", payload={
+            "plan": asdict(plan), "path": path, "expected_sha256": expected_sha256, "name": name,
+        }))
+
+    def inspection_drawing(self, part: InspectionPlan, path: str, *, new_copy: bool = False) -> InspectionDrawing:
+        data = self._inspection("plans", "POST", "/drawing", payload={
+            **_plan_part(part), "path": path, "new_copy": new_copy,
+        })
+        try:
+            return InspectionDrawing(path=data["path"], existing=data["existing"])
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid working drawing.") from error
+
+    def inspection_images(
+        self, *, part: InspectionPlan | None = None, method: str = "", description: str = "",
+    ) -> InspectionImages:
+        """The stock image library, or one part's custom images when given a part."""
+        data = self._inspection("plans", "POST", "/images", payload={
+            "stock": part is None, "method": method, "description": description,
+            **(_plan_part(part) if part is not None else {}),
+        })
+        try:
+            return InspectionImages(
+                folder=data["folder"], images=tuple(data["images"]), suggested=data["suggested"],
+                can_upload=data["can_upload"],
+            )
+        except (KeyError, TypeError) as error:
+            raise ApiError("The Open ERP API returned an invalid inspection image library.") from error
+
+    def _jobs(self, method: str, path: str = "", **kwargs: Any) -> Any:
+        return self._inspection("jobs", method, path, **kwargs)
 
     def inspection_job(self, path: str) -> InspectionJob:
         """An inspection job as saved, named by its path in the document folder."""
@@ -4205,6 +4447,19 @@ def _job_certificate_link(data: object) -> JobCertificateLink | None:
         return JobCertificateLink(**{**data, "checks_passed": tuple(data["checks_passed"])})
     except (KeyError, TypeError) as error:
         raise ApiError("The Open ERP API returned an invalid job certificate.") from error
+
+
+def _inspection_plan(data: object, *, allow_new: bool = False) -> InspectionPlanFile:
+    try:
+        version = data["sha256"]
+        if not (allow_new and version is None) and (not isinstance(version, str) or len(version) != 64):
+            raise ValueError("Missing plan version.")
+        return InspectionPlanFile(
+            path=data["path"], sha256=version, plan=inspection_plan_from_dict(data["plan"]),
+            drawings=tuple(data["drawings"]), filled=tuple(data["filled"]), problems=tuple(data["problems"]),
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise ApiError("The Open ERP API returned an invalid inspection plan.") from error
 
 
 def _inspection_job(data: object) -> InspectionJob:

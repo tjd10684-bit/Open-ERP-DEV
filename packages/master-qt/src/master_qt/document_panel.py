@@ -119,9 +119,12 @@ def list_record_files(client: ApiClient, source: DocumentSource, key: str) -> Do
     return DocumentList(files, f"{len(files)} {source.noun}(s) in {folder}", folder=folder)
 
 
-def file_documents(client: ApiClient, source: DocumentSource, key: str, files: list[Path]) -> tuple[list[Path], str]:
+def file_documents(
+    client: ApiClient, source: DocumentSource, key: str, files: list[Path], *, stored_names: list[str] | None = None,
+) -> tuple[list[Path], str]:
     """Add copies of files to the record's folder, making it if needed.
 
+    Append the actual names added or reused to ``stored_names``, even on partial success.
     Returns the files not added and, when there are any, a line per file saying what happened.
     """
     folder = client.record_folder(source.record_type, key, create=True)
@@ -141,6 +144,8 @@ def file_documents(client: ApiClient, source: DocumentSource, key: str, files: l
             lines.append(f"Not added: {path.name}: {error}")
             continue
         name = saved.path.rsplit("/", 1)[-1]
+        if stored_names is not None:
+            stored_names.append(name)
         lines.append(f"Added: {name}" if saved.changed else f"Already there: {name}")
     return failed, "\n".join(lines) if failed else ""
 

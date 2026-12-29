@@ -1,12 +1,7 @@
-"""Database > Document Inbox: file loose documents from 900 INBOX into customer, part, PO and job folders.
-
-Record lists and record folders come from Tk's `master_front_end.document_inbox` helpers, called inside
-`api_context` so they read the signed-in workspace; files are copied on this computer.
-"""
+"""Database > Document Inbox: file loose workspace documents into contact, part, PO and job folders."""
 
 from __future__ import annotations
 
-from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -15,12 +10,14 @@ from PySide6.QtWidgets import (
     QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from erp_api.client import ApiClient
-from master_front_end.document_inbox import PART_BUILD, RECORD_KINDS, record_choices, record_folder_resolver
-from qms_common.document_store import DocumentStoreError, copy_into_folder, ensure_folder, inbox_folder, list_documents
-from qms_common.documents import add_documents, describe_added, size_text
+from erp_api.client import ApiClient, ApiError, FileEntry, SavedFile
+from qms_common.document_records import INBOX_TYPES, record_choices
+from qms_common.document_store import INBOX_FOLDER, RECYCLE_DAYS, DocumentStoreError
+from qms_common.documents import size_text
 
-from .opening import open_document, open_local_or_alert
+from . import opened_files
+from .document_panel import local_location, modified_text
+from .opening import open_local_or_alert
 from .requests import RequestOwner, api_context
 from .widgets import hint, tree
 
@@ -30,11 +27,9 @@ TITLE = "Document Inbox"
 class DocumentInboxDialog(RequestOwner, QDialog):
     """Lists 900 INBOX and copies the selected files into a chosen record's folder."""
 
-    def __init__(self, parent: QWidget, client: ApiClient, root: Path) -> None:
+    def __init__(self, parent: QWidget | None, client: ApiClient, *, local: bool = False) -> None:
         super().__init__(parent)
         self.client = client
-        self.root = Path(root)
-        self.inbox = ensure_folder(self.root, inbox_folder())
         self.choices: list[tuple[str, str]] = []
         self.setWindowTitle(TITLE)
         self.resize(1040, 520)
@@ -45,7 +40,8 @@ class DocumentInboxDialog(RequestOwner, QDialog):
         layout.setColumnStretch(1, 2)
         layout.setRowStretch(1, 1)
         layout.addWidget(hint(
-            "Drop files here to collect them in the inbox, then choose a record and File Selected. "
+            "Drop files here to collect them in the workspace inbox. Open views a private copy. "
+            "Choose a record and File Selected. "
             "Files are copied into the record's folder (drawings to DRAWINGS, programs to PROGRAMS, "
             "spreadsheets to INSPECTION PLAN where those exist)."
         ), 0, 0, 1, 2)
@@ -60,11 +56,14 @@ class DocumentInboxDialog(RequestOwner, QDialog):
         file_buttons = QHBoxLayout()
         for text, action in (
             ("Add Files...", self.browse_files), ("Open", self.open_selected),
-            ("Open Inbox Folder", lambda: open_local_or_alert(self, TITLE, self.inbox, "the inbox folder")),
+            ("Open Inbox Folder", self.open_folder),
             ("Refresh", self.refresh_files),
         ):
             control = QPushButton(text)
             control.setAutoDefault(False)
+            if action == self.open_folder and not local:
+                control.setEnabled(False)
+                control.setToolTip("This inbox is on the server. Use Open to view a copy.")
             control.clicked.connect(lambda _checked=False, run=action: run())
             file_buttons.addWidget(control)
         file_buttons.addStretch(1)
@@ -76,8 +75,7 @@ class DocumentInboxDialog(RequestOwner, QDialog):
         target_layout.addWidget(QLabel("Record"), 0, 0)
         self.kind = QComboBox()
         self.kind.setAccessibleName("Record type")
-        self.kind.addItems(RECORD_KINDS)
-        self.kind.setCurrentText(PART_BUILD)
+        self.kind.addItems(list(INBOX_TYPES))
         self.kind.currentTextChanged.connect(lambda _text: self.load_records())
         target_layout.addWidget(self.kind, 0, 1)
         target_layout.addWidget(QLabel("Search"), 1, 0)
@@ -110,36 +108,48 @@ class DocumentInboxDialog(RequestOwner, QDialog):
 
     # -- inbox files --------------------------------------------------------------------
 
+    def failed(self, error: Exception) -> None:
+        self.status.setText(str(error))
+        QMessageBox.critical(self, TITLE, str(error))
+
     def refresh_files(self) -> None:
+        self.files.clear()
+        self.launch(self.client.inbox_files, self.show_files, self.failed, freeze=True, queue=True)
+
+    def show_files(self, entries: list[FileEntry]) -> None:
         self.files.setSortingEnabled(False)
         self.files.clear()
-        for path in list_documents(self.inbox):
-            try:
-                stat = path.stat()
-            except OSError:
-                continue
+        for entry in entries:
             item = QTreeWidgetItem([
-                path.relative_to(self.inbox).as_posix(),
-                datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M"), size_text(stat.st_size),
+                entry.path.removeprefix(f"{INBOX_FOLDER}/"), modified_text(entry), size_text(entry.size),
             ])
-            item.setData(0, Qt.ItemDataRole.UserRole, str(path))
+            item.setData(0, Qt.ItemDataRole.UserRole, entry)
             item.setTextAlignment(2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.files.addTopLevelItem(item)
         self.files.setSortingEnabled(True)
 
     def collect(self, paths: list[Path]) -> None:
-        problems: list[str] = []
-        for path in paths:
-            if Path(path).is_dir():
-                problems.append(f"{Path(path).name} is a folder; add the files inside it.")
-                continue
-            try:
-                copy_into_folder(path, self.inbox)
-            except DocumentStoreError as error:
-                problems.append(str(error))
-        self.refresh_files()
-        if problems:
-            QMessageBox.warning(self, TITLE, "\n".join(problems))
+        client = self.client
+
+        def upload() -> list[str]:
+            problems = []
+            for path in paths:
+                if path.is_dir():
+                    problems.append(f"{path.name} is a folder; add the files inside it.")
+                    continue
+                try:
+                    client.add_to_inbox(path)
+                except (ApiError, DocumentStoreError) as error:
+                    problems.append(f"Not added: {path.name}: {error}")
+            return problems
+
+        def collected(problems: list[str]) -> None:
+            if problems:
+                QMessageBox.warning(self, TITLE, "\n".join(problems))
+            self.status.setText(f"Collected {len(paths) - len(problems)} file(s) in the inbox.")
+            self.refresh_files()
+
+        self.launch(upload, collected, self.failed, freeze=True, queue=True)
 
     def dragEnterEvent(self, event) -> None:
         if any(url.isLocalFile() for url in event.mimeData().urls()):
@@ -154,32 +164,48 @@ class DocumentInboxDialog(RequestOwner, QDialog):
         if chosen:
             self.collect([Path(item) for item in chosen])
 
-    def selected_files(self) -> list[Path]:
-        return [Path(item.data(0, Qt.ItemDataRole.UserRole)) for item in self.files.selectedItems()]
+    def selected_files(self) -> list[FileEntry]:
+        return [item.data(0, Qt.ItemDataRole.UserRole) for item in self.files.selectedItems()]
 
     def open_selected(self) -> None:
-        for path in self.selected_files():
-            open_document(self, TITLE, path)
+        client = self.client
+        for entry in self.selected_files():
+            self.launch(
+                lambda item=entry: opened_files.viewing_copy(client, item.path, expected_sha256=item.sha256),
+                lambda copy: open_local_or_alert(self, TITLE, copy.local, "the viewing copy"),
+                self.failed, freeze=True, queue=True,
+            )
+
+    def open_folder(self) -> None:
+        def located(path: Path | None) -> None:
+            if path is None:
+                QMessageBox.information(self, TITLE, "The inbox folder is not available on this computer.")
+            else:
+                open_local_or_alert(self, TITLE, path, "the inbox folder")
+
+        self.launch(lambda: local_location(self.client, INBOX_FOLDER), located, self.failed, freeze=True)
 
     # -- records ------------------------------------------------------------------------
 
     def load_records(self) -> None:
         client, kind = self.client, self.kind.currentText()
+        self.choices = []
+        self.records.clear()
 
         def load() -> list[tuple[str, str]]:
             with api_context(client):
                 return record_choices(kind)
 
         def failed(error: Exception) -> None:
-            self.choices = []
-            self.filter_records()
-            QMessageBox.critical(self, TITLE, f"Could not load records:\n{error}")
+            if kind == self.kind.currentText():
+                QMessageBox.critical(self, TITLE, f"Could not load records:\n{error}")
 
-        self.launch(load, self.show_records, failed, queue=True)
+        def loaded(choices: list[tuple[str, str]]) -> None:
+            if kind == self.kind.currentText():
+                self.choices = choices
+                self.filter_records()
 
-    def show_records(self, choices: list[tuple[str, str]]) -> None:
-        self.choices = choices
-        self.filter_records()
+        self.launch(load, loaded, failed, queue=True)
 
     def filter_records(self) -> None:
         words = self.search.text().casefold().split()
@@ -201,31 +227,57 @@ class DocumentInboxDialog(RequestOwner, QDialog):
         if record is None:
             QMessageBox.information(self, TITLE, "Select the record to file them to.")
             return
-        client, root, kind, record_id = self.client, self.root, self.kind.currentText(), record.data(Qt.ItemDataRole.UserRole)
+        client = self.client
+        record_type = INBOX_TYPES[self.kind.currentText()]
+        record_id, label = record.data(Qt.ItemDataRole.UserRole), record.text()
 
-        def file() -> tuple[Path, list]:
-            with api_context(client):
-                folder = record_folder_resolver(kind, record_id)(root)
-            return folder, add_documents(folder, files)
-
-        self.launch(file, self.filed, lambda error: QMessageBox.critical(self, TITLE, str(error)), freeze=True, queue=True)
-
-    def filed(self, outcome: tuple[Path, list]) -> None:
-        folder, results = outcome
-        summary = describe_added(results, folder)
-        filed = [item.source for item in results if item.result is not None]
-        if len(filed) != len(results):
-            QMessageBox.warning(self, TITLE, summary)
-        if filed and QMessageBox.question(
-            self, TITLE, f"{summary}\n\nin {folder}\n\nRemove the filed file(s) from the inbox?",
-        ) == QMessageBox.StandardButton.Yes:
-            for path in filed:
+        def file() -> tuple[list[tuple[FileEntry, SavedFile]], str]:
+            filed = []
+            lines = []
+            for entry in files:
                 try:
-                    path.unlink()
-                except OSError as error:
-                    QMessageBox.critical(self, TITLE, f"Could not remove {path.name}: {error}")
-        self.status.setText(f"Filed {len(filed)} file(s) to {folder}")
-        self.refresh_files()
+                    saved = client.file_from_inbox(entry, record_type, record_id)
+                except ApiError as error:
+                    lines.append(f"Not added: {entry.path}: {error}")
+                    continue
+                filed.append((entry, saved))
+                lines.append(f"Added: {saved.path}" if saved.changed else f"Already there: {saved.path}")
+            return filed, "\n".join(lines)
+
+        def finished(result: tuple[list[tuple[FileEntry, SavedFile]], str]) -> None:
+            filed, summary = result
+            self.status.setText(f"Filed {len(filed)} file(s) to {label}")
+            if len(filed) != len(files):
+                QMessageBox.warning(self, TITLE, summary)
+            if filed and QMessageBox.question(
+                self, TITLE, f"{summary}\n\nRemove the successfully filed file(s) from the inbox? "
+                f"They will be kept in the recycle area for {RECYCLE_DAYS} days.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+            ) == QMessageBox.StandardButton.Yes:
+                self.recycle(filed)
+            else:
+                self.refresh_files()
+
+        self.launch(file, finished, self.failed, freeze=True, queue=True)
+
+    def recycle(self, filed: list[tuple[FileEntry, SavedFile]]) -> None:
+        client = self.client
+
+        def remove() -> list[str]:
+            problems = []
+            for entry, saved in filed:
+                try:
+                    client.recycle_inbox_file(entry, saved)
+                except ApiError as error:
+                    problems.append(f"Could not remove {entry.path}: {error}")
+            return problems
+
+        def removed(problems: list[str]) -> None:
+            if problems:
+                QMessageBox.warning(self, TITLE, "\n".join(problems))
+            self.refresh_files()
+
+        self.launch(remove, removed, self.failed, freeze=True)
 
     def reject(self) -> None:
         if not self.busy:

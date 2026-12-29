@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from decimal import Decimal
-from pathlib import Path
 
 from erp_api.client import ApiClient, RemoteExpenseStore
-from erp_api.client import RemoteFinanceStore
 from expense_tracker.expense_model import (
     BUSINESS_FUNDS, CHARGE_CATEGORIES, PAID_FROM, CreditAllocation, ExpenseLine,
     Purchase, iso_date, money, number, purchase_from_dict, purchase_to_dict,
@@ -20,10 +18,9 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from qms_common.document_store import (
-    copy_into_folder, ensure_folder, is_root_relative, make_link, receipts_folder, resolve_link, to_relative,
-)
+from qms_common.document_store import FINANCE_FOLDER, is_root_relative
 
+from . import opened_files
 from .date_field import DateField
 from .opening import open_local
 from .requests import RequestOwner, api_context
@@ -31,9 +28,8 @@ from .toggle_switch import ToggleSwitch
 from .widgets import bold, hint
 
 RECEIPT_NOTICE = (
-    "Files are saved/opened only after the Finance API confirms the workspace document-root identity "
-    "and the local folder marker matches. Selected external receipts are copied into "
-    "300 FINANCE/RECEIPTS/<year>; existing root-relative links are preserved."
+    "Save uploads the selected receipt to 300 FINANCE/RECEIPTS/<year> in the workspace. "
+    "Open downloads a verified viewing copy of a saved receipt."
 )
 
 
@@ -640,7 +636,7 @@ class ExpenseTrackerPage(RequestOwner, QWidget):
 
     def _save_candidate(self) -> Purchase:
         self._read_header()
-        self.purchase.receipt = "" if not self.receipt_path.text().strip() else self.receipt_path.text().strip()
+        self.purchase.receipt = "" if self._receipt_source is not None else self.receipt_path.text().strip()
         self.purchase.validate()
         return deepcopy(self.purchase)
 
@@ -689,8 +685,7 @@ class ExpenseTrackerPage(RequestOwner, QWidget):
                 if purchase_to_dict(current) != purchase_to_dict(original):
                     raise ValueError("This purchase changed on another computer. Refresh before saving.")
             if receipt_source is not None:
-                root = RemoteFinanceStore(self.client).document_root()
-                candidate.receipt = self._store_receipt(receipt_source, root, candidate.expense_date, supplier_name)
+                candidate.receipt = self.client.file_receipt(receipt_source, candidate.expense_date, supplier_name)
             return store.save(candidate)
 
         def saved(identity):
@@ -711,31 +706,16 @@ class ExpenseTrackerPage(RequestOwner, QWidget):
             return
         client = self.client
         self.status.setText("Checking the workspace document folder...")
-        self._run(
-            lambda: RemoteFinanceStore(client).document_root(),
-            self._choose_receipt,
-        )
+        self._run(lambda: client.file_info(FINANCE_FOLDER), lambda _: self._choose_receipt())
 
-    def _choose_receipt(self, root) -> None:
+    def _choose_receipt(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Select Receipt")
         if path:
             self._receipt_source = path
             self.receipt_path.setText(path)
-            self.status.setText(f"Receipt selected; it will be copied or linked on save. Verified root: {root.name}")
+            self.status.setText("Receipt selected. Save to upload it to the workspace.")
         else:
             self.status.setText("Receipt selection cancelled.")
-
-    @staticmethod
-    def _store_receipt(source, root, expense_date: str, supplier_name: str) -> str:
-        path = Path(source).expanduser().resolve()
-        if not path.is_file():
-            raise ValueError(f"The receipt file was not found: {path}")
-        relative = to_relative(root, path)
-        if relative is not None:
-            return make_link(path, root)
-        folder = ensure_folder(root, receipts_folder(expense_date))
-        copied = copy_into_folder(path, folder, f"{expense_date} - {supplier_name} - {path.name}")
-        return make_link(copied.path, root)
 
     def _clear_receipt(self) -> None:
         self.receipt_path.clear()
@@ -753,25 +733,18 @@ class ExpenseTrackerPage(RequestOwner, QWidget):
             return
         if not is_root_relative(link):
             self.status.setText(
-                "This receipt is an absolute path outside the shared workspace. It cannot be opened safely here."
+                "This receipt is an absolute path. It cannot be opened safely here. Attach it again from this PC."
             )
             return
         client = self.client
         if client is None:
             return
 
-        def locate():
-            root = RemoteFinanceStore(client).document_root()
-            path = resolve_link(link, root)
-            if not path.is_file():
-                raise ValueError("The receipt is missing from the verified workspace document folder.")
-            return path
+        def opened(copy: opened_files.OpenedCopy) -> None:
+            if not open_local(copy.local):
+                self.status.setText(f"The file could not be opened: {copy.name}")
 
-        def opened(path):
-            if not open_local(path):
-                self.status.setText(f"The file could not be opened: {path}")
-
-        self._run(locate, opened)
+        self._run(lambda: opened_files.viewing_copy(client, link), opened)
 
     def refresh_overview(self) -> None:
         if self.store is None:

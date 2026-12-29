@@ -13,7 +13,7 @@ from zipfile import BadZipFile
 
 from .document_store import DOCUMENT_PACKETS_FOLDER, is_system_file, read_folder_tag
 from .pdf_combine import PdfDocument, unique_pdfs
-from .record_folders import PURCHASE_ORDER
+from .record_folders import JOB, PURCHASE_ORDER
 
 
 DOCUMENT_CATEGORIES = (
@@ -23,6 +23,7 @@ DOCUMENT_CATEGORIES = (
 )
 SUMMARY_REPORT_MARKER = " INSPECTION SUMMARY REPORT PO "
 OTHER_PO_CATEGORY = "Other PO Documents"
+_TRAVELER_JOB = re.compile(r"\s+JOB ([0-9a-f-]{36})$", re.IGNORECASE)
 
 
 def is_working_file(path: Path) -> bool:
@@ -96,7 +97,7 @@ def _filename_order_reference(name: str) -> str:
     stem = Path(name).stem
     if stem.upper().startswith("TRAVELER "):
         # Generated traveler names end in the stable job ID, not part of the PO number.
-        stem = re.sub(r"\s+JOB [0-9a-f-]{36}$", "", stem, flags=re.IGNORECASE)
+        stem = _TRAVELER_JOB.sub("", stem)
     match = re.search(
         r"\bPO\s+(.+?)(?:\s+-\s+QTY\b|$)", stem, re.IGNORECASE,
     )
@@ -116,10 +117,12 @@ class DocumentCollector:
         self, root: Path,
         workbook_documents: Callable[[Path, AddDocument, list[str]], None],
         *, order_reference: str = "", selected_order_folders: Iterable[Path] = (),
+        excluded_job_ids: Iterable[str] = (),
     ) -> None:
         self.root = root.resolve()
         self.order_reference = order_reference.strip()
         self.selected_order_folders = {Path(folder).resolve() for folder in selected_order_folders}
+        self.excluded_job_ids = {job_id.casefold() for job_id in excluded_job_ids}
         self.workbook_documents = workbook_documents
         self.gathered = GatheredDocuments()
         self.scanned: set[Path] = set()
@@ -136,6 +139,10 @@ class DocumentCollector:
             part.casefold() for part in relative.parent.parts
         }:
             category = document_category(path, category)
+            if self.excluded_job_ids and category == "Travelers":
+                job = _TRAVELER_JOB.search(path.stem)
+                if job and job.group(1).casefold() in self.excluded_job_ids:
+                    return
             if self.order_reference:
                 in_jobs, job_reference = _job_order_reference(relative)
                 selected_job = any(resolved.is_relative_to(folder) for folder in self.selected_order_folders)
@@ -170,6 +177,11 @@ class DocumentCollector:
             return
         for directory, subfolders, files in os.walk(folder, onerror=walk_error, followlinks=False):
             self.scanned.add(Path(directory).resolve())
+            if self.excluded_job_ids:
+                tag = read_folder_tag(directory)
+                if tag is not None and tag.record_type == JOB and tag.record_id.casefold() in self.excluded_job_ids:
+                    subfolders.clear()
+                    continue
             subfolders[:] = sorted(
                 name for name in subfolders
                 if not is_working_file(Path(name)) and name.casefold() != DOCUMENT_PACKETS_FOLDER.casefold()

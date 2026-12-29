@@ -21,14 +21,18 @@ Select **Expense Tracker** under **Business Operations** in Open ERP, or launch 
 ```
 
 The standalone launcher uses the suite's database picker and saved theme.
-In the desktop shell's optional API mode, Expense Tracker loads and saves purchases, bills,
-supplier credits, suppliers/payees, and categories through the API. Receipts and CSV exports
-still use the desktop's Document Folder workflow; only the receipt link is stored by the API.
+In API mode, Expense Tracker loads and saves purchases, bills, supplier credits,
+suppliers/payees and categories through the API. Qt also uses the workspace API for
+attachments; CSV exports stay local. The standalone screen uses its configured Document Folder.
 
 ## Expense Entry
 
 - Enter supplier/payee, date, optional supplier purchase reference, and notes once per purchase.
   The reference is text (including leading zeros), not a relationship to customer PO Builder.
+- In Qt, select a receipt and **Save** to upload a copy to `300 FINANCE/RECEIPTS/<year>`.
+  A failed upload stops the save so you can retry. The purchase stores the workspace link,
+  not the path on your PC. Opening a saved receipt downloads a verified private copy.
+  Reattach older receipts with absolute PC paths before trying to open them in Qt.
 - Supplier choices include active **Supplier** contacts from Contact Registry as well as existing
   active expense payees. The dropdown refreshes when opened; type-ahead also searches contact codes.
   First use saves the registry name as an expense payee without an extra add prompt. A matching
@@ -78,9 +82,8 @@ record for reductions; do not make an ordinary expense negative or overwrite the
   category/item breakdown, optional credited tax/shipping, notes and receipt attachment.
   Enter **positive** magnitudes. Save retains the credit separately from purchases;
   its reporting amounts are negative. A credit must have a positive total.
-- Attach the credit memo using the existing Receipt control. New external attachments
-  are copied to `300 FINANCE/RECEIPTS/<year>` when a document root is available, just
-  like expense receipts. Database backups do not include these external files.
+- Attach the credit memo using the same Receipt control as a purchase. Back up the Document
+  Folder separately: database backups include the links but not the files.
 - A credit may stand alone. **Credit Links / Applications...** optionally allocates it
   across saved purchases from the **same supplier**. **Related Purchase** identifies
   the original cost only; it does not mark a refund, pay a purchase or consume the

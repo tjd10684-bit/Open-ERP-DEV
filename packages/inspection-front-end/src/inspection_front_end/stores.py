@@ -1,9 +1,9 @@
 """Where Quality Builder reads and writes shared ERP records.
 
 The defaults use the selected database directly. The master shell swaps in API-backed
-stores (``configure``) when the application API is enabled. Qt handles inspection jobs
-separately: the API uses ``job_service`` to read and save workbooks on its host. Reusable
-plan editing, drawings, images and reports still use the desktop's document folder.
+stores (``configure``) when the application API is enabled. Qt uses the API's ``job_service``
+and ``plan_service`` for workbooks, the file routes for drawings and images, and the
+generated-document routes for inspection reports and asset lists.
 """
 
 from __future__ import annotations

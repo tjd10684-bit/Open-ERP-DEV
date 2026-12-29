@@ -20,7 +20,7 @@ what = "The sidebar switches between Qt modules. Job Pipeline screens follow the
 kind = "button"
 target = "Database"
 label = "Workspace commands"
-what = "Workspace commands include the current database, recovery, shared document folder and preferences."
+what = "Find database, recovery, document and preference commands here. In Document Inbox, file scans to a part, PO, job or contact. Review the copies before agreeing to recycle the originals."
 [[page.hotspots]]
 kind = "button"
 target = "Help"
@@ -197,6 +197,8 @@ prepare = "po"
 intro = """
 Create a purchase order for a customer. Load a saved part build to reuse its revision and quoted
 price, then add a quantity and due date to the PO. Shown: fictional example EX-PO-002.
+Changing quantities, rescheduling or cancelling a saved line? Attach the customer's request.
+The file stays with Customer Documents, and the line history records its name.
 """
 [[page.hotspots]]
 kind = "group"
@@ -351,8 +353,9 @@ section = "Quality Builder"
 prepare = "inspection"
 tab = "Inspection Plan"
 intro = """
-Save Plan fills jobs waiting for their first plan in this PC's part folder. Reopen a server
-job to check for a plan in the server's folder. Drawings and images still need local file access.
+Save the standard plan to fill jobs waiting for their first plan in this workspace.
+PDF > Browse opens workspace drawings or uploads a PDF from this PC. A ballooned
+working copy keeps the customer's original unchanged.
 In Edit Characteristic, enter a Drawing Callout such as 60 mm H7 and verify both limits.
 Ctrl+Space opens the symbol picker. Use Manual limits for unsupported notation.
 """
@@ -365,7 +368,7 @@ what = "Open the inspection-plan editor for the saved part revision."
 kind = "button"
 target = "Plan"
 label = "Plan actions"
-what = "Plan actions let you load, create or save a revision's inspection plan."
+what = "Load Plan browses the workspace. If someone else saved the plan first, reload or use Save Plan As with a new filename to keep your copy. Alternate plans do not fill waiting jobs."
 [[page.hotspots]]
 kind = "table"
 target = "Characteristics"
@@ -449,7 +452,7 @@ what = "Review the measurements saved in the current inspection workbook."
 kind = "button"
 target = "Generate Report"
 label = "Generate inspection report"
-what = "Generate the full and summary PDFs. Reviewing results works through the server, but generating reports and asset lists still needs the job file on this PC."
+what = "File the full and summary PDFs together beside the job. Asset List makes a separate equipment list. Check Downloads for your copies. If the job changed, refresh and review the results first."
 
 [[page]]
 replace = "Invoice Builder"
@@ -512,7 +515,7 @@ what = "Versions are listed newest first. Double-click a packet or choose Open a
 kind = "button"
 target = "Mark Paid..."
 label = "Record payment"
-what = "Enter the payment date, method and optional document. Clear Paid removes the payment link after confirmation but keeps the file."
+what = "Enter the payment date, method and optional PDF or image. Open Payment Document retrieves a private copy from the workspace. Clear Paid removes the link after confirmation but keeps the file."
 
 [[page]]
 replace = "Schedule"
@@ -620,6 +623,7 @@ prepare = "shop_board"
 intro = """
 Open Shop Board under Planning & Reports. Click a card to slide its details in beside the board.
 The selected column stays in view. To move a card, drag it directly without first clicking it.
+Traveler, Drawing and the Documents list open private viewing copies. Use Reload for new or changed PDFs.
 Esc or the close button gives the board its full width again.
 """
 [[page.hotspots]]

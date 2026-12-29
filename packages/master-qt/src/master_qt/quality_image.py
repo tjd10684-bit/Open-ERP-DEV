@@ -98,12 +98,14 @@ class ImagePanel(QWidget):
     def error(self) -> str | None:
         return self.canvas.error
 
-    def show_image(self, path: str | Path) -> bool:
+    def show_image(self, path: str | Path, *, problem: str = "") -> bool:
         value = str(path) if path else ""
         if value != self.canvas.path and self.viewer is not None:
             self.viewer.close()
         self.canvas.path = value
         self.canvas.render()
+        if problem:
+            self.canvas.error = problem
         self.hint.setText("Click image to enlarge" if self.canvas.pixmap and self.enlarge else "")
         return bool(value) and self.canvas.error is None
 

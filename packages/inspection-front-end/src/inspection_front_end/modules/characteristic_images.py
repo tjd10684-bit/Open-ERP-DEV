@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
@@ -33,7 +34,7 @@ def image_files(folder: Path) -> list[Path]:
     )
 
 
-def seed_stock_images(root: Path) -> Path:
+def seed_stock_images(root: Path, *, before_seed: Callable[[], None] | None = None) -> Path:
     """Add new bundled images once, respecting replacements and deliberately deleted images."""
     try:
         folder = ensure_folder(root, STOCK_IMAGE_FOLDER)
@@ -49,7 +50,10 @@ def seed_stock_images(root: Path) -> Path:
             name = relative.as_posix()
             if name in seeded:
                 continue
-            destination = ensure_folder(folder, relative.parent.as_posix())
+            if before_seed is not None:
+                before_seed()
+                before_seed = None
+            destination = ensure_folder(folder, relative.parent.as_posix()) if relative.parent.parts else folder
             if not (destination / source.name).exists():
                 copy_into_folder(source, destination)
             # Append rather than rewrite so another workstation's seed history is retained.

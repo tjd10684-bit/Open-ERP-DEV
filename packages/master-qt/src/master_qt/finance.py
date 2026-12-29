@@ -42,9 +42,6 @@ from PySide6.QtWidgets import (
     QScrollArea, QVBoxLayout, QWidget,
 )
 
-from qms_common.document_store import (
-    copy_into_folder, ensure_folder, make_link, receipts_folder,
-)
 from qms_common.session_core import jsonable
 from finance.ledger_pdf import export_ledger_pdf
 
@@ -2484,11 +2481,7 @@ class FinanceReconciliationPage(RequestOwner, QWidget):
         identity, token = entry["id"], entry["token"]
 
         def attach():
-            root = RemoteFinanceStore(client).document_root()
-            source = Path(path).expanduser().resolve()
-            folder = ensure_folder(root, receipts_folder(entry["date"]))
-            copied = copy_into_folder(source, folder, f"{entry['date']} - Bank evidence - {source.name}")
-            link = make_link(copied.path, root)
+            link = client.file_receipt(path, entry["date"], "Bank evidence")
             self.store.annotate(identity, entry["notes"], link, token)
             return link
 
@@ -2826,8 +2819,7 @@ class FinanceReconciliationPage(RequestOwner, QWidget):
         from finance.reconciliation_html import create_reconciliation_report
 
         return create_reconciliation_report(
-            identity, Path(folder), snapshot=store.reconciliation_snapshot,
-            document_root=RemoteFinanceStore(client).document_root,
+            identity, Path(folder), snapshot=store.reconciliation_snapshot, download=client.download_file,
         )
 
     def _interactive_report_created(self, path: Path) -> None:

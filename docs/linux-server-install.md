@@ -419,17 +419,18 @@ sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.server_pilot --docum
 The server then has no documents of its own, so its file lists start empty. That is fine for a
 trial (see below).
 
-> **How the PCs reach this folder.** The PCs never open this folder directly. The API hands out
-> its files by each person's role and records every change. So far that covers the four record
-> file lists: Part Builder's drawings, PO Builder's customer documents, Job Builder's job
-> documents and Employee Registry's files. **Open** downloads a private copy to the PC, and
-> **Send Back Changes** returns an edited copy. Removed files stay in the folder's hidden
-> `.open-erp-recycle` area for 90 days. The server also makes and files the documents Open ERP
-> prints: quotes, cut sheets, tool build sheets, invoices, packing labels, travelers and
-> document packets. Every other document action (certificates, finance files, the inbox, the
-> Shop Board card's documents, Quality's reports and the rest) still uses a folder on the PC,
-> such as the Google Drive one, which Open ERP finds by the same hidden file. That is also true
-> while you try the server out: those actions save into the shop's real folder.
+> **How the PCs reach this folder.** The API checks the person's role and records changes.
+> In the four record file lists (Part Builder drawings, PO customer documents, Job Documents
+> and Employee Files), **Open** downloads a private copy and **Send Back Changes** returns
+> edits. Removed files stay in the hidden `.open-erp-recycle` area for 90 days.
+>
+> **Check both versions before a trial.** The [file rollout](./adr/0029-api-serves-document-files.md#rollout)
+> describes the source, not necessarily the installed release. With matching builds from
+> this work branch, Qt also uses the server for generated documents, material certificates,
+> Quality Builder, Shop Board PDFs, PO supporting files, Finance attachments and Document
+> Inbox. Do not assume the 0.4.8 installer includes those changes. Skip actions not yet
+> moved in your versions, including Folder Cleanup and Part Builder's Save As drawing copy:
+> the PC can still find and change the shop's **real** folder even during a trial.
 
 ## 9. Make the HTTPS certificate
 
@@ -779,8 +780,8 @@ Tailscale's own SSH feature; Open ERP doesn't use it, so leaving it out is fine.
 
 1. Add their email to `group:open-erp-remote` and save the rules.
 2. Under **Users**, choose **Invite users** with the **Member** role.
-3. Give them a server account (step 13). Document commands other than the record file lists use
-   a folder on their own PC ([known limits](#known-limits)), so they should skip those.
+3. Give them a server account (step 13). Check which document commands both versions support
+   through the server (step 8). Skip commands that still use a folder on the PC.
 4. Send them the connection code (step 13) by email or message. Checking it needs only port
    8443, which the access rules allow them; SSH stays closed. On their PC they install Tailscale
    and sign in with the invited email, install Open ERP and connect as in step 13.
@@ -902,8 +903,8 @@ not PostgreSQL's.
   `Invoke-WebRequest` reject it even on a PC that trusts the shop's certificate authority, while
   Open ERP and `curl` on the server accept it. Web browsers weren't tried. Check the server with
   Open ERP (step 13).
-- **Only the record file lists and generated documents use the server's document folder**
-  (step 8); every other document action still uses a folder on the PC.
+- **Some document actions still use a folder on the PC.** Check step 8 and the installed
+  versions before working with a trial copy.
 - **Always start with a move** (step 6): a server started on an empty database doesn't create
   every table yet.
 - **One address only.** The API answers on the server's shop address only. PCs outside the shop

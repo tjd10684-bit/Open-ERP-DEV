@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from erp_api.access import ADMIN_PERMISSION, Access, FULL_ACCESS
+from erp_api.access import ADMIN_PERMISSION, Access, FULL_ACCESS, INBOX_NEEDS_SCREENS, INBOX_SCREENS
 from erp_api.access_client import RemoteAccessStore
 from erp_api.maintenance_client import RemoteBackups
 from master_front_end.diagnostics import about_text, log_dir
@@ -58,8 +58,6 @@ NEEDS_WORKSPACE = "Requires a connected workspace."
 ADMIN_ROLE_ONLY = "Only the Admin role can use this on a server workspace."
 SETUP_ADMIN_ONLY = "Only a server setup administrator can use this."
 RESTORE_ON_SERVER = "Restore snapshots on the server PC."
-INBOX_SCREENS = ("customer_registry", "part_builder", "po_builder", "job_traveler")
-INBOX_NEEDS_SCREENS = "Needs access to Contact Registry, Part Builder, PO Builder and Job Builder."
 logger = logging.getLogger(__name__)
 
 
@@ -727,18 +725,9 @@ class MasterQtShell(RequestOwner, QMainWindow):
         )
 
     def show_document_inbox(self) -> None:
-        client = self.session.client
-
-        def opened(root: Path) -> None:
-            try:
-                dialog = DocumentInboxDialog(self, client, root)
-            except (OSError, RuntimeError) as error:
-                QMessageBox.critical(self, "Document Inbox", str(error))
-                return
-            dialog.exec()
-            dialog.deleteLater()
-
-        self.with_document_root("Document Inbox", opened)
+        dialog = DocumentInboxDialog(self, self.session.client, local=self.session.local_server is not None)
+        dialog.exec()
+        dialog.deleteLater()
 
     def show_folder_cleanup(self) -> None:
         client = self.session.client

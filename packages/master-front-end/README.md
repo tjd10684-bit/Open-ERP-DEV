@@ -311,8 +311,10 @@ folder on the shared drive; Open ERP marks it with a hidden `.open-erp-root` fil
 the standard `100`-`900` folders without changing existing files. Each computer then finds it
 automatically, whatever drive letter the shared drive uses; **Locate...** points a computer at it
 by hand. **Open Document Folder** opens it in Explorer.
-**Document Inbox...** lists `900 INBOX`: drop files there, pick a customer, part, PO or job,
-and **File Selected** copies them into that record's folder (then offers to clear the inbox).
+**Document Inbox...** lists `900 INBOX`: drop files there, pick a contact, part, PO or job,
+and **File Selected** copies them into that record's folder. [Qt](../master-qt/README.md)
+uses the workspace API. If you confirm removal, it checks that both copies still match
+before moving each successfully filed original to the 90-day recycle area.
 **Folder Cleanup...** reviews retained part revision folders in a searchable, sortable list.
 Only folders recorded when a part was deleted through Open ERP **after this feature was
 installed** can be permanently removed. Select individual folders or **Delete All Eligible...**;

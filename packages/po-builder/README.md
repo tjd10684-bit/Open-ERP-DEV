@@ -90,6 +90,12 @@ module's schema follows.
   removing a filed attachment requires confirmation and deletes only the stored copy. The list
   shows the order folder's own files, not Release subfolders. Gather Documents picks up these
   PDFs automatically.
+- **Supporting files (Qt)** - **Change Quantity...**, **Change Due Date...** and
+  **Cancel / Review Line...** upload attachments to **Customer Documents** through the
+  workspace API. Open them from that list without a shared drive. Each changed line's
+  history records the stored names, including any numbered copies. If a file fails to
+  upload, the line change stops. Files already uploaded stay with the PO; retrying with
+  the same names and contents reuses them.
 - **Load Part Build...** - opens a searchable tree-view picker (search by Part # or Customer,
   click-to-sort any column) listing every saved part build in the shared database, matching
   Part Builder's own "Open Part Build" dialog. Selecting one stages its Part # and Revision in

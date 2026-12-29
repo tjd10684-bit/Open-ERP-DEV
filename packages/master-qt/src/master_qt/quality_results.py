@@ -5,8 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 import math
 from pathlib import Path
-from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor, QFont
@@ -15,20 +13,14 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from erp_api.client import ApiClient
-from inspection_front_end.modules.asset_report import default_asset_report_path, generate_asset_report
-from inspection_front_end.modules.excel_storage import (
-    ExcelStorageError, InspectionWorkbook, attribute_result_text, input_labels, load_workbook_data, tolerance_limits,
-)
-from inspection_front_end.modules.report_generator import (
-    default_report_path, default_summary_report_path, generate_report, generate_summary_report,
-)
-from qms_common.document_store import DocumentStoreError
+from erp_api.client import ApiClient, GeneratedFile, InspectionJob
+from inspection_front_end.modules.excel_storage import attribute_result_text, input_labels, tolerance_limits
+from qms_common.inspection_documents import default_asset_report_path, default_report_path, default_summary_report_path
 
 from . import job_store
 from .flow_layout import flow_row
-from .generated_files import complete_generated_files, confirm_generated_replacement, generated_destination
-from .requests import RequestOwner, api_context
+from .generated_files import Delivered, generate_documents, show_generated
+from .requests import RequestOwner
 from .result_colors import result_colors
 from .widgets import bold, tree
 
@@ -41,7 +33,6 @@ DETAIL_COLUMNS = (
     ("min_limit", "Min Tol", 90), ("inputs", "Inputs", 170), ("measurement", "Measurement", 110),
     ("result", "Result", 90), ("asset", "Asset", 320),
 )
-REPORT_ERRORS = (ExcelStorageError, DocumentStoreError, OSError, ValueError)
 DOWNLOADS = "Open ERP - Inspection Reports"
 NO_JOB = "No job workbook loaded"
 
@@ -84,12 +75,13 @@ class ResultsPanel(RequestOwner, QWidget):
         super().__init__()
         self.client = client
         self.job_path: str | None = None  # the job's path in the document folder, which names it on the server
+        self._job: InspectionJob | None = None
         self.part_ids: list[str] = []
         self.current_part_index = 0
         self._measurements = []
         self._characteristics = []
         # The Inspection tab writes the workbook in the background; the page sets this to wait for it.
-        self.before_read: Callable[[], None] | None = None
+        self.before_read: Callable[[], bool] | None = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(8)
@@ -149,20 +141,24 @@ class ResultsPanel(RequestOwner, QWidget):
         layout.addWidget(self.status)
         self._set_part_buttons()
 
-    def set_job(self, job_path: str | None, workbook: InspectionWorkbook | None) -> None:
-        self.job_path = job_path
+    def set_job(self, job: InspectionJob | None) -> None:
+        self.job_path = job.path if job is not None else None
         self.source.setText(self.job_path or NO_JOB)
         self._clear_results()
-        if workbook is not None:
-            self._show_results(workbook)
+        if job is not None:
+            self._show_results(job)
 
-    def _wait_for_writes(self) -> None:
-        if self.before_read is not None:
-            self.before_read()
+    def _saved(self) -> bool:
+        if self.before_read is not None and not self.before_read():
+            self._clear_results()
+            self.status.setText("Save the inspection results, then refresh before generating reports.")
+            return False
+        return True
 
     # -- display -------------------------------------------------------------------------
 
     def _clear_results(self) -> None:
+        self._job = None
         self.summary.clear()
         self.detail.clear()
         self.part_ids = []
@@ -175,18 +171,19 @@ class ResultsPanel(RequestOwner, QWidget):
 
     def refresh(self) -> None:
         self._clear_results()
-        if not self.job_path:
+        if not self.job_path or self.client is None or not self._saved():
             return
-        self._wait_for_writes()
         try:
-            workbook = job_store.read(self.client, self.job_path).workbook
-        except (ExcelStorageError, OSError, RuntimeError, ValueError) as error:
+            job = job_store.read(self.client, self.job_path)
+        except (OSError, RuntimeError, ValueError) as error:
             self.status.setText("Unable to load results.")
             QMessageBox.critical(self, "Results Error", str(error))
             return
-        self._show_results(workbook)
+        self._show_results(job)
 
-    def _show_results(self, workbook: InspectionWorkbook) -> None:
+    def _show_results(self, job: InspectionJob) -> None:
+        self._job = job
+        workbook = job.workbook
         by_balloon: dict[int, list[float]] = {}
         for measurement in workbook.measurements:
             if measurement.final_measurement is not None:
@@ -273,128 +270,87 @@ class ResultsPanel(RequestOwner, QWidget):
 
     # -- reports -------------------------------------------------------------------------
 
-    def _report_destination(self, title: str, destination: Path) -> tuple[Path, bool] | None:
-        def folder(root: Path) -> Path:
-            target = destination.parent.resolve()
-            if not target.is_relative_to(root.resolve()):
-                raise DocumentStoreError(
-                    "The inspection workbook is outside the ERP document folder. "
-                    "Choose another location or load the managed inspection job."
-                )
-            return target
-
-        with api_context(self.client):
-            return generated_destination(
-                self, title, folder, destination.name, extension=".pdf", filter="PDF Document (*.pdf)",
-            )
-
-    def _start(self, action: Callable[[], object], finished: Callable[[object], None], title: str,
-               working: str) -> None:
-        if self.busy:
-            return
-        client = self.client
-        previous = self.status.text()
-
-        def run():
-            with api_context(client):
-                return action()
-
-        def failed(error: Exception) -> None:
-            self._set_busy(False, previous)
-            QMessageBox.critical(self, title, str(error))
-
-        def done(result) -> None:
-            self._set_busy(False, previous)
-            finished(result)
-
-        self._set_busy(True, working)
-        self.launch(run, done, failed)
-
     def _set_busy(self, busy: bool, status: str) -> None:
         for button in (self.refresh_button, self.report_button, self.asset_button):
             button.setEnabled(not busy)
         self.status.setText(status)
 
     def generate_report(self) -> None:
-        if self.busy:
-            return
-        if not self.job_path:
-            QMessageBox.warning(self, "Generate Report", "Load or create a job before generating a report.")
-            return
-        key = self.job_path
-        self._wait_for_writes()
-        try:
-            # Reports are still made on this PC from the job in the document folder.
-            job_path = job_store.local_file(self.client, key)
-            inspection = load_workbook_data(job_path)
-            destination = default_report_path(job_path, inspection)
-            summary_destination = default_summary_report_path(job_path, inspection)
-            result = self._report_destination("Generate Inspection Reports", destination)
-            if result is None:
-                return
-            destination, managed = result
-            summary_destination = destination.parent / summary_destination.name
-            if destination.resolve() == summary_destination.resolve():
-                raise ValueError("The Full and Summary inspection reports need different filenames.")
-            if not confirm_generated_replacement(
-                self, "Replace Inspection Report", [destination, summary_destination],
-            ):
-                return
-        except (*REPORT_ERRORS, BadZipFile, ParseError) as error:
-            QMessageBox.critical(self, "Generate Report Error", str(error))
-            return
-
-        def build():
-            warnings: list[str] = []
-            report = generate_report(job_path, destination, warnings=warnings)
-            summary = generate_summary_report(job_path, summary_destination)
-            return report, summary, warnings
-
-        def built(result) -> None:
-            report, summary, warnings = result
-            if warnings:
-                QMessageBox.warning(
-                    self, "Report Generated",
-                    "The full report notes these calibration certificate gaps:\n\n" + "\n".join(warnings),
-                )
-            complete_generated_files(
-                self, "Inspection Reports Generated", [report, summary], downloads_subfolder=DOWNLOADS,
-                erp_message=("ERP copies saved beside the inspection job workbook." if managed else
-                             f"Saved at the chosen location (not ERP copies):\n{destination.parent}"),
-                details="Full and Summary reports. Regenerate after changing inspection results."
-                + ("\nCalibration certificate gaps are noted in the Full report." if warnings else ""),
-            )
-
-        self._start(build, built, "Generate Report Error", "Generating the inspection reports...")
+        self._generate(asset_list_only=False)
 
     def generate_asset_list(self) -> None:
+        self._generate(asset_list_only=True)
+
+    def _generate(self, *, asset_list_only: bool) -> None:
         if self.busy:
             return
-        if not self.job_path:
-            QMessageBox.warning(self, "Asset List", "Load a job before generating its asset list.")
+        title = "Asset List" if asset_list_only else "Generate Report"
+        job, client = self._job, self.client
+        if job is None or client is None:
+            message = "Refresh Results first." if self.job_path else "Load or create a job before generating reports."
+            QMessageBox.warning(self, title, message)
             return
-        key = self.job_path
-        self._wait_for_writes()
+        if not self._saved():
+            return
+        source = Path(job.path)
         try:
-            job_path = job_store.local_file(self.client, key)
-            inspection = load_workbook_data(job_path)
-            destination = default_asset_report_path(job_path, inspection)
-            result = self._report_destination("Generate Asset List", destination)
-            if result is None:
-                return
-            destination, managed = result
-            if not confirm_generated_replacement(self, "Replace Asset List", [destination]):
-                return
-        except (RuntimeError, OSError, ValueError, BadZipFile, ParseError) as error:
-            QMessageBox.critical(self, "Asset List", str(error))
+            if asset_list_only:
+                filename = default_asset_report_path(source, job.workbook).name
+                summary = ""
+            else:
+                filename = default_report_path(source, job.workbook).name
+                summary = default_summary_report_path(source, job.workbook).name
+        except ValueError as error:
+            QMessageBox.critical(self, title, str(error))
             return
 
-        def built(report: Path) -> None:
-            complete_generated_files(
-                self, "Asset List Generated", [report], downloads_subfolder=DOWNLOADS,
-                erp_message=("ERP copy saved beside the inspection job workbook." if managed else
-                             f"Saved at the chosen location (not an ERP copy):\n{report}"),
+        previous = self.status.text()
+        warnings: list[str] = []
+
+        def file(replace: bool) -> list[GeneratedFile]:
+            made = client.generate_inspection_reports(
+                job.path, job.sha256, asset_list_only=asset_list_only, replace=replace,
+            )
+            warnings.extend(made.warnings)
+            return made.files
+
+        def outside(path: Path) -> None:
+            if asset_list_only:
+                client.inspection_asset_pdf(job.path, job.sha256, path)
+            else:
+                warnings.extend(client.inspection_report_pdfs(job.path, job.sha256, path, path.with_name(summary)))
+
+        def reset() -> None:
+            self._set_busy(False, previous if self._job is job else self.status.text())
+
+        def failed(error: Exception) -> None:
+            reset()
+            QMessageBox.critical(self, title, str(error))
+
+        def run(action, done) -> None:
+            self.launch(action, done, failed)
+
+        def finished(delivered: Delivered[tuple[str, ...]]) -> None:
+            reset()
+            details = "" if asset_list_only else (
+                "Full and Summary reports. Regenerate after changing inspection results."
+            )
+            if delivered.extra:
+                QMessageBox.warning(
+                    self, "Report Generated",
+                    "The full report notes these calibration certificate gaps:\n\n" + "\n".join(delivered.extra),
+                )
+                details += "\nCalibration certificate gaps are noted in the Full report."
+            show_generated(
+                self, "Asset List Generated" if asset_list_only else "Inspection Reports Generated",
+                delivered, downloads_subfolder=DOWNLOADS, details=details,
             )
 
-        self._start(lambda: generate_asset_report(job_path, destination), built, "Asset List",
-                    "Generating the asset list...")
+        working = "Generating the asset list..." if asset_list_only else "Generating the inspection reports..."
+        self._set_busy(True, working)
+        generate_documents(
+            self, client, run, title=title,
+            replace_title="Replace Asset List" if asset_list_only else "Replace Inspection Report",
+            filename=filename, companion=summary, file=file, outside=outside, after=lambda: tuple(warnings),
+            finished=finished, failed=failed, cancelled=reset,
+        )

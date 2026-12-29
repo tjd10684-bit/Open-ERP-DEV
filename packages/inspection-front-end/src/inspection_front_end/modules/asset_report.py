@@ -11,21 +11,28 @@ from qms_common.inspection_documents import default_asset_report_path, gauge_use
 
 from .excel_storage import InspectionWorkbook, load_workbook_data
 
+
 def generate_asset_report(
     job_path: str | Path, output_path: str | Path | None = None, company: CompanyProfile | None = None,
 ) -> Path:
+    return write_asset_report(load_workbook_data(job_path), Path(job_path), output_path, company)
+
+
+def write_asset_report(
+    inspection: InspectionWorkbook, job_path: Path, output_path: str | Path | None, company: CompanyProfile | None,
+) -> Path:
+    """Write the list for the supplied snapshot, without reopening the job."""
     from reportlab.lib.pagesizes import letter
     from reportlab.platypus import SimpleDocTemplate
 
-    inspection = load_workbook_data(job_path)
     company = company if company is not None else load_company_profile()
     if not gauged_measurements(inspection):
         raise ValueError(
             "Record at least one Pass/Fail measurement made with equipment before generating the batch asset list."
         )
-    destination = Path(output_path) if output_path else default_asset_report_path(Path(job_path), inspection)
+    destination = Path(output_path) if output_path else default_asset_report_path(job_path, inspection)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    story = asset_list_story(inspection, Path(job_path), company)
+    story = asset_list_story(inspection, job_path, company)
     with tempfile.NamedTemporaryFile(dir=destination.parent, suffix=".pdf", delete=False) as stream:
         staging = Path(stream.name)
     try:

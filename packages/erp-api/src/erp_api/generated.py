@@ -27,6 +27,7 @@ audit cannot be written, nothing is filed. The desktop's local API answers the s
 one person.
 """
 
+import json
 import logging
 import os
 import re
@@ -35,7 +36,7 @@ import sqlite3
 import tempfile
 import zipfile
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -49,6 +50,8 @@ from customer_registry.folders import (
     customer_by_name, customer_folder_relative, ensure_invoices_folder, ensure_quotes_folder,
 )
 from customer_registry.persistence import CustomerStore
+from inspection_front_end import job_service
+from inspection_front_end.modules import asset_report, report_generator as inspection_reports
 from invoicing import packing_labels
 from invoicing import report_generator as invoice_reports
 from invoicing.invoice_model import Invoice
@@ -60,6 +63,8 @@ from job_traveler.document_gathering import collect_documents
 from job_traveler.folders import ensure_job_folder_by_id
 from job_traveler.job_model import Job, JobTraveler
 from job_traveler.persistence import JobStore, JobTravelerStore
+from master_schedule.board_model import BoardDocumentKey
+from master_schedule.persistence import ScheduleStore
 from material_certificates.labels import write_label_png
 from material_certificates.persistence import LABELS_FOLDER, CertificateStore
 from material_planner.model import plan_from_dict
@@ -67,7 +72,7 @@ from material_planner.report import write_plan_pdf
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common.company_profile import load_company_profile
-from qms_common.database import DatabaseError
+from qms_common.database import DatabaseError, database_backend
 from qms_common.document_gathering import DocumentPart, GatheredDocuments
 from qms_common.document_store import (
     DOCUMENT_PACKETS_FOLDER, PATH_LIMIT, PRODUCTION_FOLDER, RECYCLE_FOLDER_NAME, DocumentRootUnavailable,
@@ -81,7 +86,7 @@ from tooling_library.model import assembly_from_dict
 from tooling_library.persistence import ToolingStore
 from tooling_library.report import write_build_sheets
 
-from . import accounts, auth, files, server_routes
+from . import accounts, auth, files, inspection_jobs, server_routes
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +102,15 @@ class GeneratedFileOut(BaseModel):
 
 class GeneratedOut(BaseModel):
     files: list[GeneratedFileOut]
+
+
+class InspectionReportIn(inspection_jobs.JobPathIn):
+    expected_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    asset_list_only: bool = False
+
+
+class InspectionReportsOut(GeneratedOut):
+    warnings: list[str]
 
 
 class MaterialLabelIn(BaseModel):
@@ -338,6 +352,7 @@ def _publish(
 
 def _file(
     request: Request, role: accounts.AccessRole | None, documents: Sequence[Document], *, replace: bool,
+    publish_guard: AbstractContextManager[None] | None = None,
 ) -> GeneratedOut:
     with files._file_errors():
         root = files._root()
@@ -360,15 +375,19 @@ def _file(
                     for filed_as, _sha256, _size in drawn_files:
                         _check_length(target / filed_as.rsplit("/", 1)[1], filed_as)
                 staged.append(_Staged(path, target, drawn, drawn_files, folder=document.members is not None))
-            made = files._apply(
-                request, role, "file.generate",
-                lambda record: _publish(record, root, staged, replace=replace, by=by),
-            )
+
+            def publish(record: Callable[[list[str]], None]) -> GeneratedOut:
+                with publish_guard if publish_guard is not None else nullcontext():
+                    return _publish(record, root, staged, replace=replace, by=by)
+
+            made = files._apply(request, role, "file.generate", publish)
     files._tidy(root)
     return made
 
 
-def _unfiled(documents: Sequence[Document]) -> FileResponse:
+def _unfiled(
+    documents: Sequence[Document], *, warnings: list[str] | None = None, verify: Callable[[], None] | None = None,
+) -> FileResponse:
     """The document itself, filed nowhere, for a client to save outside the ERP: the PDF, or a ZIP
     holding the files as they would be filed when there are several."""
     folder = Path(tempfile.mkdtemp(prefix="open-erp-generated-"))
@@ -388,7 +407,11 @@ def _unfiled(documents: Sequence[Document]) -> FileResponse:
                 for parent, made in drawn:
                     for filed_as, _sha256, _size in made:
                         archive.write(parent / filed_as, filed_as)
+                if warnings:
+                    archive.writestr("warnings.json", json.dumps(warnings))
         sha256 = file_sha256(path)
+        if verify is not None:
+            verify()
     except BaseException as error:
         shutil.rmtree(folder, ignore_errors=True)
         if isinstance(error, DocumentStoreError):
@@ -431,6 +454,19 @@ class _Sources:
 def _erp_text(root: Path, text: str) -> str:
     """``text`` with paths in the document folder written from the folder, not from the server's disk."""
     return text.replace(f"{root}{os.sep}", "")
+
+
+def _inspection_certificate(role: accounts.AccessRole | None, root: Path, key: str) -> Path:
+    """A workbook's recorded link may only attach a readable Metrology certificate."""
+    problem = "The link does not point to an accessible calibration certificate PDF."
+    try:
+        parts, path = files._locate(root, key)
+        area = files._require(role, root, path, parts, files.READ)
+    except (HTTPException, OSError) as error:
+        raise DocumentStoreError(problem) from error
+    if area is not files.CALIBRATION_CERTS or path.suffix.lower() != ".pdf":
+        raise DocumentStoreError(problem)
+    return path
 
 
 def _readable(role: accounts.AccessRole | None, root: Path, path: Path, database: Path | None) -> str | None:
@@ -484,6 +520,29 @@ def _sources(role: accounts.AccessRole | None, root: Path, found: GatheredDocume
             f"{hidden} document(s) were left out because your business role cannot read them on this server."
         )
     return _Sources(PacketSourcesOut(documents=documents, warnings=warnings), paths)
+
+
+def _board_sources(role: accounts.AccessRole | None, root: Path, found: GatheredDocuments) -> PacketSourcesOut:
+    """List each readable file, not each distinct PDF: a drawing and a traveler can have identical bytes."""
+    database = files._database_file()
+    documents = []
+    warnings = []
+    hidden = False
+    for path in dict.fromkeys(item.resolve() for item in found.paths):
+        key = _readable(role, root, path, database)
+        if key is None or path.suffix.lower() != ".pdf":
+            hidden = True
+            continue
+        documents.append(PacketSourceOut(
+            path=key, sha256=file_sha256(path), category=found.categories.get(path, "Other Documents"),
+            include=path not in found.initially_excluded_paths, copies=[key],
+        ))
+    if hidden:
+        warnings.append("Only documents you can open are shown.")
+    if found.warnings:
+        # Workbook and folder diagnostics can name restricted files or paths outside the workspace.
+        warnings.append("Some related folders, linked files or inspection records are missing, unreadable or out of date.")
+    return PacketSourcesOut(documents=documents, warnings=warnings)
 
 
 def _combine(root: Path, documents: list[PdfDocument]) -> Callable[[Path], object]:
@@ -613,6 +672,71 @@ def register(app: FastAPI, *, server: bool) -> None:
                 folder=folder, name=name, draw=lambda path: shutil.copyfile(drawn, path), new_version=True,
             )
             return _file(request, role, [document], replace=False)
+
+    @app.post("/v1/generated/inspection-reports", response_model=None)
+    def generated_inspection_reports(
+        body: InspectionReportIn, request: Request, response: Response, replace: bool = False, file: bool = True,
+    ) -> InspectionReportsOut | FileResponse:
+        """Full and summary PDFs together, or the batch asset list, from the version shown in Results."""
+        role = role_of(request)
+        _check_screen(role, server_routes.QUALITY)
+        try:
+            with inspection_jobs._errors():
+                root = files._root()
+                _, source = inspection_jobs._named(role, root, body.path, files.READ)
+                job = job_service.read_versioned(source)
+        except HTTPException as error:
+            # Save As can bypass a filing problem, never an unreadable source workbook.
+            if isinstance(error.detail, dict) and error.detail.get("error") in {"no_folder", "unavailable", "document"}:
+                raise HTTPException(error.status_code, files._detail("source", error.detail["message"])) from error
+            raise
+        changed = "The inspection job changed. Refresh Results and review the measurements before generating reports."
+        if job.sha256 != body.expected_sha256:
+            raise HTTPException(409, files._detail("changed", changed))
+
+        def check_version() -> None:
+            if not source.is_file() or file_sha256(source) != job.sha256:
+                raise HTTPException(409, files._detail("changed", changed))
+
+        @contextmanager
+        def unchanged() -> Iterator[None]:
+            # Take the workbook lock after the audit transaction starts, just like job saves.
+            with job_service.WRITE_LOCK:
+                check_version()
+                yield
+
+        def folder(_root: Path) -> Path:
+            return source.parent
+
+        warnings: list[str] = []
+        workbook = job.workbook
+        with _drawing():
+            company = load_company_profile(strict=True)
+            if body.asset_list_only:
+                documents = [Document(
+                    folder=folder, name=_pdf_name(asset_report.default_asset_report_path(source, workbook).stem),
+                    draw=lambda path: asset_report.write_asset_report(workbook, source, path, company),
+                )]
+            else:
+                documents = [
+                    Document(
+                        folder=folder, name=_pdf_name(inspection_reports.default_report_path(source, workbook).stem),
+                        draw=lambda path: inspection_reports.write_report(
+                            workbook, source, path, company, full=True, warnings=warnings,
+                            certificate_path=lambda key: _inspection_certificate(role, root, key),
+                        ),
+                    ),
+                    Document(
+                        folder=folder,
+                        name=_pdf_name(inspection_reports.default_summary_report_path(source, workbook).stem),
+                        draw=lambda path: inspection_reports.write_report(workbook, source, path, company, full=False),
+                    ),
+                ]
+        if not file:
+            return _unfiled(documents, warnings=warnings, verify=check_version)
+        made = _file(request, role, documents, replace=replace, publish_guard=unchanged())
+        response.status_code = 201
+        return InspectionReportsOut(files=made.files, warnings=warnings)
 
     @app.post("/v1/generated/tool-build-sheet", response_model=None)
     def generated_tool_build_sheet(
@@ -750,6 +874,32 @@ def register(app: FastAPI, *, server: bool) -> None:
             draw=draw,
         )
         return make(request, response, role, [document], file=file, replace=replace)
+
+    @app.post("/v1/generated/shop-board/sources")
+    def shop_board_sources(body: BoardDocumentKey, request: Request, response: Response) -> PacketSourcesOut:
+        """A card's existing PDFs, even before a traveler has been saved. No document is generated."""
+        role = role_of(request)
+        _check_screen(role, server_routes.SCHEDULE)
+        response.headers["Cache-Control"] = "no-store"
+        with files._file_errors(), _gathering():
+            rows = ScheduleStore.load_rows(
+                purchase_order_ids=[body.purchase_order_id], include_components=body.is_component_job,
+                include_financials=False, include_comments=False, include_traveler_sync=False,
+                prepare=database_backend() != "postgresql",
+            )
+            row = next((item for item in rows if item.line_id == body.line_id), None)
+            if (row is None or row.cancellation_state or row.is_blanket_balance
+                    or BoardDocumentKey.from_row(row) != body):
+                raise HTTPException(409, files._detail(
+                    "changed", "This card has changed or is no longer on the Shop Board. Refresh the board.",
+                ))
+            root = files._root()
+            line = row.job_id if row.is_component_job else row.line_id
+            found = collect_documents(
+                root, row.customer, [DocumentPart(row.part_number, row.revision, line, row.part_build_id)],
+                row.purchase_order_id, separate_jobs=True,
+            )
+            return _board_sources(role, root, found)
 
     def traveler_sources(role: accounts.AccessRole | None, body: TravelerDocumentIn) -> tuple[Job, Path, _Sources]:
         job, traveler, reference = saved_traveler(role, body.job_id, body.reviewed_version)

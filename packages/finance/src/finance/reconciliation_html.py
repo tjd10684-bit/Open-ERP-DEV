@@ -6,6 +6,7 @@ import hashlib
 import html
 import json
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote
 
@@ -18,9 +19,11 @@ from customer_registry.folders import customer_by_name, customer_folder_relative
 from expense_tracker.persistence import _load
 from invoicing.invoice_model import Invoice
 from invoicing.report_generator import default_report_filename
+from qms_common.database import DatabaseError
 from qms_common.document_gathering import is_working_file
 from qms_common.document_store import (
     DocumentRootUnavailable, DocumentStoreError, current_document_root, invoices_folder, make_link, resolve_link,
+    workspace_file_key,
 )
 
 from .reconciliation import allocation_effect, amount, balance_summary, connection, period_report, related_imports
@@ -28,6 +31,7 @@ from .reconciliation import allocation_effect, amount, balance_summary, connecti
 
 _IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".gif"}
 _COPY_TYPES = _IMAGE_TYPES | {".pdf", ".csv", ".doc", ".docx", ".xls", ".xlsx", ".txt"}
+Download = Callable[[str, Path], str]
 
 
 def _text(value: object) -> str:
@@ -35,12 +39,7 @@ def _text(value: object) -> str:
 
 
 def reconciliation_snapshot(period_id: str, *, include_invoice_links: bool = False) -> dict:
-    root = None
-    if include_invoice_links:
-        try:
-            root = current_document_root()
-        except DocumentRootUnavailable:
-            pass
+    invoices = []
     with connection() as c:
         report = period_report(c, period_id)
         imports = {item["id"]: item for item in report["imports"]}
@@ -91,12 +90,20 @@ def reconciliation_snapshot(period_id: str, *, include_invoice_links: bool = Fal
                             lines=lines,
                         )
                         if include_invoice_links:
-                            try:
-                                source["invoice_link"] = _invoice_link(root, source)
-                            except (DocumentStoreError, OSError, ValueError) as error:
-                                source["invoice_warning"] = str(error)
+                            invoices.append(source)
                 entry["sources"].append(source)
-        return report
+    # Folder lookup may repair a moved link on a second connection. Release the snapshot first.
+    if invoices:
+        try:
+            root = current_document_root()
+        except DocumentRootUnavailable:
+            root = None
+        for source in invoices:
+            try:
+                source["invoice_link"] = _invoice_link(root, source)
+            except (DocumentStoreError, OSError, ValueError) as error:
+                source["invoice_warning"] = str(error)
+    return report
 
 
 def _invoice_link(root: Path | None, source: dict) -> str:
@@ -109,8 +116,9 @@ def _invoice_link(root: Path | None, source: dict) -> str:
 
 
 class _Documents:
-    def __init__(self, root: Path | None, output: Path):
+    def __init__(self, root: Path | None, output: Path, download: Download | None = None):
         self.root = root.resolve() if root else None
+        self.download = download
         self.output = output
         self.by_hash: dict[str, tuple[str, Path]] = {}
         self.printable: list[Path] = []
@@ -121,26 +129,32 @@ class _Documents:
             self.warnings.append(f"{label}: no document attached.")
             return None
         try:
-            path = resolve_link(link, self.root).resolve()
-            if self.root is None or not path.is_relative_to(self.root):
-                raise DocumentStoreError("Document is outside the ERP document folder.")
-            if is_working_file(path.relative_to(self.root)):
+            if self.download is not None:
+                path = relative = Path(workspace_file_key(link))
+            else:
+                path = resolve_link(link, self.root).resolve()
+                if self.root is None or not path.is_relative_to(self.root):
+                    raise DocumentStoreError("Document is outside the ERP document folder.")
+                relative = path.relative_to(self.root)
+                if not path.is_file():
+                    raise DocumentStoreError("The linked file was not found.")
+            if is_working_file(relative):
                 raise DocumentStoreError("Temporary or working files are excluded.")
-            if not path.is_file():
-                raise DocumentStoreError("The linked file was not found.")
             if path.suffix.casefold() not in _COPY_TYPES:
                 raise DocumentStoreError(f"Unsupported file type {path.suffix or '(none)'}.")
             directory = self.output / "documents"
             directory.mkdir(exist_ok=True)
-            temporary = None
+            temporary = directory / ".attachment.tmp"
             try:
-                digest_builder = hashlib.sha256()
-                with path.open("rb") as source, tempfile.NamedTemporaryFile(dir=directory, delete=False) as copy:
-                    temporary = Path(copy.name)
-                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                        digest_builder.update(chunk)
-                        copy.write(chunk)
-                digest = digest_builder.hexdigest()
+                if self.download is not None:
+                    digest = self.download(path.as_posix(), temporary)
+                else:
+                    digest_builder = hashlib.sha256()
+                    with path.open("rb") as source, temporary.open("xb") as copy:
+                        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                            digest_builder.update(chunk)
+                            copy.write(chunk)
+                    digest = digest_builder.hexdigest()
                 if expected_hash and digest != expected_hash:
                     raise ValueError("File has changed since import; it was not included.")
                 if digest not in self.by_hash:
@@ -161,10 +175,9 @@ class _Documents:
                     elif path.suffix.casefold() != ".csv":
                         self.warnings.append(f"{label}: copied, but this file type cannot be printed in the combined PDF.")
             finally:
-                if temporary is not None:
-                    temporary.unlink(missing_ok=True)
+                temporary.unlink(missing_ok=True)
             return self.by_hash[digest][0]
-        except (DocumentStoreError, OSError, ValueError) as error:
+        except (DatabaseError, DocumentStoreError, OSError, ValueError) as error:
             self.warnings.append(f"{label}: {error}")
             return None
 
@@ -173,7 +186,9 @@ class _Documents:
         try:
             if "invoice_warning" in source:
                 raise DocumentStoreError(source["invoice_warning"])
-            link = source["invoice_link"] if "invoice_link" in source else _invoice_link(self.root, source)
+            link = source.get("invoice_link", "")
+            if "invoice_link" not in source and self.download is None:
+                link = _invoice_link(self.root, source)
             return self.add_link(link, label)
         except (DocumentStoreError, OSError, ValueError) as error:
             self.warnings.append(f"{label}: {error}")
@@ -314,23 +329,27 @@ def _write_printable(report: dict, docs: _Documents, destination: Path) -> None:
 
 def create_reconciliation_report(
     period_id: str, destination: Path, *, snapshot=reconciliation_snapshot, document_root=None,
+    download: Download | None = None,
 ) -> Path:
-    """Create a new portable folder without modifying source records or documents."""
+    """Create a portable folder. With a verified downloader, never look for a local workspace."""
     report = snapshot(period_id)
-    try:
-        root = (document_root or current_document_root)()
-    except DocumentRootUnavailable:
-        root = None
+    root = None
+    if download is None:
+        try:
+            root = (document_root or current_document_root)()
+        except DocumentRootUnavailable:
+            root = None
     parent = Path(destination)
     if not parent.is_dir():
         raise ValueError("Choose an existing destination folder.")
     base = f"Reconciliation {report['period']['starts']} to {report['period']['ends']}"
     with tempfile.TemporaryDirectory(prefix=".open-erp-report-", dir=parent) as temp:
         staging = Path(temp)
-        docs = _Documents(root, staging)
-        if root is None:
+        docs = _Documents(root, staging, download)
+        if root is None and download is None:
             docs.warnings.append("ERP document folder unavailable; linked documents were not copied.")
-        for imported in related_imports(report):
+        imports = {item["id"]: item for item in related_imports(report)}
+        for imported in imports.values():
             imported["csv_href"] = docs.add_link(imported["csv_link"], f'Bank CSV {imported["filename"]}',
                                                  expected_hash=imported["sha256"])
             evidence = json.loads(imported["evidence_json"] or "{}")
@@ -341,6 +360,8 @@ def create_reconciliation_report(
             else:
                 docs.warnings.append(f'{imported["filename"]}: no statement PDF hash was recorded for this import.')
         for entry in report["entries"]:
+            # A JSON snapshot has separate copies of the imports on the transaction rows.
+            entry["import"] = imports.get(entry["import_id"])
             if entry["evidence"]:
                 entry["bank_href"] = docs.add_link(entry["evidence"], f"Bank evidence {entry['date']}")
             for source in entry["sources"]:

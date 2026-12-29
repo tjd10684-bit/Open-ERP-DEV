@@ -9,14 +9,14 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFileDialog
 
 from erp_api.client import ApiClient, RemoteExpenseStore
 from erp_api.local import LocalApiServer
 from expense_tracker.expense_model import ExpenseLine, Purchase
 from master_qt.expense_tracker import ExpenseTrackerPage
 from qms_common import database
-from qms_common.document_store import DocumentRootSetting, create_document_root
+from qms_common.document_store import setup_document_root
 
 
 @pytest.fixture(scope="module")
@@ -35,7 +35,7 @@ def wait_for(app, page):
     deadline = time.monotonic() + 10
     while page.busy:
         app.processEvents()
-        if time.monotonic() > deadline:
+        if time.monotonic() > deadline and page.busy:
             pytest.fail("Expense Tracker API request did not finish")
         time.sleep(0.01)
     app.processEvents()
@@ -149,7 +149,7 @@ def test_entry_groups_fit_shell_and_preview_line_total(app, workspace, tmp_path)
         window.close()
 
 
-def test_expense_entry_saves_valid_purchase_and_credit_via_api(app, workspace):
+def test_expense_entry_saves_valid_purchase_and_credit_via_api(app, workspace, tmp_path, monkeypatch):
     client = workspace
     store, supplier_id, _ = prepare_references(client)
     page = ExpenseTrackerPage(client)
@@ -172,9 +172,20 @@ def test_expense_entry_saves_valid_purchase_and_credit_via_api(app, workspace):
         page.supplier.setCurrentText("Qt Test Supplier")
         page.reference.setText("QTX-CREDIT")
         add_page_line(page)
+        root = setup_document_root(tmp_path / "ERP")
+        source = tmp_path / "credit.pdf"
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(source), ""))
+        page.browse_receipt()
+        wait_for(app, page)
+        page.save()
+        wait_for(app, page)
+        assert "Could not read credit.pdf" in page.status.text() and len(store.all_purchases()) == 1
+        source.write_bytes(b"credit note")
         page.save()
         wait_for(app, page)
         credit = next(row for row in store.all_purchases() if row.reference == "QTX-CREDIT")
+        assert credit.receipt.startswith("300 FINANCE/RECEIPTS/")
+        assert (root / credit.receipt).read_bytes() == source.read_bytes()
         assert credit.kind == "Supplier Credit"
         assert credit.total > 0 and credit.signed_total < 0
         assert credit.paid_from == "Business account"
@@ -197,7 +208,6 @@ def test_expense_rejects_invalid_bill_and_remote_receipts_are_not_opened(app, wo
         assert not page.busy
         assert "valid date" in page.status.text()
         assert store.all_purchases() == []
-        assert "workspace document-root identity" in page.receipt_notice.toolTip()
         page.browse_receipt()
         wait_for(app, page)
         assert "No document folder has been set up" in page.status.text()
@@ -206,24 +216,14 @@ def test_expense_rejects_invalid_bill_and_remote_receipts_are_not_opened(app, wo
         page.close()
 
 
-def test_receipt_is_copied_and_opened_only_under_verified_workspace_root(app, workspace, tmp_path, monkeypatch):
-    import erp_api.client as api_client
-    from qms_common.document_store import is_root_relative
-
+def test_receipt_upload_and_viewing_copy_need_no_shared_folder(app, workspace, tmp_path, monkeypatch):
     client = workspace
     store, _, _ = prepare_references(client)
-    root_id = "qt-test-document-root"
-    root = create_document_root(tmp_path / "shared-documents", root_id)
-    client.change_document_root(DocumentRootSetting(root_id, root.name), None)
-
-    def locate(root_identity, root_name):
-        assert root_identity == root_id
-        assert root_name == root.name
-        return root
-
-    monkeypatch.setattr(api_client, "locate_document_root", locate)
+    root = setup_document_root(tmp_path / "server-documents")
+    monkeypatch.setattr("erp_api.client.locate_document_root", lambda *_: pytest.fail("Desktop folder lookup"))
     source = tmp_path / "outside-receipt.pdf"
     source.write_bytes(b"receipt test data")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(source), ""))
     page = ExpenseTrackerPage(client)
     opened = []
     monkeypatch.setattr(
@@ -234,24 +234,34 @@ def test_receipt_is_copied_and_opened_only_under_verified_workspace_root(app, wo
         wait_for(app, page)
         page.supplier.setCurrentText("Qt Test Supplier")
         page.reference.setText("RECEIPT-1")
-        page._receipt_source = str(source)
-        page.receipt_path.setText(str(source))
+        page.browse_receipt()
+        wait_for(app, page)
+        assert page.receipt_path.text() == str(source)
         add_page_line(page)
         page.save()
         wait_for(app, page)
 
         saved = next(row for row in store.all_purchases() if row.reference == "RECEIPT-1")
-        assert is_root_relative(saved.receipt)
+        assert saved.receipt.startswith(f"300 FINANCE/RECEIPTS/{saved.expense_date[:4]}/")
         copied = root / saved.receipt
-        assert copied.is_file()
         assert copied.read_bytes() == source.read_bytes()
 
-        page.receipt_path.setText(saved.receipt)
-        page._receipt_source = None
+        assert page.receipt_path.text() == saved.receipt
         page.open_receipt()
         wait_for(app, page)
         assert len(opened) == 1
-        assert Path(opened[0]) == copied.resolve()
+        assert Path(opened[0]).is_relative_to(tmp_path / "opened-files")
+        assert Path(opened[0]).read_bytes() == source.read_bytes()
+        copied.unlink()
+        page.open_receipt()
+        wait_for(app, page)
+        assert "Nothing named" in page.status.text() and len(opened) == 1
+
+        for invalid in ("../outside-receipt.pdf", "C:outside-receipt.pdf", "900 INBOX/shortcut.lnk"):
+            page.receipt_path.setText(invalid)
+            page.open_receipt()
+            wait_for(app, page)
+            assert len(opened) == 1 and "Nothing named" not in page.status.text()
 
         outside_link = str(source.resolve())
         page.receipt_path.setText(outside_link)
@@ -259,7 +269,6 @@ def test_receipt_is_copied_and_opened_only_under_verified_workspace_root(app, wo
         assert not page.busy
         assert "cannot be opened safely" in page.status.text()
         assert len(opened) == 1
-        assert Path(opened[0]) == copied.resolve()
     finally:
         page.close()
 

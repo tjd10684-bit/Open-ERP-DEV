@@ -1,6 +1,7 @@
 """The document folder served through the API: the desktop's local API and a shop server's role rules."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,7 @@ from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common import database, document_store
 from qms_common.database import DatabaseError
-from qms_common.record_folders import EMPLOYEE, JOB, PART_BUILD, PURCHASE_ORDER
+from qms_common.record_folders import CUSTOMER, EMPLOYEE, JOB, PART_BUILD, PURCHASE_ORDER, move_record_folder
 
 from erp_api_testkit import role_client, shop_and_office
 
@@ -306,3 +307,99 @@ def test_server_record_folders_follow_role_rules_and_new_ones_are_audited(auth_a
     assert office.record_folder(EMPLOYEE, employee.entity_id) is None
 
     assert _file_audit(owner) == sorted([("file.make_folder", job_folder), ("file.make_folder", order_folder)])
+
+
+def test_server_inbox_files_nested_documents_to_saved_records_only(auth_api_url, server_root):
+    owner, shop, office = shop_and_office(auth_api_url)
+    build, order, job, employee = _saved_records()
+    supplier = Customer(name="Former Supplier", customer_code="OLD", inactive=True, is_customer=False, is_supplier=True)
+    CustomerStore.save(supplier)
+    nested = server_root / "900 INBOX" / "Scans"
+    nested.mkdir()
+    for name in ("print.pdf", "cut.nc", "plan.xlsx", "backup.sqlite3", "~$temp.xlsx"):
+        (nested / name).write_bytes(name.encode())
+    _refused(shop.inbox_files, 403, "forbidden")
+    _refused(lambda: shop.add_to_inbox(nested / "print.pdf"), 403, "forbidden")
+    entries = {entry.name: entry for entry in office.inbox_files()}
+    assert set(entries) == {"print.pdf", "cut.nc", "plan.xlsx", "notes.txt"}
+    drawing = entries["print.pdf"]
+    assert drawing.path == "900 INBOX/Scans/print.pdf" and drawing.size == len(b"print.pdf")
+    assert drawing.sha256 == document_store.file_sha256(nested / "print.pdf")
+    _refused(lambda: shop.file_from_inbox(drawing, PART_BUILD, build.entity_id), 403, "forbidden")
+    _refused(lambda: office.file_from_inbox(office.file_info(DRAWING), PART_BUILD, build.entity_id), 400, "invalid")
+    _refused(lambda: office.file_from_inbox(drawing, EMPLOYEE, employee.entity_id), 400, "invalid")
+    _refused(lambda: office.file_from_inbox(drawing, CUSTOMER, "missing"), 409, "document")
+    _refused(lambda: office.file_from_inbox(replace(drawing, sha256=None), JOB, job.entity_id), 428, "version_required")
+    assert _file_audit(owner) == []
+
+    for entry, kind, key, suffix in (
+        (drawing, PART_BUILD, build.entity_id, "/PARTS/P-2/REV B/DRAWINGS/print.pdf"),
+        (entries["cut.nc"], PART_BUILD, build.entity_id, "/PROGRAMS/cut.nc"),
+        (entries["plan.xlsx"], PART_BUILD, build.entity_id, "/INSPECTION PLAN/plan.xlsx"),
+        (drawing, PURCHASE_ORDER, order.entity_id, "/ORDERS/2026/PO 4500/print.pdf"),
+        (drawing, JOB, job.entity_id, "/JOBS/P-2 PO 4500/print.pdf"),
+        (drawing, CUSTOMER, supplier.entity_id, "100 CUSTOMERS/OLD - Former Supplier/print.pdf"),
+    ):
+        saved = office.file_from_inbox(entry, kind, key)
+        assert saved.changed and saved.path.endswith(suffix)
+        assert (server_root / saved.path).read_bytes() == (server_root / entry.path).read_bytes()
+    assert CustomerStore.load(supplier.entity_id).inactive
+    moved = move_record_folder(server_root, CUSTOMER, supplier.entity_id, "800 TEMPLATES/Moved")
+    _refused(lambda: office.file_from_inbox(entries["notes.txt"], CUSTOMER, supplier.entity_id), 403, "forbidden")
+    assert not (moved / "notes.txt").exists()
+    assert not list(server_root.glob(".open-erp-copy-*"))
+    old = ApiClient(auth_api_url)
+    old._features = frozenset({"files"})
+    with pytest.raises(ApiError, match="Update the Open ERP server"):
+        old.inbox_files()
+
+
+def test_server_inbox_reuses_copies_and_rechecks_both_versions_before_recycling(
+    auth_api_url, server_root, monkeypatch,
+):
+    owner, shop, office = shop_and_office(auth_api_url)
+    build, *_ = _saved_records()
+    entry, = office.inbox_files()
+    source = server_root / entry.path
+    target = server_root / office.record_folder(PART_BUILD, build.entity_id, create=True)
+    (target / entry.name).write_bytes(b"already filed")
+    saved = office.file_from_inbox(entry, PART_BUILD, build.entity_id)
+    assert saved.changed and saved.path.endswith("/notes-02.txt")
+    reused = office.file_from_inbox(entry, PART_BUILD, build.entity_id)
+    assert not reused.changed and reused.path == saved.path and source.read_bytes() == b"inbox"
+    _refused(lambda: shop.recycle_inbox_file(entry, saved), 403, "forbidden")
+    _refused(lambda: office.recycle_inbox_file(entry, replace(saved, path=entry.path)), 400, "invalid")
+    filed = server_root / saved.path
+    filed.write_bytes(b"revised at destination")
+    _refused(lambda: office.recycle_inbox_file(entry, saved), 412, "changed")
+    assert source.read_bytes() == b"inbox"
+    filed.write_bytes(b"inbox")
+    source.write_bytes(b"new scan")
+    _refused(lambda: office.recycle_inbox_file(entry, saved), 412, "changed")
+    _refused(lambda: office.file_from_inbox(entry, PART_BUILD, build.entity_id), 412, "changed")
+    assert source.read_bytes() == b"new scan" and not (target / "notes-03.txt").exists()
+    entry, = office.inbox_files()
+
+    def fail_audit(*_args):
+        raise DatabaseError("audit unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(accounts, "audit_business_transaction", fail_audit)
+        with pytest.raises(ApiError, match="audit record failed"):
+            office.file_from_inbox(entry, PART_BUILD, build.entity_id)
+    assert not (target / "notes-03.txt").exists() and source.read_bytes() == b"new scan"
+    latest = office.file_from_inbox(entry, PART_BUILD, build.entity_id)
+    with monkeypatch.context() as patch:
+        patch.setattr(accounts, "audit_business_transaction", fail_audit)
+        with pytest.raises(ApiError, match="audit record failed"):
+            office.recycle_inbox_file(entry, latest)
+    assert source.read_bytes() == b"new scan"
+    recycled = server_root / document_store.RECYCLE_FOLDER_NAME / office.recycle_inbox_file(entry, latest)
+    assert office.inbox_files() == [] and (recycled / entry.name).read_bytes() == b"new scan"
+    record = json.loads((recycled / document_store.RECYCLE_RECORD_NAME).read_text(encoding="utf-8"))
+    assert (record["by"], record["reason"], record["path"]) == ("office", "filed", entry.path)
+    assert filed.read_bytes() == b"inbox" and (target / "notes-03.txt").read_bytes() == b"new scan"
+    assert _file_audit(owner) == sorted([
+        ("file.make_folder", target.relative_to(server_root).as_posix()), ("file.add", saved.path),
+        ("file.add", latest.path), ("file.delete", entry.path),
+    ])

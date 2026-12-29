@@ -26,7 +26,8 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from erp_api.client import ApiClient, ApiError, FileChangedError, SavedFile
-from qms_common.document_store import file_sha256
+from qms_common.document_store import file_sha256, workspace_file_key
+from qms_common.documents import ASSISTANT_OPENABLE_EXTENSIONS
 
 from .requests import RequestOwner
 
@@ -124,6 +125,18 @@ def read_only_copy(client: ApiClient, path: str, home: Path | None = None) -> Op
     back: the copy is marked discarded, so it is tidied once closed."""
     copy = download_copy(client, path, home)
     write_marker(copy, discarded=True)
+    return copy
+
+
+def viewing_copy(client: ApiClient, link: str, *, expected_sha256: str | None = None) -> OpenedCopy:
+    """Open a loose document or a user-entered link, never an executable or shortcut."""
+    key = workspace_file_key(link)
+    if PurePosixPath(key).suffix.lower() not in ASSISTANT_OPENABLE_EXTENSIONS:
+        raise ApiError("This file type cannot be opened as a document.")
+    copy = read_only_copy(client, key)
+    if expected_sha256 is not None and copy.sha256 != expected_sha256:
+        remove_copy(copy.local.parent)
+        raise ApiError(f"{copy.name} has changed. Refresh before opening it.")
     return copy
 
 

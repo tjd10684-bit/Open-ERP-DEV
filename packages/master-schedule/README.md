@@ -207,8 +207,8 @@ button to give the columns the full width again.
 
 In API mode (the default; `OPEN_ERP_API=0` turns it off), the board snapshot, route review, production progress, history,
 work-center setup and machine-capacity changes run through the authenticated application API;
-the server rechecks board versions and source routes before writes. Shop-floor document discovery
-still uses the configured local document folder.
+the server rechecks board versions and source routes before writes. Qt also uses the API
+for [card documents](#documents-and-shop-floor-display), without a shared drive.
 
 **Board** is an operation-aware Kanban view: one card per open Standard/Release PO line
 and manufactured component job. Component jobs finish at Complete, never Invoiced or Delivered.
@@ -391,7 +391,15 @@ Assignment is a planning choice, not a dated booking or automatic schedule.
 
 ### Documents and shop-floor display
 
-**Documents...** (or double-click a card) gathers existing part/revision PDFs lazily using the
+In Qt, select a card for the drawings, travelers, PO attachments and other saved PDFs your
+role can read. **Drawing** and **Traveler** open the first matching file; the right-click
+shortcuts do the same. Double-click a file to open that one instead. A drawing does not
+require a traveler. The API checks the saved PO line or manufactured component, including
+its revision, and separates jobs even when two lines order the same part on one PO.
+The board opens a verified viewing copy. If a PDF has changed, use **Reload** in Documents;
+if the card has changed, refresh the board. Document errors do not hide card history.
+
+In Tk, **Documents...** (or double-click a card) gathers existing part/revision PDFs lazily using the
 shared document discovery helpers. Drawings come first, then travelers, then PO attachments.
 Missing drawing/traveler evidence and shared discovery warnings are shown. Open individual
 files in the OS viewer; this window does not generate or delete documents or scan folders

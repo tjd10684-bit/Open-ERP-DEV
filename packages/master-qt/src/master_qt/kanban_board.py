@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QDrag, QFont, QKeySequence, QPainter, QPen, QShortcut
@@ -24,23 +24,20 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from erp_api.client import ApiClient, LinkedInspectionCounts, RemoteBoardStore
+from erp_api.client import ApiClient, LinkedInspectionCounts, PacketSource, RemoteBoardStore
 from invoicing.packing_labels import generate_job_tag_images
-from job_traveler.document_gathering import collect_documents
 from master_schedule.board_model import (
-    FINISHED_STAGES, FIXED_STAGES, INVOICE_STAGES, BoardCard, BoardStep, StationLoad, estimated_minutes, station_loads,
-    work_center_color,
+    FINISHED_STAGES, FIXED_STAGES, INVOICE_STAGES, BoardCard, BoardDocumentKey, BoardStep, StationLoad,
+    estimated_minutes, station_loads, work_center_color,
 )
 from master_schedule.capacity import (
     assigned_machine, capacity_indicator, capacity_text, has_machine_choice, station_machines,
 )
 from master_schedule.schedule_model import PAID, OrderProgress, ScheduleRow
-from qms_common import desktop_api
 from qms_common.database import DatabaseError
-from qms_common.document_gathering import DocumentPart
-from qms_common.document_store import current_document_root
 from qms_common.documents import open_file
 
+from . import opened_files
 from .editing import add_buttons
 from .flow_layout import flow_row
 from .opening import open_local_or_alert
@@ -344,43 +341,31 @@ def linked_counts(client: ApiClient, row: ScheduleRow) -> LinkedInspectionCounts
 
 @dataclass(frozen=True)
 class CardDocuments:
-    files: tuple[tuple[str, Path], ...] = ()
+    files: tuple[PacketSource, ...] = ()
     notes: tuple[str, ...] = ()
 
-    def first(self, categories: tuple[str, ...]) -> Path | None:
-        return next((path for category, path in self.files if category in categories), None)
+    def first(self, categories: tuple[str, ...]) -> PacketSource | None:
+        return next((item for item in self.files if item.include and item.category in categories), None)
 
 
 def card_documents(client: ApiClient, card: BoardCard) -> CardDocuments:
-    """Existing drawings, travelers and PO files for a card, as the Tk board's Documents... lists them.
-
-    Records come through the API and only the folder walk is local. desktop_api is per thread, so
-    the worker thread sets its own client.
-    """
-    previous = desktop_api.current()
-    desktop_api.configure(client)
-    try:
-        row = card.row
-        gathered = collect_documents(current_document_root(), row.customer, [DocumentPart(
-            row.part_number, row.revision, row.job_id if row.is_component_job else row.line_id, row.part_build_id,
-        )], purchase_order_id=row.purchase_order_id)
-        files = sorted(
-            ((gathered.categories.get(path.resolve(), ""), path) for path in gathered.paths),
-            key=lambda item: (DOCUMENT_PRIORITY.get(item[0], 3), item[1].name.casefold()),
-        )
-    finally:
-        desktop_api.configure(previous)
+    """The workspace's saved PDFs, with drawings, travelers and PO attachments first."""
+    gathered = client.shop_board_documents(card)
+    files = sorted(gathered.documents, key=lambda item: (
+        DOCUMENT_PRIORITY.get(item.category, 3), PurePosixPath(item.path).name.casefold(),
+    ))
     notes = list(gathered.warnings)
-    if not any(category in DRAWINGS for category, _path in files):
+    categories = {item.category for item in files if item.include}
+    if categories.isdisjoint(DRAWINGS):
         notes.insert(0, NO_DRAWING)
-    if not any(category in TRAVELERS for category, _path in files):
+    if categories.isdisjoint(TRAVELERS):
         notes.insert(0, NO_TRAVELER)
     return CardDocuments(tuple(files), tuple(notes))
 
 
 @dataclass
 class CardExtras:
-    line_id: str
+    key: BoardDocumentKey
     history: list[str] = field(default_factory=list)
     history_error: str = ""
     documents: CardDocuments | None = None
@@ -388,7 +373,7 @@ class CardExtras:
 
 
 def load_extras(client: ApiClient, card: BoardCard, *, documents: bool) -> CardExtras:
-    extras = CardExtras(card.row.line_id)
+    extras = CardExtras(BoardDocumentKey.from_row(card.row))
     try:
         extras.history = RemoteBoardStore(client).history(card)
     except (RuntimeError, OSError, ValueError) as error:
@@ -877,10 +862,10 @@ class CardPanel(RequestOwner, QFrame):
         self.board = board
         self.card: BoardCard | None = None
         self.comment_shown = ""
-        self.documents: dict[str, CardDocuments] = {}
-        self.document_errors: dict[str, str] = {}
+        self.documents: dict[BoardDocumentKey, CardDocuments] = {}
+        self.document_error = ""
         self.reload_wanted = False
-        self.pending_open: tuple[str, ...] | None = None
+        self.pending_open: tuple[str, ...] | PacketSource | None = None
         self.setObjectName("cardPanel")
         self.setFixedWidth(PANEL_WIDTH)
         outer = QVBoxLayout(self)
@@ -948,7 +933,7 @@ class CardPanel(RequestOwner, QFrame):
         self.drawing = QPushButton("Drawing")
         self.drawing.clicked.connect(lambda: self.open_document(DRAWINGS))
         reload_documents = QPushButton("Reload")
-        reload_documents.setToolTip("Look for new files in the document folder.")
+        reload_documents.setToolTip("Look for new or changed files in the workspace.")
         reload_documents.clicked.connect(self.reload_documents)
         for button in (self.traveler, self.drawing, reload_documents):
             document_row.addWidget(button)
@@ -957,7 +942,7 @@ class CardPanel(RequestOwner, QFrame):
         self.document_list = QListWidget()
         self.document_list.setAccessibleName("Documents")
         self.document_list.setMaximumHeight(130)
-        self.document_list.itemDoubleClicked.connect(lambda item: self._open(item.data(Qt.ItemDataRole.UserRole)))
+        self.document_list.itemDoubleClicked.connect(lambda item: self.open_document(item.data(Qt.ItemDataRole.UserRole)))
         layout.addWidget(self.document_list)
         self.document_notes = hint("")
         layout.addWidget(self.document_notes)
@@ -975,8 +960,13 @@ class CardPanel(RequestOwner, QFrame):
     def line_id(self) -> str | None:
         return None if self.card is None else self.card.row.line_id
 
+    @property
+    def document_key(self) -> BoardDocumentKey | None:
+        return None if self.card is None else BoardDocumentKey.from_row(self.card.row)
+
     def show_card(self, card: BoardCard, *, reload_history: bool = False) -> None:
         same = card.row.line_id == self.line_id
+        changed = BoardDocumentKey.from_row(card.row) != self.document_key
         self.card = card
         row = card.row
         self.title.setText(f"{row.part_number} Rev {row.revision or '-'}")
@@ -1003,8 +993,9 @@ class CardPanel(RequestOwner, QFrame):
             self.comment_shown = row.comment or ""
             self.comment.setText(self.comment_shown)
         self.update_actions()
-        if not same:
+        if changed:
             self.pending_open = None
+            self.document_error = ""
             self.history.clear()
             self.history.addItem("Loading...")
             self._show_documents()
@@ -1057,84 +1048,107 @@ class CardPanel(RequestOwner, QFrame):
         if client is None:
             self.history.clear()
             self.history.addItem("No workspace connected.")
+            self.document_error = "No workspace connected."
+            self._show_documents()
             return
         if self.busy:
             self.reload_wanted = True
             return
-        documents = card.row.line_id not in self.documents
+        documents = self.document_key not in self.documents
         self.launch(
             lambda: load_extras(client, card, documents=documents), self._loaded, self._failed,
         )
 
     def _loaded(self, extras: CardExtras) -> None:
-        if extras.documents is not None:
-            self.documents[extras.line_id] = extras.documents
-            self.document_errors.pop(extras.line_id, None)
-        elif extras.documents_error:
-            self.document_errors[extras.line_id] = extras.documents_error
-        if self.reload_wanted or extras.line_id != self.line_id:
-            self.reload_wanted = False
-            self.load()
-            return
-        self.history.clear()
-        self.history.addItems(extras.history or [extras.history_error or "No board history yet."])
-        self._show_documents()
-        if self.pending_open is not None and extras.line_id in self.documents | self.document_errors:
-            categories, self.pending_open = self.pending_open, None
-            self.open_document(categories)
+        if not self.reload_wanted and extras.key == self.document_key:
+            if extras.documents is not None:
+                self.documents[extras.key] = extras.documents
+            self.document_error = extras.documents_error
+            self.history.clear()
+            self.history.addItems(extras.history or [extras.history_error or "No board history yet."])
+            self._show_documents()
+        self._run_pending()
 
     def _failed(self, error: Exception) -> None:
-        self.reload_wanted = False
-        self.history.clear()
-        self.history.addItem(f"Could not load: {error}")
+        if not self.reload_wanted:
+            self.history.clear()
+            self.history.addItem(f"Could not load: {error}")
+            self.document_error = str(error)
+            self._show_documents()
+        self._run_pending()
+
+    def _run_pending(self) -> None:
+        if self.reload_wanted:
+            self.reload_wanted = False
+            self.load()
+        elif self.pending_open is not None:
+            choice, self.pending_open = self.pending_open, None
+            self.open_document(choice)
 
     def _show_documents(self) -> None:
         self.document_list.clear()
-        line_id = self.line_id
-        documents = self.documents.get(line_id)
-        error = self.document_errors.get(line_id, "")
+        key = self.document_key
+        documents = self.documents.get(key) if key is not None else None
+        error = self.document_error
         if documents is None:
             self.document_notes.setText(f"Documents unavailable: {error}" if error else "Looking for documents...")
         else:
-            for category, path in documents.files:
-                item = QListWidgetItem(f"{category or 'Other'} · {path.name}")
-                item.setData(Qt.ItemDataRole.UserRole, path)
-                item.setToolTip(str(path))
+            for document in documents.files:
+                item = QListWidgetItem(f"{document.category or 'Other'} · {PurePosixPath(document.path).name}")
+                item.setData(Qt.ItemDataRole.UserRole, document)
+                item.setToolTip(document.path)
                 self.document_list.addItem(item)
-            self.document_notes.setText("\n".join(documents.notes) or "Double-click a file to open it.")
+            self.document_notes.setText("\n".join(documents.notes) or "Double-click a file to open a viewing copy.")
         self.traveler.setEnabled(documents is None or documents.first(TRAVELERS) is not None)
         self.drawing.setEnabled(documents is None or documents.first(DRAWINGS) is not None)
 
     def reload_documents(self) -> None:
-        if self.line_id is not None:
-            self.documents.pop(self.line_id, None)
-            self.document_errors.pop(self.line_id, None)
+        key = self.document_key
+        if key is not None:
+            self.pending_open = None
+            self.documents.pop(key, None)
+            self.document_error = ""
             self._show_documents()
             self.load()
 
-    def open_document(self, categories: tuple[str, ...]) -> None:
-        line_id = self.line_id
-        if line_id is None:
+    def open_document(self, choice: tuple[str, ...] | PacketSource) -> None:
+        key, client = self.document_key, self.board.client
+        if key is None:
             return
-        if line_id in self.document_errors:
-            self.board.notify(f"Documents unavailable: {self.document_errors[line_id]}", error=True)
+        if self.document_error or client is None:
+            self.board.notify(f"Documents unavailable: {self.document_error or 'No workspace connected.'}", error=True)
             return
-        documents = self.documents.get(line_id)
-        if documents is None:
-            self.pending_open = categories
-            self.load()
+        documents = self.documents.get(key)
+        if self.busy or documents is None:
+            self.pending_open = choice
+            if not self.busy:
+                self.load()
             return
-        path = documents.first(categories)
-        if path is None:
-            self.board.notify(NO_TRAVELER if categories == TRAVELERS else NO_DRAWING)
-        else:
-            self._open(path)
+        document = choice if isinstance(choice, PacketSource) else documents.first(choice)
+        if document is None:
+            self.board.notify(NO_TRAVELER if choice == TRAVELERS else NO_DRAWING)
+            return
+        name = PurePosixPath(document.path).name
 
-    def _open(self, path: Path) -> None:
-        try:
-            open_file(path)
-        except (OSError, RuntimeError) as error:
-            self.board.notify(f"Could not open {path.name}: {error}", error=True)
+        def opened(copy: opened_files.OpenedCopy) -> None:
+            if self.reload_wanted or key != self.document_key:
+                opened_files.remove_copy(copy.local.parent)
+            elif copy.sha256 != document.sha256:
+                opened_files.remove_copy(copy.local.parent)
+                self.board.notify(f"{name} has changed. Reload the documents before opening it.", error=True)
+            else:
+                try:
+                    open_file(copy.local)
+                except (OSError, RuntimeError) as error:
+                    self.board.notify(f"Could not open {name}: {error}", error=True)
+            self._run_pending()
+
+        def failed(error: Exception) -> None:
+            if not self.reload_wanted and key == self.document_key:
+                self.board.notify(f"Could not open {name}: {error}", error=True)
+            self._run_pending()
+
+        self.launch(lambda: opened_files.read_only_copy(client, document.path), opened, failed)
 
 
 class KanbanBoard(RequestOwner, QWidget):

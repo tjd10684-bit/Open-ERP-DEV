@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -26,7 +26,85 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Stopping point (2026-12-28, WORK IN PROGRESS, ADR 0029 phase 4: Quality Builder step 1,
+- **Stopping point (2026-12-29, ADR 0029 phase 4):** Continue on `wip/qb1-job-workbooks`.
+  Quality Builder, Shop Board documents, PO supporting files, Finance files and Document
+  Inbox are together on this branch. No merge to `main`, deployment or real data move.
+  **Next after approval: Part Builder's Save As drawing copy**, then Folder Cleanup,
+  Crystal Ball reports and folder moves after renames. Keep the training server unchanged
+  until a separate update is approved.
+  - Qt uploads receipts, supplier credit memos, bank evidence and invoice payment documents
+    through the [file API](./packages/erp-api/README.md#document-files). Records keep the
+    returned links. Interactive reconciliation reports download verified attachments into
+    the chosen export folder. Resolve invoice folders **after** closing the snapshot's
+    database connection: the lookup opens another connection.
+  - **Document Inbox** (`document-inbox` in `/health`) lists nested files and copies the
+    selected version to a saved part build, PO, job or contact on the API host. Removal
+    requires confirmation and a fresh check of both copies. Changed scans stay in the inbox;
+    removed originals go to the 90-day recycle area. No mapped folder is needed.
+  - **Checks:** 89 targeted tests passed. Seven authenticated scenarios also passed on
+    disposable PostgreSQL 17.11 databases (33 schema steps each), covering Qt uploads and
+    viewing, report export, Inbox permissions, version conflicts, retry and audit failure.
+    Temporary servers and data removed.
+  - **Documentation:** updated the affected READMEs, server notes, user guide and Qt tour.
+    The offscreen generator refreshed 21 Qt pages. All 49 image sizes were within 2% of
+    `v0.4.8`; legacy pages and the legacy checklist were unchanged.
+  - **Full suite:** 4,308 passed, none failed or skipped (`--workers 3`). The Qt balloon
+    draft test now opens and closes the real dialogs so cleanup runs before Scan Callout.
+    The inspection results test uses `no_shared_drive` instead of patching a removed
+    folder lookup and checks that the job has a workspace key but no local path.
+- **Previous step (ADR 0029 phase 4: PO supporting files):**
+  - Qt **Change Quantity**, **Change Due Date** and **Cancel / Review Line** use the same
+    `document_panel.file_documents` uploader as **Customer Documents**. The existing file
+    routes check access and return the actual stored names for line history. No new routes
+    or schema. A failed upload stops the line change; successful uploads stay with the PO
+    even if the change is refused. **Documents...** (open local folder) and folder moves
+    after renames are separate from attaching and opening files in the list.
+  - **Checks:** 54 targeted tests passed. All four PO attachment scenarios also passed
+    through authenticated APIs on disposable PostgreSQL 17.11 databases (33 schema steps),
+    including a partial upload, retry, filename conflict, role denial and audit. Test
+    servers and data removed.
+- **Previous step (ADR 0029: Shop Board drawings and card documents):** This finishes
+  the Qt phase 3 list; phase 4 is still in progress.
+  - `ApiClient.shop_board_documents` uses
+    [`/v1/generated/shop-board/sources`](./packages/erp-api/README.md#generated-documents)
+    (`shop-board-documents` in `/health`). The host checks the active PO line or component
+    and its revision, then lists readable PDFs. Board-only `separate_jobs=True` keeps
+    another line's traveler and a previous revision's job off the card. Packets are unchanged.
+  - Qt's `kanban_board.py` uses private viewing copies, checked against the listed version.
+    **Reload** looks again. No shared drive or desktop fallback. The panel ignores a late
+    result after a reload or card switch; document errors do not hide board history.
+  - **Checks:** 89 targeted tests passed (board, documents, permissions, packet gathering,
+    Qt, toolkit boundaries and static names). Three authenticated cases passed on disposable
+    PostgreSQL 17.11 with 33 schema steps: access and stale cards, a moved component job on
+    a release, and duplicate-part lines plus a revision change. Test servers and data removed.
+- **Previous step (2026-12-28, ADR 0029 phase 4: Quality Builder steps 2 and 3):**
+  All three steps are implemented and tested on `wip/qb1-job-workbooks`.
+  - `inspection_front_end/plan_service.py` and `erp_api/inspection_plans.py` handle
+    [reusable plans](./packages/erp-api/README.md#inspection-plans), working drawings, stock
+    and custom images. Requires `inspection-plans` in `/health`. Save checks the workbook's
+    sha256 or creates a new file; Save As never replaces one. Saving the standard plan fills
+    waiting jobs on the API host, with a separate audit entry or warning for each change.
+    Resolve records before `files._apply`; do not call the database inside its callback.
+  - Qt's `quality_files.py` shares the workspace browser and private viewing copies across
+    Plan, Inspection and In Process. Plan JSON and drafts use document-root-relative keys;
+    job JSON keeps workbook-relative links. Do not save a downloaded copy's path. Editing
+    the working PDF uses Send Back; the customer original stays in `DRAWINGS`.
+  - **Step 2 checks:** 84 targeted API, workbook, Qt, toolkit-boundary and static-name checks passed,
+    including recovery, version conflicts, viewing without a shared folder and images at
+    the top of the library. Both authenticated plan cases also passed on a disposable local
+    PostgreSQL 17.11 cluster with all 33 schema steps. No live data or training server used.
+  - **Step 3:** `master_qt/quality_results.py` uses
+    [`/v1/generated/inspection-reports`](./packages/erp-api/README.md#generated-documents)
+    (`inspection-reports` in `/health`). The API makes both reports from one reviewed job
+    version, or the asset list alone. It rechecks the version under the workbook lock inside
+    `files._apply`, after rendering. Only readable calibration PDFs are attached. Gaps reach
+    both the report and operator. The PC verifies its copies against the filed versions.
+  - **Step 3 checks:** 88 targeted tests passed, including real PDF contents, packet discovery,
+    permissions, paired rollback, stale jobs, Save As and Downloads without a shared drive.
+    Three scenarios also passed with authenticated requests on disposable PostgreSQL 17.11
+    (33 schema steps): historical evidence and gathering, access and audit, replacement and
+    rollback. The test API, cluster and workspaces were removed.
+- **Previous step (2026-12-28, ADR 0029 phase 4: Quality Builder step 1,
   job workbooks through the server):** Committed to branch `wip/qb1-job-workbooks` (not `main`;
   the training server still runs `c4182c8` from `main`). Quality Builder's move is split into
   3 steps: (1) job workbooks, (2) plans, drawings and images (`fill_waiting_jobs` moves to the
@@ -39,8 +117,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
     `save_inspection_job`. Job keys are POSIX paths relative to the document root, and the
     version is the workbook's sha256 (`document_store.file_sha256`).
   - **Qt client:** `master_qt/job_store.py` is the one doorway to server-held jobs (`read`,
-    `open_job`, `current_version`, `save`, `save_in_background`, `local_path`). Rewired:
-    `quality_builder` (Load Job lists the server's folders in `JobBrowser`), `quality_inspection`,
+    `open_job`, `current_version`, `save`, `save_in_background`). Rewired:
+    `quality_builder` (Load Job now shares `InspectionBrowser` with plans), `quality_inspection`,
     `quality_in_process`, `production_counts`, `phone_tag`, `quality_results`,
     `material_recall`, `material_planner`, `shell`, `kanban_board`, `batch_travelers`,
     `job_builder`, `master_schedule`. Load Job needs a workspace (no server, no Load Job).
@@ -64,16 +142,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
     picture returned on reconnect, and both report actions explained the folder requirement.
   - **Notes:** each server save holds the write lock about 0.2 to 1 s and writes an audit row;
     making a new job runs `rglob` under the lock; measurement saves are last-writer-wins, but
-    `current_version` catches a stale copy; `local_path` makes an API call plus a drive search
-    on the GUI thread once per load; old recovery drafts (from before this change) are refused;
+    `current_version` catches a stale copy; old recovery drafts (from before this change) are refused;
     `sync_inspection` dropped its traveler parameter; never touch the database inside a
-    `files._apply` callback. Still on the PC until steps 2 and 3: saving a plan fills waiting
-    jobs locally, and reports need this PC to see the document folder.
-  **Next (home PC):** `git fetch origin`, `git switch wip/qb1-job-workbooks`, then
-  `git pull --ff-only`. Get approval before merging to `main` or updating the training server.
-  After updating, try a traveler scan, a measurement and Material Recall on a test job
-  from a PC without the document folder. Next development step: reusable plans, drawings
-  and images, including moving `fill_waiting_jobs` to the API host.
+    `files._apply` callback. Step 2 removed the PC's folder lookup from job loading.
+  **After an approved server update:** try a traveler scan, a measurement, Material Recall
+  and both Results actions on a test job from a PC without the document folder.
 - **Stopping point (2026-12-28, ADR 0029 phase 4: material certificates):** The training server
   was updated to `201dd93` and the owner opened Material Recall from a PC; it worked. The owner's
   plan for moving the real data is in Open work ("Move the real data to the server"); it starts
@@ -132,9 +205,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   `qms_common.pdf_combine`, so `qms_common.generated_files` and `qms_common.pdf_packet` no
   longer load Tk into Qt. Differences from before: replaced files and documents deleted from
   the packet list go to the recycle area; messages show folder-relative paths; on a server,
-  packet files the role can't read are left out with a warning. Still on the PC: the Shop
-  Board card's document list (`kanban_board.card_documents`), Quality's inspection summary and
-  asset reports (`quality_results`), and the frozen Tk packet dialog. On the training server
+  packet files the role can't read are left out with a warning. Still on the PC at that point:
+  the Shop Board card's document list and Quality's reports (both since moved on the work
+  branch), and the frozen Tk packet dialog. The original phase 3 work is on the training server
   since 2026-12-28; the owner's tryout from a PC over Tailscale passed.
 
 - **0.4.8 published (2026-12-28):** The connection-code button (next bullet) reaches the other
@@ -536,12 +609,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Part Builder folder before a pricing report is saved. The focused Crystal Ball/API/shell coverage
   passed **170 tests**.
   Expense Tracker entry and overview use `RemoteExpenseStore` in API mode for purchases, bills,
-  supplier credits, and supplier/category reference data. Receipt files and CSV exports stay on
-  the desktop.
+  supplier credits, and supplier/category reference data. Qt uploads receipts and credit
+  memos through the file API; CSV exports stay on the desktop.
   All six Finance tabs now switch together in API mode: reports, planning scenarios, tax
   mappings, bank reconciliation and General Ledger (journals, reversals, source postings,
-  opening balances and period close/reopen). Bank-original uploads are handled on the API host;
-  desktop exports and linked evidence use the shared Document Folder. Standalone Finance still
+  opening balances and period close/reopen). The API host stores bank originals and Qt bank
+  evidence. Qt exports reports locally with verified copies of linked files. Standalone Finance still
   uses its configured database directly. Finance HTTP and desktop coverage passed on SQLite and
   a disposable PostgreSQL 17 instance.
   Part deletion now rechecks database and inspection-folder references and takes a pre-delete
@@ -674,11 +747,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - [ ] **Move the real data to the server (owner plan, 2026-12-28).** The shop uses all nine
   ADR 0029 phase 4 areas most weeks, so all of phase 4 comes before the move; the guard rails
   stay (version check, "not on the server yet" messages). Order: (1) phase 4 area by area:
-  certificates (**done** 2026-12-28), Quality Builder (job workbooks **tested on the work
-  branch**; next plans, drawings and images, then reports), the Shop Board's
-  drawing lookup and card documents, PO supporting files, then finance files, the inbox, Part
-  Builder's Save As drawing copy, Folder Cleanup, Crystal Ball reports, folder moves after
-  renames and phase 3's leftovers; (2) the retired marker, the Sales notes home and document
+  certificates (**done** 2026-12-28), Quality Builder (job workbooks, plans, drawings, images,
+  reports and asset lists **tested on the work branch**), Shop Board drawings and card
+  documents, PO supporting files, Finance files and Document Inbox (**tested on the work
+  branch**), then Part Builder's Save As drawing copy, Folder Cleanup, Crystal Ball reports
+  and folder moves after renames; (2) the retired marker, the Sales notes home and document
   backups with an off-server copy (cutover steps 5 to 7); (3) the way back: turn the server's
   data into a single-user SQLite workspace (module JSON exports and
   `erp_api.recovery.restore_database_from_exports`), so the shop can fall back; (4) the version
@@ -735,10 +808,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      (`HasNotPermittedNameConstraint` on the authority's name constraints; browsers weren't
      tried), while Open ERP's Python client accepts it. The guide now says so; the fix is in the
      server follow-ups below.
-  4. Don't use the other document actions while trying the server: the training copy points at
-     the shop's real document folder for them. Since 2026-12-26 the four record file lists use
-     the server's own folder through the API instead (on the training copy it holds only the
-     root marker, so they start empty).
+  4. Check the [file rollout](./docs/adr/0029-api-serves-document-files.md#rollout) against the
+     versions actually installed on **both** the PC and training server. Skip actions not
+     migrated in those versions: the training copy can still point at the shop's real document
+     folder for them. A test on this work branch is not a training-server update.
 - [ ] **Shop server follow-ups (from the first install, 2026-12-25).**
   1. **Windows refuses the server certificate.** `curl.exe` fails with `SEC_E_WRONG_PRINCIPAL`
      and .NET reports `HasNotPermittedNameConstraint` on the shop authority, while OpenSSL and
@@ -902,11 +975,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      ([ADR 0029](./docs/adr/0029-api-serves-document-files.md)), not a Samba share, so employee
      and finance files keep their roles and audit and phones can use the same routes later.
      Phases: 1 the file service and 2 the Qt record file lists are **done**; 3 generated
-     documents is **mostly done** (2026-12-28; left: the Shop Board card's document list and
-     Quality's full, summary and asset reports); 4 the rest, **in progress** (certificates
-     done, inspection job workbooks tested on the work branch; left: reusable plans, drawings
-     and images, finance files, the inbox, folder cleanup, Crystal Ball, PO supporting files,
-     Part Builder's Save As drawing copy, the board's drawing lookup and folder moves after
+     documents is **done on the work branch**, including the Shop Board card's document list;
+     4 the rest, **in progress** (certificates done, inspection jobs, plans, drawings,
+     images, reports, asset lists, Shop Board drawing lookup, PO supporting files, Finance
+     files and Document Inbox tested on the work branch; left: Part Builder's Save As
+     drawing copy, Folder Cleanup, Crystal Ball reports and folder moves after
      renames); 5 copy the Drive tree, check every hash, retire the Drive copy. Until phase 4
      is complete the remaining actions use the PC's folder, even on a server. Follow-ups found while
      building it: Shop Floor can't list the folder's top level (it counts as office files); the PC

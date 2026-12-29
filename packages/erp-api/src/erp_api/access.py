@@ -40,6 +40,8 @@ ADMIN_ROLE = "admin"
 OFFICE_ROLE = "office"
 SHOP_FLOOR_ROLE = "shop_floor"
 SHOP_FLOOR_PERMISSIONS = frozenset({"master_schedule", "inspection_front_end", "job_traveler", "time_tracker"})
+INBOX_SCREENS = ("customer_registry", "part_builder", "po_builder", "job_traveler")
+INBOX_NEEDS_SCREENS = "Needs access to Contact Registry, Part Builder, PO Builder and Job Builder."
 
 TABLES = (
     "access_settings",

@@ -582,6 +582,18 @@ def is_root_relative(link: str) -> bool:
     return bool(link) and not _is_absolute_link(link)
 
 
+def workspace_file_key(link: str) -> str:
+    """A saved link as an API file key, without resolving anything on this computer."""
+    path = PureWindowsPath(link)
+    if path.anchor or not path.parts or ".." in path.parts or ":" in link:
+        raise DocumentStoreError("Document is outside the ERP document folder.")
+    for part in path.parts:
+        if (_INVALID_CHARACTERS.search(part) or part != part.rstrip(". ") or is_system_file(part)
+                or part.split(".")[0].rstrip().upper() in _RESERVED_NAMES):
+            raise DocumentStoreError("The saved document link contains an invalid file or folder name.")
+    return path.as_posix()
+
+
 def _relative_parts(relative: str | PurePosixPath) -> tuple[str, ...]:
     parts = tuple(part for part in str(relative).replace("\\", "/").split("/") if part not in ("", "."))
     if not parts or _is_absolute_link(str(relative)) or ".." in parts:

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QGroupBox, QIn
 
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
+from erp_api.app import create_app
 from erp_api.client import ApiClient, FileEntry, RemotePurchaseOrderStore
 from erp_api.local import LocalApiServer
 from invoicing.invoice_model import Invoice
@@ -27,7 +28,8 @@ from master_qt.document_panel import DocumentList, DocumentPanel, DocumentSource
 from master_qt.invoice_builder import InvoiceBuilderPage
 from master_qt.order_lines import description_key, line_descriptions
 from master_qt.po_builder import (
-    PurchaseOrderBuilderPage, check_save_requirements, lookup_entry_unit_price, purchase_order_folder,
+    PurchaseOrderBuilderPage, check_save_requirements, file_supporting_files, lookup_entry_unit_price,
+    purchase_order_folder,
 )
 from master_qt.shell import MasterQtShell
 from master_qt.widgets import RecordPicker
@@ -37,6 +39,9 @@ from po_builder.persistence import DueDateChange, OrderAction, PurchaseOrderStor
 from po_builder.po_model import PurchaseOrder
 from qms_common import database, document_store
 from qms_common.database import create_database_file
+from qms_common.record_folders import PURCHASE_ORDER
+
+from erp_api_testkit import serving, shop_and_office
 
 
 @pytest.fixture(scope="module")
@@ -48,7 +53,7 @@ def wait_for(app, condition):
     deadline = time.monotonic() + 10
     while not condition():
         app.processEvents()
-        if time.monotonic() > deadline:
+        if time.monotonic() > deadline and not condition():
             pytest.fail("PO request did not finish")
         time.sleep(0.01)
     app.processEvents()
@@ -893,10 +898,19 @@ def test_line_actions_menu_and_right_click_act_on_the_line(app, tmp_path, monkey
             page.close()
 
 
-def test_cancel_review_line_holds_then_finalizes_with_supporting_file(app, tmp_path, monkeypatch):
+@pytest.fixture
+def po_documents(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "purchase-orders.sqlite3"))
     document_store.setup_document_root(tmp_path / "Documents")
     CustomerStore.save(Customer(name="PO Customer", customer_code="PC"))
+
+    def unavailable(_client):
+        raise document_store.DocumentRootUnavailable("This PC has no shared document folder.")
+
+    monkeypatch.setattr(ApiClient, "document_root_setting", unavailable)
+
+
+def test_cancel_review_line_holds_then_finalizes_with_supporting_file(app, po_documents, tmp_path, monkeypatch):
     order = PurchaseOrder(po_number="PO-905", customer="PO Customer", date_received="2027-01-08")
     line = order.add_line_item("PART-905", "A", 6, "2027-02-10", unit_price=2.0)
     PurchaseOrderStore.save(order)
@@ -969,10 +983,57 @@ def test_cancel_review_line_holds_then_finalizes_with_supporting_file(app, tmp_p
             page.close()
 
 
-def test_due_date_dialog_shows_history_attaches_files_and_reports_skips(app, tmp_path, monkeypatch):
-    monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "purchase-orders.sqlite3"))
-    document_store.setup_document_root(tmp_path / "Documents")
-    CustomerStore.save(Customer(name="PO Customer", customer_code="PC"))
+def test_server_cancellation_retries_partial_upload_and_records_the_stored_name(
+    app, po_documents, tmp_path, monkeypatch,
+):
+    order = PurchaseOrder(po_number="PO-CANCEL", customer="PO Customer", date_received="2027-01-08")
+    order.add_line_item("BRACKET", "A", 6, "2027-02-10")
+    PurchaseOrderStore.save(order)
+    notice = tmp_path / "notice.pdf"
+    notice.write_bytes(b"original")
+    revised = tmp_path / "updated" / notice.name
+    revised.parent.mkdir()
+    revised.write_bytes(b"revised")
+    selections = iter([[str(notice), str(revised), str(tmp_path / "missing.pdf")], [str(revised)]])
+    answers = iter(["Customer withdrew order", "CANCEL"] * 2)
+    errors = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *_: (next(selections), ""))
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_: (next(answers), True))
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args[2]))
+    monkeypatch.setattr(QMessageBox, "information", lambda *_: None)
+
+    with serving(create_app(None)) as url:
+        owner, shop, office = shop_and_office(url)
+        with pytest.raises(ValueError, match="business role"):
+            file_supporting_files(shop, order.entity_id, [notice], [], "Cancellation not recorded.")
+        assert office.record_folder(PURCHASE_ORDER, order.entity_id) is None
+        page = PurchaseOrderBuilderPage(office, "employee-1", "Employee One")
+        page.show()
+        try:
+            wait_for(app, lambda: not page.busy and not page.documents.busy and page.baseline is not None)
+            page.lines.selectRow(0)
+            page.cancel_line()
+            wait_for(app, lambda: not page.busy and not page.documents.busy)
+            assert not page.po_store.action_history(order.entity_id)
+            assert "Cancellation not recorded" in errors[0] and "missing.pdf" in errors[0]
+            assert "Supporting files already filed remain" in errors[0]
+            assert {item.name: stored_bytes(tmp_path, item) for item in page.documents.entries} == {
+                "notice.pdf": b"original", "notice-02.pdf": b"revised",
+            }
+
+            page.cancel_line()
+            wait_for(app, lambda: not page.busy and not page.documents.busy)
+            entry, = page.po_store.action_history(order.entity_id)
+            assert entry.action == "cancelled" and entry.documents == ["notice-02.pdf"]
+            assert len(errors) == 1 and len(page.documents.entries) == 2
+            uploads = [entry.target_id for entry in owner.auth_audit_history() if entry.action == "file.add"]
+            assert sorted(uploads) == sorted(item.path for item in page.documents.entries)
+        finally:
+            page.close()
+
+
+def test_due_date_dialog_shows_history_attaches_files_and_reports_skips(app, po_documents, tmp_path, monkeypatch):
     order = PurchaseOrder(po_number="PO-906", customer="PO Customer", date_received="2027-01-09")
     first = order.add_line_item("PART-906A", "A", 2, "2027-01-15")
     held = order.add_line_item("PART-906B", "B", 3, "2027-02-15")
@@ -1042,10 +1103,7 @@ def test_due_date_dialog_shows_history_attaches_files_and_reports_skips(app, tmp
             page.close()
 
 
-def test_quantity_dialog_changes_several_lines_with_history_and_keeps_prices(app, tmp_path, monkeypatch):
-    monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "purchase-orders.sqlite3"))
-    document_store.setup_document_root(tmp_path / "Documents")
-    CustomerStore.save(Customer(name="PO Customer", customer_code="PC"))
+def test_quantity_dialog_changes_several_lines_with_history_and_keeps_prices(app, po_documents, tmp_path, monkeypatch):
     order = PurchaseOrder(po_number="PO-907", customer="PO Customer", date_received="2027-01-10")
     billed = order.add_line_item("PART-907A", "A", 10, "2027-02-10", unit_price=3.0)
     second = order.add_line_item("PART-907B", "B", 5, "2027-02-11", unit_price=4.0)
@@ -1118,6 +1176,7 @@ def test_quantity_dialog_changes_several_lines_with_history_and_keeps_prices(app
             history = PurchaseOrderStore.quantity_history(order.entity_id, billed.entity_id)
             assert [(item.old_quantity, item.new_quantity, item.documents) for item in history] == [
                 (10, 12, ["revised-po.pdf"])]
+            assert page.po_store.quantity_history(order.entity_id, second.entity_id)[0].documents == ["revised-po.pdf"]
             wait_for(app, lambda: not page.documents.busy and page.documents.list.rowCount() == 2)
             assert sorted(entry.name for entry in page.documents.entries) == ["first-notice.pdf", "revised-po.pdf"]
         finally:

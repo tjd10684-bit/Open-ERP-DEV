@@ -31,7 +31,7 @@ from invoicing.persistence import InvoiceStore
 from job_traveler.persistence import JobStore, save_job_tree
 from job_traveler.traveler_factory import build_job_tree
 from erp_api.access import FULL_ACCESS
-from master_qt import kanban_board
+from master_qt import kanban_board, opened_files
 from master_qt.blanket_dialogs import BlanketCloseoutDialog, BlanketTravelerDialog
 from master_qt.connection import WorkspaceSession
 from master_qt.generated_files import GeneratedFilesDialog
@@ -44,7 +44,7 @@ from master_schedule.board_model import BoardCard, STAGES
 from master_schedule import blanket_traveler
 from master_schedule.calendar_model import INVOICE_DUE, PO_DUE, QUOTES
 from master_schedule.schedule_model import InvoiceRef, ScheduleRow
-from part_builder.folders import ensure_part_build_folder_by_id
+from part_builder.folders import ensure_part_build_folder_by_id, ensure_revision_folder
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore
@@ -1761,6 +1761,49 @@ def test_mark_paid_records_the_payment_from_its_dialog(app, shop):
             page.close()
 
 
+def test_payment_upload_and_open_use_workspace_files_without_a_shared_drive(app, shop, tmp_path, monkeypatch):
+    from master_qt.invoice_builder import InvoiceBuilderPage
+
+    root = document_store.setup_document_root(tmp_path / "ERP")
+    invoice = Invoice(invoice_number="EX-1", customer=shop.customer, purchase_order_id=shop.entity_id,
+                      customer_po_number=shop.po_number)
+    invoice.add_line_item(shop.line_items[0].entity_id, "P-1", "A", 2, 10)
+    InvoiceStore.save(invoice, as_new=True)
+    source = tmp_path / "remittance.pdf"
+    source.write_bytes(b"%PDF remittance")
+    monkeypatch.setattr(ApiClient, "document_root_setting", lambda *_: pytest.fail("Desktop folder lookup"))
+    errors, opened = [], []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args[2]))
+    monkeypatch.setattr("master_qt.invoice_builder.open_local_or_alert", lambda _, title, path, what: opened.append(path))
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        page = InvoiceBuilderPage(client)
+        try:
+            page.load_invoice(invoice.entity_id)
+            wait_for(app, lambda: not page.busy)
+            page.record_payment("2026-12-15", "Cash", str(tmp_path / "invalid.csv"))
+            wait_for(app, lambda: not page.busy)
+            assert "PDF or image" in errors[0] and not client.invoice(invoice.entity_id).paid_date
+            page.record_payment("2026-12-15", "Cash", str(source))
+            wait_for(app, lambda: not page.busy)
+            link = client.invoice(invoice.entity_id).payment_document
+            assert link == "300 FINANCE/PAYMENTS/2026/2026-12-15 - EX-1 - remittance.pdf"
+            page.open_doc.click()
+            wait_for(app, lambda: not page.busy)
+            assert opened[0].is_relative_to(tmp_path / "opened-files")
+            assert opened[0].read_bytes() == source.read_bytes() == (root / link).read_bytes()
+            source.unlink()
+            page.record_payment("2026-12-15", "Bank transfer", link)
+            wait_for(app, lambda: not page.busy)
+            updated = client.invoice(invoice.entity_id)
+            assert (updated.payment_method, updated.payment_document) == ("Bank transfer", link)
+            page.record_payment("", "", "")
+            wait_for(app, lambda: not page.busy)
+            assert not client.invoice(invoice.entity_id).payment_document and (root / link).exists()
+        finally:
+            page.close()
+
+
 def test_new_part_to_quote_order_traveler_and_scanned_invoice(app, shop, monkeypatch):
     from job_traveler.scanning import scan_payload
     from master_qt import part_builder
@@ -1846,23 +1889,109 @@ def test_new_part_to_quote_order_traveler_and_scanned_invoice(app, shop, monkeyp
 def test_board_panel_lists_card_documents(app, shop, tmp_path, monkeypatch):
     line = shop.line_items[0].entity_id
     root = document_store.setup_document_root(tmp_path / "Documents")
+    opened = []
+    monkeypatch.setattr(ApiClient, "document_root_setting", lambda *_: pytest.fail("Desktop folder lookup"))
+    monkeypatch.setattr(kanban_board, "open_file", opened.append)
     with LocalApiServer() as server:
         page, board = open_board(app, server)
         try:
             folder = ensure_part_build_folder_by_id(root, board.card_by_id(line).row.part_build_id) / "DRAWINGS"
-            folder.mkdir(exist_ok=True)
             drawing = folder / "P-1 drawing.pdf"
             drawing.write_bytes(b"%PDF-1.4")
+            board.read_only.setChecked(True)
             board.select(line)
             panel = board.panel
-            wait_for(app, lambda: panel.document_list.count() == 1)
+            panel.drawing.click()  # The lookup is still in flight.
+            wait_for(app, lambda: not panel.busy)
+            assert panel.document_list.count() == 1
             assert panel.document_list.item(0).text() == "Manufacturing Drawings · P-1 drawing.pdf"
+            assert panel.document_list.item(0).toolTip() == drawing.relative_to(root).as_posix()
             assert panel.document_notes.text() == NO_TRAVELER
             assert panel.drawing.isEnabled() and not panel.traveler.isEnabled()
-            opened = []
-            monkeypatch.setattr(kanban_board, "open_file", opened.append)
+            copy, = opened
+            assert copy.is_relative_to(opened_files.opened_files_home()) and copy.read_bytes() == drawing.read_bytes()
+
+            drawing.write_bytes(b"%PDF-1.5")
             panel.open_document(DRAWINGS)
-            assert [path.resolve() for path in opened] == [drawing.resolve()]
+            wait_for(app, lambda: not panel.busy)
+            assert opened == [copy] and "Reload" in board.undo_bar.text.text()
+            traveler = folder.parent / "TRAVELER P-1 PO PO-1.pdf"
+            traveler.write_bytes(b"%PDF-1.6")
+            panel.reload_documents()
+            wait_for(app, lambda: not panel.busy)
+            assert panel.traveler.isEnabled() and panel.document_list.count() == 2
+            panel.traveler.click()
+            panel.document_list.itemDoubleClicked.emit(panel.document_list.item(0))
+            wait_for(app, lambda: not panel.busy)
+            assert [path.read_bytes() for path in opened] == [b"%PDF-1.4", b"%PDF-1.6", b"%PDF-1.5"]
+            assert all(not path.is_relative_to(root) for path in opened)
+            drawing.unlink()
+            panel.drawing.click()
+            wait_for(app, lambda: not panel.busy)
+            assert len(opened) == 3 and "Could not open P-1 drawing.pdf" in board.undo_bar.text.text()
+        finally:
+            page.close()
+
+
+def test_board_reload_discards_old_list_and_switching_cards_discards_late_download(app, shop, tmp_path, monkeypatch):
+    first = shop.line_items[0]
+    root = document_store.setup_document_root(tmp_path / "Documents")
+    drawing = ensure_part_build_folder_by_id(root, first.part_build_id) / "DRAWINGS" / "print.pdf"
+    drawing.write_bytes(b"old")
+    other = ensure_revision_folder(root, "Acme", "BRKT", "B") / "DRAWINGS" / "print.pdf"
+    other.write_bytes(b"bracket")
+    opened = []
+    monkeypatch.setattr(kanban_board, "open_file", opened.append)
+    with LocalApiServer() as server:
+        page, board = open_board(app, server)
+        try:
+            panel = board.panel
+            board.select(first.entity_id)
+            # Finish the first read without delivering its result to Qt until after Reload.
+            panel.request.future.result(timeout=10)
+            drawing.write_bytes(b"new")
+            panel.reload_documents()
+            panel.open_document(DRAWINGS)
+            wait_for(app, lambda: not panel.busy)
+            assert [path.read_bytes() for path in opened] == [b"new"]
+            panel.drawing.click()
+            board.select(next(card.row.line_id for card in board.cards if card.row.part_number == "BRKT"))
+            panel.open_document(DRAWINGS)
+            wait_for(app, lambda: not panel.busy)
+            assert [path.read_bytes() for path in opened] == [b"new", b"bracket"]
+            assert panel.document_list.item(0).toolTip() == other.relative_to(root).as_posix()
+        finally:
+            page.close()
+
+
+def test_board_history_and_documents_fail_independently_without_a_desktop_fallback(app, shop, tmp_path, monkeypatch):
+    line = shop.line_items[0]
+    monkeypatch.setattr(ApiClient, "document_root_setting", lambda *_: pytest.fail("Desktop folder lookup"))
+    with LocalApiServer() as server:
+        page, board = open_board(app, server)
+        try:
+            panel = board.panel
+            with monkeypatch.context() as patch:
+                patch.setattr(board.client, "_features", frozenset({"generated-documents", "files"}))
+                board.select(line.entity_id)
+                wait_for(app, lambda: not panel.busy)
+                assert "Update the Open ERP server" in panel.document_notes.text()
+                assert panel.history.item(0).text() == "No board history yet."
+            panel.reload_documents()
+            wait_for(app, lambda: not panel.busy)
+            assert "No document folder" in panel.document_notes.text()
+            root = document_store.setup_document_root(tmp_path / "ERP")
+            folder = ensure_part_build_folder_by_id(root, line.part_build_id)
+            (folder / "P-1 BALLOONED.pdf").write_bytes(b"inspection drawing")
+
+            def unavailable(*_):
+                raise RuntimeError("History offline")
+
+            monkeypatch.setattr(RemoteBoardStore, "history", unavailable)
+            panel.reload_documents()
+            wait_for(app, lambda: not panel.busy)
+            assert panel.history.item(0).text() == "History offline"
+            assert panel.drawing.isEnabled() and panel.document_list.item(0).text().startswith("Inspection Drawings")
         finally:
             page.close()
 

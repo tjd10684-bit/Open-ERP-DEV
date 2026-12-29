@@ -244,12 +244,21 @@ numbers. Database snapshots include registry metadata; back up the Document Fold
 for the PDFs themselves.
 
 For private-server workspaces, update the server and desktops together. Older v1 servers
-still support invoice quantity checks, but batch traveler previews and conflict-checked
-Finance scenario saves and Qt inspection jobs require an updated server.
+still support invoice quantity checks, but batch traveler previews, conflict-checked
+Finance scenario saves, Qt inspection jobs and plans, Shop Board documents and Document
+Inbox require an updated server.
+
+Qt files receipts, credit memos, bank evidence and invoice payment documents through the
+workspace API. Interactive reconciliation reports include verified copies in the export
+folder you choose. **Database > Document Inbox...** can file scans to a part build, PO,
+job or contact without a shared drive. It asks before recycling originals and keeps any
+scan whose contents or filed copy changed.
 
 In Qt, right-click a part in Master Schedule or Job Builder and choose **Open in Part Builder...**
 to open that revision. On the [Shop Board](./packages/master-schedule/README.md#shop-board),
-click a card to slide its details into view or drag it without opening the panel.
+click a card to slide its details into view or drag it without opening the panel. **Drawing**,
+**Traveler** and the card's PDF list open verified viewing copies through the workspace API.
+No shared drive is needed. Use **Reload** to pick up new or changed PDFs.
 
 In Qt Job Builder, **Batch Travelers + PDFs...** previews the open PO and generates traveler
 PDFs for ready lines and manufactured components. Creating or updating a traveler also prepares
@@ -259,10 +268,13 @@ replacing an existing plan, measurements or production counts. Inspection
 workbooks and new traveler folders use part + PO/release names, not quantity/due date, with
 stable internal IDs preventing collisions. See [Quality Builder](./packages/inspection-front-end/README.md).
 
-Qt Quality Builder opens and saves inspection jobs through the workspace's API. **Load Job**
-browses that workspace's document folder, not arbitrary files on the PC. A measuring station
-can record results without a shared drive. Editing reusable plans, viewing linked drawings
-and images, and generating inspection reports still require access to the files on the PC.
+Qt Quality Builder opens and saves inspection jobs and reusable plans through the workspace's
+API. **Load Job** and **Load Plan** browse that workspace's document folder. Use **Part Number**
+to start from a saved part and make a working copy of its drawing. QC can edit plans, assign
+images and fill waiting jobs without a shared drive. A measuring station can view the drawings
+and images, record measurements and generate [inspection reports and asset lists](./packages/inspection-front-end/README.md#results)
+the same way. The API files the PDFs beside the job; the PC gets verified copies in
+`Downloads\Open ERP - Inspection Reports`.
 
 In Qt [Invoice Builder](./packages/invoicing/README.md), **Gather Documents...** lets you
 check whole categories or individual PDFs. **Combine and Open** saves a new version in the

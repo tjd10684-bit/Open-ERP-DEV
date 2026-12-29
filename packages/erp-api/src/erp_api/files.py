@@ -3,7 +3,7 @@
 Clients name a document by its path inside the document folder, such as
 ``100 CUSTOMERS/EX - Example/PARTS/P-1/REV A/DRAWINGS/P-1.pdf``. The routes list a folder, give a
 file's details, download it, add a file, send back a changed file, make a folder, rename or move,
-and delete, and find or make a saved record's own folder (part build, PO, job or employee). Nothing
+and delete, find or make a saved record's folder and file loose documents from the inbox. Nothing
 is overwritten or lost: an added file whose name is taken gets a numbered name
 (``-02``), sending back a change needs the version (sha256) the person downloaded, and deleted or
 replaced files go to the folder's recycle area for 90 days (``document_store.move_to_recycle``).
@@ -42,25 +42,30 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from crystal_ball.pricing import PRICING_FOLDER
+from customer_registry.folders import ensure_customer_folder_by_id
 from employee_registry.folders import ensure_employee_folder
 from employee_registry.persistence import EmployeeStore
 from inspection_front_end.job_service import is_job_workbook
+from inspection_front_end.plan_service import is_plan_workbook
 from inspection_tools.certificates import CALIBRATION_CERTIFICATES_FOLDER
 from job_traveler.folders import ensure_job_folder_by_id
 from material_certificates.persistence import LABELS_FOLDER
 from part_builder.folders import ensure_part_build_folder_by_id
 from po_builder.folders import ensure_purchase_order_folder_by_id
 from qms_common.database import DatabaseError, begin_write, get_database_target, open_connection
+from qms_common.document_records import INBOX_TYPES
 from qms_common.document_store import (
-    CUSTOMERS_FOLDER, DRAWINGS_FOLDER, FINANCE_FOLDER, INSPECTION_PLAN_FOLDER, JOBS_FOLDER, MATERIAL_CERTS_FOLDER,
-    MAX_DOCUMENT_BYTES, PRODUCTION_FOLDER, PROGRAMS_FOLDER, RECYCLE_FOLDER_NAME, TEMPLATES_FOLDER,
+    CUSTOMERS_FOLDER, DRAWINGS_FOLDER, FINANCE_FOLDER, INBOX_FOLDER, INSPECTION_PLAN_FOLDER, JOBS_FOLDER,
+    MATERIAL_CERTS_FOLDER, MAX_DOCUMENT_BYTES, PRODUCTION_FOLDER, PROGRAMS_FOLDER, RECYCLE_FOLDER_NAME, TEMPLATES_FOLDER,
     DocumentRootNotConfigured, DocumentRootUnavailable, DocumentStoreError, current_document_root, ensure_folder,
-    file_sha256, is_system_file, move_to_recycle, publish_staged, purge_recycle, rename_no_overwrite, safe_file_name,
-    sanitize_component, to_absolute,
+    file_sha256, is_system_file, list_documents, move_to_recycle, publish_staged, purge_recycle, rename_no_overwrite,
+    safe_file_name, sanitize_component, to_absolute,
 )
-from qms_common.record_folders import EMPLOYEE, JOB, PART_BUILD, PURCHASE_ORDER, locate_record_folder
+from qms_common.documents import suggested_folder
+from qms_common.record_folders import CUSTOMER, EMPLOYEE, JOB, PART_BUILD, PURCHASE_ORDER, locate_record_folder
 
 from . import accounts, audit, auth, server_routes
+from .access import INBOX_NEEDS_SCREENS, INBOX_SCREENS
 from .server_routes import (
     ADMIN, CERTS, CRYSTAL_BALL, CUSTOMERS, EMPLOYEES, EXPENSES, FINANCE, INVOICES, JOBS, METROLOGY, ORDERS,
     PART_BUILDER, PLANNER, QUALITY, QUOTES, SCHEDULE, TOOLING,
@@ -242,6 +247,15 @@ class RecordFolderOut(BaseModel):
     created: bool
 
 
+class InboxFileIn(RecordFolderIn):
+    path: str = Field(min_length=1, max_length=1024)
+
+
+class InboxRecycleIn(BaseModel):
+    path: str = Field(min_length=1, max_length=1024)
+    filed_path: str = Field(min_length=1, max_length=1024)
+
+
 def _detail(kind: str, message: str, **extra: object) -> dict[str, object]:
     return {"error": kind, "message": message, **extra}
 
@@ -415,11 +429,19 @@ def _entry(name: str, path: Path) -> FileEntryOut:
     )
 
 
+def _info(root: Path, target: Path) -> FileInfoOut:
+    entry = _entry(target.name, target)
+    return FileInfoOut(
+        **entry.model_dump(), path=_relative(root, target),
+        sha256=file_sha256(target) if entry.kind == "file" else None,
+    )
+
+
 def _version(value: str | None) -> str:
     text = (value or "").strip().removeprefix("W/").strip('"').lower()
     if len(text) != _SHA256_LENGTH or any(char not in "0123456789abcdef" for char in text):
         raise HTTPException(428, _detail(
-            "version_required", "Send back changes with the version (If-Match sha256) you downloaded.",
+            "version_required", "Include the document version (If-Match sha256) you received.",
         ))
     return text
 
@@ -518,6 +540,23 @@ def _download_name(name: str) -> str:
     return f"attachment; filename*=utf-8''{quoted}" if quoted != name else f'attachment; filename="{name}"'
 
 
+def _publish_add(
+    root: Path, folder: Path, name: str, staged: Path, sha256: str, record: Callable[[list[str]], None],
+) -> SavedFileOut:
+    size = staged.stat().st_size
+    published = publish_staged(staged, folder, name, sha256)
+    saved = SavedFileOut(path=_relative(root, published.path), sha256=sha256, size=size, created=not published.reused)
+    if published.reused:
+        raise _Unchanged(saved)
+    # The numbered name is only known once published, so a failed record removes the new file.
+    try:
+        record([saved.path])
+    except BaseException:
+        published.path.unlink(missing_ok=True)
+        raise
+    return saved
+
+
 def _employee_folder(root: Path, employee_id: str) -> Path:
     employee = EmployeeStore.load(employee_id)
     if employee is None:
@@ -527,6 +566,7 @@ def _employee_folder(root: Path, employee_id: str) -> Path:
 
 # A saved record's own folder: the area it is expected in and how it is made on first use.
 _RECORDS: dict[str, tuple[Area, Callable[[Path, str], Path]]] = {
+    CUSTOMER: (OFFICE_FILES, ensure_customer_folder_by_id),
     PART_BUILD: (PART_FILES, ensure_part_build_folder_by_id),
     PURCHASE_ORDER: (ORDER_FILES, ensure_purchase_order_folder_by_id),
     JOB: (PART_FILES, ensure_job_folder_by_id),
@@ -554,12 +594,52 @@ def _record_path(role: accounts.AccessRole | None, root: Path, folder: Path, lev
     return "/".join(parts)
 
 
+def _ensure_record_path(
+    request: Request, role: accounts.AccessRole | None, root: Path, body: RecordFolderIn,
+) -> tuple[str, bool]:
+    ensure = _record_area(role, body.record_type, WRITE)
+    existing = locate_record_folder(root, body.record_type, body.record_id)
+    if existing is not None:
+        # Check a moved folder before its maker restores any missing subfolders.
+        _record_path(role, root, existing, WRITE)
+    # The folder makers link the folder on their own connection, before _apply takes the write lock.
+    path = _record_path(role, root, ensure(root, body.record_id), WRITE)
+    if role is not None and existing is None:
+        _apply(request, role, "file.make_folder", lambda record: record([path]))
+    return path, existing is None
+
+
+def _inbox_source(role: accounts.AccessRole | None, root: Path, path: str, level: str) -> Path:
+    parts, source = _locate(root, path)
+    if len(parts) < 2 or parts[0] != INBOX_FOLDER or source != root.joinpath(*_parts(path)):
+        raise _invalid("Select a file inside the Document Inbox.")
+    _require(role, root, source, parts, level)
+    if not source.is_file():
+        raise _not_found(path)
+    return source
+
+
+def _check_inbox_version(path: Path, expected: str) -> None:
+    current = file_sha256(path)
+    if current != expected:
+        raise HTTPException(412, _detail(
+            "changed", "The document has changed. The inbox file was kept. Refresh before filing again.",
+            sha256=current,
+        ))
+
+
 def register(app: FastAPI, *, server: bool) -> None:
     """Add the file routes. On a server they are registered before the shared routes, as they check
     each path's area themselves (see server_routes)."""
 
     def role_of(request: Request) -> accounts.AccessRole | None:
         return auth.require_role(request) if server else None
+
+    def inbox_role(request: Request) -> accounts.AccessRole | None:
+        role = role_of(request)
+        if role is not None and not all(role.allows(screen) for screen in INBOX_SCREENS):
+            raise HTTPException(403, _detail("forbidden", INBOX_NEEDS_SCREENS))
+        return role
 
     @app.get("/v1/files/list")
     def list_folder(request: Request, path: Annotated[str, Query(max_length=1024)] = "") -> FolderListOut:
@@ -594,11 +674,7 @@ def register(app: FastAPI, *, server: bool) -> None:
             _require(role, root, target, parts, READ)
             if not parts or not target.exists():
                 raise _not_found(path)
-            entry = _entry(target.name, target)
-            return FileInfoOut(
-                **entry.model_dump(), path="/".join(parts),
-                sha256=file_sha256(target) if entry.kind == "file" else None,
-            )
+            return _info(root, target)
 
     @app.get("/v1/files/content")
     def download(request: Request, path: Annotated[str, Query(min_length=1, max_length=1024)]) -> StreamingResponse:
@@ -664,23 +740,11 @@ def register(app: FastAPI, *, server: bool) -> None:
 
         with _file_errors():
             root, parts = await run_in_threadpool(prepare)
-            staged, sha256, size = await _receive(request, root)
+            staged, sha256, _size = await _receive(request, root)
             try:
                 def change(record: Callable[[list[str]], None]) -> SavedFileOut:
                     folder = ensure_folder(root, "/".join(parts[:-1])) if len(parts) > 1 else root
-                    published = publish_staged(staged, folder, parts[-1], sha256)
-                    saved = SavedFileOut(
-                        path=_relative(root, published.path), sha256=sha256, size=size, created=not published.reused,
-                    )
-                    if published.reused:
-                        raise _Unchanged(saved)
-                    # The numbered name is only known once published, so a failed record removes the new file.
-                    try:
-                        record([saved.path])
-                    except BaseException:
-                        published.path.unlink(missing_ok=True)
-                        raise
-                    return saved
+                    return _publish_add(root, folder, parts[-1], staged, sha256, record)
 
                 saved = await run_in_threadpool(_apply, request, role, "file.add", change)
             finally:
@@ -707,6 +771,10 @@ def register(app: FastAPI, *, server: bool) -> None:
                 raise HTTPException(409, _detail(
                     "inspection_job", "Inspection jobs are changed only in Quality Builder, so your copy was not "
                     "sent. Make the change in Quality Builder instead.",
+                ))
+            if is_plan_workbook(target):
+                raise HTTPException(409, _detail(
+                    "inspection_plan", "Use Save Plan in Quality Builder to change a reusable inspection plan.",
                 ))
             return root, parts, target, server_routes.signed_in_name(request) or ""
 
@@ -855,13 +923,88 @@ def register(app: FastAPI, *, server: bool) -> None:
         """A saved record's folder, made where Open ERP files that record on first use."""
         role = role_of(request)
         with _file_errors():
-            ensure = _record_area(role, body.record_type, WRITE)
+            path, created = _ensure_record_path(request, role, _root(), body)
+        response.status_code = 201 if created else 200
+        return RecordFolderOut(path=path, created=created)
+
+    @app.get("/v1/files/inbox")
+    def inbox_files(request: Request) -> list[FileInfoOut]:
+        """One recursive listing, including the versions used to open and file the selection."""
+        role = inbox_role(request)
+        with _file_errors():
             root = _root()
-            existed = locate_record_folder(root, body.record_type, body.record_id) is not None
-            # The folder makers link the folder in their own database connection, which would wait
-            # forever on a change's open transaction, so a new folder is recorded once it is made.
-            path = _record_path(role, root, ensure(root, body.record_id), WRITE)
-            if role is not None and not existed:
-                _apply(request, role, "file.make_folder", lambda record: record([path]))
-        response.status_code = 200 if existed else 201
-        return RecordFolderOut(path=path, created=not existed)
+            parts, inbox = _locate(root, INBOX_FOLDER)
+            if inbox != root / INBOX_FOLDER:
+                raise _invalid("The Document Inbox cannot be a link to another folder.")
+            database = _database_file()
+            _require(role, root, inbox, parts, READ, database)
+            entries = []
+            for path in list_documents(inbox):
+                if path.resolve() != path or _sealed(root, path, path.relative_to(root).parts, database):
+                    continue
+                if path.is_file():
+                    entries.append(_info(root, path))
+            return entries
+
+    @app.post("/v1/files/inbox/file")
+    def file_from_inbox(
+        body: InboxFileIn, request: Request, response: Response, if_match: Annotated[str | None, Header()] = None,
+    ) -> SavedFileOut:
+        """Copy the listed version into the saved record's folder without removing the inbox original."""
+        role = inbox_role(request)
+        expected = _version(if_match)
+        if body.record_type not in INBOX_TYPES.values():
+            raise _invalid("Choose a part build, purchase order, job or contact.")
+        with _file_errors():
+            root = _root()
+            source = _inbox_source(role, root, body.path, READ)
+            if source.stat().st_size > MAX_FILE_BYTES:
+                raise _too_large()
+            staged = root / f"{_STAGED_PREFIX}{uuid4().hex}.tmp"
+            try:
+                shutil.copy2(source, staged)
+                _check_inbox_version(staged, expected)
+                path, _created = _ensure_record_path(request, role, root, body)
+                folder = suggested_folder(root / path, source)
+                name = safe_file_name(source.name)
+
+                def change(record: Callable[[list[str]], None]) -> SavedFileOut:
+                    parts, target = _locate(root, _relative(root, folder / name))
+                    if target != folder / name or _within(folder, root / INBOX_FOLDER):
+                        raise _invalid("Choose a record folder outside the inbox without redirected files.")
+                    _require(role, root, target, parts, WRITE)
+                    _check_inbox_version(_inbox_source(role, root, body.path, READ), expected)
+                    return _publish_add(root, folder, name, staged, expected, record)
+
+                saved = _apply(request, role, "file.add", change)
+            finally:
+                staged.unlink(missing_ok=True)
+        response.status_code = 201 if saved.created else 200
+        return saved
+
+    @app.post("/v1/files/inbox/recycle")
+    def recycle_inbox_file(
+        body: InboxRecycleIn, request: Request, if_match: Annotated[str | None, Header()] = None,
+    ) -> DeletedOut:
+        """On confirmation, recycle only while both copies still match the filed version."""
+        role = inbox_role(request)
+        expected = _version(if_match)
+        with _file_errors():
+            root = _root()
+            by = server_routes.signed_in_name(request)
+
+            def change(record: Callable[[list[str]], None]) -> DeletedOut:
+                source = _inbox_source(role, root, body.path, MANAGE)
+                parts, filed = _locate(root, body.filed_path)
+                _require(role, root, filed, parts, READ)
+                if not filed.is_file() or _within(filed, root / INBOX_FOLDER):
+                    raise _invalid("The filed copy was not found outside the inbox. The inbox file was kept.")
+                _check_inbox_version(filed, expected)
+                _check_inbox_version(source, expected)
+                path = _relative(root, source)
+                record([path])
+                return DeletedOut(path=path, recycled=move_to_recycle(root, path, reason="filed", by=by))
+
+            deleted = _apply(request, role, "file.delete", change)
+        _tidy(root)
+        return deleted

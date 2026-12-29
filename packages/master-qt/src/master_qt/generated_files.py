@@ -1,8 +1,4 @@
-"""Destination and confirmation helpers for generated convenience copies (Qt port of qms_common.generated_files).
-
-``generate_documents`` is the API flow: the API makes and files the documents, and this PC keeps
-copies. The older helpers below it make documents on this PC, for screens not moved to it yet.
-"""
+"""The API makes and files the documents; this PC keeps verified convenience copies."""
 
 from __future__ import annotations
 
@@ -18,10 +14,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QFileDialog, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from erp_api.client import ApiClient, ApiError, DocumentExistsError, GeneratedFile, is_folder_problem
-from qms_common.database import DatabaseError
-from qms_common.document_store import (
-    PATH_LIMIT, DocumentStoreError, copy_into_folder, current_document_root, sanitize_component,
-)
+from qms_common.document_store import DocumentStoreError, copy_into_folder, sanitize_component
 from qms_common.documents import downloads_folder, open_file
 
 from .widgets import colors_for
@@ -79,13 +72,15 @@ def generate_documents(
     failed: Callable[[Exception], None],
     cancelled: Callable[[], None],
     replace: bool = False,
+    companion: str = "",
 ) -> None:
     """Have the API make documents and file them in the ERP, then download this PC's copies.
 
     ``file(replace)`` asks the API to make and file them; ``run(action, done)`` runs ``action`` in
     the background and sends its failures to the screen. If they are already filed, the person is
     asked before replacing them. If the ERP folder cannot be used and ``outside`` is given, the
-    person may choose a PDF on this PC instead, and ``outside(path)`` saves an unfiled copy there.
+    person may choose a PDF on this PC instead, and ``outside(path)`` saves an unfiled copy there
+    and, with ``companion``, a second PDF of that name beside it. Both are confirmed together.
     ``after`` runs in the background once the documents are saved, such as recording a quote as
     sent. ``finished`` gets the result; the downloaded copies are removed once it returns, so it
     must copy any it keeps (``show_generated`` copies them to Downloads).
@@ -108,7 +103,8 @@ def generate_documents(
                 for index, item in enumerate(made):
                     target = folder / str(index) / PurePosixPath(item.path).name
                     target.parent.mkdir()
-                    client.download_file(item.path, target)
+                    if client.download_file(item.path, target) != item.sha256:
+                        raise ApiError(f"{target.name} changed before it could be copied. Refresh and try again.")
                     local.append(target)
             except (ApiError, OSError) as error:
                 problem = str(error) or type(error).__name__
@@ -117,9 +113,10 @@ def generate_documents(
             shutil.rmtree(folder, ignore_errors=True)
             raise
 
-    def save_outside(path: Path) -> Delivered[T]:
-        outside(path)  # type: ignore[misc]
-        return Delivered((path,), (), after())
+    def save_outside(paths: tuple[Path, ...]) -> Delivered[T]:
+        assert outside is not None
+        outside(paths[0])
+        return Delivered(paths, (), after())
 
     def done(result: Delivered[T] | _Exists | _FolderProblem) -> None:
         if isinstance(result, _Exists):
@@ -128,19 +125,19 @@ def generate_documents(
                 generate_documents(
                     page, client, run, title=title, replace_title=replace_title, filename=filename, file=file,
                     outside=outside, after=after, finished=finished, failed=failed, cancelled=cancelled,
-                    replace=True,
+                    replace=True, companion=companion,
                 )
             else:
                 cancelled()
             return
         if isinstance(result, _FolderProblem):
-            path = _choose_outside(page, title, replace_title, result.message, filename)
-            if isinstance(path, Exception):
-                failed(path)
-            elif path is None:
+            paths = _choose_outside(page, title, replace_title, result.message, filename, companion)
+            if isinstance(paths, Exception):
+                failed(paths)
+            elif paths is None:
                 cancelled()
             else:
-                run(lambda: save_outside(path), done)
+                run(lambda: save_outside(paths), done)
             return
         try:
             finished(result)
@@ -152,9 +149,9 @@ def generate_documents(
 
 
 def _choose_outside(
-    page: QWidget, title: str, replace_title: str, message: str, filename: str,
-) -> Path | Exception | None:
-    """The PDF on this PC the person chooses when the ERP folder cannot be used; None if they stop."""
+    page: QWidget, title: str, replace_title: str, message: str, filename: str, companion: str,
+) -> tuple[Path, ...] | Exception | None:
+    """The PDFs to save on this PC when the ERP folder cannot be used; None if the person stops."""
     if not _ask(
         page, title,
         f"The ERP document folder could not be used:\n{message}\n\n"
@@ -172,9 +169,10 @@ def _choose_outside(
     path = path if path.suffix else path.with_suffix(".pdf")
     if path.suffix.lower() != ".pdf":
         return ValueError("Choose a PDF filename ending in .pdf.")
-    if path.exists() and not _ask(page, replace_title, f"Replace the existing generated document(s)?\n\n{path.name}"):
-        return None
-    return path
+    paths = (path, path.with_name(companion)) if companion else (path,)
+    if companion and paths[0] == paths[1]:
+        return ValueError("The two PDFs need different filenames.")
+    return paths if confirm_generated_replacement(page, replace_title, paths) else None
 
 
 def show_generated(
@@ -194,61 +192,6 @@ def show_generated(
         parent, title, delivered.local, downloads_subfolder=downloads_subfolder, erp_message=delivered.location,
         details=details, open_output=open_output, saved_to=delivered.saved_to,
     ) is not None
-
-
-def generated_destination(
-    parent: QWidget, title: str, resolve: Callable[[Path], Path], filename: str,
-    *, extension: str, filter: str,
-) -> tuple[Path, bool] | None:
-    """Choose the ERP output automatically, with an explicit Save As fallback.
-
-    Call inside ``api_context(client)`` so the document root is the signed-in workspace's.
-    """
-    result = resolve_destination(resolve, filename, extension)
-    return choose_destination(parent, title, result, extension=extension, filter=filter)
-
-
-def resolve_destination(
-    resolve: Callable[[Path], Path], filename: str, extension: str,
-) -> tuple[Path, str]:
-    """Resolve the workspace path, leaving any Save As prompt to the GUI thread."""
-    stem = filename.removesuffix(extension)
-    safe_filename = sanitize_component(stem, limit=len(stem)) + extension
-    try:
-        root = current_document_root().resolve()
-        folder = resolve(root).resolve()
-        if not folder.is_relative_to(root):
-            raise DocumentStoreError("The generated document folder is outside the ERP document folder.")
-        target = folder / safe_filename
-        if len(str(target)) > PATH_LIMIT:
-            raise DocumentStoreError(
-                "The generated document path exceeds the Windows path limit. Choose a shorter location."
-            )
-        return target, ""
-    except (DatabaseError, DocumentStoreError, OSError, ValueError) as error:
-        return _documents_folder() / safe_filename, str(error) or type(error).__name__
-
-
-def choose_destination(
-    parent: QWidget, title: str, result: tuple[Path, str], *, extension: str, filter: str,
-) -> tuple[Path, bool] | None:
-    target, error = result
-    if not error:
-        return target, True
-    if not _ask(
-        parent, title,
-        f"The ERP document folder could not be used:\n{error}\n\n"
-        "Choose another location instead? This will not create an ERP copy.",
-    ):
-        return None
-    destination, _filter = QFileDialog.getSaveFileName(
-        parent, title, str(target), filter,
-        options=QFileDialog.Option.DontConfirmOverwrite,
-    )
-    if not destination:
-        return None
-    path = Path(destination)
-    return (path if path.suffix else path.with_suffix(extension)), False
 
 
 def confirm_generated_replacement(parent: QWidget, title: str, paths: Sequence[Path]) -> bool:

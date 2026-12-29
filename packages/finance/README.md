@@ -28,9 +28,11 @@ reversals, reviewed cash postings, opening balances, and period close/reopen. Wi
 Finance keeps its standalone database workflow.
 
 The API host stores and verifies original bank imports in its configured Document Folder.
-CSV/PDF exports are created on the desktop; interactive report packets and bank evidence copied
-from the desktop require access to that same shared Document Folder. Without access, interactive
-reports explain which supporting documents could not be included.
+In Qt, **Transaction > Attach Evidence...** uploads a copy to `300 FINANCE/RECEIPTS/<year>`
+and saves the returned link on the transaction. If someone changed the transaction, refresh
+before trying again. The upload does not overwrite the previous evidence.
+CSV, PDF and interactive report exports stay where you choose on the desktop. Qt downloads
+supporting files through the API; it does not need a mapped drive.
 
 ### General Ledger
 
@@ -291,7 +293,8 @@ the in-progress state and unknown balances. Older readable recovery exports rema
    evidence and must **not** be summed as additional money. This is a supporting bank
    review, not a finished cash-basis tax return or approved deduction-category packet.
 
-**Statements > Interactive Report...** creates a new portable folder for the chosen statement.
+**Reports > Interactive Report...** in Qt (**Statements > Interactive Report...** in the
+standalone screen) creates a new portable folder for the chosen statement.
 Open `report.html` in a browser to see bank transactions beside their matched purchases
 and invoices; expand a purchase to see its item lines, tax, shipping and receipt link.
 Partial, changed and unresolved matches remain visible. Matched invoices show their
@@ -299,8 +302,9 @@ paid status and, when available, saved invoice PDFs and payment documents. Bank
 import filenames and hashes are shown, with links to retained originals that pass
 hash verification. Missing or changed originals are flagged rather than included.
 
-The folder includes copies of linked documents inside the ERP document folder and a
-`printable.pdf` with the report summary followed by available PDFs and images. The
+The export includes a `documents` folder with one copy per distinct file content and a
+`printable.pdf` with the report summary followed by available PDFs and images. Qt verifies
+each download; the standalone screen copies from its configured document folder. The
 HTML button opens it in a PDF viewer for printing; it does not print automatically.
 Supported additional document types are copied and linked but cannot be included in
 the printable PDF. Verified statement PDFs are included; CSVs are linked but not printed.

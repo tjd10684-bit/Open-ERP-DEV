@@ -68,6 +68,13 @@ def ensure_customer_folder(root: Path, customer: Customer) -> Path:
     return ensure_record_folder(root, CUSTOMER, customer.entity_id, default_customer_folder(customer))
 
 
+def ensure_customer_folder_by_id(root: Path, customer_id: str) -> Path:
+    saved = customers().load(customer_id)
+    if saved is None:
+        raise DocumentStoreError("This contact is no longer in the database.")
+    return ensure_customer_folder(root, saved)
+
+
 def customer_folder_relative(root: Path, customer: Customer) -> PurePosixPath:
     """Where the customer's folder is now, or will be created; creates nothing."""
     existing = locate_record_folder(root, CUSTOMER, customer.entity_id)

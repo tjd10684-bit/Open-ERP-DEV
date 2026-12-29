@@ -172,7 +172,7 @@ def test_open_document_folder_offers_setup_until_one_exists(app, workspace, tmp_
         window.close()
 
 
-def test_document_inbox_collects_and_files_into_a_part_folder(app, workspace, tmp_path, answers, monkeypatch):
+def test_document_inbox_collects_and_files_into_a_part_folder(app, workspace, tmp_path, answers, opened, monkeypatch):
     _server, client = workspace
     root = document_store.setup_document_root(tmp_path / "ERP")
     CustomerStore.save(Customer(name="Example Co", customer_code="EX"))
@@ -183,25 +183,93 @@ def test_document_inbox_collects_and_files_into_a_part_folder(app, workspace, tm
     warnings, errors = [], []
     monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, text: warnings.append(text))
     monkeypatch.setattr(QMessageBox, "critical", lambda _parent, _title, text: errors.append(text))
-    dialog = DocumentInboxDialog(None, client, root)
+    monkeypatch.setattr(ApiClient, "document_root_setting", lambda *_: pytest.fail("Desktop folder lookup"))
+    dialog = DocumentInboxDialog(None, client)
     try:
+        wait_for(app, lambda: not dialog.busy)
         dialog.collect([drawing, tmp_path])
+        wait_for(app, lambda: not dialog.busy)
         assert warnings == [f"{tmp_path.name} is a folder; add the files inside it."]
         assert dialog.files.topLevelItemCount() == 1 and drawing.exists()
-        wait_for(app, lambda: dialog.records.count() == 1)
         dialog.search.setText("missing")
         assert dialog.records.count() == 0
-        dialog.search.clear()
+        dialog.search.setText("example 200")
+        assert dialog.records.count() == 1
         dialog.records.setCurrentRow(0)
+        dialog.files.topLevelItem(0).setSelected(True)
+        dialog.open_selected()
+        wait_for(app, lambda: not dialog.busy)
+        assert opened[0].is_relative_to(tmp_path / "opened-files")
+        assert opened[0].read_bytes() == drawing.read_bytes()
+        answers.append(False)
+        dialog.file_selected()
+        wait_for(app, lambda: not dialog.busy)
+        assert (root / "900 INBOX" / drawing.name).read_bytes() == drawing.read_bytes()
+        assert dialog.files.topLevelItemCount() == 1
         dialog.files.topLevelItem(0).setSelected(True)
         answers.append(True)
         dialog.file_selected()
-        wait_for(app, lambda: dialog.status.text().startswith("Filed 1 file(s)") or errors)
+        wait_for(app, lambda: not dialog.busy)
+        assert dialog.status.text().startswith("Filed 1 file(s)")
         assert errors == [] and dialog.files.topLevelItemCount() == 0
-        filed = list(root.rglob("EX-200 drawing.pdf"))
-        assert len(filed) == 1 and "EX-200" in str(filed[0].relative_to(root))
+        filed, = (root / "100 CUSTOMERS").rglob("*.pdf")
+        assert filed.parent.name == "DRAWINGS" and filed.name == drawing.name
+        recycled, = (root / document_store.RECYCLE_FOLDER_NAME).rglob("*.pdf")
+        assert recycled.read_bytes() == filed.read_bytes() == drawing.read_bytes()
     finally:
         dialog.close()
+
+
+def test_inbox_from_shell_keeps_failed_and_changed_scans_during_confirmation(app, workspace, tmp_path, monkeypatch):
+    server, client = workspace
+    root = document_store.setup_document_root(tmp_path / "ERP")
+    CustomerStore.save(Customer(name="Former Supplier", customer_code="OLD", inactive=True))
+    nested = root / "900 INBOX" / "Scans"
+    nested.mkdir()
+    for name in ("stable.pdf", "changed.pdf", "stale.pdf"):
+        (nested / name).write_bytes(b"original")
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, text: warnings.append(text))
+    monkeypatch.setattr(ApiClient, "document_root_setting", lambda *_: pytest.fail("Desktop folder lookup"))
+
+    def confirm(_parent, _title, text, *_args):
+        assert "Not added: 900 INBOX/Scans/stale.pdf" in text
+        (nested / "changed.pdf").write_bytes(b"new during confirmation")
+        return QMessageBox.StandardButton.Yes
+
+    def review(dialog):
+        wait_for(app, lambda: not dialog.busy)
+        dialog.kind.setCurrentText("Purchase Order")
+        dialog.kind.setCurrentText("Contact")
+        wait_for(app, lambda: not dialog.busy)
+        assert dialog.records.count() == 1 and "(inactive)" in dialog.records.item(0).text()
+        dialog.records.setCurrentRow(0)
+        assert dialog.files.topLevelItemCount() == 3
+        dialog.files.selectAll()
+        (nested / "stale.pdf").write_bytes(b"new before filing")
+        dialog.file_selected()
+        wait_for(app, lambda: not dialog.busy)
+        assert dialog.status.text().startswith("Filed 2 file(s)")
+        assert {dialog.files.topLevelItem(i).text(0) for i in range(dialog.files.topLevelItemCount())} == {
+            "Scans/stale.pdf", "Scans/changed.pdf",
+        }
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    monkeypatch.setattr(DocumentInboxDialog, "exec", review)
+    window = shell(tmp_path, server, client)
+    try:
+        monkeypatch.setattr(window, "with_document_root", lambda *_: pytest.fail("Inbox should not need a mapped root"))
+        window.show_document_inbox()
+        assert len(warnings) == 2 and "Not added" in warnings[0] and "Could not remove" in warnings[1]
+        assert (nested / "stale.pdf").read_bytes() == b"new before filing"
+        assert (nested / "changed.pdf").read_bytes() == b"new during confirmation"
+        destination = root / "100 CUSTOMERS" / "OLD - Former Supplier"
+        assert {p.name: p.read_bytes() for p in destination.glob("*.pdf")} == {
+            "changed.pdf": b"original", "stable.pdf": b"original",
+        }
+    finally:
+        window.close()
 
 
 def test_folder_cleanup_renames_orphans_and_settles_the_monthly_reminder(app, workspace, tmp_path, answers, monkeypatch):

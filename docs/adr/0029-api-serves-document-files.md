@@ -1,6 +1,6 @@
 # ADR 0029: The Open ERP API serves the document folder
 
-**Status:** Accepted; phases 1 and 2 built, phase 3 mostly built, phase 4 in progress (2026-12-28)
+**Status:** Accepted; phases 1 through 3 built on the work branch, phase 4 in progress
 **Date:** 2026-12-26
 **Builds on:** ADR 0020 (app-managed document storage), ADR 0025 (one API for every client)
 **Replaces:** the network-share option in HANDOFF's "Decide file security"
@@ -40,18 +40,42 @@ it either. The API already checks every request and records every change.
 Files are limited to 500 MB. An added file never replaces another: a taken name gets `-02`, `-03`.
 
 6. **The API makes generated documents.** Quotes, cut sheets, tool build sheets, invoices,
-   packing labels, travelers and document packets are drawn by the API from saved records and
+   packing labels, travelers, inspection reports, asset lists and document packets are drawn by the API and
    filed in their usual place (`/v1/generated`, `erp_api.generated`). It asks before replacing a
    file, and the old one goes to the recycle area. If the document folder can't be used, the
    person may **Save on this PC only**: the API sends the document back without filing it. For a
    packet, the API lists the saved PDFs the role can read, the person checks the ones to
    include, and the API combines only files it gathered that haven't changed since.
-7. **Inspection jobs are records, not editable downloads.** The API keeps the `.xlsx` file
+7. **Inspection jobs and reusable plans are records, not editable downloads.** The API keeps the `.xlsx` file
    and exchanges the plan, batch, parts, measurements and documents as JSON through
    [`/v1/inspection-jobs`](../../packages/erp-api/README.md#inspection-jobs). Clients need
    neither Excel nor a desktop UI toolkit to work with a job. The folder-relative path names
    the job; the workbook's sha256 identifies the version. Excel copies are for viewing only:
-   Send Back refuses to replace an inspection job. Make changes in Quality Builder.
+   Send Back refuses to replace a job or reusable plan. Make changes in Quality Builder.
+   [`/v1/inspection-plans`](../../packages/erp-api/README.md#inspection-plans) requires the
+   version read to update a plan. Saving the standard plan fills matching waiting jobs on
+   the host, independently, so one locked job does not undo the plan or other jobs.
+   Plan JSON uses document-root-relative keys for drawings and images. Workbooks and job
+   JSON keep workbook-relative links. Private viewing copies never become those links.
+   A clean customer drawing stays untouched; edit a separate working copy with Send Back.
+   Results names the job and the version reviewed. The API renders the full and summary
+   reports from one snapshot and files both or neither. It checks that the job is still
+   current before publishing the pair or a separate asset list. A recorded link is not
+   permission to attach a file: only readable PDFs in the calibration certificate area qualify.
+8. **The Shop Board opens viewing copies.** The API checks the saved PO line or component
+   and its part revision before gathering existing PDFs. It checks each file's actual area.
+   The board lists paths separately even if two files have identical bytes, and opens only
+   a download matching the listed version. **Reload** checks for changes. The board neither
+   generates documents nor offers edits back to the workspace.
+9. **Finance records keep workspace links.** Qt uploads receipts, credit memos, bank evidence
+   and payment documents before saving the link returned by the API. A refused record edit
+   does not delete the upload. Interactive reconciliation reports are local exports: copy
+   verified downloads into the export, check bank originals against their recorded hashes
+   and warn about missing or changed files rather than searching the PC for replacements.
+10. **Inbox filing copies first.** The API files the selected version to a saved part build,
+    PO, job or contact. Only after confirmation may it recycle the inbox original, and only
+    if both the original and the filed copy still match that version. A failed filing or
+    a newer scan must not lose the original.
 
 ## Rollout
 
@@ -59,18 +83,20 @@ Files are limited to 500 MB. An added file never replaces another: a taken name 
 2. **Done (2026-12-26):** the Qt record file lists: Part Builder drawings, PO Builder customer
    documents, Job Builder job documents and Employee Registry files (`master_qt.document_panel`,
    `master_qt.opened_files`).
-3. **Mostly done (2026-12-28):** generated documents (decision 6). Still on the PC: the Shop
-   Board card's document list and Quality's full, summary and asset reports. The frozen Tk
-   screens keep their own packet dialog.
-4. **In progress (2026-12-28):** the rest, one area at a time. Done: material certificates
+3. **Done on the work branch:** generated documents and the Qt Shop Board card's document
+   list (decisions 6 and 8). The frozen Tk screens keep their own packet dialog.
+4. **In progress:** the rest, one area at a time. Done: material certificates
    (registering, New Material Line, Open PDF and Material Label go through the API; labels are
    filed in a `Labels` folder beside the certificate, which Material Library may write).
    Quality Builder step 1 is built: the API opens, prepares and saves job workbooks, including
    traveler sync, certificate attachments, production counts and Material Recall links.
-   Step 2 moves reusable plans, filling waiting jobs, drawings and images; step 3 moves
-   inspection reports and asset lists. Other areas left: the board's drawing lookup and card documents, PO
-   supporting files, finance files, the inbox, Part Builder's Save As drawing copy, folder
-   cleanup, Crystal Ball reports and folder moves after renames.
+   Step 2 is built on the work branch: reusable plans, filling waiting jobs, drawings and images.
+   Step 3 is tested on the same branch: full and summary inspection reports and asset lists.
+   Shop Board drawing lookup and PO supporting files are tested on that branch too. The Qt
+   line actions upload through the PO's existing file routes before recording the change.
+   Finance files and Document Inbox (decisions 9 and 10) are tested on the work branch.
+   Areas left: Part Builder's Save As drawing copy, Folder Cleanup, Crystal Ball reports
+   and folder moves after renames.
 5. Copy the Drive tree to the server, check every file's hash, and retire the Drive copy.
 
 ## Consequences
@@ -83,7 +109,7 @@ Files are limited to 500 MB. An added file never replaces another: a taken name 
 - Server documents need their own backup; the nightly timer covers the database only.
 - Job details, counts and recovered results use version checks. Routine measurement saves
   replace the whole job without a version check: use one measuring station per job at a time.
-- Until phase 4 is complete, actions not yet moved still use the PC's folder. Saving a plan
-  there cannot fill jobs in a different server folder. Opening a waiting job checks for a
-  matching plan on the API host. Load Job and Material Recall's **Rebuild Index** see only
-  the workspace's folder; neither imports workbooks from a PC.
+- Until phase 4 is complete, actions not yet moved still use the PC's folder. Opening a
+  waiting job also checks for a matching plan on the API host. **Load Job**, **Load Plan**
+  and Material Recall's **Rebuild Index** see only the workspace's folder; they do not import
+  workbooks from a PC.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 import math
 import os
@@ -11,7 +13,9 @@ from qms_common.company_profile import CompanyProfile, load_company_profile, log
 from qms_common.inspection_documents import FULL_REPORT_SUBJECT, SUMMARY_REPORT_SUBJECT, gauge_uses, measurement_gauges
 from qms_common.inspection_documents import is_full_report as is_full_report
 
-from .excel_storage import ExcelStorageError, attribute_result_text, load_workbook_data, tolerance_limits
+from .excel_storage import (
+    ExcelStorageError, InspectionWorkbook, attribute_result_text, load_workbook_data, tolerance_limits,
+)
 from .asset_report import asset_list_story, gauged_measurements
 from .report_paths import default_report_path as default_report_path
 from .report_paths import default_summary_report_path as default_summary_report_path
@@ -33,7 +37,7 @@ def generate_report(
 
     Certificates that cannot be attached are noted in the PDF and appended to ``warnings``.
     """
-    return _build_report(job_path, output_path, company, full=True, warnings=warnings)
+    return write_report(load_workbook_data(job_path), Path(job_path), output_path, company, full=True, warnings=warnings)
 
 
 def generate_summary_report(
@@ -42,10 +46,14 @@ def generate_summary_report(
     company: CompanyProfile | None = None,
 ) -> Path:
     """Create the summary report: only the lot's front-page information."""
-    return _build_report(job_path, output_path, company, full=False, warnings=None)
+    return write_report(load_workbook_data(job_path), Path(job_path), output_path, company, full=False)
 
 
-def _build_report(job_path, output_path, company, *, full, warnings):
+def write_report(
+    inspection: InspectionWorkbook, source_path: Path, output_path: str | Path | None, company: CompanyProfile | None,
+    *, full: bool, warnings: list[str] | None = None, certificate_path: Callable[[str], Path] | None = None,
+) -> Path:
+    """Render a full or summary PDF from the same job snapshot, using the host's certificate access rules."""
     company = company if company is not None else load_company_profile()
     try:
         from reportlab.lib import colors
@@ -68,8 +76,6 @@ def _build_report(job_path, output_path, company, *, full, warnings):
             "PDF report generation requires the reportlab package."
         ) from exc
 
-    source_path = Path(job_path)
-    inspection = load_workbook_data(source_path)
     if output_path:
         destination = Path(output_path)
     elif full:
@@ -185,7 +191,7 @@ def _build_report(job_path, output_path, company, *, full, warnings):
     certificates: list[Path] = []
     if full:
         if gauged_measurements(inspection):
-            certificates, notes = _calibration_certificates(inspection)
+            certificates, notes = _calibration_certificates(inspection, certificate_path)
             if warnings is not None:
                 warnings.extend(notes)
             if certificates:
@@ -221,7 +227,9 @@ def _staging_path(destination: Path) -> Path:
         return Path(stream.name)
 
 
-def _calibration_certificates(inspection) -> tuple[list[Path], list[str]]:
+def _calibration_certificates(
+    inspection: InspectionWorkbook, certificate_path: Callable[[str], Path] | None,
+) -> tuple[list[Path], list[str]]:
     """The exact certificate PDFs recorded with this batch's measurements, plus notes for any not on file."""
     import fitz
     from qms_common.database import DatabaseError
@@ -244,30 +252,37 @@ def _calibration_certificates(inspection) -> tuple[list[Path], list[str]]:
     notes = [f"No calibration certificate PDF is on file for asset {tag}." for tag in sorted(missing)]
     if not links:
         return [], notes
-    try:
-        root = current_document_root()
-    except DocumentStoreError as error:
-        return [], notes + [
-            f"Calibration certificates for assets {', '.join(sorted(set().union(*links.values())))} "
-            f"could not be attached: {error}"
-        ]
+    if certificate_path is None:
+        try:
+            certificate_path = partial(to_absolute, current_document_root())
+        except DocumentStoreError as error:
+            return [], notes + [
+                f"Calibration certificates for assets {', '.join(sorted(set().union(*links.values())))} "
+                f"could not be attached: {error}"
+            ]
     certificates: list[Path] = []
     for link, tags in sorted(links.items()):
         assets = ", ".join(sorted(tags))
         try:
-            path = to_absolute(root, link)
+            path = certificate_path(link)
         except DocumentStoreError as error:
             notes.append(f"Calibration certificate for asset {assets} could not be attached: {error}")
             continue
         if not path.is_file():
             notes.append(f"Calibration certificate for asset {assets} is missing: {path.name}")
             continue
+        problem = ""
         try:
             with fitz.open(path) as source:
-                if source.needs_pass or not source.page_count:
-                    raise ValueError("the PDF is password protected or has no pages")
-        except (OSError, RuntimeError, ValueError) as error:
-            notes.append(f"Calibration certificate for asset {assets} could not be attached: {error}")
+                if not source.is_pdf:
+                    problem = "the file is not a PDF"
+                elif source.needs_pass or not source.page_count:
+                    problem = "the PDF is password protected or has no pages"
+        except (OSError, RuntimeError, ValueError):
+            # A PDF reader error can contain the host's absolute path.
+            problem = f"the PDF could not be read: {path.name}"
+        if problem:
+            notes.append(f"Calibration certificate for asset {assets} could not be attached: {problem}")
             continue
         if path not in certificates:
             certificates.append(path)

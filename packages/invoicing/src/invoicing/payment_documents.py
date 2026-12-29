@@ -1,8 +1,15 @@
 """Filing customer payment documents."""
 
+from pathlib import Path
+
 from qms_common.document_store import (
     copy_into_folder, current_document_root, ensure_folder, make_link, payments_folder, resolve_link, to_relative,
 )
+
+
+def check_payment_document(source: Path) -> None:
+    if source.suffix.lower() not in {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}:
+        raise ValueError("Select a PDF or image for the payment document.")
 
 
 def file_payment_document(link: str, paid_date: str, invoice_number: str) -> str:
@@ -14,8 +21,7 @@ def file_payment_document(link: str, paid_date: str, invoice_number: str) -> str
     source = resolve_link(link, root)
     if not source.is_file():
         raise ValueError(f"The payment document cannot be found:\n{source}")
-    if source.suffix.lower() not in {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}:
-        raise ValueError("Select a PDF or image for the payment document.")
+    check_payment_document(source)
     if to_relative(root, source) is not None:
         return make_link(source, root)
     folder = ensure_folder(root, payments_folder(paid_date))

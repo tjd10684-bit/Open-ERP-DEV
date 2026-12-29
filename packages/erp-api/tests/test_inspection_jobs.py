@@ -1,15 +1,19 @@
 """Inspection jobs through the API: made, found, read and saved as JSON, only over the version read."""
 
 from dataclasses import replace
+from pathlib import PurePosixPath
 
 import pytest
+from openpyxl import load_workbook
 
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
 from erp_api import accounts
-from erp_api.client import ApiClient, ApiError, InspectionJobChangedError
+from erp_api.client import ApiClient, ApiError, InspectionJobChangedError, InspectionPlanChangedError
 from erp_api.local import LocalApiServer
-from inspection_front_end.modules.excel_storage import Characteristic, InspectionPlan, create_plan_workbook
+from inspection_front_end.modules.excel_storage import (
+    Characteristic, Document, InspectionPlan, Measurement, create_plan_workbook, create_workbook,
+)
 from inspection_front_end.modules.general_inspection import get_inspection_filename
 from job_traveler import po_review
 from job_traveler.scanning import SCAN_PREFIX
@@ -204,3 +208,127 @@ def test_server_jobs_need_quality_builder_and_part_file_access(auth_api_url, ser
         line_id=line.entity_id, customer="Example",
     ).sha256 == made.sha256
     assert _job_audit(owner) == before
+
+
+def test_older_job_server_does_not_accept_a_plan_save(local_client, local_root, monkeypatch):
+    build, *_ = _line()
+    blank = local_client.inspection_plan_for_part(build.entity_id)
+    monkeypatch.setattr(local_client, "_features", frozenset({"inspection-jobs"}))
+    with pytest.raises(ApiError, match="cannot keep inspection plans yet"):
+        local_client.save_inspection_plan(PLAN, blank.path)
+    assert not (local_root / blank.path).exists()
+
+
+def test_server_plan_fills_only_waiting_jobs_and_audits_each_change(auth_api_url, server_root):
+    owner, shop, office = shop_and_office(auth_api_url)
+    build, order, line, _job, _traveler = _line()
+    waiting = shop.prepare_inspection_job(po_id=order.entity_id, line_id=line.entity_id)
+    batch = waiting.workbook.batch
+    batch.parts_cut = 4
+    waiting.workbook.documents.append(Document("D-1", batch.batch_id, "Certificate", "cert.pdf"))
+    shop.save_inspection_job(waiting.path, waiting.workbook, waiting.sha256)
+    folder = (server_root / waiting.path).parent
+    measured = folder / "P-1 INSPECTION PO 1002.xlsx"
+    create_workbook(measured, replace(waiting.workbook, measurements=[
+        Measurement("M-1", batch.batch_id, "part-1", 1, result="PASS"),
+    ]))
+    original = measured.read_bytes()
+    damaged = folder / "Incomplete INSPECTION PO 1003.xlsx"
+    damaged.write_bytes(b"not a workbook")
+
+    blank = office.inspection_plan_for_part(build.entity_id)
+    assert blank.sha256 is None and blank.plan == replace(PLAN, characteristics=[])
+    alternate = office.save_inspection_plan(PLAN, name="Trial.xlsx")
+    assert not alternate.filled and not shop.inspection_job(waiting.path).workbook.plan.characteristics
+    saved = office.save_inspection_plan(PLAN, blank.path)
+    assert saved.filled == (waiting.path,)
+    assert len(saved.problems) == 1 and damaged.name in saved.problems[0] and str(server_root) not in saved.problems[0]
+    assert measured.read_bytes() == original
+    opened = shop.inspection_job(waiting.path)
+    assert opened.workbook.plan == PLAN and opened.line_id == line.entity_id
+    assert opened.workbook.batch.parts_cut == 4 and opened.workbook.documents == waiting.workbook.documents
+    assert ("inspection_job.plan", waiting.path) in _job_audit(owner)
+    assert {entry.target_id for entry in owner.auth_audit_history() if entry.action == "inspection_plan.save"} == {
+        saved.path, alternate.path,
+    }
+    assert shop.inspection_plan_for_part(build.entity_id).sha256 == saved.sha256
+    _refused(lambda: shop.save_inspection_plan(PLAN, waiting.path, opened.sha256), 400, "invalid")
+    _refused(lambda: shop.inspection_plan(waiting.path), 409, "document")
+    assert shop.inspection_job(waiting.path).sha256 == opened.sha256
+
+
+def test_versioned_legacy_plan_keeps_its_metadata_sheets_and_portable_links(local_client, local_root, tmp_path):
+    client = local_client
+    build, order, line, _job, _traveler = _line()
+    waiting = client.prepare_inspection_job(po_id=order.entity_id, line_id=line.entity_id)
+    folder = PurePosixPath(waiting.path).parent
+    key = folder / "INSPECTION PLAN" / get_inspection_filename("A")
+    path = local_root / key
+    create_plan_workbook(path, replace(PLAN, plan_created="2025-01-01", plan_notes="Keep these"))
+    workbook = load_workbook(path)
+    workbook.create_sheet("Extra")["A1"] = "Keep me"
+    workbook.save(path)
+    workbook.close()
+    original = client.inspection_plan_for_part(build.entity_id)
+    assert original.path == key.as_posix()
+    pdf = folder / "working.pdf"
+    (local_root / pdf).write_bytes(b"drawing")
+    image = (key.parent / "missing.png").as_posix()
+    change = replace(PLAN, inspection_pdf=pdf.as_posix(), characteristics=[replace(PLAN.characteristics[0], image=image)])
+    saved = client.save_inspection_plan(change, original.path, original.sha256)
+    reread = client.inspection_plan(saved.path)
+    assert reread.plan == replace(change, plan_created="2025-01-01", plan_notes="Keep these")
+    assert reread.sha256 == document_store.file_sha256(path)
+    workbook = load_workbook(path)
+    assert workbook["Extra"]["A1"].value == "Keep me"
+    workbook.close()
+    job_plan = client.inspection_job(waiting.path).workbook.plan
+    assert job_plan.inspection_pdf == "working.pdf"
+    assert job_plan.characteristics[0].image == "INSPECTION PLAN/missing.png"
+    with pytest.raises(InspectionPlanChangedError):
+        client.save_inspection_plan(PLAN, original.path, original.sha256)
+    with pytest.raises(InspectionPlanChangedError):
+        client.save_inspection_plan(PLAN)
+    copy = tmp_path / "copy.xlsx"
+    sha256 = client.download_file(saved.path, copy)
+    _refused(lambda: client.replace_file(saved.path, copy, sha256), 409, "inspection_plan")
+    assert client.inspection_plan(saved.path) == reread
+
+
+def test_server_plan_assets_roles_and_safe_destinations(auth_api_url, server_root, monkeypatch, tmp_path):
+    _owner, shop, office = shop_and_office(auth_api_url)
+    build, *_ = _line()
+    part = shop.inspection_plan_for_part(build.entity_id)
+    original = PurePosixPath(part.path).parent
+    revision = original.with_name("REV A - relocated")
+    (server_root / original).rename(server_root / revision)
+    source = revision / "DRAWINGS" / "clean.pdf"
+    (server_root / source).write_bytes(b"original")
+    assert shop.inspection_plan_for_part(build.entity_id).drawings == (source.as_posix(),)
+    working = shop.inspection_drawing(PLAN, source.as_posix())
+    assert not working.existing and "BALLOONED" in working.path
+    (server_root / working.path).write_bytes(b"annotated")
+    assert shop.inspection_drawing(PLAN, source.as_posix()).existing
+    second = shop.inspection_drawing(PLAN, source.as_posix(), new_copy=True)
+    assert second.path != working.path and (server_root / second.path).read_bytes() == b"original"
+    assert (server_root / working.path).read_bytes() == b"annotated"
+    assert (server_root / source).read_bytes() == b"original"
+    stock = shop.inspection_images()
+    assert stock.images and not stock.can_upload
+    assert shop.inspection_images(part=PLAN).can_upload
+    misplaced = f"{stock.folder}/not a part drawing.pdf"
+    (server_root / misplaced).write_bytes(b"not a working drawing")
+    _refused(lambda: shop.save_inspection_plan(replace(PLAN, inspection_pdf=misplaced)), 400, "invalid")
+    _refused(lambda: shop.save_inspection_plan(replace(PLAN, inspection_pdf=source.as_posix())), 400, "invalid")
+    _refused(lambda: office.save_inspection_plan(PLAN, name="../other.xlsx"), 400, "invalid")
+    _refused(lambda: office.save_inspection_plan(PLAN, str(tmp_path / "other.xlsx")), 400, "invalid")
+    _refused(lambda: office.save_inspection_plan(replace(PLAN, inspection_pdf="../private.pdf")), 400, "invalid")
+    saved = shop.save_inspection_plan(replace(PLAN, inspection_pdf=working.path))
+    assert saved.plan.inspection_pdf == working.path
+    assert PurePosixPath(saved.path).parent == revision and not (server_root / original).exists()
+    monkeypatch.setattr(accounts, "SHOP_FLOOR_PERMISSIONS", frozenset({"master_schedule"}))
+    _refused(lambda: shop.inspection_plan(saved.path), 403, "forbidden")
+    _refused(lambda: shop.inspection_plan_for_part(build.entity_id), 403, "forbidden")
+    _refused(lambda: shop.save_inspection_plan(PLAN, saved.path, saved.sha256), 403, "forbidden")
+    _refused(lambda: shop.inspection_images(), 403, "forbidden")
+    _refused(lambda: shop.inspection_drawing(PLAN, source.as_posix()), 403, "forbidden")

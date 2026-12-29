@@ -1,6 +1,16 @@
-"""Record lookups for local document workflows. Keep standalone module imports lazy."""
+"""Record lookups for document workflows. Keep standalone module imports lazy."""
 
-from . import desktop_api
+from . import desktop_api, record_folders
+
+# Document Inbox labels and the corresponding stored record types.
+CUSTOMER = "Contact"
+PART_BUILD = "Part Build"
+PURCHASE_ORDER = "Purchase Order"
+JOB = "Job"
+INBOX_TYPES = {
+    PART_BUILD: record_folders.PART_BUILD, PURCHASE_ORDER: record_folders.PURCHASE_ORDER,
+    JOB: record_folders.JOB, CUSTOMER: record_folders.CUSTOMER,
+}
 
 
 def customers():
@@ -57,3 +67,32 @@ def job_summaries(purchase_order_id: str | None = None) -> list[dict]:
     if purchase_order_id is None:
         return JobStore.list_summaries()
     return JobStore.list_for_purchase_order(purchase_order_id)
+
+
+def record_choices(kind: str) -> list[tuple[str, str]]:
+    """(record id, label) pairs for the records files can be filed to."""
+    if kind == CUSTOMER:
+        return [
+            (row["id"], (f"{row['customer_code']} - {row['name']}" if row["customer_code"] else row["name"])
+             + (" (inactive)" if row["status"] == "Inactive" else ""))
+            for row in customers().list_summaries()
+        ]
+    if kind == PART_BUILD:
+        return [
+            (row["id"], f"{row['part_number']}  REV {row['revision'] or '-'}  |  {row['customer']}"
+             + (f"  |  {row['description']}" if row["description"] else ""))
+            for row in builds().list_summaries()
+        ]
+    if kind == PURCHASE_ORDER:
+        return [
+            (row["id"], f"PO {row['display_number']}  |  {row['customer']}  |  {row['order_type']}"
+             f"  |  received {row['date_received']}")
+            for row in orders().list_summaries()
+        ]
+    if kind == JOB:
+        return [
+            (row["id"], f"PO {row['display_po_number']}  |  {row['part_number']} REV {row['revision'] or '-'}"
+             f"  |  QTY {row['quantity']}  |  due {row['due_date']}  |  {row['customer']}")
+            for row in job_summaries()
+        ]
+    raise ValueError(f"Unknown record type: {kind}")

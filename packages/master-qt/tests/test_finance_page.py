@@ -44,6 +44,7 @@ from master_qt.shell import MasterQtShell
 from master_qt.widgets import colors_for
 from po_builder.po_model import PurchaseOrder
 from qms_common import database
+from qms_common.document_store import setup_document_root
 
 
 @pytest.fixture(scope="module")
@@ -62,7 +63,7 @@ def wait_for(app, page):
     deadline = time.monotonic() + 10
     while page.busy:
         app.processEvents()
-        if time.monotonic() > deadline:
+        if time.monotonic() > deadline and page.busy:
             pytest.fail("Finance API request did not finish")
         time.sleep(0.01)
     app.processEvents()
@@ -73,7 +74,7 @@ def wait_for_finance_children(app, page):
     children = (page.tax_page, page.reconciliation_page, page.ledger_page)
     while page.busy or any(child.busy for child in children):
         app.processEvents()
-        if time.monotonic() > deadline:
+        if time.monotonic() > deadline and (page.busy or any(child.busy for child in children)):
             pytest.fail("A Finance child-page API request did not finish")
         time.sleep(0.01)
     app.processEvents()
@@ -788,7 +789,7 @@ def test_reconciliation_menus_require_a_workspace(app):
         page.close()
 
 
-def test_reconciliation_menus_follow_selection_and_save_notes(app, workspace, supply_statement, monkeypatch):
+def test_reconciliation_menus_follow_selection_and_save_notes(app, workspace, supply_statement, monkeypatch, tmp_path):
     store, account, purchase = supply_statement
     page = FinancePage(workspace)
     page.resize(1329, 761)
@@ -823,6 +824,27 @@ def test_reconciliation_menus_follow_selection_and_save_notes(app, workspace, su
         wait_for_finance_children(app, page)
         period = store.periods(account)[0]["id"]
         assert store.report(period)["entries"][0]["notes"] == "Checked receipt"
+        root = setup_document_root(tmp_path / "Finance Documents")
+        source = tmp_path / "notice.txt"
+        source.write_bytes(b"Bank evidence")
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(source), ""))
+        monkeypatch.setattr("erp_api.client.locate_document_root", lambda *_: pytest.fail("Desktop folder lookup"))
+        panel.entries.selectRow(0)
+        transaction["Attach Evidence..."].trigger()
+        wait_for_finance_children(app, page)
+        entry = store.report(period)["entries"][0]
+        assert entry["notes"] == "Checked receipt"
+        assert entry["evidence"].endswith(" - Bank evidence - notice.txt")
+        assert (root / entry["evidence"]).read_bytes() == source.read_bytes()
+        panel.entries.selectRow(0)
+        store.annotate(entry["id"], "Newer note", entry["evidence"], entry["token"])
+        source.write_bytes(b"Different evidence")
+        transaction["Attach Evidence..."].trigger()
+        wait_for_finance_children(app, page)
+        assert "changed since preview" in panel.status.text()
+        current = store.report(period)["entries"][0]
+        assert (current["notes"], current["evidence"]) == ("Newer note", entry["evidence"])
+        assert (root / entry["evidence"]).read_bytes() == b"Bank evidence"
     finally:
         page.close()
 
@@ -1086,6 +1108,11 @@ def test_reconciliation_link_review_and_report_exports_use_workspace_api(
 ):
     reconciliation, account_id, purchase = supply_statement
     today = date.today()
+    setup_document_root(tmp_path / "Finance Documents")
+    receipt = tmp_path / "receipt.txt"
+    receipt.write_bytes(b"Saved supplier receipt")
+    purchase.receipt = workspace.file_receipt(receipt, today.isoformat(), "Qt Reconciliation Supplier")
+    RemoteExpenseStore(workspace).save(purchase)
     page = FinancePage(workspace)
     try:
         wait_for_finance_children(app, page)
@@ -1134,25 +1161,19 @@ def test_reconciliation_link_review_and_report_exports_use_workspace_api(
             rows = list(csv.reader(stream))
         assert any(row[0] == "MATCH_DETAIL_NOT_ADDITIONAL_MONEY" for row in rows)
 
-        from finance import reconciliation_html
-
-        generated = tmp_path / "report" / "report.html"
-        calls = []
-
-        def create_report(identity, destination, **kwargs):
-            calls.append((identity, destination, kwargs))
-            return generated
-
-        monkeypatch.setattr(reconciliation_html, "create_reconciliation_report", create_report)
+        monkeypatch.setattr("erp_api.client.locate_document_root", lambda *_: pytest.fail("Desktop folder lookup"))
         monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(tmp_path))
         opened = []
         monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True)
         monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
         reconciliation_commands(panel)["Reports"]["Interactive Report..."].trigger()
         wait_for_finance_children(app, page)
-        assert calls and calls[0][0] == reconciliation.periods(account_id)[0]["id"]
-        assert calls[0][1] == tmp_path
+        generated, = tmp_path.glob("Reconciliation */report.html")
         assert [Path(value) for value in opened] == [generated]
+        assert "Receipt</a>" in generated.read_text(encoding="utf-8")
+        copied, = (generated.parent / "documents").iterdir()
+        assert copied.read_bytes() == receipt.read_bytes()
+        assert (generated.parent / "printable.pdf").is_file()
     finally:
         page.close()
 

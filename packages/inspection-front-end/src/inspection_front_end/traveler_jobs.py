@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
@@ -197,14 +197,22 @@ def sync_traveler_inspection(
     return target, "Inspection job created from the saved plan."
 
 
+def plan_path(folder: Path, revision: str) -> Path:
+    """Prefer the revision folder, but keep an existing plan in its older subfolder."""
+    name = get_inspection_filename(revision)
+    if Path(name).name != name or "\\" in name:
+        raise ValueError("The revision cannot contain a folder separator.")
+    current, older = folder / name, folder / INSPECTION_PLAN_FOLDER / name
+    return older if not current.exists() and older.is_file() else current
+
+
 def saved_plan(folder: Path, part_number: str, revision: str, customer: str) -> InspectionPlan | None:
     """The part's saved inspection plan, or None while QC has not saved one with characteristics."""
-    name = get_inspection_filename(revision)
-    path = next((path for path in (folder / name, folder / INSPECTION_PLAN_FOLDER / name) if path.is_file()), None)
-    if path is None:
+    path = plan_path(folder, revision)
+    if not path.is_file():
         return None
-    plan = load_plan_workbook(path)
-    if (plan.part_number, plan.revision, plan.customer) != (part_number, revision, customer):
+    plan = load_plan_workbook(path, reusable_only=True)
+    if part_key(plan.customer, plan.part_number, plan.revision) != part_key(customer, part_number, revision):
         raise ValueError(f"Inspection plan does not match the traveler part/customer/revision:\n{path}")
     return plan if plan.characteristics else None
 
@@ -251,7 +259,9 @@ def adopt_waiting_plan(path: Path, inspection: InspectionWorkbook | None = None)
     return plan is not None and adopt_plan(path, plan)
 
 
-def fill_waiting_jobs(folder: Path, plan: InspectionPlan) -> tuple[list[Path], list[str]]:
+def fill_waiting_jobs(
+    folder: Path, plan: InspectionPlan, *, adopt: Callable[[Path, InspectionPlan], bool] = adopt_plan,
+) -> tuple[list[Path], list[str]]:
     """After QC saves a plan, add it to the part folder's jobs still waiting for one: (filled, problems)."""
     if folder.name.casefold() == INSPECTION_PLAN_FOLDER.casefold():
         folder = folder.parent
@@ -263,7 +273,7 @@ def fill_waiting_jobs(folder: Path, plan: InspectionPlan) -> tuple[list[Path], l
         if path.name.startswith("~$"):
             continue
         try:
-            if adopt_plan(path, plan):
+            if adopt(path, plan):
                 filled.append(path)
         except (BadZipFile, ExcelStorageError, KeyError, OSError, SyntaxError, ValueError) as error:
             # Missing archive entries raise KeyError; both ElementTree and lxml parse errors are SyntaxErrors.

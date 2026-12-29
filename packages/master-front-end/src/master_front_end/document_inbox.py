@@ -9,7 +9,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from qms_common.database import DatabaseError
-from qms_common.document_records import builds, customers, job_summaries, orders
+from qms_common.document_records import CUSTOMER, INBOX_TYPES, JOB, PART_BUILD, PURCHASE_ORDER, record_choices
 from qms_common.document_store import (
     DocumentStoreError,
     copy_into_folder,
@@ -23,55 +23,16 @@ from qms_common.folder_actions import open_in_file_manager
 from qms_common.gui_helpers import center_window
 from qms_common.search_field import SearchField, matching_records
 
-CUSTOMER = "Contact"
-PART_BUILD = "Part Build"
-PURCHASE_ORDER = "Purchase Order"
-JOB = "Job"
-RECORD_KINDS = (PART_BUILD, PURCHASE_ORDER, JOB, CUSTOMER)
+RECORD_KINDS = tuple(INBOX_TYPES)
 _ERRORS = (DocumentStoreError, DatabaseError, OSError, ValueError)
-
-
-def record_choices(kind: str) -> list[tuple[str, str]]:
-    """(record id, label) pairs for the records files can be filed to."""
-    if kind == CUSTOMER:
-        return [
-            (row["id"], (f"{row['customer_code']} - {row['name']}" if row["customer_code"] else row["name"])
-             + (" (inactive)" if row["status"] == "Inactive" else ""))
-            for row in customers().list_summaries()
-        ]
-    if kind == PART_BUILD:
-        return [
-            (row["id"], f"{row['part_number']}  REV {row['revision'] or '-'}  |  {row['customer']}"
-             + (f"  |  {row['description']}" if row["description"] else ""))
-            for row in builds().list_summaries()
-        ]
-    if kind == PURCHASE_ORDER:
-        return [
-            (row["id"], f"PO {row['display_number']}  |  {row['customer']}  |  {row['order_type']}"
-             f"  |  received {row['date_received']}")
-            for row in orders().list_summaries()
-        ]
-    if kind == JOB:
-        return [
-            (row["id"], f"PO {row['display_po_number']}  |  {row['part_number']} REV {row['revision'] or '-'}"
-             f"  |  QTY {row['quantity']}  |  due {row['due_date']}  |  {row['customer']}")
-            for row in job_summaries()
-        ]
-    raise ValueError(f"Unknown record type: {kind}")
 
 
 def record_folder_resolver(kind: str, record_id: str) -> Callable[[Path], Path]:
     """A function giving (and creating on first use) the record's folder under a root."""
     if kind == CUSTOMER:
-        from customer_registry.folders import ensure_customer_folder
+        from customer_registry.folders import ensure_customer_folder_by_id
 
-        def customer(root: Path) -> Path:
-            saved = customers().load(record_id)
-            if saved is None:
-                raise ValueError("This contact is no longer in the database.")
-            return ensure_customer_folder(root, saved)
-
-        return customer
+        return lambda root: ensure_customer_folder_by_id(root, record_id)
     if kind == PART_BUILD:
         from part_builder.folders import ensure_part_build_folder_by_id
 
