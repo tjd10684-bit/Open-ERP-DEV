@@ -306,13 +306,14 @@ def test_snapshot_is_withdrawn_if_audit_cannot_commit(auth_database, auth_api_ur
 
         monkeypatch.setattr(audit, "open_connection", fail_commit)
     else:
-        export = database._export_module_tables
+        export = database.export_module_tables
 
         def export_and_revoke(connection, destination):
-            export(connection, destination)
+            tables = export(connection, destination)
             accounts.revoke_session(session.session_id)
+            return tables
 
-        monkeypatch.setattr(database, "_export_module_tables", export_and_revoke)
+        monkeypatch.setattr(database, "export_module_tables", export_and_revoke)
 
     with pytest.raises(ApiError) as error:
         RemoteBackups(owner).snapshot(automatic=False)

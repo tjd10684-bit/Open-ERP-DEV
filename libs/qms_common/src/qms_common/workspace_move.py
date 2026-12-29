@@ -25,6 +25,7 @@ from pathlib import Path
 from .database import (
     RETIRED_SUFFIX,
     WORKSPACE_ID_KEY,
+    Connection,
     DatabaseError,
     begin_write,
     connect_existing,
@@ -114,7 +115,7 @@ def move_workspace(
         try:
             report.workspace_id = _workspace_id(reader)
             try:
-                _lock(target)
+                lock_workspace(target)
                 say("Checking the PostgreSQL database")
                 check_target_is_fresh(target, seeded)
                 say("Creating Open ERP's tables")
@@ -376,7 +377,7 @@ def _workspace_id(connection) -> str:
     return str(row[0]) if row else ""
 
 
-def _lock(target: PostgreSQLConnection) -> None:
+def lock_workspace(target: PostgreSQLConnection) -> None:
     # The same locks schema setup and every Open ERP write take, held until commit or rollback.
     target.execute(
         "SELECT pg_advisory_xact_lock(hashtext('open_erp.schema_setup'), "
@@ -440,17 +441,7 @@ def _copy(reader: sqlite3.Connection, target: PostgreSQLConnection, report: Move
             target.execute(f"ALTER TABLE {_quote(table)} ENABLE TRIGGER USER")
 
     say("Checking every copied value")
-    changed = []
-    for table in order:
-        if not report.table_rows[table]:
-            continue
-        names = ", ".join(_quote(column) for column in source_columns[table])
-        original = Counter(map(_comparable, reader.execute(f"SELECT {names} FROM {_quote(table)}")))
-        copied = Counter(map(_comparable, target.execute(f"SELECT {names} FROM {_quote(table)}").fetchall()))
-        if copied != original:
-            changed.append(f"{table} ({sum((original - copied).values())})")
-    if changed:
-        raise MoveRefused("Some records changed on the way: " + ", ".join(changed) + ".")
+    check_copied_values(reader, target, source_columns)
     paused = target.execute(
         "SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
         "WHERE NOT t.tgisinternal AND t.tgenabled = 'D' AND c.relnamespace = current_schema()::regnamespace"
@@ -458,6 +449,21 @@ def _copy(reader: sqlite3.Connection, target: PostgreSQLConnection, report: Move
     if paused:
         raise MoveRefused(f"{paused} record guards did not switch back on.")
     _reset_counters(target, report)
+
+
+def check_copied_values(source: Connection, target: Connection, columns: dict[str, list[str]]) -> None:
+    """Compare in either direction, including duplicates, without relying on physical row order."""
+    changed = []
+    for table, fields in columns.items():
+        names = ", ".join(_quote(column) for column in fields)
+        query = f"SELECT {names} FROM {_quote(table)}"
+        original = Counter(map(_comparable, source.execute(query)))
+        copied = Counter(map(_comparable, target.execute(query)))
+        if copied != original:
+            count = max((original - copied).total(), (copied - original).total())
+            changed.append(f"{table} ({count})")
+    if changed:
+        raise MoveRefused("Some records changed on the way: " + ", ".join(changed) + ".")
 
 
 def _reset_counters(target: PostgreSQLConnection, report: MoveReport) -> None:

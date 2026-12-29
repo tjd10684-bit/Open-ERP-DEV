@@ -321,6 +321,39 @@ def test_desktop_invoice_pdf_is_drawn_from_the_saved_invoice_and_its_order(local
     assert not _staging(root)
 
 
+def test_owner_export_finds_saved_customer_reports_even_without_part_numbers_in_filenames(
+    local_client, local_root, tmp_path,
+):
+    from erp_api.owner_export import export_workspace
+    from quote_builder.persistence import QuoteStore
+
+    quote = _quote()
+    QuoteStore.save(quote)
+    local_client.generate_quote(quote)
+    other = local_root / QUOTE_PDF.replace("EX - Example", "Another customer")
+    other.parent.mkdir(parents=True)
+    other.write_bytes(b"unrelated")
+    invoice = _invoice()
+    local_client.generate_invoice(invoice.entity_id)
+    local_client.generate_packing_labels(invoice.entity_id)
+    sources = local_client.invoice_packet_sources(invoice.entity_id)
+    packet, = local_client.generate_invoice_packet(invoice.entity_id, sources.documents)
+    unrelated = local_root / packet.path.replace(invoice.entity_id, "deleted-invoice")
+    unrelated.parent.mkdir()
+    unrelated.write_bytes(b"different invoice with the same number")
+    destination = tmp_path / "Owner"
+    with database.open_connection() as connection:
+        export_workspace(connection, destination)
+
+    parts = destination / "By part"
+    quote_page = (parts / "Part P.html").read_text(encoding="utf-8")
+    assert QUOTE_PDF in quote_page and "Another customer" not in quote_page
+    for number in ("PART-100", "PART-200"):
+        page = (parts / f"Part {number}.html").read_text(encoding="utf-8")
+        assert INVOICE_PDF in page and f"{LABELS}.pdf" in page and f"{LABELS}/Label 001.png" in page
+        assert packet.path in page and "deleted-invoice" not in page
+
+
 def test_desktop_packing_labels_file_a_pdf_and_an_image_folder_replaced_as_a_whole(local_client, local_root, tmp_path):
     import fitz
 

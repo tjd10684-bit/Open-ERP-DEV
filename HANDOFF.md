@@ -26,7 +26,22 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Stopping point (2026-12-29, cutover safeguards):** ADR 0029 phases 1-4 are implemented.
+- **Owner Export (2026-12-29, development only):** [Offline procedure](./docs/postgresql-server.md#owner-export).
+  The server command exports ordinary current files, a part-number finder, SQLite and
+  readable JSON. Keep available files and report missing/changed links (exit 3). The
+  business ID stays; the exported root, cleanup records and JSON get a new folder ID so
+  a remembered server folder cannot redirect the copy. Disposable Windows PostgreSQL 16.2
+  round trip: 3,393 rows moved in 105 tables, post-move work recovered from both formats,
+  12 documents, 3 indexed parts, 15 links verified after relocation with the source offline.
+  256 targeted tests passed. **Full suite with this work:** 4,379 passed in 25 groups
+  (`--workers 2`). One legacy Tk inspection Ctrl+R test lost keyboard focus under parallel
+  load; all 50 tests in its file passed alone. The two optional Restic/rclone integrations
+  were skipped because the tools were not on this PC; the backup change only restructures
+  the inventory and registered-folder lookups. Opening the export with Qt's local workspace
+  worked (edit kept after reopening). No training or production changes. Recheck the export
+  in the full document rehearsal. Next development item: client/server compatibility
+  (item 11); its plan is agreed and written there.
+- **Earlier cutover safeguards (2026-12-29):** ADR 0029 phases 1-4 are implemented.
   Next: check the first unattended backup and verify the remaining workflows on a
   disposable PostgreSQL workspace (see **Open work**). No production move or release.
   **Full suite:** 4,373 passed in 25 groups, none failed or skipped (`--workers 2`,
@@ -849,9 +864,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Crystal Ball reports, record-folder moves, calibration PDF viewing and Sales;
   (2) desktop retirement, Sales transfer and paired local backups built and tested on copies
   only; still need full recovery away from the server and independent copies (cutover step 7);
-  (3) the way back: turn the server's
-  data into a single-user SQLite workspace (module JSON exports and
-  `erp_api.recovery.restore_database_from_exports`), so the shop can fall back; (4) the version
+  (3) [Owner Export](./docs/postgresql-server.md#owner-export) back to SQLite and ordinary
+  files built; verify the complete tree and business totals during rehearsal; (4) the version
   check (item 11 below); (5) pin the build tools and release (the installed PCs run 0.4.8, which
   lacks phase 3 and Material Recall); (6) a rehearsal on the training server with a fresh setup
   (the move tool needs an empty database); (7) cutover day. The documents are 3,127 files,
@@ -1145,6 +1159,25 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
       and have the PC name the side to update. Keep changes additive and update the server first,
       so older PCs (and a phone app updated on its own schedule) keep working. Then drop the
       install guide's "No version check" known limit and its "always match versions" rule.
+      **Agreed plan (owner, 2026-12-29), not built yet:**
+      - The contract number works like a drawing revision: it goes up only when requests,
+        fields or rules change, not for screen-only changes, desktop-only math or server fixes.
+      - Before sign-in, the PC asks the server for its contract and the oldest contract it still
+        accepts. The server also checks every request, so any client language gets a clear
+        "update required" answer.
+      - Desktop too old: offer the update. Desktop newer than the server: hold its own updates,
+        then offer to remove this version and install the newest release that still matches
+        the server (or Cancel). The desktop finds it in the GitHub release list, where each
+        release carries a small label file with its contract number; the release with the
+        server's own version number always matches. The server shelf (matching installers
+        kept on the server) is the fallback when GitHub can't be reached.
+      - Removing the newer version keeps settings, saved server connections and drafts. Save
+        or finish work before downgrading. Test that an older desktop opens the newer one's
+        settings; nothing in the installer blocks a downgrade, but it is untested.
+      - Server administrators see a sign-in message, next to the backup warning: which newer
+        desktop versions tried to connect, who and when, with Plan update or Skip this version
+        (a later version shows a new message). Record attempts only after a valid password.
+      - Never let an older app lower a recorded database schema version.
 - [ ] **Retire Tk** ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)), in order:
   1. Tk-free core: `erp_api` and `master_qt` import without tkinter, and Qt stops importing
      `master_front_end`. The API is done (`qms_common.session_core`); Qt's remaining importers

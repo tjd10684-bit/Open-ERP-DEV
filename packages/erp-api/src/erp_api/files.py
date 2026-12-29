@@ -91,7 +91,7 @@ EMPLOYEES_FOLDER = "500 EMPLOYEES"
 # Where a shop keeps its SQLite database, backups and drafts when they sit inside the document folder.
 DATABASE_FOLDER = "000 DATABASE"
 _DATABASE_SUFFIXES = tuple(
-    suffix + extra for suffix in (".sqlite3", ".sqlite") for extra in ("", "-wal", "-shm", "-journal")
+    suffix + extra for suffix in (".sqlite3", ".sqlite", ".db") for extra in ("", "-wal", "-shm", "-journal")
 )
 _CHUNK = 1024 * 1024
 _STAGED_PREFIX = ".open-erp-copy-"
@@ -381,12 +381,17 @@ def _database_file() -> Path | None:
     return target.expanduser().resolve() if isinstance(target, Path) else None
 
 
+def is_database_path(parts: Sequence[str]) -> bool:
+    """Recognize the reserved database area and loose SQLite copies on either host OS."""
+    names = [_key(part) for part in parts]
+    return (bool(names) and names[0] == _key(DATABASE_FOLDER)) or any(
+        name.endswith(_DATABASE_SUFFIXES) for name in names
+    )
+
+
 def _sealed(root: Path, path: Path, parts: Sequence[str], database: Path | None) -> bool:
     """The database, its backups and drafts, and any SQLite copy are never served."""
-    names = [_key(part) for part in parts]
-    if names and names[0] == _key(DATABASE_FOLDER):
-        return True
-    if any(name.endswith(_DATABASE_SUFFIXES) for name in names):
+    if is_database_path(parts):
         return True
     if database is None or not _within(database, root):
         return False

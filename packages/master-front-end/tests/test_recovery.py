@@ -124,6 +124,33 @@ def test_sqlite_recovery_corrupt_backup_leaves_no_partial_target(tmp_path):
     assert source.read_bytes() == b"broken database" * 100
 
 
+def test_recovery_accepts_child_accounts_first_but_not_missing_parents(tmp_path, monkeypatch):
+    from finance.persistence import ensure_schema
+
+    source = create_database_file(tmp_path / "accounts.sqlite3")
+    monkeypatch.setattr(suite_database, "_database_path", source)
+    with suite_database.open_connection() as connection:
+        ensure_schema(connection)
+    snapshot = create_recovery_snapshot(source)
+    file = snapshot / "finance.json"
+    data = json.loads(file.read_text(encoding="utf-8"))
+    accounts = data["tables"]["gl_accounts"]
+    accounts.sort(key=lambda row: not row["parent_account_id"])
+    file.write_text(json.dumps(data), encoding="utf-8")
+    restored = restore_database_from_exports(tmp_path / "valid.sqlite3", snapshot)
+    with suite_database.open_connection(restored) as connection:
+        row = connection.execute(
+            "SELECT parent_account_id FROM gl_accounts WHERE id=?", (accounts[0]["id"],)
+        ).fetchone()
+        assert row[0] == accounts[0]["parent_account_id"]
+
+    accounts[0]["parent_account_id"] = "missing"
+    file.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(DatabaseError, match="broken record relationship"):
+        restore_database_from_exports(tmp_path / "invalid.sqlite3", snapshot)
+    assert not (tmp_path / "invalid.sqlite3").exists()
+
+
 def test_general_ledger_entries_survive_readable_recovery(tmp_path, monkeypatch):
     from finance.persistence import ensure_schema
     from finance.reconciliation import ReconciliationStore

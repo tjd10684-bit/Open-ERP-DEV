@@ -418,6 +418,9 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
                     raise DatabaseError("Shop board export is missing its columns.")
                 connection.execute("DELETE FROM shop_board_stages")
 
+            # PostgreSQL can return a child before its parent in the same table (e.g. gl_accounts).
+            # Keep all constraints, but check the completed graph below and at commit.
+            connection.execute("PRAGMA defer_foreign_keys=ON")
             for module, table_names in _RESTORE_TABLES.items():
                 module_tables = exports.get(module, {})
                 for table in table_names:

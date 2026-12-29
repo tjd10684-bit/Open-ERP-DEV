@@ -1,10 +1,13 @@
 """The document folder served through the API: the desktop's local API and a shop server's role rules."""
 
 import json
+import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 from docx import Document
@@ -13,17 +16,18 @@ from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerStore
 from customer_registry.sales_documents import NOTES_NAME, SALES_CUSTOMER, ensure_sales_folder
 from employee_registry.persistence import Employee, EmployeeStore
-from erp_api import accounts, files
+from erp_api import accounts, files, owner_export, server_migration
 from erp_api.client import ApiClient, ApiError, FileChangedError
 from erp_api.local import LocalApiServer
 from erp_api.server_migration import copy_sales
 from job_traveler.job_model import Job
 from job_traveler.persistence import JobStore
+from material_certificates.inspection_links import InspectionCertificateLink, InspectionLinkStore
 from material_certificates.persistence import Certificate, CertificateStore
 from part_builder import lifecycle
 from part_builder.part_model import PartBuild
 from part_builder.persistence import PartBuildStore
-from po_builder.persistence import PurchaseOrderStore
+from po_builder.persistence import DueDateChange, PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common import database, document_store
 from qms_common.database import DatabaseError
@@ -164,7 +168,8 @@ def test_desktop_files_refuse_escapes_housekeeping_files_and_the_database(local_
     _refused(lambda: client.file_info(f"{document_store.RECYCLE_FOLDER_NAME}/x"), 404, "not_found")
     _refused(lambda: client.file_info(document_store.ROOT_MARKER_NAME), 404, "not_found")
     _refused(lambda: client.file_info("900 INBOX/missing.pdf"), 404, "not_found")
-    for sealed in ("000 DATABASE/live.sqlite3", "Shop Data/shop.sqlite3", "Shop Data", "900 INBOX/copy.sqlite3-wal"):
+    for sealed in ("000 DATABASE/live.sqlite3", "Shop Data/shop.sqlite3", "Shop Data",
+                   "900 INBOX/copy.sqlite3-wal", "900 INBOX/copy.db"):
         _refused(lambda: client.file_info(sealed), 403, "sealed")
     # Names Windows would quietly read as another file.
     for alias in ("000 DATABASE.", "Shop Data /shop.sqlite3", "900 INBOX/notes.txt::$DATA"):
@@ -214,6 +219,223 @@ def server_root(auth_database, tmp_path, monkeypatch):
     root = document_store.setup_document_root(tmp_path / "ERP")
     _seed(root)
     return root
+
+
+def test_owner_export_finds_documents_by_part_after_disconnect_and_relocation(
+    server_root, auth_database, tmp_path, monkeypatch,
+):
+    from job_traveler.folders import ensure_job_folder
+    from po_builder.folders import ensure_purchase_order_folder
+
+    with database.open_connection() as connection:
+        for step in server_migration.schema_steps():
+            step(connection)
+        connection.execute("ALTER TABLE material_plans ADD COLUMN customer_id TEXT")
+        workspace = database.ensure_workspace_id(connection)
+    build, order, job, employee = _saved_records()
+    job_folder = ensure_job_folder(server_root, job)
+    workbook = job_folder / "inspection.xlsx"
+    workbook.write_bytes(b"inspection")
+    drawing = job_folder.parent.parent / "DRAWINGS" / "customer #5 & 6.pdf"
+    drawing.write_bytes(b"current drawing")
+    order_folder = ensure_purchase_order_folder(server_root, order)
+    (order_folder / "notice.pdf").write_bytes(b"rescheduled")
+    PurchaseOrderStore.change_due_date(
+        order.entity_id, order.line_items[0].entity_id,
+        DueDateChange(job.due_date, "2027-01-16", employee.entity_id, employee.name, ["notice.pdf"]),
+    )
+    mill = tmp_path / "heat.pdf"
+    mill.write_bytes(b"%PDF mill certificate")
+    cert, _ = CertificateStore.register(Certificate(cert_number="M-1", material="304"), mill)
+    InspectionLinkStore.record(InspectionCertificateLink(
+        workbook.relative_to(server_root).as_posix(), cert.entity_id, customer=build.customer,
+        part_number=build.part_number, revision=build.revision,
+    ))
+    sales = server_root / "Sales" / "Example"
+    (sales / "empty").mkdir(parents=True)
+    document_store.write_folder_tag(sales, SALES_CUSTOMER, "example")
+    (sales / "notes.docx").write_bytes(b"sales")
+    (server_root / document_store.RECYCLE_FOLDER_NAME).mkdir()
+    (server_root / document_store.RECYCLE_FOLDER_NAME / "obsolete.pdf").write_bytes(b"old drawing")
+    (server_root / "previous.sqlite3").write_bytes(b"old database")
+    (server_root / "900 INBOX/previous.db").write_bytes(b"old database")
+    (server_root / "900 INBOX/previous.db-wal").write_bytes(b"journal")
+    (server_root / "previous_backups").mkdir()
+    (server_root / "previous_backups/suite.json").write_bytes(b"old records")
+    destination = tmp_path / "Export"
+    before = auth_database.read_bytes()
+    with database.open_connection() as connection:
+        result = owner_export.export_workspace(connection, destination)
+    assert not result.gaps and auth_database.read_bytes() == before
+    assert drawing.read_bytes() == b"current drawing"
+
+    server_root.rename(tmp_path / "offline")
+    moved = destination.rename(tmp_path / "New PC")
+    documents = moved / "Documents"
+    page, = (moved / "By part").glob("*P-2*.html")
+    hits = [
+        (page.parent / unquote(link)).resolve(strict=True)
+        for link in re.findall('href="([^"]+)"', page.read_text(encoding="utf-8"))
+    ]
+    assert all(path.is_relative_to(moved) for path in hits)
+    assert {path.read_bytes() for path in hits if path.is_relative_to(documents)} == {
+        b"current drawing", b"inspection", b"rescheduled", mill.read_bytes(),
+    }
+    # P-1 was placed directly in the standard tree, without a Part Builder record.
+    first, = (moved / "By part").glob("*P-1*.html")
+    assert "O1000.nc" in first.read_text(encoding="utf-8")
+    assert (documents / "Sales/Example/empty").is_dir()
+    assert document_store.read_folder_tag(documents / "Sales/Example").record_id == "example"
+    assert (documents / "Sales/Example/notes.docx").read_bytes() == b"sales"
+    assert (documents / "300 FINANCE/REPORTS/2026.pdf").read_bytes() == b"%PDF money"
+    assert (documents / "500 EMPLOYEES/Pat/review.pdf").read_bytes() == b"%PDF review"
+    assert not (documents / document_store.RECYCLE_FOLDER_NAME).exists()
+    assert not list(documents.rglob("previous*"))
+    restored = documents / "000 DATABASE/Open ERP.sqlite3"
+    assert list(documents.rglob("*.sqlite3")) == [restored]
+    monkeypatch.setenv("APPDATA", str(tmp_path / "fresh-settings"))
+    monkeypatch.setattr(database, "_database_path", restored)
+    assert document_store.current_document_root() == documents
+    assert PartBuildStore.load(build.entity_id).revision == build.revision
+    with database.open_connection() as connection:
+        assert database.ensure_workspace_id(connection) == workspace
+        assert "customer_id" in database.table_columns(connection, "material_plans")
+        assert not any(name.startswith("erp_") for name in database.table_names(connection))
+        assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_owner_export_and_its_json_use_only_their_own_drawings_on_the_original_pc(server_root, tmp_path):
+    from erp_api.recovery import restore_database_from_exports
+    from qms_common import document_cleanup
+
+    original = document_store.read_root_marker(server_root)
+    with database.open_connection() as connection:
+        document_cleanup.ensure_schema(connection)
+        connection.execute(
+            "INSERT INTO deleted_part_folders VALUES (?, 'old', 'folder', 'Example', 'P-1', 'A', '2026-09-01', '')",
+            (original.root_id,),
+        )
+        connection.executemany(
+            "INSERT INTO document_cleanup_reminders VALUES (?, ?)",
+            [(original.root_id, "2026-12"), ("other-root", "2026-07")],
+        )
+    destination = tmp_path / "Export"
+    with database.open_connection() as connection:
+        owner_export.export_workspace(connection, destination)
+
+    documents = destination / "Documents"
+    copied = document_store.read_root_marker(documents)
+    assert copied.root_id != original.root_id
+    folder = documents / "000 DATABASE"
+    rebuilt = restore_database_from_exports(folder / "from JSON.sqlite3", folder / "JSON")
+    (server_root / DRAWING).write_bytes(b"newer server drawing")
+    for path in (folder / "Open ERP.sqlite3", rebuilt):
+        root = document_store.current_document_root(database_path=path, drives=[])
+        assert root == documents and (root / DRAWING).read_bytes() == b"%PDF drawing"
+        with database.open_connection(path) as connection:
+            assert document_store.read_root_setting(connection) == document_store.DocumentRootSetting(
+                copied.root_id, documents.name,
+            )
+            assert connection.execute("SELECT root_id FROM deleted_part_folders").fetchone()[0] == copied.root_id
+            assert dict(connection.execute("SELECT * FROM document_cleanup_reminders")) == {
+                copied.root_id: "2026-12", "other-root": "2026-07",
+            }
+    assert document_store.current_document_root(drives=[]) == server_root
+    assert document_store.read_root_marker(server_root) == original
+
+
+def test_owner_export_keeps_available_files_but_reports_incomplete_links(
+    server_root, auth_database, tmp_path, monkeypatch, capsys,
+):
+    from qms_common.record_folders import set_record_folder
+
+    set_record_folder(PART_BUILD, "missing", "100 CUSTOMERS/Example/PARTS/missing")
+    _, order, job, employee = _saved_records()
+    PurchaseOrderStore.change_due_date(
+        order.entity_id, order.line_items[0].entity_id,
+        DueDateChange(job.due_date, "2027-01-16", employee.entity_id, employee.name, ["notice.pdf"]),
+    )
+    with database.open_connection() as connection:
+        connection.execute("UPDATE purchase_order_date_changes SET documents='broken JSON'")
+    original = tmp_path / "mill.pdf"
+    original.write_bytes(b"%PDF original")
+    cert, _ = CertificateStore.register(Certificate(cert_number="M-2", material="316"), original)
+    (server_root / cert.file_path).write_bytes(b"changed")
+    destination = tmp_path / "Export"
+    monkeypatch.setattr(server_migration, "server_target", lambda: auth_database)
+    command = ["server_migration", "owner-export", str(destination)]
+    monkeypatch.setattr("sys.argv", command)
+    with pytest.raises(SystemExit) as unconfirmed:
+        server_migration.main()
+    assert unconfirmed.value.code == 2 and not destination.exists()
+    monkeypatch.setattr("sys.argv", [*command, "--confirm", "EXPORT"])
+    with pytest.raises(SystemExit) as incomplete:
+        server_migration.main()
+    assert incomplete.value.code == 3 and "INCOMPLETE" in capsys.readouterr().err
+    report = (destination / "INCOMPLETE.txt").read_text(encoding="utf-8")
+    assert "PARTS/missing" in report and cert.file_path in report and "SHA-256" in report
+    assert "Unreadable PO attachment list" in report and order.entity_id in report
+    assert "INCOMPLETE" in (destination / "START HERE.html").read_text(encoding="utf-8")
+    assert (destination / "Documents" / DRAWING).read_bytes() == b"%PDF drawing"
+
+
+def test_owner_export_refuses_overwrites_recursive_copies_and_corruption(server_root, tmp_path, monkeypatch):
+    destination = tmp_path / "Export"
+    existing = tmp_path / "Previous"
+    existing.mkdir()
+    copy = owner_export.shutil.copy2
+
+    def corrupt(source, target, **options):
+        copy(source, target, **options)
+        if source.name == "P-1.pdf":
+            target.write_bytes(b"incomplete")
+
+    with database.open_connection() as connection, pytest.raises(DatabaseError, match="Nothing was overwritten"):
+        owner_export.export_workspace(connection, existing)
+    with database.open_connection() as connection, pytest.raises(DatabaseError, match="outside"):
+        owner_export.export_workspace(connection, server_root / "Export")
+    monkeypatch.setattr(owner_export.shutil, "copy2", corrupt)
+    with database.open_connection() as connection, pytest.raises(DatabaseError, match="did not copy"):
+        owner_export.export_workspace(connection, destination)
+    assert not destination.exists() and not list(tmp_path.glob(".open-erp-export-*"))
+    assert (server_root / DRAWING).read_bytes() == b"%PDF drawing" and not list(existing.iterdir())
+
+
+def test_owner_export_refuses_to_silently_drop_unrecognized_records(server_root, tmp_path):
+    with database.open_connection() as connection:
+        connection.execute("CREATE TABLE future_records (id TEXT PRIMARY KEY)")
+        connection.execute("INSERT INTO future_records VALUES ('keep this record')")
+    destination = tmp_path / "Export"
+    with pytest.raises(DatabaseError, match="future_records"), database.open_connection() as connection:
+        owner_export.export_workspace(connection, destination)
+    assert not destination.exists()
+
+
+def test_owner_export_staging_does_not_shorten_the_usable_windows_path(server_root, tmp_path):
+    destination = tmp_path / "Owner"
+    inbox = destination / "Documents/900 INBOX"
+    filename = "x" * (document_store.PATH_LIMIT - len(str(inbox / ".pdf"))) + ".pdf"
+    (server_root / "900 INBOX" / filename).write_bytes(b"long drawing name")
+    with database.open_connection() as connection:
+        owner_export.export_workspace(connection, destination)
+    assert (inbox / filename).read_bytes() == b"long drawing name"
+    if os.name == "nt":
+        with database.open_connection() as connection, pytest.raises(DatabaseError, match="shorter export path"):
+            owner_export.export_workspace(connection, tmp_path / "Owner2")
+
+
+def test_owner_export_rechecks_the_source_after_rebuilding_sqlite(server_root, tmp_path, monkeypatch):
+    restore = owner_export.restore_database_from_exports
+
+    def change_drawing(target, records):
+        restore(target, records)
+        (server_root / DRAWING).write_bytes(b"new drawing")
+
+    monkeypatch.setattr(owner_export, "restore_database_from_exports", change_drawing)
+    destination = tmp_path / "Export"
+    with database.open_connection() as connection, pytest.raises(DatabaseError, match="changed during export"):
+        owner_export.export_workspace(connection, destination)
+    assert not destination.exists() and not list(tmp_path.glob(".open-erp-export-*"))
 
 
 def test_server_shop_floor_reads_part_files_and_sends_back_programs_only(auth_api_url, server_root, tmp_path):

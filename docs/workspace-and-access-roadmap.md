@@ -175,6 +175,11 @@ behavior is unchanged.
   (`python -m erp_api.server_migration`, [postgresql-server.md section 6](./postgresql-server.md#6-migrating-an-existing-sqlite-database));
   the separate desktop retirement command is built. Document migration, a complete
   cutover rehearsal and a Qt wizard remain.
+- [x] Build the [offline Owner Export](./postgresql-server.md#owner-export): current files,
+  part lookup without Open ERP, independent document folder, SQLite and readable JSON.
+  Rehearsed with fictional data on disposable PostgreSQL, including work saved after migration.
+- [ ] Repeat the export on the complete migration rehearsal. Disconnect the original, check
+  representative part searches, record totals and document links, and reconcile any gaps.
 
 ## 6. Server rollout
 

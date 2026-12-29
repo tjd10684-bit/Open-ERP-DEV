@@ -110,6 +110,15 @@ piece in general terms, with Windows examples.
    restore test. The SQLite test snapshot contains an intact database copy;
    the separate SQLite JSON exports are not a server-account recovery format.
 
+### Offline owner export
+
+With owner approval and the API stopped, the API host account can run
+`python -m erp_api.server_migration owner-export <new-absolute-folder> --confirm EXPORT`.
+This writes an **unencrypted** document tree, offline part-number finder, single-user SQLite
+workspace and readable JSON to protected storage. It does not switch workspaces or expose
+an HTTP endpoint. Exit 3 means available files were saved but links need attention.
+Follow the [owner export procedure](../../docs/postgresql-server.md#owner-export).
+
 ### Server account setup and recovery
 
 - On the trusted server host, run `python -m erp_api.auth_admin` from an interactive terminal
@@ -398,7 +407,7 @@ through `ApiClient` (`list_files`, `file_info`, `download_file`, `add_file`, `re
   Finance, Employees and Sales folders open only to their screens. `800 TEMPLATES` is read by every
   role and changed only by the Admin role. Anything else counts as office files.
 - **Sealed.** The `000 DATABASE` folder, the workspace database's own folder (or, when it sits
-  at the top, its backups and drafts beside it) and SQLite files (`.sqlite`, `.sqlite3` and
+  at the top, its backups and drafts beside it) and SQLite files (`.db`, `.sqlite`, `.sqlite3` and
   their `-wal`, `-shm`, `-journal` files) are never listed or served.
 - **Audit.** Each change (`file.add`, `file.replace`, `file.make_folder`, `file.move`,
   `file.delete`) is recorded as the signed-in person in the same transaction; if the record

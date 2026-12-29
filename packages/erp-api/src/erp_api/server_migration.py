@@ -1,4 +1,4 @@
-"""Move a desktop (SQLite) Open ERP workspace into this server's PostgreSQL database.
+"""Move a desktop (SQLite) Open ERP workspace to the server, or export an owner's copy.
 
 Run ``check`` first: it does the whole move, checks it, then undoes it, so nothing is kept. ``move``
 repeats every check and keeps the result. The SQLite file is only read, never changed.
@@ -6,6 +6,7 @@ repeats every check and keeps the result. The SQLite file is only read, never ch
 Run check and move as the API account with the API stopped, before creating server accounts.
 After copying the documents, use copy-sales for any Sales files beside the copied SQLite file.
 Only after verifying the live server and its documents, run retire on the original desktop PC.
+With the API stopped, owner-export makes an unencrypted copy on private storage without switching workspaces.
 """
 
 from __future__ import annotations
@@ -188,12 +189,30 @@ def main() -> None:
     sales = actions.add_parser("copy-sales", help="Verify and copy legacy Sales documents without replacing files.")
     sales.add_argument("file", type=Path, help="Closed SQLite copy with the original Sales folder beside it.")
     sales.add_argument("--document-folder", type=Path, required=True, help="Matching destination document root.")
+    export = actions.add_parser("owner-export", help="Copy current documents and rebuild a single-user workspace.")
+    export.add_argument("folder", type=Path, help="New absolute folder on protected storage, outside the documents.")
+    export.add_argument("--confirm", choices=["EXPORT"], required=True, help=(
+        "Confirm the API is stopped and the owner authorizes an unencrypted copy including employee and finance data."
+    ))
     retire = actions.add_parser("retire", help="Archive the old desktop workspace after verifying the live server.")
     retire.add_argument("file", type=Path, help="The original SQLite file on the desktop, not the server copy.")
     retire.add_argument("--document-folder", type=Path, required=True, help="Original folder containing the database.")
     retire.add_argument("--moved-sha256", required=True, help="SQLite SHA-256 printed by the completed move.")
     retire.add_argument("--confirm", choices=["RETIRE"], required=True, help="Confirm the server copy was verified.")
     args = parser.parse_args()
+    if args.action == "owner-export":
+        from .owner_export import export_workspace
+
+        try:
+            with open_connection(server_target()) as source:
+                result = export_workspace(source, args.folder)
+        except (OSError, RuntimeError, sqlite3.Error, ValueError) as error:
+            parser.exit(1, f"Owner export failed: {error}\n")
+        print(f"Copied {result.documents} current documents and indexed {result.part_numbers} part numbers.")
+        print(f"Private, unencrypted copy: {args.folder / 'START HERE.html'}")
+        if result.gaps:
+            parser.exit(3, f"INCOMPLETE: {result.gaps} problems. Review {args.folder / 'INCOMPLETE.txt'}.\n")
+        return
     if args.action == "copy-sales":
         try:
             print(copy_sales(args.file, args.document_folder))

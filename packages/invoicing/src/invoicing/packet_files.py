@@ -19,14 +19,14 @@ def packet_filename(invoice: Invoice) -> str:
     return f"{sanitize_component(invoice.invoice_number)} DOCUMENTS.pdf"
 
 
-def _version_folder(invoice: Invoice) -> str:
+def packet_folder_name(invoice: Invoice) -> str:
     # A deleted invoice's number can be issued again. Keep its versions with the original ID.
     return f"{sanitize_component(invoice.invoice_number)} - {sanitize_component(invoice.entity_id)}"
 
 
 def ensure_packet_folder(root: Path, invoice: Invoice) -> Path:
     folder = ensure_invoices_folder(root, invoice.customer, invoice.date)
-    relative = folder.relative_to(root) / DOCUMENT_PACKETS_FOLDER / _version_folder(invoice)
+    relative = folder.relative_to(root) / DOCUMENT_PACKETS_FOLDER / packet_folder_name(invoice)
     return ensure_folder(root, relative.as_posix())
 
 
@@ -51,7 +51,7 @@ def saved_packets(root: Path, invoice: Invoice) -> list[tuple[Path, stat_result]
             continue
         packets = invoices / year.name / DOCUMENT_PACKETS_FOLDER
         legacy = to_absolute(root, packets / packet_filename(invoice))
-        folder = to_absolute(root, packets / _version_folder(invoice))
+        folder = to_absolute(root, packets / packet_folder_name(invoice))
         for path in [legacy, *list_documents(folder, recursive=False)]:
             if path.suffix.lower() == ".pdf" and not path.is_symlink() and path.is_file():
                 versions.append((path, path.stat()))

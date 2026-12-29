@@ -839,7 +839,7 @@ def create_recovery_snapshot(
                     raise DatabaseError(f"Backup integrity check failed: {result[0] if result else 'no result'}")
                 target.commit()
             with open_connection(target_path) as connection:
-                _export_module_tables(connection, staged)
+                export_module_tables(connection, staged)
             publish_snapshot(staged, snapshot_dir, publication)
     except (OSError, sqlite3.Error, DatabaseError) as error:
         raise DatabaseError(f"Could not create recovery snapshot: {error}") from error
@@ -863,7 +863,8 @@ def _maintain_backups(database_path: Path, snapshot_dir: Path) -> None:
         logger.exception("Backup mirror/prune failed for %s", snapshot_dir)
 
 
-def _export_module_tables(connection: sqlite3.Connection, destination: Path) -> None:
+def export_module_tables(connection: Connection, destination: Path) -> set[str]:
+    """Write the readable recovery files from one snapshot and return the tables included."""
     modules = {
         "suite": ("suite_metadata", "historical_import_batches"),
         "part_builder": (
@@ -913,12 +914,7 @@ def _export_module_tables(connection: sqlite3.Connection, destination: Path) -> 
         "access": ("access_settings", "access_roles", "access_role_permissions", "access_employee_roles",
                    "access_employee_overrides"),
     }
-    available = {
-        row["name"]
-        for row in connection.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        )
-    }
+    available = table_names(connection)
     exported_modules: list[str] = []
     for module, tables in modules.items():
         payload: dict[str, object] = {
@@ -972,3 +968,4 @@ def _export_module_tables(connection: sqlite3.Connection, destination: Path) -> 
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
+    return available.intersection(table for tables in modules.values() for table in tables)

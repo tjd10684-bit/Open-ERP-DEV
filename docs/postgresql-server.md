@@ -375,6 +375,71 @@ relied on to respect the markers. For an isolated recovery drill, copy the archi
 different, unsynced folder under a new `.sqlite3` name. It contains no work entered later
 on the server.
 
+### Owner export
+
+Use this to take the **current** server workspace back to single-user SQLite or to leave
+Open ERP with ordinary files. Once exported, you need neither Open ERP nor a running server
+to find a drawing. This is an on-demand copy, **not a replacement for verified backups**.
+If the server is lost and you have no export, first restore the paired PostgreSQL backup
+and matching documents on an isolated host. Verify the restore and register that copy of
+the document folder there before exporting.
+
+**The output is unencrypted.** It includes Sales, employee and finance files as well as
+readable business records. Get the owner's authorization and use private, protected storage
+with enough room for the documents, database and JSON. Do not use a shared or synced folder.
+
+1. On the trusted host, use the API's operating-system account and matching installation.
+   Check its saved PostgreSQL connection with `python -m erp_api.server_database show`.
+   The command uses only that account's registered document folder and checks its hidden
+   marker. It is not a remote download.
+2. Have everyone close Open ERP. Stop the API and other writers, including jobs that
+   could restart it. Leave PostgreSQL running. `--confirm EXPORT` is your confirmation,
+   **not** an automatic stop or restart.
+3. Choose a **new absolute path** outside the documents, under an existing writable
+   directory, without links or redirects. Keep the path short for Windows. For example,
+   with the Linux installation kit and a private volume mounted at `/mnt/private`:
+
+   ```bash
+   sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.server_migration owner-export "/mnt/private/Owner Export" --confirm EXPORT
+   ```
+
+4. Check the result before relying on the copy:
+   - **0:** Published with no detected gaps. The command compares file names, empty folders
+     and SHA-256 hashes, rebuilds SQLite, checks relationships and compares exported values.
+     It cannot detect a file that was never saved or referenced.
+   - **3 (INCOMPLETE):** Available files are kept. Read `INCOMPLETE.txt` for missing or
+     mismatched folders, external or unreadable links and changed files. Check the originals
+     and repeat into a new directory after correcting the gaps.
+   - **1:** Export failed. Check the reported problem, such as an existing destination,
+     a nonportable name, changed source, unsupported table or failed verification. **2**
+     means the command arguments or confirmation were invalid.
+5. If the server remains the working copy, restart the API and resume paused jobs, even
+   after a failed export. If switching to SQLite, verify the records and documents first
+   and keep the server closed to edits. **Never enter work in both copies. They do not sync.**
+
+**Find a document:** Open `START HERE.html` in a browser and press **Ctrl+F** for a part
+number, or search `By part` in File Explorer. Check the customer and revision. The pages
+link to the actual files, including recognized order attachments, quotes, invoices, packets
+and material certificates whose names may not contain the part number. A *possible* match
+is not proof a certificate applies. Browse `Documents` directly for anything not indexed.
+The pages are a snapshot, not a live search. Move the entire export together, including
+hidden tags, to keep the relative links working.
+
+**Use the database:** In **Local Workspace > Open Existing...**, choose
+`Documents/000 DATABASE/Open ERP.sqlite3`, then **Open Workspace**. The `JSON` folder
+beside it has the readable module exports and recovery manifest. The business workspace
+and record IDs stay the same. The copied `Documents` marker, SQLite and JSON use a **new
+document folder ID** so even a PC that remembers the original finds the exported drawings.
+Existing database files, the old `000 DATABASE` area, top-level database backup folders,
+recycled files and server accounts, sessions and authentication history are not exported.
+Keep the original verified backups for a full server restore.
+
+**Go back to a server later:** Treat the export like any desktop workspace and follow
+[section 6](#6-migrating-an-existing-sqlite-database) into a new, empty PostgreSQL database;
+the move refuses a database that already has records. Create the server accounts again,
+because they were not exported, then retire the SQLite copy. This return trip has not been
+rehearsed yet.
+
 ## 7. Administration notes
 
 - **Upgrades:** apply Open ERP and PostgreSQL upgrades in a compatible order; back up first.

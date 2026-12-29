@@ -8,12 +8,13 @@ import json
 import os
 import sqlite3
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Protocol
 from uuid import UUID
 
-from .database import WORKSPACE_ID_KEY, DatabaseError, get_database_target, open_connection
+from .database import WORKSPACE_ID_KEY, Connection, DatabaseError, get_database_target, open_connection
 from .database_targets import CredentialStoreError, PostgreSQLTarget
 from .document_store import DocumentRootRegistry, DocumentStoreError, file_sha256, is_document_root, read_root_setting
 from .postgresql_backup import create_postgresql_snapshot, pg_restore_executable, verify_postgresql_snapshot
@@ -34,14 +35,19 @@ class BackupProvider(Protocol):
     def retain(self, days: int) -> None: ...
 
 
-def _inventory(base: Path, paths: tuple[Path, ...]) -> str:
-    """Compare restored names, empty directories and file bytes, including hidden workspace markers."""
+def inventory_entries(
+    base: Path, paths: tuple[Path, ...], *, include: Callable[[Path], bool] | None = None,
+) -> dict[str, str]:
+    """Relative names and SHA-256 hashes, with an empty value for each directory."""
     entries: dict[str, str] = {}
 
     def visit(path: Path) -> None:
+        relative = path.relative_to(base)
+        if include is not None and not include(relative):
+            return
         if path.is_symlink() or path.resolve(strict=True) != path:
             raise DatabaseError(f"Cannot back up a redirected path: {path}")
-        name = path.relative_to(base).as_posix()
+        name = relative.as_posix()
         if path.is_dir():
             entries[name] = ""
             for child in path.iterdir():
@@ -56,6 +62,11 @@ def _inventory(base: Path, paths: tuple[Path, ...]) -> str:
             if parent != Path("."):
                 entries[parent.as_posix()] = ""
         visit(path)
+    return entries
+
+
+def _inventory(base: Path, paths: tuple[Path, ...]) -> str:
+    entries = inventory_entries(base, paths)
     return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
 
@@ -93,27 +104,33 @@ def verify(provider: BackupProvider, documents: Path, dumps: Path, state: Path) 
     print("Applied local retention: 14 daily recovery points.")
 
 
+def registered_documents(connection: Connection) -> tuple[str, Path]:
+    """Use only the host's registered folder, never a discovered copy with the same root ID."""
+    row = connection.execute("SELECT value FROM suite_metadata WHERE key = ?", (WORKSPACE_ID_KEY,)).fetchone()
+    setting = read_root_setting(connection)
+    if row is None or setting is None:
+        raise DatabaseError("This workspace needs an identity and a configured document folder.")
+    workspace = str(UUID(str(row[0])))
+    root = DocumentRootRegistry().get(setting.root_id)
+    if root is None or not root.is_absolute() or not is_document_root(root, setting.root_id):
+        raise DatabaseError("The registered document folder is unavailable or its marker does not match.")
+    if root.resolve(strict=True) != root:
+        raise DatabaseError("Use a direct path for the document folder, not a link.")
+    return workspace, root
+
+
 def _workspace(connection_id: str) -> tuple[PostgreSQLTarget, str, Path, Path]:
     target = get_database_target()
     if not isinstance(target, PostgreSQLTarget) or target.id != connection_id:
         raise DatabaseError("The backup connection must match the API account's selected PostgreSQL database.")
     with open_connection(target) as connection:
-        row = connection.execute("SELECT value FROM suite_metadata WHERE key = ?", (WORKSPACE_ID_KEY,)).fetchone()
-        setting = read_root_setting(connection)
-    if row is None or setting is None:
-        raise DatabaseError("This workspace needs an identity and a configured document folder.")
-    workspace = str(UUID(str(row[0])))
+        workspace, documents = registered_documents(connection)
     if os.environ.get("OPEN_ERP_MONITOR_WORKSPACE", workspace) != workspace:
         raise DatabaseError("The monitored workspace must match the selected backup database.")
-    # Do not discover a different copy with the same root ID on a removable drive.
-    root = DocumentRootRegistry().get(setting.root_id)
-    if root is None or not root.is_absolute() or not is_document_root(root, setting.root_id):
-        raise DatabaseError("The registered document folder is unavailable or its marker does not match.")
-    documents = root.resolve(strict=True)
     dumps = Path(os.environ.get("OPEN_ERP_POSTGRES_BACKUP_DIR", "")).expanduser()
     if not dumps.is_absolute() or not dumps.is_dir():
         raise DatabaseError("Set OPEN_ERP_POSTGRES_BACKUP_DIR to the existing database backup directory.")
-    if root != documents or dumps.resolve(strict=True) != dumps:
+    if dumps.resolve(strict=True) != dumps:
         raise DatabaseError("Use direct paths for the document and database backup folders, not links.")
     if dumps.is_relative_to(documents) or documents.is_relative_to(dumps):
         raise DatabaseError("Keep the database backup directory separate from the document folder.")

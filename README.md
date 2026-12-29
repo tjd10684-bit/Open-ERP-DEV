@@ -335,6 +335,11 @@ workbooks, certificates or Sales documents: back up those separately. A restored
 preserves document links, but a new computer may still need **Database > Document Folder... >
 Locate...** to find the actual files.
 
+For a PostgreSQL workspace, the offline [Owner Export](./docs/postgresql-server.md#owner-export)
+copies current documents, builds a part-number index you can open without Open ERP, and
+rebuilds single-user SQLite and readable JSON with their own document folder. This is a
+private, unencrypted copy, not a scheduled backup.
+
 The Qt startup chooser shows each opening step and retries temporary file, lock and local API
 startup failures. A missing file or inconclusive check is not treated as corruption. Ready means
 SQLite's read-only quick check passed, not a full business-data audit. Use **Copy Progress**
