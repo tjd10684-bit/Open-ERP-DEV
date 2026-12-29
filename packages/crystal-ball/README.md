@@ -8,9 +8,10 @@ Per-part order history by year, with projections. It replaces the
 
 In API mode (the default; `OPEN_ERP_API=0` turns it off), part history, stock and part-info edits, yearly history, pricing analysis,
 and revision usage are read from the API host. Combine / Set Revision is performed there as one
-transaction after a recovery snapshot is created on that host. Pricing PDFs and JSON reports,
-stock labels, and other generated files remain on the desktop. The API host supplies label
-settings and prepares the shared Part Builder folder before a pricing report is saved.
+transaction after a recovery snapshot is created on that host. For Qt, the API host calculates
+and files pricing PDF/JSON pairs and draws stock labels without filing them. Qt keeps copies
+in Downloads; neither action needs a shared drive. The legacy desktop still draws its own
+reports and labels using the host's folder and label settings.
 
 Drag a column heading onto another heading to move it. Pause at either edge to reach
 off-screen columns, or press Escape to cancel. Right-click a heading and choose

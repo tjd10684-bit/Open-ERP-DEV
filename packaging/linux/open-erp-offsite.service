@@ -1,0 +1,31 @@
+# Optional. Trigger via OnSuccess= on the paired job only after the off-site restore drill.
+[Unit]
+Description=Copy verified Open ERP recovery points to independent storage
+After=network-online.target open-erp-backup.service
+Wants=network-online.target
+StartLimitIntervalSec=6h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=openerp
+Group=openerp
+WorkingDirectory=~
+UMask=0077
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=OPEN_ERP_RESTIC=/usr/local/bin/restic
+Environment=RESTIC_REPOSITORY=/srv/open-erp/restic
+Environment=RCLONE_CONFIG=/var/lib/open-erp/.config/open-erp-drive/rclone.conf
+EnvironmentFile=/etc/open-erp/offsite.env
+LoadCredential=local-key:/etc/open-erp/restic-password
+LoadCredential=remote-key:/etc/open-erp/restic-offsite-password
+Environment=RESTIC_PASSWORD_FILE=%d/local-key
+Environment=OPEN_ERP_OFFSITE_PASSWORD_FILE=%d/remote-key
+ExecStart=/usr/bin/python3 /opt/open-erp/code/packaging/linux/copy-verified.py --workspace ${OPEN_ERP_BACKUP_WORKSPACE}
+TimeoutStartSec=75min
+Restart=on-failure
+RestartSec=15min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes

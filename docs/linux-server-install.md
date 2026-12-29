@@ -46,6 +46,7 @@ PostgreSQL 17: the open_erp database
 | Home of the `openerp` account (its saved database connection) | `/var/lib/open-erp` |
 | Document folder | `/srv/open-erp/documents` |
 | Database backups | `/srv/open-erp/backups` |
+| Optional local Restic repository (step 14) | `/srv/open-erp/restic` |
 
 ## Before you start
 
@@ -311,11 +312,14 @@ result. It ends like this:
 Moved. The server now holds this workspace.
   From: /var/lib/open-erp/shop.sqlite3
   ...
+  Moved SQLite SHA-256: <64 hex digits>
 Next: keep the SQLite file as a backup, start the API, create the first server account,
-then check the records on the server before the shop stops using the desktop copy.
+then check the records and documents on the server. Do not retire a training copy.
 ```
 
-Keep `/var/lib/open-erp/shop.sqlite3` until you are sure the server's copy is good.
+Keep `/var/lib/open-erp/shop.sqlite3` until you are sure the server's copy is good. Save the
+fingerprint for the [desktop retirement step](./postgresql-server.md#retire-the-original-desktop-copy)
+after verifying the live server. **Never retire the desktop workspace during a trial.**
 
 ## 7. Create the first administrator
 
@@ -393,8 +397,20 @@ sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.server_pilot --docum
 
 `ls -a` must list `.open-erp-root`, and the last command should print
 `Server document folder: /srv/open-erp/documents`. If the workspace file sits inside the
-document folder, the copy brings it along; that does no harm. Delete your copy afterwards with
-`rm -r ~/documents-copy`.
+document folder, the copy brings it along.
+
+**If there was a Sales folder beside SQLite**, keep the API stopped. Use the copied
+database **beside those Sales files**, not the separate database used for `move` in step 6.
+For example, if the database was under `000 DATABASE`:
+
+```bash
+sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.server_migration copy-sales "/srv/open-erp/documents/000 DATABASE/Shop.sqlite3" --document-folder /srv/open-erp/documents
+```
+
+This verifies and copies the tagged folders into `/srv/open-erp/documents/Sales`. If SQLite
+was outside the document folder, bring its adjacent `Sales` directory with it and use that
+database's path instead. Follow the [Sales verification steps](./postgresql-server.md#copy-legacy-sales-files).
+Keep the original and the staging copy until all document checks pass.
 
 If the shop never set up a document folder, skip the copy and run only the last two commands: the
 last one sets up the empty folder instead. A workspace that has a document folder always needs the
@@ -420,16 +436,18 @@ The server then has no documents of its own, so its file lists start empty. That
 trial (see below).
 
 > **How the PCs reach this folder.** The API checks the person's role and records changes.
-> In the four record file lists (Part Builder drawings, PO customer documents, Job Documents
-> and Employee Files), **Open** downloads a private copy and **Send Back Changes** returns
+> In the record file lists (Part Builder drawings, PO customer documents, Job Documents,
+> Employee Files and Sales Files), **Open** downloads a private copy and **Send Back Changes** returns
 > edits. Removed files stay in the hidden `.open-erp-recycle` area for 90 days.
 >
 > **Check both versions before a trial.** The [file rollout](./adr/0029-api-serves-document-files.md#rollout)
 > describes the source, not necessarily the installed release. With matching builds from
-> this work branch, Qt also uses the server for generated documents, material certificates,
-> Quality Builder, Shop Board PDFs, PO supporting files, Finance attachments and Document
-> Inbox. Do not assume the 0.4.8 installer includes those changes. Skip actions not yet
-> moved in your versions, including Folder Cleanup and Part Builder's Save As drawing copy:
+> current source, Qt also uses the server for generated documents, material certificates,
+> Quality Builder, Shop Board PDFs, PO supporting files, Finance attachments, Document
+> Inbox, Part Builder's Save As drawing copy, Folder Cleanup, Crystal Ball reports, calibration
+> PDF viewing, confirmed record-folder moves and Sales documents (`sales-documents` in `/health`). Do not
+> assume the 0.4.8 installer includes those changes. Skip actions not yet moved in your
+> versions, including Folder Cleanup on 0.4.8:
 > the PC can still find and change the shop's **real** folder even during a trial.
 
 ## 9. Make the HTTPS certificate
@@ -620,7 +638,8 @@ name is UTC), and `list-timers` shows the next run. If it failed,
 - **Backups older than 14 days are deleted**, including the ones the server makes before
   deleting a purchase order and test backups made from the desktop. Copy any you want to keep
   longer somewhere else.
-- **Documents aren't in the nightly backup.** Back up `/srv/open-erp/documents` separately.
+- **By default, documents aren't in the nightly backup.** Use the paired option below or
+  arrange a coordinated backup of `/srv/open-erp/documents` with the shop's own provider.
 - **Copy backups off the server regularly**: a backup on the same machine is lost with it. For
   example, from a PC:
 
@@ -643,6 +662,333 @@ sudo -u postgres dropdb open_erp_restore_test
 `\dt` lists the restored tables; the last command deletes the scratch database. Never restore
 over `open_erp` itself
 ([why](./postgresql-server.md#4-set-up-server-side-backups)).
+
+### Optional local Restic backup
+
+**Rehearse on a disposable server first.** This changes the existing 02:30 job, not the
+desktop or API. A catch-up run after a missed night can interrupt work. Arrange an idle
+window; don't run a migration, start the API by hand or edit the files or database during
+capture. Only the API service is paused, not PostgreSQL. A site with other writers must
+stop those too.
+
+```text
+Check connection, folder marker, repository and password
+    -> pause a running API -> dump PostgreSQL + snapshot documents -> resume API
+    -> restore that snapshot privately -> compare files and read dump -> keep 14 daily points
+```
+
+The snapshot contains **one** complete database dump and the whole registered tree,
+including hidden tags, the recycle area, Sales and anything left under `000 DATABASE`.
+It does not grant desktops access to that sealed area. Keep old desktop archives separately
+after migration checks, not as a growing backup collection inside the document tree.
+Links and special files are refused. Restic reuses unchanged data, but each verification
+needs temporary free space in `backups` for a full workspace. Protect that volume: the
+standalone dumps and scratch restore are not encrypted by Restic there. Protect server
+roles, certificates, settings and recovery keys separately.
+
+**One-time setup** (administrator, after the default backup works):
+
+1. Install an official Linux Restic executable as root-owned `/usr/local/bin/restic`
+   following the [signed download instructions](https://restic.readthedocs.io/en/stable/020_installation.html).
+   The provider was tested with Restic 0.20.0. Check `/usr/local/bin/restic version` and
+   that the matching `pg_restore` is beside `pg_dump`. No new Python or desktop dependency.
+2. Choose dedicated local storage, preferably a separate disk. If using a mount, verify
+   it is mounted at the intended path **before** creating the repository. Use the paths
+   below or adjust `RESTIC_REPOSITORY` in the drop-in. Never put it inside `documents`
+   or `backups`. No scheduled run initializes a missing repository.
+3. Generate a strong password in the shop's password manager. Keep a tested independent
+   copy away from this server: **losing every key means losing the backup**. For a *new*
+   repository only, enter that same password at the Restic and systemd prompts. The last
+   command writes a root-only file and refuses to replace an existing one. Do not put the
+   password in `api.env`, a script, a command argument or a ticket.
+
+   ```bash
+   sudo install -d -m 700 -o openerp -g openerp /srv/open-erp/restic
+   sudo -u openerp -H /usr/local/bin/restic -r /srv/open-erp/restic init
+   sudo bash -c 'set -C; umask 077; systemd-ask-password "Restic password:" > /etc/open-erp/restic-password'
+   ```
+
+4. Enable the [drop-in](../packaging/linux/workspace-backup.conf) only after checking
+   that the connection ID in step 10 matches the selected server and step 8 registered the
+   complete document tree. Keep the [service helper](../packaging/linux/backup-api.sh)
+   and checkout root-owned. Only that helper controls the API; the dump, file reads,
+   Restic and restore checks run as `openerp`. Systemd supplies the password file to the job.
+
+   ```bash
+   cd /opt/open-erp/code
+   sudo install -D -m 644 packaging/linux/workspace-backup.conf /etc/systemd/system/open-erp-backup.service.d/workspace-backup.conf
+   sudo systemctl daemon-reload
+   sudo systemctl start open-erp-backup
+   sudo journalctl -u open-erp-backup -n 50 --no-pager
+   systemctl is-active open-erp-api
+   ```
+
+Look for **Verified local snapshot** with the final full ID, **Applied local retention**
+and a successful service exit. Reconnect from a PC. Capture has a 15-minute timeout;
+measure the actual pause. On failure systemd also runs the resume step, but an intentionally
+stopped API stays stopped. Check the API and the journal immediately after any failure.
+If preflight fails, the job fails before the pause or dump; it does **not** fall back silently.
+To revert to the database-only timer, first turn off [monitoring and Retry](#optional-backup-status-and-retry)
+if installed. Then move `workspace-backup.conf` out of the service's `.d` folder, run
+`sudo systemctl daemon-reload` and repeat the default check above.
+
+The service restores the exact new snapshot, runs `restic check`, compares every relative
+name, empty folder and file SHA-256, and reads the custom archive through `pg_restore` without
+executing its SQL. Only then does it change the pending tag to `open-erp-<workspace UUID>`
+(which changes the snapshot ID) and retain the last **14 days with successful backups**,
+one per day for that workspace. An incomplete run can leave `-pending` snapshots; inspect
+them separately, never use them as verified points. Check for leftover `.open-erp-verify-*`
+folders after a hard interruption. The existing 14-day standalone dump cleanup runs only
+after success. PO deletion and manual snapshots remain database-only and never pause the API.
+
+**Check the recovery password.** In a private terminal, use the independent copy at
+Restic's `enter password for repository:` prompt, not at the Linux or sudo prompt.
+The empty environment prevents use of a saved password setting. This read-only check
+opens the repository without displaying its configuration. It does not test a restore.
+
+```bash
+cd / && sudo -H -u openerp /usr/bin/env -i HOME=/var/lib/open-erp PATH=/usr/local/bin:/usr/bin:/bin \
+  /usr/local/bin/restic --no-cache --no-lock -r /srv/open-erp/restic cat config >/dev/null && echo PASS-LOCAL
+```
+
+**Paired restore drill.** Use the independently stored password, not the service credential.
+On an isolated host with the repository available, list full IDs and choose the verified
+one from the journal, not `latest`. Use a new private folder and a new scratch database;
+stop on any error, especially if `createdb` reports the name already exists.
+
+```bash
+cd /tmp
+sudo -u openerp -H /usr/local/bin/restic -r /srv/open-erp/restic snapshots --json
+read -r -p 'Verified full snapshot ID: ' snapshot
+drill=$(sudo -u openerp mktemp -d /srv/open-erp/backups/drill.XXXXXXXX)
+sudo -u openerp -H /usr/local/bin/restic -r /srv/open-erp/restic restore "$snapshot" --verify --target "$drill/recovered"
+sudo -u openerp ls -la "$drill/recovered/documents"
+sudo -u openerp cat "$drill/recovered/documents/.open-erp-root"
+sudo -u openerp ls "$drill/recovered/backups"
+read -r -p 'Recovered dump filename: ' dump
+sudo -u postgres createdb --owner openerp open_erp_restore_test &&
+  sudo -u openerp pg_restore --exit-on-error --no-owner --no-acl --dbname open_erp_restore_test "$drill/recovered/backups/$dump"
+sudo -u openerp psql -d open_erp_restore_test -c "SELECT key,value FROM suite_metadata WHERE key IN ('workspace_id','document_root_id')"
+```
+
+These paths assume the standard sibling directories; other layouts restore relative to
+their common parent. Compare `workspace_id` to the tag and `document_root_id` to the marker's
+`root_id`. Check record links, drawings, Sales notes, certificate hashes, financial totals
+and board positions. Record the ID, results and elapsed time, then remove only the scratch
+database and private drill folder. Never register the restored folder against the live API.
+
+**Local only:** this job does not upload anything or create an immutable copy.
+Complete the [recovery roadmap](./workspace-and-access-roadmap.md#7-backup-and-recovery-decision-2026-12-29)
+before relying on this for disaster recovery. Do not assume Restic encryption alone meets
+controlled-data requirements.
+
+**Training result (2026-12-29).** A temporary service using the paired job on PostgreSQL
+17.12 and Restic 0.20.0 recovered automatically after a forced timeout in place of the
+capture step. A real run then paused the API for 1.75 s including the comparison baseline.
+Restoring to a new database and folder on the same host and comparing took 2.13 s.
+All 105 public tables (22,849 rows), 18 files, empty folders and workspace identities
+matched the source. Only 4 of 236 record folders and 1 of 10 certificate hashes could be
+verified on **either** side. Repeat with a complete tree and separately stored keys before
+cutover; these timings do not measure a full server rebuild. The test did not install the
+drop-in or change the nightly timer.
+
+After the rehearsal, the training server enabled the paired job on the existing timer.
+The first manual service run verified a snapshot and the API returned over HTTPS.
+Check `sudo journalctl -u open-erp-backup -n 50 --no-pager` after the next scheduled
+run as well. `list-timers` shows that the timer fired, not that recovery checks passed.
+
+### Optional off-site copy with rclone
+
+**Synthetic data only.** On 2026-12-29 a temporary Linux service copied two verified **synthetic**
+revisions to a new encrypted Google Drive repository. The pending third revision stayed
+local. A repeat left the same two remote IDs. With the local test repository unavailable,
+`restic check --read-data` passed and both restored files matched byte for byte. HTTPS
+and the local timer were active before and after. The temporary service and test keys
+were removed. The connection was subsequently replaced as described below. **No scheduled
+upload or transfer of ERP records was authorized or enabled.** This is not a server
+rebuild or a protected archive.
+
+**Connection and rehearsal:**
+
+1. Verify the [signed rclone download](https://rclone.org/release_signing/) for the
+   server architecture before installing the root-owned executable at `/usr/local/bin/rclone`
+   (tested with v1.76.1). For [Google Drive](https://rclone.org/drive/), use a dedicated
+   Desktop OAuth client with the Drive API enabled. Configure only `drive.file` for the
+   `erpdrive` remote, not full Drive access. Use a new folder created by this app, not
+   the shop's synced document tree. Do not assume this destination is approved for CUI.
+2. For a connection used only by the Google account creating it, choose a new
+   [Personal mode project](https://support.google.com/cloud/answer/15544987?hl=en#personal-mode-onboarding).
+   It is permanently limited to that account. An existing External app cannot be
+   converted. [External/Testing authorization](https://support.google.com/cloud/answer/15549945?hl=en)
+   for Drive expires **seven days after consent**, including the refresh token.
+   Personal mode removes that limit, not the possibility of revocation or expiry
+   through inactivity. Protect recovery access to the account and original client.
+3. Run rclone configuration as `openerp` with the option
+   `--config /var/lib/open-erp/.config/open-erp-drive/rclone.conf`. Keep that directory private
+   (0700) and the file 0600, both writable by `openerp` for token refresh. Use a private
+   [SSH loopback tunnel](https://rclone.org/remote_setup/#configuring-using-ssh-tunnel)
+   for port 53682 and open the sign-in link locally. No public port is needed. Keep the
+   client JSON, login link, token and configuration out of logs, chat and the workspace.
+   When changing clients, authorize a private candidate configuration and verify renewal
+   before replacing the current one. [Per-file access follows the client ID](https://rclone.org/drive/#drive-file):
+   a replacement client does not automatically see the old client's backup folders.
+   Never retire a client protecting real backups without a separate tested recovery path.
+4. Rehearse with **two disposable repositories** and distinct passwords. Initialize the
+   empty destination explicitly with [Restic's copy setup](https://restic.readthedocs.io/en/stable/045_working_with_repos.html)
+   (`init --from-repo ... --copy-chunker-params`). Use generated files and a fresh workspace
+   UUID. Point the trial service only at those test paths and credentials. Repeat the copy,
+   take the test source offline and verify both versions from the destination alone.
+
+**Training connection (2026-12-29).** After the dummy trial, the operator switched to
+Personal mode. With the new client, rclone reached Drive, renewed access after the
+temporary cache was marked expired, and saved the renewal for a second process. A new
+synthetic trial then copied only the two verified versions and kept both IDs on retry.
+With the local test repository offline and its password file removed, the full Drive
+check and both restores passed using the separate temporary off-site password. The API
+and timer remained active. This trial used disposable credentials.
+
+Repeat the read-only access check after the original seven-day window (2027-01-06 or
+later); success requires a zero exit without a Google sign-in:
+
+```bash
+sudo -H -u openerp /usr/local/bin/rclone about erpdrive: \
+  --config /var/lib/open-erp/.config/open-erp-drive/rclone.conf >/dev/null && echo 'Drive check passed'
+```
+
+**Recovery kit.** Use distinct local and off-site Restic passwords. Verify that the
+shop can open its password manager from another device. Check the emergency copies
+against the saved entries and secure them off site. Separately protect an encrypted
+copy of the original Desktop client JSON and a backup way to sign into Google. Drive
+access retrieves encrypted files; it does not replace the Restic password. Do not
+keep the only recovery materials in the account or backup they unlock.
+
+**Permanent destination (2026-12-29).** The operator initialized
+`rclone:erpdrive:Open-ERP-Backups` once, matching the read-only local repository's
+chunking settings for future deduplication, **not** copying its snapshots. Keep this
+folder and its single synthetic recovery point. **Do not delete or reinitialize it.**
+The new off-site password was entered interactively, not installed on the server.
+
+**Independent recovery passed.** On a separate Windows PC the operator downloaded the
+whole test repository as a ZIP from the Drive website. The first 12 characters of the
+snapshot ID matched the server's reference. Using the independently held password and
+only the downloaded copy, Restic `check --read-data` and `restore <full ID> --verify`
+passed. The only file, `open-erp-recovery-check.txt` (80 bytes), matched SHA-256
+`2e2c93bacbb010ac04ed405dff5d213365e303d47d9ea98dce64b2bfcc2eeaae`.
+This small ZIP drill needed neither SSH nor the server's Drive configuration. It
+does not establish recovery of the ERP database and documents.
+
+**Before any real transfer**, approve the data and destination. Before unattended
+operation, also confirm continued authorization and test scheduled retries and alerts
+for both failed and missing runs. The training server has no automatic upload configured.
+The [optional service](../packaging/linux/open-erp-offsite.service)
+expects root-only `/etc/open-erp/offsite.env` with `OPEN_ERP_BACKUP_WORKSPACE` (the workspace
+UUID, **not** the connection ID) and `OPEN_ERP_OFFSITE_REPOSITORY=rclone:erpdrive:dedicated-folder`.
+Systemd supplies the existing local password and a separate `/etc/open-erp/restic-offsite-password`
+via `LoadCredential`. Keep both source files root-only; do not loosen permissions for the job.
+
+The [copy worker](../packaging/linux/copy-verified.py) selects only the exact verified
+workspace host and tag. It copies missing full IDs, matches original ID, tree and time
+across repositories, and runs `restic check`. It never initializes a repository, prunes
+history or changes local retention. For recovery, use `restic snapshots --json` against
+the **remote** repository with its own password; the current IDs differ from local IDs.
+Run `check --read-data` and `restore <full remote ID> --verify --target <new private folder>`,
+then follow the paired restore checks above. Keep a separate offline or immutable copy.
+
+The kit installs **no trigger**. Only after approval and a successful drill should the
+paired job request the separate service via `OnSuccess=open-erp-offsite.service`. Never
+make local success depend on the network. The optional unit retries failures after 15
+minutes, limited to three starts in six hours. Check its journal separately; alert on
+missing or failed copies. Only points still retained locally can be caught up later.
+
+**Local outage drill (2026-12-29).** With a disposable rclone destination disconnected,
+two simulated daily backups of synthetic documents and mock dumps verified locally.
+Both copy attempts exited 1 without changing local history. After reconnection a manual
+run copied both verified points; a repeat copied none. The pending point stayed local
+and the existing destination marker survived. A full data check and both exact restores
+passed without the original files, local repository or local key. This tested the worker,
+not a Google outage, the systemd retry schedule or notification delivery.
+
+### Optional Backup Status and Retry
+
+**Development option, not installed on the training server.** Rehearse on a disposable
+workspace before using it in the shop. This requires an updated server and Qt client,
+the working [paired job](#optional-local-restic-backup) and its 02:30 server-time schedule.
+It sends no monitoring data outside the shop. It cannot warn you if the server is down
+and nobody can sign in.
+
+1. Start with **local monitoring only**. Outside working hours, with users signed out
+   and both jobs idle, check the selected database (substitute its name for `open_erp`):
+
+   ```bash
+   sudo -u openerp psql -d open_erp -Atc "SELECT value FROM suite_metadata WHERE key='workspace_id'"
+   ```
+
+   Compare the result with the workspace UUID in the verified local snapshot tag. It is
+   **not** `OPEN_ERP_BACKUP_CONNECTION` from step 10. Create a root-owned, mode 600
+   `/etc/open-erp/backup-status.env` with just these lines, replacing the placeholder:
+
+   ```text
+   OPEN_ERP_MONITOR_WORKSPACE=<workspace UUID>
+   OPEN_ERP_MONITOR_OFFSITE=0
+   ```
+
+2. Keep `workspace-backup.conf` installed. Use the updated API unit (preserve any site
+   customizations) and add the [status hooks](../packaging/linux/backup-status.conf):
+
+   ```bash
+   cd /opt/open-erp/code
+   sudo install -m 644 packaging/linux/open-erp-api.service /etc/systemd/system/open-erp-api.service
+   sudo install -D -m 644 packaging/linux/backup-status.conf /etc/systemd/system/open-erp-backup.service.d/backup-status.conf
+   sudo systemctl daemon-reload
+   sudo systemctl restart open-erp-api
+   ```
+
+   Systemd maintains private directories for the `openerp` account. The job records
+   attempts and successful finishes in `/var/lib/open-erp-backup-status` per workspace
+   and destination. An interrupted attempt does not replace the last verified time.
+   Old runs are not imported: expect a warning until a monitored run succeeds. Compare
+   **Database > Backup Status...** with the journal, retention result and API health.
+   A new database dump alone is not a verified paired backup.
+
+3. **Optional local Retry.** First check that `/run/open-erp-retry` contains no pending
+   request. Install the [watcher](../packaging/linux/open-erp-retry@.path) only if setup
+   administrators may interrupt the API for a full backup:
+
+   ```bash
+   sudo install -m 644 packaging/linux/open-erp-retry@.path /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now open-erp-retry@backup.path
+   ```
+
+   The API creates only an empty request file in that private runtime directory. No sudo
+   rights are needed for the API. Systemd starts `open-erp-backup.service` and the job
+   clears the request on exit. **Queued is not verified.** In a training drill, check a
+   failed start, interruption, API return and a successful Retry. Verify the request
+   disappears, the job runs only once and the screen agrees with the journal. A signal
+   left without a systemd job for over two minutes, or without its watcher, means status
+   is unavailable. Inspect the service and watcher before re-enabling or retrying.
+
+4. **Off-site is a separate decision.** Only with approval to transfer the data and
+   a tested, independently configured [off-site job](#optional-off-site-copy-with-rclone),
+   match `OPEN_ERP_BACKUP_WORKSPACE` to the monitored UUID. Install `backup-status.conf`
+   also in `/etc/systemd/system/open-erp-offsite.service.d/`, set `OPEN_ERP_MONITOR_OFFSITE=1`,
+   reload systemd and restart the API. If separately authorized, enable
+   `open-erp-retry@offsite.path` using the template in step 3. That Retry only runs
+   `open-erp-offsite.service`, without stopping the API. Monitoring does not schedule
+   transfers, add credentials or install an `OnSuccess` trigger.
+
+**Reading the screen.** PostgreSQL setup administrators see problems at sign-in and can
+refresh the window manually or leave it open for 30-second updates. After two hours'
+grace (04:30 server time), look for a verified run started since 02:30 that day. Before
+then, yesterday's run is due. A copy started before the due local point was verified
+does not count as covering it. A job waiting for automatic retry is shown separately;
+manual Retry is blocked while a job is queued, running, retrying or cannot be checked.
+
+**To turn it off**, first disable and stop the installed `open-erp-retry@...path`
+watchers, resolve pending requests and wait for jobs to finish. Move the monitoring
+drop-ins out of the service directories **before** removing `backup-status.env` (the
+hooks require that file). Reload systemd, restart the API and recheck the nightly job.
+Removing monitoring does not stop an independently scheduled off-site job.
 
 ## 15. Restart test
 
@@ -853,6 +1199,18 @@ whether the new version added settings:
 three changed values are expected; add anything else to your `api.env` and restart the API
 (`sudo systemctl restart open-erp-api`).
 
+If using paired backups, compare the installed drop-in with `packaging/linux/workspace-backup.conf`
+and keep the selected repository path. Recheck step 14 after the upgrade. Do not switch to
+a release without the backup helper while the drop-in is installed.
+
+**Training server only:** the `c4182c8` checkout uses a backup-only compatibility folder
+at `/opt/open-erp/training-backup`. Once the new checkout has `packaging/linux/backup-api.sh`
+and the updated venv runs `python -m qms_common.workspace_backup --help` **without** that
+folder on `PYTHONPATH`, replace the installed `workspace-backup.conf` with the new kit's
+version (step 14, part 4). Preserve the repository path, credential and any site-specific
+protections. Reload systemd and confirm a new verified snapshot and API health before
+retiring the compatibility files. Do not repeat `restic init`.
+
 For Ubuntu and PostgreSQL updates, run `sudo apt update` and `sudo apt full-upgrade -y` about
 once a month, outside working hours. Ubuntu installs its own security updates by itself, but
 not PostgreSQL's.
@@ -911,8 +1269,9 @@ not PostgreSQL's.
   reach that address through Tailscale
   ([Working from outside the shop](#working-from-outside-the-shop-tailscale)); the server's own
   Tailscale address (`100.x.x.x`) and a server name don't work yet.
-- **The desktop copy isn't locked after the switch.** Nothing stops a PC from opening the old
-  Google Drive workspace; work entered there never reaches the server. Remove it from each PC's
-  workspace list (right-click it in the workspace chooser) once the shop uses the server.
-- **Nightly backups cover the database only**, not the documents (step 14).
+- **Retirement is a separate step.** After verification, [retire the original desktop
+  copy](./postgresql-server.md#retire-the-original-desktop-copy), wait for every PC to sync and
+  make the old Drive tree read-only. Old builds do not understand the retirement markers.
+- **Nightly backups are database-only by default.** The optional paired job in step 14
+  passed a small training rehearsal, but is local only and still needs a full recovery drill.
 - **No version check between the server and the desktops** (see [Before you start](#before-you-start)).

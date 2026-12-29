@@ -11,17 +11,17 @@ from threading import Lock
 from uuid import uuid4
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict, StrictBool
 
 from qms_common import sync_guard
 from qms_common.backup_policy import (
     BackupPolicy, backups_enabled, get_backup_policy, prune_mirrors, prune_snapshots, save_backup_policy,
 )
-from qms_common.database import DatabaseError, create_recovery_snapshot, get_database_target
+from qms_common.database import DatabaseError, begin_write, create_recovery_snapshot, get_database_target, open_connection
 from qms_common.database_targets import PostgreSQLTarget
 from qms_common.postgresql_backup import PostgreSQLBackupError, create_postgresql_snapshot
 
-from . import audit
+from . import audit, backup_status
 from .recovery import missing_known_module_exports, restore_database_from_exports
 
 logger = logging.getLogger(__name__)
@@ -52,6 +52,13 @@ class RestoreRequest(BaseModel):
     snapshot_id: str
 
 
+class RetryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    destination: backup_status.Destination
+    expected_attempt: AwareDatetime | None
+    confirm_pause: StrictBool = False
+
+
 @contextmanager
 def _maintenance():
     # A cleanup must not prune exports in the middle of a restore.
@@ -77,6 +84,34 @@ def _folder(database: Path | PostgreSQLTarget) -> Path:
 
 def _is_snapshot(path: Path) -> bool:
     return bool(re.fullmatch(_SNAPSHOT_ID, path.name) and path.is_dir() and path.resolve() == path)
+
+
+def register_server_jobs(router: APIRouter) -> None:
+    @router.get("/v1/backups/status")
+    def status() -> backup_status.BackupStatus:
+        with _maintenance():
+            return backup_status.current()
+
+    @router.post("/v1/backups/retry", status_code=202)
+    def retry(body: RetryRequest, request: Request) -> dict[str, str]:
+        if body.destination == "local" and not body.confirm_pause:
+            raise HTTPException(409, "Confirm the interruption to all Open ERP users before retrying.")
+        with _maintenance():
+            job = backup_status.current().job(body.destination)
+            if not job.can_retry or body.expected_attempt != job.last_attempt:
+                raise HTTPException(409, "This backup cannot be retried now. Refresh Backup Status.")
+            # Commit the authorized request before signalling systemd: the local job stops this API.
+            record = audit.setup_before_commit(request, "setup.backup_retry.request", body.destination)
+            if record is None:
+                raise HTTPException(403, "An administrator session is required.")
+            with open_connection() as connection:
+                begin_write(connection)
+                record(connection)
+            try:
+                backup_status.queue(body.destination)
+            except FileExistsError as error:
+                raise HTTPException(409, "A retry is already queued. Refresh Backup Status.") from error
+        return {"destination": body.destination, "state": "queued"}
 
 
 def register_backup_setup(app: FastAPI | APIRouter) -> None:

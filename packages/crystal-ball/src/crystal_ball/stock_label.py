@@ -165,25 +165,32 @@ def stock_label_png(pdf: bytes, destination: Path) -> Path:
     return Path(destination)
 
 
+def stock_label_stem(customer: str, part_number: str, revision: str, year: int) -> str:
+    """The label's file name without its suffix. ``customer`` only keeps file names distinct when two
+    customers share a part number."""
+    customer = " ".join(str(customer or "").split())
+    return f"Stock Label {label_title(part_number, revision)} {year}" + (f" - {customer}" if customer else "")
+
+
+def keep_stock_label(png: Path, pdf: Path, stem: str, folder: Path | None = None) -> tuple[Path, Path]:
+    """Copy a drawn label into ``folder`` (Downloads\\Open ERP - Stock Labels); returns (png, pdf).
+
+    Existing files are never overwritten: an identical label is reused, a different one is numbered.
+    """
+    target = Path(folder) if folder is not None else downloads_folder() / DOWNLOADS_SUBFOLDER
+    target.mkdir(parents=True, exist_ok=True)
+    return copy_into_folder(png, target, f"{stem}.png").path, copy_into_folder(pdf, target, f"{stem}.pdf").path
+
+
 def save_stock_label(
     customer: str, part_number: str, revision: str, year: int, average: float,
     company: CompanyProfile | None = None, folder: Path | None = None,
 ) -> tuple[Path, Path]:
-    """Save the label as PNG and PDF in Downloads\\Open ERP - Stock Labels; returns (png, pdf).
-
-    Existing files are never overwritten: an identical label is reused, a different one is
-    numbered. ``customer`` only keeps file names distinct when two customers share a part number.
-    """
+    """Draw the label and keep it as PNG and PDF (``keep_stock_label``); returns (png, pdf)."""
     pdf = stock_label_pdf(part_number, revision, year, average, company)
-    title = label_title(part_number, revision)
-    customer = " ".join(str(customer or "").split())
-    stem = f"Stock Label {title} {year}" + (f" - {customer}" if customer else "")
-    target = Path(folder) if folder is not None else downloads_folder() / DOWNLOADS_SUBFOLDER
-    target.mkdir(parents=True, exist_ok=True)
+    stem = stock_label_stem(customer, part_number, revision, year)
     with tempfile.TemporaryDirectory(prefix="open-erp-stock-label-") as temporary:
         pdf_path = Path(temporary) / "label.pdf"
         pdf_path.write_bytes(pdf)
         png_path = stock_label_png(pdf, Path(temporary) / "label.png")
-        saved_png = copy_into_folder(png_path, target, f"{stem}.png").path
-        saved_pdf = copy_into_folder(pdf_path, target, f"{stem}.pdf").path
-    return saved_png, saved_pdf
+        return keep_stock_label(png_path, pdf_path, stem, folder)

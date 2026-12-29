@@ -62,7 +62,10 @@ piece in general terms, with Windows examples.
 
    To start from the shop's existing desktop workspace, move its SQLite file in now, before
    any account exists: `python -m erp_api.server_migration check <file>` rehearses and undoes
-   the move, then `python -m erp_api.server_migration move <file>` keeps it. See
+   the move, then `python -m erp_api.server_migration move <file>` keeps it. Save the printed
+   SQLite SHA-256 for `retire` on the original desktop after verifying production. Neither
+   `check` nor `move` retires anything or transfers files. For legacy notes use
+   [copy-sales](../../docs/postgresql-server.md#copy-legacy-sales-files). See
    [postgresql-server.md section 6](../../docs/postgresql-server.md#6-migrating-an-existing-sqlite-database).
 2. Bootstrap the administrator as described below. Run the server as the same host OS account
    so it uses the intended workspace, credential vault, and document-folder settings.
@@ -101,8 +104,10 @@ piece in general terms, with Windows examples.
 6. For PostgreSQL, configure `OPEN_ERP_POSTGRES_BACKUP_DIR` and install `pg_dump` (or set
    `OPEN_ERP_PG_DUMP` to the executable). Create a test backup from setup. Schedule and verify
    routine backups on the host using `python -m qms_common.postgresql_backup --connection <saved-credential-id>`
-   or the site's backup system. Back up shared documents separately. A test backup is not a
-   schedule or a restore test. The SQLite test snapshot contains an intact database copy;
+   or the site's backup system. Coordinate document backups separately or use the
+   [optional local Restic job](../../docs/linux-server-install.md#optional-local-restic-backup)
+   on Linux. API snapshots remain database-only. A test backup is not a schedule or a
+   restore test. The SQLite test snapshot contains an intact database copy;
    the separate SQLite JSON exports are not a server-account recovery format.
 
 ### Server account setup and recovery
@@ -214,7 +219,7 @@ menu's settings, document and backup commands follow the role too (see below).
 - **Documents** live in the folder registered with `--document-folder`, and the PCs reach its
   files through the API ([Document files](#document-files)), including the Part Builder, PO
   Builder, Job Builder and Employee Registry file lists, Shop Board PDFs, Finance attachments
-  and the Document Inbox. Actions not yet moved still use the PC's folder. Document Folder
+  and the Document Inbox. Confirmed folder moves also run on the host. Document Folder
   on a PC only finds the folder the server PC set up
   (including a share mapped straight to it, such as `Z:\`) and remembers where it is; it can't
   set one up, rename it or mark another folder (`PUT /v1/settings/document-root` answers 405).
@@ -258,6 +263,23 @@ before any SQLite mirroring or pruning runs. This compensates for reported failu
 not a crash-atomic transaction across the database and filesystem. Host-scheduled PostgreSQL
 backups remain outside the API audit history.
 
+**Scheduled backup status and Retry** (`backup-status` in the server's `/health` features)
+are setup-administrator routes, not part of the local bearer-token API. With no
+[monitoring configuration](../../docs/linux-server-install.md#optional-backup-status-and-retry)
+both jobs are disabled. `GET /v1/backups/status` returns `local` and `offsite`, each with
+`state` (`disabled`, `verified`, `missed`, `failed`, `queued`, `running`, `retrying` or
+`unavailable`), `last_attempt` and `last_verified` (timestamps with offsets or null), and
+`can_retry`. It does not return logs, paths or credentials.
+
+`POST /v1/backups/retry` accepts e.g.
+`{"destination":"local","expected_attempt":null,"confirm_pause":true}`. Echo the last
+attempt from GET, including null if none. Only `local` requires confirmation of the API
+pause; `offsite` requests the separately enabled verified-only copy. Stale, duplicate,
+unconfirmed or unavailable retries return 409. The server rechecks authorization and
+commits `setup.backup_retry.request` before signalling the fixed job, since that job can
+stop the API. The audit records **a request**, even if signalling fails. HTTP 202
+`{"destination":"local","state":"queued"}` does not mean success; check status again.
+
 ### Phone certificate at the saw
 
 A Shop Floor, Office or Admin account on a phone can attach a material certificate to a job
@@ -300,7 +322,8 @@ inside the folder, with `/` between folders, such as
 `100 CUSTOMERS/EX - Example/PARTS/P-1/REV A/DRAWINGS/P-1.pdf`. The local API answers the same
 routes for its one person, without role checks or audit; the desktop uses them in both modes
 through `ApiClient` (`list_files`, `file_info`, `download_file`, `add_file`, `replace_file`,
-`make_folder`, `move_file`, `delete_file`, `record_folder`), with a 120-second timeout.
+`make_folder`, `move_file`, `delete_file`, `record_folder`, `plan_record_folder_move`,
+`move_record_folder`), with a 120-second timeout.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -312,11 +335,46 @@ through `ApiClient` (`list_files`, `file_info`, `download_file`, `add_file`, `re
 | POST | `/v1/files/folder` | Make a folder (`{"path"}`) and any missing parents; `201`, or `200` if it was there. |
 | POST | `/v1/files/move` | Rename or move a file or folder (`{"path", "to"}`). Nothing is replaced; the top folders can't be moved. |
 | DELETE | `/v1/files?path=` | Move a file or folder to the recycle area. The top folders can't be deleted. |
-| GET | `/v1/files/record-folder?record_type=&record_id=` | Where a saved contact, part build, PO, job or employee (`customer`, `part_build`, `purchase_order`, `job`, `employee`) keeps its files, or `path: null` if it has no folder yet. Creates nothing. |
+| GET | `/v1/files/record-folder?record_type=&record_id=` | Where a saved contact, part build, PO, job, employee or Sales customer (`customer`, `part_build`, `purchase_order`, `job`, `employee`, `sales_customer`) keeps its files, or `path: null` if it has no folder yet. Creates nothing. |
 | POST | `/v1/files/record-folder` | Make that folder where Open ERP files the record (`{"record_type", "record_id"}`); `201`, or `200` if it existed. |
+| GET | `/v1/files/sales-notes?record_id=` | Download the customer's saved `Customer Contact Notes.docx` bytes or a prefilled Word template, with `X-Content-SHA256`. Does not file the export. |
+| GET | `/v1/files/record-folder/move?record_type=&record_id=` | After saving a contact, part build, PO or job, get the proposed move (`record_type`, `record_id`, `root_id`, `version`, `path`, `to`). Returns `null` if there is no folder, it already matches or the target is occupied. |
+| POST | `/v1/files/record-folder/move` | After confirmation, return the entire proposal unchanged. Returns the new `path`. If the proposal is stale (`409`), refresh before asking again. |
+| POST | `/v1/files/part-drawings` | Before Save As, send `source_id` and the proposed `customer`, `part_number`, `revision`. Checks the destination and lists the original build's drawings, including subfolders, with `path` and `sha256`. No build or folder is created. |
+| POST | `/v1/files/part-drawings/copy` | After saving, send one drawing's `path` and the new `build_id`, with the listed `sha256` in `If-Match`. Copies into `DRAWINGS` on the host. Returns the actual saved path (`201` added, `200` reused); `412` if the source changed. |
 | GET | `/v1/files/inbox` | List files under `900 INBOX`, including subfolders. Each entry includes the workspace `path` and `sha256`. |
 | POST | `/v1/files/inbox/file` | Copy `{"path", "record_type", "record_id"}` on the host. `If-Match` names the listed version. Returns the actual saved path (`201` added, `200` reused). Keeps the inbox original. |
 | POST | `/v1/files/inbox/recycle` | After confirmation, send `{"path", "filed_path"}` and the same `If-Match`. Recycle the original only if it and the filed copy outside the inbox still match. |
+
+- **Sales** requires `sales-documents` in `/health`. Use the customer ID and `sales_customer`
+  for the folder, not the general `customer` type. The host looks for `.open-erp-id` tags
+  directly under `Sales`, refuses duplicate matches and never adopts untagged folders by
+  name. If only a legacy tagged folder is found beside SQLite or in `000 DATABASE`, transfer
+  it before filing or exporting. `ApiClient.sales_notes_copy` verifies the download and
+  requires an unused `.docx` destination.
+- **Record folder moves** require `record-folder-moves` in `/health`. The host derives both
+  paths from the saved record and its existing link. It checks the root, record version,
+  folder tag, free destination, manage access throughout the source and write access at
+  the destination. Shop Floor cannot move job folders. The host records `file.move` for
+  both paths and updates registered descendant folders and Material Recall workbook links
+  in one transaction. If declined, send nothing; the saved record keeps its existing folder.
+- **Part Builder > Save As** with **Copy manufacturing drawings** requires `part-drawings`
+  in `/health` and Part Builder access. Call `ApiClient.part_drawings_to_copy` before
+  creating the new build. If it fails, stop. Then call `copy_part_drawing` per drawing;
+  a failed copy does not undo the saved build or the other copies.
+- **Folder Cleanup** requires `folder-cleanup` in `/health`. On a server only the Admin role
+  may use it (others get `403`). Send the scan's `version` back unchanged. It covers the
+  workspace root, folder, part, deletion and entire tree, including files beyond the preview.
+  The host rechecks eligibility and contents before each change. On `409`, refresh and review
+  again. Blocked deletions have a blank `version` and allow neither action. Successful changes
+  are audited.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/v1/files/cleanup` | Folders of deleted or missing part builds: `path`, `part_id`, `eligible`, `status`, `reason`, `deleted_at`, `version`, `file_count`, `size` and up to 100 `contents` paths. |
+| POST | `/v1/files/cleanup/delete` | Permanently delete an eligible folder (`{"path", "part_id", "deleted_at", "version"}` as listed). |
+| POST | `/v1/files/cleanup/rename` | Flag a listed orphan `ORPHANED - ...` (`{"path", "part_id", "version"}`); returns the new `path`. |
+| GET, PUT | `/v1/files/cleanup/reminder` | Whether this month's reminder is `due`; `PUT` acknowledges it (`204`). |
 
 - **Document Inbox** requires `document-inbox` in `/health` features. On a server the three
   inbox routes require Contact Registry, Part Builder, PO Builder and Job Builder, as well as
@@ -337,7 +395,7 @@ through `ApiClient` (`list_files`, `file_info`, `download_file`, `add_file`, `re
   and Job Builder; quotes, orders, invoices and pricing by their own screens. Material and
   calibration certificates are read-only here (their screens check and record each file); a
   `Labels` folder under `200 MATERIAL CERTS` holds material tags, which Material Library writes.
-  Finance and Employees folders open only to their screens. `800 TEMPLATES` is read by every
+  Finance, Employees and Sales folders open only to their screens. `800 TEMPLATES` is read by every
   role and changed only by the Admin role. Anything else counts as office files.
 - **Sealed.** The `000 DATABASE` folder, the workspace database's own folder (or, when it sits
   at the top, its backups and drafts beside it) and SQLite files (`.sqlite`, `.sqlite3` and
@@ -345,7 +403,7 @@ through `ApiClient` (`list_files`, `file_info`, `download_file`, `add_file`, `re
 - **Audit.** Each change (`file.add`, `file.replace`, `file.make_folder`, `file.move`,
   `file.delete`) is recorded as the signed-in person in the same transaction; if the record
   can't be written, nothing changes (503). Downloads are recorded (`file.download`) only for
-  finance and employee files.
+  finance, employee and Sales files, including Sales template exports.
 - **Recycle.** Deleted and replaced files go to the folder's hidden
   `.open-erp-recycle/<date>/<time>-<id>/`, with a small record of where they came from, who and
   why. Days past 90 are emptied after later deletes and replacements. Putting a file back is done
@@ -455,6 +513,8 @@ screen, and each filed file is recorded as `file.generate`.
 | POST | `/v1/generated/tool-build-sheet` | Tool build sheets (`{"assemblies", "include_cost"}`), in `400 PRODUCTION/TOOL BUILD SHEETS`. Tooling Library. |
 | POST | `/v1/generated/material-label` | A saved certificate's tag (`{"certificate_id", "updated_at"}`) as a 300-DPI PNG in a `Labels` folder beside its PDF. Refused (`400`) if the certificate changed since `updated_at`, or (`409`) if its PDF is missing or changed. The same tag again returns the label already filed; a changed one is a new version (`-02`...). Material Library. Servers that have it list `material-labels` in `/health` `features`. |
 | POST | `/v1/generated/invoice` | A saved invoice's PDF (`{"invoice_id"}`), in the customer's `INVOICES/<year>`. Invoicing. |
+| POST | `/v1/generated/pricing-analysis` | A part's pricing analysis (`{"customer", "part_number", "revision", "year", "proposed", "adjusted"}`), worked out from the saved records, as a dated PDF and JSON pair in the revision's `PRICING ANALYSIS` folder. Each save is a new pair (`-02`...), never a replacement. Crystal Ball; servers list `crystal-ball-reports` in `/health` `features`. |
+| POST | `/v1/generated/stock-label` | A 62 x 25 mm stock label (`{"customer", "part_number", "revision", "year", "average"}`) as a ZIP with its PDF and 300-DPI PNG. Nothing is filed. Crystal Ball. |
 | POST | `/v1/generated/packing-labels` | The labels PDF and its `Label NNN.png` folder, which is replaced as a whole. Invoicing. |
 | POST | `/v1/generated/inspection-reports` | Full and summary PDFs together, or just the batch asset list, beside the saved job workbook. Requires Quality Builder and `inspection-reports` in `/health` `features`. |
 | POST | `/v1/generated/traveler` | A saved job's traveler (`{"job_id", "reviewed_version"}`), in the job folder. Refused while it is out of sync with its PO, or if the records changed since `reviewed_version`. Job Builder, which the shop floor role has too. |
@@ -539,6 +599,8 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET, POST, PUT, DELETE | `/v1/files/*` | The document folder's files, by each area's role rules; see [Document files](#document-files). Servers that have them list `files` in `/health` `features`. |
 | GET, POST | `/v1/generated/*` | Make and file quotes, cut sheets, tool build sheets, invoices, packing labels, travelers, inspection reports, asset lists and document packets; see [Generated documents](#generated-documents). Servers that have them list `generated-documents` in `/health` `features`. |
 | GET, PUT | `/v1/backups/policy` | Host backup settings and retention. Setup administrator only in server mode. |
+| GET | `/v1/backups/status` | Scheduled paired backup and off-site copy results. Server setup administrators only. |
+| POST | `/v1/backups/retry` | Request a retry of a failed or missed job (202). Server setup administrators only. |
 | GET, POST | `/v1/backups/snapshots` | List or create host snapshots. In server mode setup administrators can create one; listing is not served. |
 | POST | `/v1/backups/restore` | Restore a host JSON export to a new database. Rejects unsupported manifest modules, unknown tables, malformed records and incomplete required table groups. Not served in server mode; restore on the server PC. |
 | GET, POST | `/v1/agent/target`, `/v1/agent/read` | Verify the database and resolve permitted assistant queries and action targets. |
@@ -722,8 +784,7 @@ Screens moved to the API so far:
   operation rates use the API. Deletion reference checks and recovery snapshots also use the API;
   the API host must be able to access the configured document root to scan inspection folders.
   Reusable Tooling Churn profiles and catalog price lookups also use the API. The Manufacturing
-  Drawings list uses the [file routes](#document-files); other document-file operations (such as
-  Save As's drawing copy) remain local to the desktop.
+  Drawings list, Save As drawing copies and folder moves use the [file routes](#document-files).
 - **Quote Builder:** quote list/open/create/edit, quote tiers and lines, stale-edit checks,
   historical pricing lookups, rounding and PDF-message settings, and follow-up records use the
   API. Salesperson choices come from the employee picker endpoint, and **Employee Registry...**
@@ -738,17 +799,16 @@ Screens moved to the API so far:
   own-time-only lock for signed-in non-administrators is still enforced by the screen only.
 - **Contact Registry:** list, open, save (including the "changed by someone else" prompt) and
   delete (including the in-use refusal), through `erp_api.client.RemoteCustomerStore`. Contact
-  folder paths are resolved on this PC using API-backed record links.
-- **Sales:** the customer list and the customer lookup before opening a folder use
-  `RemoteCustomerStore`. Contact-notes Word documents stay in the `Sales` folder beside the
-  SQLite database on this PC; with a PostgreSQL database there is no such folder yet.
+  folder lookup and confirmed moves use the [file routes](#document-files).
+- **Sales:** Qt uses `RemoteCustomerStore` for the customer list and the [file routes](#document-files)
+  for the tagged folder, editable files and Word copies. Only legacy Tk uses database-adjacent files.
 - **PO Builder:** list, open, create, edit, check line usage, record quantity changes, due-date
   changes and cancellations, and delete (including blocker and recovery-snapshot checks) use the API.
   Part Builder lookups and exact historical Quote line-price lookups also use the API.
   Qt uses the [file routes](#document-files) for Customer Documents and supporting files.
   It requests the saved PO's folder, uploads each attachment once and sends the returned
   basenames in `documents` for each affected line. Uploads and the line change are separate:
-  a refused line change does not undo uploads. Folder moves after renames remain local.
+  a refused line change does not undo uploads. The API handles confirmed folder moves.
   PostgreSQL deletion requires
   [backup configuration on the API host](../../docs/postgresql-server.md#4-set-up-server-side-backups).
 - **Job Builder:** production PO search, saved job/traveler review, component previews, build
@@ -773,10 +833,9 @@ Screens moved to the API so far:
   Shared reminder settings use the API; hiding reminders for today stays local.
 - **Backups:** SQLite snapshots and retention run on the API host. PostgreSQL uses server
   backups and manual dumps, not the desktop schedule.
-- **Documents:** the four record file lists and Document Inbox use the [file routes](#document-files). For actions
-  not yet moved to the API, the desktop handles root markers and files, and the API stores the shared identity and
-  folder links. Cleanup checks run before local deletion; filesystem changes and database
-  acknowledgments are separate operations.
+- **Documents:** the record file lists, Document Inbox, Folder Cleanup and confirmed
+  record-folder moves use the [file routes](#document-files). Opening a folder in the PC's
+  file manager still requires a locally accessible folder.
 
 - **Material Library:** list, open, register and metadata saves (with the "changed by
   someone else" check) use the API through `erp_api.client.RemoteCertificateStore`. The supplier
@@ -807,9 +866,9 @@ Screens moved to the API so far:
 
 - **Crystal Ball:** part history, stock and part-info edits, yearly history, pricing analysis and
   revision usage use `RemoteCrystalBallStore`. Combine / Set Revision creates its recovery snapshot
-  on the API host and rewrites related module records in one transaction. Pricing reports and
-  stock labels are generated locally; the API supplies label settings and prepares the shared
-  Part Builder report folder before the desktop writes the files.
+  on the API host and rewrites related module records in one transaction. The API files pricing
+  reports (`/v1/generated/pricing-analysis`) and draws stock labels (`/v1/generated/stock-label`);
+  the desktop keeps copies in Downloads and prints labels from there.
 
 - **Expense Tracker:** `RemoteExpenseStore` handles entry and overview data, including bills,
   credit allocations and totals, duplicate references, supplier choices, and category management.
@@ -826,8 +885,8 @@ Screens moved to the API so far:
   import hashes. Unavailable documents produce warnings, not a fallback to the PC's files.
 
 - **Metrology:** inventory, asset-tag settings, shared lookup lists and calibration history use
-  the API through `RemoteMetrologyStore`. Calibration PDFs upload to the API host; certificate
-  viewing remains local and requires access to the shared Document Folder.
+  the API through `RemoteMetrologyStore`. Calibration PDFs upload to the API host; Qt's
+  **View PDF** downloads a private copy through `/v1/files/content`.
 
 - **Quality Builder:** `inspection_front_end.stores` holds the records Quality Builder reads. With
   the API on, the master shell swaps in the remote part-build, PO, certificate, customer and

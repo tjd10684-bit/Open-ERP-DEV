@@ -173,7 +173,8 @@ behavior is unchanged.
   employee links, roles, document links, backups, and recovery. Do not treat legacy
   employee numbers as credentials. The database move is built and tested
   (`python -m erp_api.server_migration`, [postgresql-server.md section 6](./postgresql-server.md#6-migrating-an-existing-sqlite-database));
-  documents, the retired Drive copy and a Qt wizard remain.
+  the separate desktop retirement command is built. Document migration, a complete
+  cutover rehearsal and a Qt wizard remain.
 
 ## 6. Server rollout
 
@@ -192,6 +193,84 @@ behavior is unchanged.
   recent errors, refreshed while open. It lives in Open ERP (Database > Server Status...), not a
   web page; Cockpit covers the machine itself (CPU, memory, services, updates). Plan in the
   HANDOFF's Open work.
+
+## 7. Backup and recovery (decision, 2026-12-29)
+
+The shop controls its documents, destinations and recovery keys. Open ERP coordinates the
+database and files; a **replaceable backup provider** stores, restores, verifies and retains
+recovery points. No desktop or API client depends on a particular backup product. Operators
+must be able to recover with the provider's own tools even when Open ERP cannot start.
+
+- [x] First provider built: opt-in local [Restic](https://restic.net/) on the Linux server. Capture
+  a full PostgreSQL dump and the matching document tree together while writes are stopped.
+  Resume the API even on failure. Restore to scratch space and compare contents before
+  counting a backup as verified. Keep 14 daily points; preserve database-only snapshots.
+  [Setup and restore drill](./linux-server-install.md#optional-local-restic-backup).
+- [x] Linux training rehearsal (2026-12-29): temporary systemd job, forced capture-step
+  timeout, HTTPS recovery, real paired backup and isolated PostgreSQL 17.12 restore.
+  The API stop/start window was 1.75 s on this small training set, not a production estimate.
+- [x] Enable the local paired job on the training server. The first manual run verified
+  a snapshot and the existing 02:30 timer is enabled (2026-12-29).
+- [ ] Confirm unattended runs produce new verified snapshots, retention succeeds and
+  the API is available afterward. Monitor disk use before moving to a full document set.
+- [x] Off-site feasibility trial (2026-12-29): copied two synthetic Restic snapshots to a
+  second repository, excluded a pending one and recovered both from a Google Drive web
+  download with separately held keys. No training or live data was uploaded.
+- [x] [Direct Linux-to-Drive rehearsal](./linux-server-install.md#optional-off-site-copy-with-rclone)
+  (2026-12-29): restricted `drive.file` access, two verified dummy revisions, pending
+  excluded, no duplicate on retry. Full remote data check and both restores passed with
+  the local test repository unavailable. No permanent transfer service or trigger.
+- [x] Replace the seven-day testing authorization with a single-account Personal client
+  (2026-12-29). The server renewed access without another sign-in and a separate rclone
+  process confirmed read-only Drive access. No files were uploaded during the switch.
+- [x] Repeat the synthetic recovery drill with the Personal client (2026-12-29). The
+  same two verified IDs remained after retry, the pending point stayed local, and the
+  full Drive check and both restores passed without the local test repository or key.
+- [x] Prepare independent recovery materials (2026-12-29). The operator opened the
+  local repository with the recovery copy, confirmed vault access on another device
+  and prepared a distinct off-site password and Drive recovery materials.
+- [x] Test the permanent off-site password on another machine (2026-12-29). The operator
+  downloaded `Open-ERP-Backups` from Drive on Windows, matched the snapshot reference,
+  checked all data and restored the one synthetic file byte for byte without the server.
+  The permanent repository holds no ERP data. Keep it; do not reinitialize it.
+- [ ] Before unattended transfers: recheck Drive access without signing in on or after
+  2027-01-06, approve the data and destination, and prove automatic retries and alerts
+  for failed or missing runs. **Partial (2026-12-29):** with a local test destination
+  disconnected, two daily points verified locally. A manual rerun after reconnection
+  copied both, a repeat copied none, and both restored exactly without the source.
+- [ ] **3-2-1:** live workspace, independent local backup storage, and a separate off-site
+  copy across two storage types. Keep one offline or protected from changes by the server.
+  Choose the off-site provider with the shop; local snapshots alone do not meet this goal.
+  Keep the recovery key separately and test recovery without the original machine.
+  For ordinary commercial data, evaluate a dedicated Google Drive destination with
+  [Restic's rclone backend](https://restic.readthedocs.io/en/stable/030_preparing_a_new_repo.html)
+  and [Google Drive support](https://rclone.org/drive/). Copy verified IDs only, not a
+  synced live repository. Verify the independent copy and alert on missed transfers.
+  The dummy test does not provide scheduled backups or deletion protection.
+- [ ] **Grandfather-father-son retention:** retain 14 daily, 8 weekly, 12 monthly and
+  7 yearly recovery points on independent storage, subject to the shop's contract and
+  records requirements. No automatic off-site deletion in the local phase.
+- [ ] Show administrators the last verified point per destination, failed or missed runs,
+  space and drill results. **Partial (development only):** PostgreSQL setup administrators
+  get an in-app sign-in warning and [Backup Status and Retry](./linux-server-install.md#optional-backup-status-and-retry)
+  for local and separately enabled off-site jobs. Rehearse native systemd activation and
+  failure recovery before rollout. This cannot warn when the server is unreachable.
+  Space, drill results and the wider Server Status screen are still open.
+  Agree acceptable work loss and downtime before adding daytime
+  recovery points. Candidate targets, **not yet met or measured**: lose at most one hour
+  of work (RPO), recover within two hours (RTO). Nightly backups alone cannot meet that RPO.
+- [ ] Rehearse full recovery away from the original server with a complete document copy.
+  The training restore matched all rows and files present but the training source lacked
+  most linked documents. Verify record links,
+  certificate hashes, balances and board positions. Keep server configuration, credentials
+  and certificate recovery instructions separately. Repeat drills after major changes.
+- [ ] Use [CMMC Level 2](https://www.law.cornell.edu/cfr/text/32/170.14) and NIST SP 800-171
+  Rev. 2 as design references for identity, access, audit and recovery. Document evidence
+  and gaps for backup confidentiality (3.8.9), protection at rest (3.13.16) and FIPS-validated
+  cryptography when required (3.13.11). Before handling controlled unclassified information
+  (CUI), verify the actual modules, storage, cloud offering and contract terms. Do not assume
+  Restic uses a validated module or that Open ERP confers compliance or certification.
+  Allow a shop to substitute its approved backup system without changing clients.
 
 **Current stage:** Phase 2 is complete for the private setup pilot. Phase 3 serves every desktop
 screen and the Database menu's settings, document and backup commands (batches A to D) with the

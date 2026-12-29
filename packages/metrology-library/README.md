@@ -149,8 +149,9 @@ certificate later, or **View PDF** to open it. Attaching evidence changes only t
 certificate link, never the event's dates, vendor, notes, or the tool's current
 calibration. Existing certificates cannot be replaced.
 
-Attachments require the selected database's shared **Document Folder** to be set
-up and available. Recording a calibration without an attachment does not require
+Attachments require the workspace's **Document Folder** on the API host. Qt's
+**View PDF** downloads a private copy; the PC does not need a mapped drive.
+Recording a calibration without an attachment does not require
 one. Missing roots/files and unreadable, empty, encrypted, or non-PDF documents
 produce explicit errors; failed attachment saves do not record a partial calibration.
 Source files are retained. Managed copies are published atomically under

@@ -24,6 +24,10 @@ class DatabaseError(RuntimeError):
     """An Open ERP database operation failed."""
 
 
+class RetiredWorkspace(DatabaseError):
+    """The old desktop copy must not be opened or recreated after cutover."""
+
+
 class StaleRecordError(ValueError):
     """A record changed after the current editor loaded it."""
 
@@ -42,6 +46,28 @@ DOCUMENT_ROOT_NAME_KEY = "document_root_name"
 # suite_metadata key holding the latest save stamp (see sync_guard).
 SAVE_STAMP_KEY = "save_stamp"
 WORKSPACE_ID_KEY = "workspace_id"
+RETIRED_SUFFIX = ".open-erp-retired"
+
+
+def retirement_marker(path: Path) -> Path:
+    return path.with_name(path.name + RETIRED_SUFFIX + ".json")
+
+
+def require_active_workspace(path: Path) -> None:
+    """A small marker can reach a synced PC before the database rename does."""
+    if not path.name:
+        return
+    if not path.name.casefold().endswith((RETIRED_SUFFIX, RETIRED_SUFFIX + ".json")):
+        try:
+            retirement_marker(path).lstat()
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            raise DatabaseError(f"Cannot check whether this workspace was retired: {error}") from error
+    raise RetiredWorkspace(
+        "This desktop workspace was retired after the move to the server. "
+        "Choose Private Server instead. Do not restore or create a database here."
+    )
 
 
 def get_config_dir() -> Path:
@@ -308,6 +334,7 @@ class _HookedSQLiteConnection(sqlite3.Connection):
 
 
 def connect_existing(path: str | Path, *, timeout: float = 30, mode: str = "rw") -> sqlite3.Connection:
+    require_active_workspace(Path(path))
     try:
         return sqlite3.connect(
             existing_database_uri(path, mode), timeout=timeout, uri=True, factory=_HookedSQLiteConnection,
@@ -378,8 +405,6 @@ def open_connection(
         return
 
     database_path = target
-    if not database_path.is_file():
-        raise DatabaseError(f"Open ERP database file does not exist: {database_path}")
     connection: sqlite3.Connection | None = None
     try:
         connection = connect_existing(database_path)
@@ -745,6 +770,7 @@ def has_suite_schema(connection: Connection) -> bool:
 
 def create_database_file(path: str | Path) -> Path:
     database_path = Path(path).expanduser().resolve()
+    require_active_workspace(database_path)
     database_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         with database_path.open("xb"):

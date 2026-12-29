@@ -2,6 +2,9 @@
 #
 #     sudo systemctl start open-erp-backup
 #
+# For paired database and document backups, install workspace-backup.conf as a drop-in
+# after following the Restic setup in docs/linux-server-install.md, step 14.
+#
 # After a successful backup it deletes backups older than 14 days from the backup folder
 # (OPEN_ERP_POSTGRES_BACKUP_DIR in /etc/open-erp/api.env). That includes the copies the server
 # makes before deleting a purchase order and test backups made from the desktop, so copy any

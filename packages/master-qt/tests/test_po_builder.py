@@ -29,7 +29,6 @@ from master_qt.invoice_builder import InvoiceBuilderPage
 from master_qt.order_lines import description_key, line_descriptions
 from master_qt.po_builder import (
     PurchaseOrderBuilderPage, check_save_requirements, file_supporting_files, lookup_entry_unit_price,
-    purchase_order_folder,
 )
 from master_qt.shell import MasterQtShell
 from master_qt.widgets import RecordPicker
@@ -636,15 +635,17 @@ def test_save_check_skips_unchanged_lines_that_later_turn_obsolete(app, tmp_path
 
 
 def test_save_offers_to_move_existing_po_folder_after_rename(app, tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
     monkeypatch.setattr(database, "_database_path", create_database_file(tmp_path / "purchase-orders.sqlite3"))
-    document_store.setup_document_root(tmp_path / "Documents")
+    root = document_store.setup_document_root(tmp_path / "Documents")
+    monkeypatch.setattr(ApiClient, "document_root_setting", lambda *_: pytest.fail("Desktop folder lookup"))
     CustomerStore.save(Customer(name="PO Customer", customer_code="PC"))
     order = PurchaseOrder(po_number="PO-914", customer="PO Customer", date_received="2027-01-05")
     PurchaseOrderStore.save(order)
     monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
     with LocalApiServer() as server:
         client = ApiClient(server.base_url, server.token)
-        old_folder = purchase_order_folder(client, order.entity_id)
+        old_folder = root / client.record_folder(PURCHASE_ORDER, order.entity_id, create=True)
         page = PurchaseOrderBuilderPage(client)
         page.show()
         reading, release = threading.Event(), threading.Event()
@@ -666,11 +667,9 @@ def test_save_offers_to_move_existing_po_folder_after_rename(app, tmp_path, monk
             # Windows refuses to rename a folder that is being read, so the move waits its turn.
             assert page.documents.busy and old_folder.exists()
             release.set()
-            wait_for(
-                app,
-                lambda: not page.documents.busy and not old_folder.exists()
-                and purchase_order_folder(client, order.entity_id) != old_folder,
-            )
+            wait_for(app, lambda: not page.documents.busy and not old_folder.exists())
+            new_folder = root / client.record_folder(PURCHASE_ORDER, order.entity_id)
+            assert new_folder.is_dir() and new_folder.name == "PO PO-914-renamed"
             assert "moved its document folder" in page.notice.text()
         finally:
             release.set()

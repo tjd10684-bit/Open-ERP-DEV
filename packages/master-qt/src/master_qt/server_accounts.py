@@ -47,6 +47,7 @@ ACTIONS = {
     "account.role.admin": "Role: Admin", "account.role.none": "Removed role",
     "account.employee.link": "Linked to employee", "account.employee.unlink": "Removed employee link",
     "session.revoke": "Signed out a session",
+    "setup.backup_retry.request": "Requested a backup retry",
 }
 
 

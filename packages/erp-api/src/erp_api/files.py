@@ -42,33 +42,46 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from crystal_ball.pricing import PRICING_FOLDER
-from customer_registry.folders import ensure_customer_folder_by_id
+from customer_registry.customer_model import Customer
+from customer_registry.folders import default_customer_folder, ensure_customer_folder_by_id
+from customer_registry.persistence import CustomerStore
+from customer_registry.sales_documents import (
+    NOTES_NAME, SALES_CUSTOMER, SALES_FOLDER, contact_document, ensure_sales_folder, find_sales_folder,
+)
 from employee_registry.folders import ensure_employee_folder
 from employee_registry.persistence import EmployeeStore
 from inspection_front_end.job_service import is_job_workbook
 from inspection_front_end.plan_service import is_plan_workbook
 from inspection_tools.certificates import CALIBRATION_CERTIFICATES_FOLDER
-from job_traveler.folders import ensure_job_folder_by_id
+from job_traveler.folders import ensure_job_folder_by_id, job_target
+from job_traveler.persistence import JobStore
+from material_certificates.inspection_links import InspectionLinkStore
 from material_certificates.persistence import LABELS_FOLDER
-from part_builder.folders import ensure_part_build_folder_by_id
-from po_builder.folders import ensure_purchase_order_folder_by_id
-from qms_common.database import DatabaseError, begin_write, get_database_target, open_connection
+from part_builder.folders import ensure_part_build_folder_by_id, part_build_target
+from part_builder.part_model import PartBuild
+from part_builder.persistence import PartBuildStore
+from po_builder.folders import ensure_purchase_order_folder_by_id, purchase_order_target
+from po_builder.persistence import PurchaseOrderStore
+from qms_common.database import Connection, DatabaseError, begin_write, get_database_target, open_connection
 from qms_common.document_records import INBOX_TYPES
 from qms_common.document_store import (
     CUSTOMERS_FOLDER, DRAWINGS_FOLDER, FINANCE_FOLDER, INBOX_FOLDER, INSPECTION_PLAN_FOLDER, JOBS_FOLDER,
     MATERIAL_CERTS_FOLDER, MAX_DOCUMENT_BYTES, PRODUCTION_FOLDER, PROGRAMS_FOLDER, RECYCLE_FOLDER_NAME, TEMPLATES_FOLDER,
     DocumentRootNotConfigured, DocumentRootUnavailable, DocumentStoreError, current_document_root, ensure_folder,
-    file_sha256, is_system_file, list_documents, move_to_recycle, publish_staged, purge_recycle, rename_no_overwrite,
-    safe_file_name, sanitize_component, to_absolute,
+    FolderTag, file_sha256, is_document_root, is_system_file, list_documents, move_to_recycle, publish_staged, purge_recycle,
+    read_folder_tag, read_root_marker, rename_no_overwrite, safe_file_name, sanitize_component, to_absolute,
 )
 from qms_common.documents import suggested_folder
-from qms_common.record_folders import CUSTOMER, EMPLOYEE, JOB, PART_BUILD, PURCHASE_ORDER, locate_record_folder
+from qms_common.record_folders import (
+    CUSTOMER, EMPLOYEE, JOB, PART_BUILD, PURCHASE_ORDER, get_record_folder, locate_record_folder,
+    move_folder_links, planned_move, rename_folder,
+)
 
 from . import accounts, audit, auth, server_routes
 from .access import INBOX_NEEDS_SCREENS, INBOX_SCREENS
 from .server_routes import (
     ADMIN, CERTS, CRYSTAL_BALL, CUSTOMERS, EMPLOYEES, EXPENSES, FINANCE, INVOICES, JOBS, METROLOGY, ORDERS,
-    PART_BUILDER, PLANNER, QUALITY, QUOTES, SCHEDULE, TOOLING,
+    PART_BUILDER, PLANNER, QUALITY, QUOTES, SALES, SCHEDULE, TOOLING,
 )
 
 logger = logging.getLogger(__name__)
@@ -121,6 +134,7 @@ _PART_READERS = _on(PART_BUILDER, QUOTES, ORDERS, JOBS, INVOICES, SCHEDULE, QUAL
 _FINANCE = _on(FINANCE, EXPENSES)
 
 OFFICE_FILES = Area("office files", _OFFICE, _OFFICE, _OFFICE)
+SALES_FILES = Area("Sales files", _on(SALES), _on(SALES), _on(SALES), audit_downloads=True)
 DRAWINGS = Area("drawings", _PART_READERS, _on(PART_BUILDER), _on(PART_BUILDER))
 # Quality Builder saves plans, ballooned drawings and inspection records; machinists send back programs.
 PART_FILES = Area("part files", _PART_READERS, _on(PART_BUILDER, QUALITY, JOBS), _on(PART_BUILDER))
@@ -177,6 +191,8 @@ def area_for(parts: Sequence[str]) -> Area:
         return CALIBRATION_CERTS if section == _CALIBRATION_SECTION else QUALITY_FILES
     if top == _key(EMPLOYEES_FOLDER):
         return EMPLOYEE_FILES
+    if top == _key(SALES_FOLDER):
+        return SALES_FILES
     if top == _key(TEMPLATES_FOLDER):
         return TEMPLATES
     return OFFICE_FILES
@@ -245,6 +261,23 @@ class RecordFolderIn(BaseModel):
 class RecordFolderOut(BaseModel):
     path: str | None
     created: bool
+
+
+class RecordFolderMove(RecordFolderIn, MoveIn):
+    root_id: str = Field(min_length=1, max_length=128)
+    version: str = Field(min_length=1, max_length=256)
+
+
+class PartDrawingsIn(BaseModel):
+    source_id: str = Field(min_length=1, max_length=128)
+    customer: str
+    part_number: str
+    revision: str
+
+
+class CopyDrawingIn(BaseModel):
+    path: str = Field(min_length=1, max_length=1024)
+    build_id: str = Field(min_length=1, max_length=128)
 
 
 class InboxFileIn(RecordFolderIn):
@@ -362,6 +395,9 @@ def _sealed(root: Path, path: Path, parts: Sequence[str], database: Path | None)
         return _within(resolved, database.parent)
     # Beside the database in the folder itself: its backups and drafts folders share its name.
     inside = resolved.relative_to(root).parts if _within(resolved, root) else ()
+    # Sales is a document area even beside a database named Sales.sqlite3. Sales_backups stays sealed.
+    if inside and _key(inside[0]) == _key(SALES_FOLDER) and resolved != database:
+        return False
     return bool(inside) and inside[0].casefold().startswith(database.stem.casefold())
 
 
@@ -375,6 +411,15 @@ def _require(
     if role is not None and not area.allows(role, level):
         raise HTTPException(403, _detail("forbidden", f"Your business role cannot {_VERBS[level]} {area.name} on this server."))
     return area
+
+
+def checked_area_path(
+    role: accounts.AccessRole | None, root: Path, key: str, level: str, area: Area,
+) -> Path:
+    parts, path = _locate(root, key)
+    if _require(role, root, path, parts, level) is not area or path != root.joinpath(*_parts(key)):
+        raise _invalid(f"Choose a location in {area.name}.")
+    return path
 
 
 def _descendants(folder: Path) -> Iterator[tuple[str, ...]]:
@@ -594,9 +639,186 @@ def _record_path(role: accounts.AccessRole | None, root: Path, folder: Path, lev
     return "/".join(parts)
 
 
+_MOVE_VERSIONS = {
+    CUSTOMER: "SELECT updated_at FROM customers WHERE id=?",
+    PART_BUILD: "SELECT updated_at FROM part_builds WHERE id=?",
+    PURCHASE_ORDER: (
+        "SELECT p.updated_at || ':' || COALESCE(b.updated_at, '') FROM purchase_orders p "
+        "LEFT JOIN purchase_orders b ON b.id=p.blanket_order_id WHERE p.id=?"
+    ),
+    JOB: (
+        "SELECT j.updated_at || ':' || COALESCE(p.updated_at, '') || ':' || COALESCE(b.updated_at, '') "
+        "FROM jobs j LEFT JOIN purchase_orders p ON p.id=j.purchase_order_id "
+        "LEFT JOIN part_builds b ON b.id=j.part_build_id WHERE j.id=?"
+    ),
+}
+
+
+def _move_version(connection: Connection, kind: str, key: str) -> str:
+    """Check the saved inputs again under the write lock without opening another store connection."""
+    row = connection.execute(_MOVE_VERSIONS[kind], (key,)).fetchone()
+    if row is None:
+        raise DocumentStoreError("The saved record for this folder no longer exists.")
+    return row[0]
+
+
+def _record_target(root: Path, kind: str, key: str) -> PurePosixPath:
+    if kind == CUSTOMER:
+        customer = CustomerStore.load(key)
+        if customer is not None:
+            return default_customer_folder(customer)
+    elif kind == PART_BUILD:
+        build = PartBuildStore.load(key)
+        if build is not None:
+            return part_build_target(root, build)
+    elif kind == PURCHASE_ORDER:
+        order = PurchaseOrderStore.load(key)
+        if order is not None:
+            return purchase_order_target(root, order)
+    elif kind == JOB:
+        job = JobStore.load(key)
+        if job is not None:
+            return job_target(root, job)
+    raise DocumentStoreError("The saved record for this folder no longer exists.")
+
+
+def _check_move_access(
+    role: accounts.AccessRole | None, root: Path, source: Path, destination: Path,
+) -> None:
+    source_parts = source.relative_to(root).parts
+    parts = destination.relative_to(root).parts
+    if source.is_dir() and len(source_parts) == 1:
+        raise HTTPException(403, _detail("layout", "The top folders are the document folder's layout."))
+    if source.is_dir() and _within(destination.resolve(), source.resolve()):
+        raise _invalid("A folder cannot be moved inside itself.")
+    _require_tree(role, root, source, source_parts, MANAGE)
+    _require(role, root, destination, parts, WRITE)
+    if source.is_dir():
+        for below in _descendants(source):
+            _require(role, root, destination.joinpath(*below), parts + below, WRITE)
+    _check_new_names(root, parts)
+
+
+def _record_move_plan(
+    role: accounts.AccessRole | None, root: Path, kind: str, key: str, confirmed: RecordFolderMove | None = None,
+) -> RecordFolderMove | None:
+    if kind not in _MOVE_VERSIONS:
+        raise _invalid("Choose a contact, part build, purchase order or job.")
+    _record_area(role, kind, MANAGE)
+    with open_connection() as connection:
+        link = get_record_folder(kind, key, connection=connection)
+        if not link:
+            return None
+        version = _move_version(connection, kind, key)
+    if confirmed is not None:
+        # Check before lookup: locate_record_folder can adopt an untagged replacement.
+        if (link != confirmed.path or version != confirmed.version or not is_document_root(root, confirmed.root_id)
+                or read_folder_tag(_locate(root, link)[1]) != FolderTag(kind, key)):
+            raise DocumentStoreError("The record or its folder changed. Refresh before moving it.")
+    target = _record_target(root, kind, key)
+    move = planned_move(root, kind, key, target)
+    if move is None:
+        return None
+    source, destination = move
+    path = _record_path(role, root, source, MANAGE)
+    if source != root / path or _locate(root, target.as_posix())[1] != destination:
+        raise _invalid("Record folders cannot be moved through redirected paths.")
+    if confirmed is None:
+        _check_move_access(role, root, source, destination)
+    marker = read_root_marker(root)
+    if marker is None:
+        raise DocumentStoreError("The document root marker is missing or invalid.")
+    return RecordFolderMove(
+        record_type=kind, record_id=key, path=path, to=target.as_posix(), root_id=marker.root_id, version=version,
+    )
+
+
+def _move_record_folder(request: Request, role: accounts.AccessRole | None, root: Path, move: RecordFolderMove) -> None:
+    """Keep the link updates and audit in one transaction. Rename last, undoing it if commit fails."""
+    kind, key = move.record_type, move.record_id
+    source, destination = root / move.path, root / move.to
+    renamed = False
+    try:
+        with open_connection() as connection:
+            begin_write(connection)
+            if (not is_document_root(root, move.root_id) or _move_version(connection, kind, key) != move.version
+                    or get_record_folder(kind, key, connection=connection) != move.path
+                    or _locate(root, move.path)[1] != source or _locate(root, move.to)[1] != destination
+                    or read_folder_tag(source) != FolderTag(kind, key) or os.path.lexists(destination)):
+                raise DocumentStoreError("The record or its folder changed. Refresh before moving it.")
+            _check_move_access(role, root, source, destination)
+            if role is not None:
+                audit.business_before_commit(request, role, "file.move", [move.path, move.to])(connection)
+            move_folder_links(kind, key, move.path, move.to, connection=connection)
+            InspectionLinkStore.move_folder(connection, move.path, move.to)
+            ensure_folder(root, PurePosixPath(move.to).parent)
+            rename_folder(source, destination)
+            renamed = True
+    except (DatabaseError, sqlite3.Error, OSError) as error:
+        if renamed:
+            rename_folder(destination, source)
+        if isinstance(error, (DatabaseError, sqlite3.Error)):
+            logger.exception("Could not save the record folder move")
+            raise HTTPException(503, _detail(
+                "unavailable", "The server could not save the folder links. Refresh before trying again.",
+            )) from error
+        raise
+
+
+def _sales_documents(role: accounts.AccessRole | None, root: Path, key: str) -> tuple[Customer, Path | None]:
+    checked_area_path(role, root, SALES_FOLDER, READ, SALES_FILES)
+    customer = CustomerStore.load(key)
+    if customer is None or not customer.is_customer:
+        raise DocumentStoreError("This customer is no longer in Sales. Refresh the customer list.")
+    folder = find_sales_folder(root, key)
+    if folder is not None:
+        checked_area_path(role, root, _relative(root, folder), READ, SALES_FILES)
+    else:
+        # The old SQLite layout can also arrive inside a complete copy of the Drive tree.
+        database = _database_file()
+        previous = {root / DATABASE_FOLDER}
+        if database is not None:
+            previous.add(database.parent)
+        if any(find_sales_folder(parent, key) for parent in previous if parent != root):
+            raise DocumentStoreError(
+                "This customer's older Sales files have not been copied into the workspace Sales folder. "
+                "Ask an administrator to transfer the tagged folder before continuing."
+            )
+    return customer, folder
+
+
+def _ensure_sales_path(
+    request: Request, role: accounts.AccessRole | None, root: Path, key: str,
+) -> tuple[str, bool]:
+    customer, existing = _sales_documents(role, root, key)
+    if existing is not None:
+        return _record_path(role, root, existing, WRITE), False
+
+    # Check the tags again under the write lock: two first uploads must not create two folders.
+    with open_connection() as connection:
+        begin_write(connection)
+        if _move_version(connection, CUSTOMER, key) != customer.updated_at:
+            raise DocumentStoreError("This customer changed. Refresh the customer list and try again.")
+        created = False
+
+        def before_create(folder: Path) -> None:
+            nonlocal created
+            relative = _relative(root, folder)
+            checked_area_path(role, root, relative, WRITE, SALES_FILES)
+            _check_new_names(root, folder.relative_to(root).parts)
+            if role is not None:
+                audit.business_before_commit(request, role, "file.make_folder", [relative])(connection)
+            created = True
+
+        folder = ensure_sales_folder(root, customer, before_create=before_create)
+        return _record_path(role, root, folder, WRITE), created
+
+
 def _ensure_record_path(
     request: Request, role: accounts.AccessRole | None, root: Path, body: RecordFolderIn,
 ) -> tuple[str, bool]:
+    if body.record_type == SALES_CUSTOMER:
+        return _ensure_sales_path(request, role, root, body.record_id)
     ensure = _record_area(role, body.record_type, WRITE)
     existing = locate_record_folder(root, body.record_type, body.record_id)
     if existing is not None:
@@ -619,13 +841,24 @@ def _inbox_source(role: accounts.AccessRole | None, root: Path, path: str, level
     return source
 
 
-def _check_inbox_version(path: Path, expected: str) -> None:
+@contextmanager
+def _staged_copy(root: Path, source: Path) -> Iterator[Path]:
+    if source.stat().st_size > MAX_FILE_BYTES:
+        raise _too_large()
+    staged = root / f"{_STAGED_PREFIX}{uuid4().hex}.tmp"
+    try:
+        shutil.copy2(source, staged)
+        yield staged
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _check_copy_version(path: Path, expected: str, *, inbox: bool = False) -> None:
     current = file_sha256(path)
     if current != expected:
-        raise HTTPException(412, _detail(
-            "changed", "The document has changed. The inbox file was kept. Refresh before filing again.",
-            sha256=current,
-        ))
+        message = ("The document has changed. The inbox file was kept. Refresh before filing again."
+                   if inbox else "The drawing has changed since Save As started. Check the original before adding it.")
+        raise HTTPException(412, _detail("changed", message, sha256=current))
 
 
 def register(app: FastAPI, *, server: bool) -> None:
@@ -634,6 +867,12 @@ def register(app: FastAPI, *, server: bool) -> None:
 
     def role_of(request: Request) -> accounts.AccessRole | None:
         return auth.require_role(request) if server else None
+
+    def drawing_role(request: Request) -> accounts.AccessRole | None:
+        role = role_of(request)
+        if role is not None and not DRAWINGS.allows(role, WRITE):
+            raise HTTPException(403, _detail("forbidden", "Copying drawings requires Part Builder access."))
+        return role
 
     def inbox_role(request: Request) -> accounts.AccessRole | None:
         role = role_of(request)
@@ -718,6 +957,32 @@ def register(app: FastAPI, *, server: bool) -> None:
                 "Content-Disposition": _download_name(target.name), "Cache-Control": "no-store",
             },
         )
+
+    @app.get("/v1/files/sales-notes")
+    def sales_notes(request: Request, record_id: Annotated[str, Query(min_length=1, max_length=128)]) -> Response:
+        """Export the saved default notes, or a new template without creating a workspace file."""
+        role = role_of(request)
+        with _file_errors():
+            root = _root()
+            customer, folder = _sales_documents(role, root, record_id)
+            if folder is not None:
+                notes = [path for path in folder.iterdir() if _key(path.name) == _key(NOTES_NAME)]
+                if len(notes) > 1:
+                    raise DocumentStoreError("More than one file matches the default customer notes name.")
+                if notes:
+                    relative = _relative(root, notes[0])
+                    checked_area_path(role, root, relative, READ, SALES_FILES)
+                    return download(request, relative)
+            content = contact_document(customer)
+            if role is not None:
+                _apply(request, role, "file.download", lambda record: record([f"{SALES_CUSTOMER}:{record_id}"]))
+            return Response(
+                content, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                headers={
+                    "Content-Disposition": _download_name(NOTES_NAME), "Cache-Control": "no-store",
+                    "X-Content-SHA256": hashlib.sha256(content).hexdigest(),
+                },
+            )
 
     @app.post("/v1/files/content", status_code=201)
     async def add_file(
@@ -854,16 +1119,7 @@ def register(app: FastAPI, *, server: bool) -> None:
                 raise _invalid("Name the file or folder to move and its new path.")
             if not source.exists():
                 raise _not_found(body.path)
-            if source.is_dir() and len(source_parts) == 1:
-                raise HTTPException(403, _detail("layout", "The top folders are the document folder's layout."))
-            if source.is_dir() and _within(destination.resolve(), source.resolve()):
-                raise _invalid("A folder cannot be moved inside itself.")
-            _require_tree(role, root, source, source_parts, MANAGE)
-            _require(role, root, destination, parts, WRITE)
-            if source.is_dir():
-                for below in _descendants(source):
-                    _require(role, root, destination.joinpath(*below), parts + below, WRITE)
-            _check_new_names(root, parts)
+            _check_move_access(role, root, source, destination)
             old, new = "/".join(source_parts), "/".join(parts)
 
             def change(record: Callable[[list[str]], None]) -> MovedOut:
@@ -912,9 +1168,13 @@ def register(app: FastAPI, *, server: bool) -> None:
         """Where a saved record keeps its files, or no path when it has none yet. Creates nothing."""
         role = role_of(request)
         with _file_errors():
-            _record_area(role, record_type, READ)
+            if record_type != SALES_CUSTOMER:
+                _record_area(role, record_type, READ)
             root = _root()
-            folder = locate_record_folder(root, record_type, record_id)
+            if record_type == SALES_CUSTOMER:
+                _, folder = _sales_documents(role, root, record_id)
+            else:
+                folder = locate_record_folder(root, record_type, record_id)
             path = _record_path(role, root, folder, READ) if folder is not None else None
         return RecordFolderOut(path=path, created=False)
 
@@ -926,6 +1186,85 @@ def register(app: FastAPI, *, server: bool) -> None:
             path, created = _ensure_record_path(request, role, _root(), body)
         response.status_code = 201 if created else 200
         return RecordFolderOut(path=path, created=created)
+
+    @app.get("/v1/files/record-folder/move")
+    def plan_record_move(
+        request: Request, record_type: Annotated[str, Query(min_length=1, max_length=40)],
+        record_id: Annotated[str, Query(min_length=1, max_length=128)],
+    ) -> RecordFolderMove | None:
+        """Offer an existing folder's new name from the saved record, never a client-supplied destination."""
+        role = role_of(request)
+        with _file_errors():
+            return _record_move_plan(role, _root(), record_type, record_id)
+
+    @app.post("/v1/files/record-folder/move")
+    def move_record(body: RecordFolderMove, request: Request) -> MovedOut:
+        role = role_of(request)
+        with _file_errors():
+            root = _root()
+            plan = _record_move_plan(role, root, body.record_type, body.record_id, confirmed=body)
+            if plan is None or plan != body:
+                raise DocumentStoreError("The record or its folder changed. Refresh before moving it.")
+            _move_record_folder(request, role, root, plan)
+            return MovedOut(path=plan.to)
+
+    @app.post("/v1/files/part-drawings")
+    def part_drawings(body: PartDrawingsIn, request: Request) -> list[FileInfoOut]:
+        """Check both ends of Save As before creating a build. Do not create either folder."""
+        role = drawing_role(request)
+        with _file_errors():
+            root = _root()
+            if PartBuildStore.load(body.source_id) is None:
+                raise _invalid("The original part build is no longer saved.")
+            folder = locate_record_folder(root, PART_BUILD, body.source_id)
+            entries = []
+            if folder is not None:
+                key = _record_path(role, root, folder, READ)
+                drawings = checked_area_path(role, root, f"{key}/{DRAWINGS_FOLDER}", READ, DRAWINGS)
+                for item in list_documents(drawings):
+                    source = checked_area_path(role, root, _relative(root, item), READ, DRAWINGS)
+                    if not source.is_file():
+                        raise _not_found(_relative(root, item))
+                    if source.stat().st_size > MAX_FILE_BYTES:
+                        raise _too_large()
+                    entries.append(_info(root, source))
+            if not entries:
+                raise DocumentStoreError(
+                    "No manufacturing drawings are on file for the original build. "
+                    "Uncheck Copy manufacturing drawings to save without them."
+                )
+            candidate = PartBuild(customer=body.customer, part_number=body.part_number, revision=body.revision)
+            target = part_build_target(root, candidate) / DRAWINGS_FOLDER
+            checked_area_path(role, root, target.as_posix(), WRITE, DRAWINGS)
+            return entries
+
+    @app.post("/v1/files/part-drawings/copy")
+    def copy_part_drawing(
+        body: CopyDrawingIn, request: Request, response: Response, if_match: Annotated[str | None, Header()] = None,
+    ) -> SavedFileOut:
+        """Copy only the listed version to a saved part's own DRAWINGS folder."""
+        role = drawing_role(request)
+        expected = _version(if_match)
+        with _file_errors():
+            root = _root()
+            source = checked_area_path(role, root, body.path, READ, DRAWINGS)
+            if not source.is_file():
+                raise _not_found(body.path)
+            with _staged_copy(root, source) as staged:
+                _check_copy_version(staged, expected)
+                build = RecordFolderIn(record_type=PART_BUILD, record_id=body.build_id)
+                path, _created = _ensure_record_path(request, role, root, build)
+                key = f"{path}/{DRAWINGS_FOLDER}/{safe_file_name(source.name)}"
+
+                def change(record: Callable[[list[str]], None]) -> SavedFileOut:
+                    target = checked_area_path(role, root, key, WRITE, DRAWINGS)
+                    original = checked_area_path(role, root, body.path, READ, DRAWINGS)
+                    _check_copy_version(original, expected)
+                    return _publish_add(root, target.parent, target.name, staged, expected, record)
+
+                saved = _apply(request, role, "file.add", change)
+        response.status_code = 201 if saved.created else 200
+        return saved
 
     @app.get("/v1/files/inbox")
     def inbox_files(request: Request) -> list[FileInfoOut]:
@@ -958,12 +1297,8 @@ def register(app: FastAPI, *, server: bool) -> None:
         with _file_errors():
             root = _root()
             source = _inbox_source(role, root, body.path, READ)
-            if source.stat().st_size > MAX_FILE_BYTES:
-                raise _too_large()
-            staged = root / f"{_STAGED_PREFIX}{uuid4().hex}.tmp"
-            try:
-                shutil.copy2(source, staged)
-                _check_inbox_version(staged, expected)
+            with _staged_copy(root, source) as staged:
+                _check_copy_version(staged, expected, inbox=True)
                 path, _created = _ensure_record_path(request, role, root, body)
                 folder = suggested_folder(root / path, source)
                 name = safe_file_name(source.name)
@@ -973,12 +1308,10 @@ def register(app: FastAPI, *, server: bool) -> None:
                     if target != folder / name or _within(folder, root / INBOX_FOLDER):
                         raise _invalid("Choose a record folder outside the inbox without redirected files.")
                     _require(role, root, target, parts, WRITE)
-                    _check_inbox_version(_inbox_source(role, root, body.path, READ), expected)
+                    _check_copy_version(_inbox_source(role, root, body.path, READ), expected, inbox=True)
                     return _publish_add(root, folder, name, staged, expected, record)
 
                 saved = _apply(request, role, "file.add", change)
-            finally:
-                staged.unlink(missing_ok=True)
         response.status_code = 201 if saved.created else 200
         return saved
 
@@ -999,8 +1332,8 @@ def register(app: FastAPI, *, server: bool) -> None:
                 _require(role, root, filed, parts, READ)
                 if not filed.is_file() or _within(filed, root / INBOX_FOLDER):
                     raise _invalid("The filed copy was not found outside the inbox. The inbox file was kept.")
-                _check_inbox_version(filed, expected)
-                _check_inbox_version(source, expected)
+                _check_copy_version(filed, expected, inbox=True)
+                _check_copy_version(source, expected, inbox=True)
                 path = _relative(root, source)
                 record([path])
                 return DeletedOut(path=path, recycled=move_to_recycle(root, path, reason="filed", by=by))

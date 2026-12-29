@@ -28,6 +28,7 @@ from job_traveler.persistence import JobStore
 from material_certificates.persistence import Certificate, CertificateStore
 from material_planner.model import MaterialPlan, PlanLine
 from part_builder.folders import ensure_part_build_folder_by_id, ensure_revision_folder
+from part_builder.operation_rates import OperationRate, OperationRates
 from part_builder.part_model import ExpenseLine, OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
 from po_builder.folders import ensure_purchase_order_folder_by_id
@@ -875,6 +876,42 @@ def test_server_board_documents_follow_a_moved_component_job_and_its_release(aut
     assert {item.category for item in shop.shop_board_documents(card).documents} == {
         "Manufacturing Drawings", "Travelers",
     }
+
+
+def test_server_crystal_ball_reports_need_the_screen_and_pricing_pairs_are_never_replaced(
+    auth_api_url, server_root, tmp_path,
+):
+    owner, shop, office = shop_and_office(auth_api_url)
+    OperationRates().save(60, [OperationRate("Mill", 2)])
+    build = PartBuild(customer="Example", part_number="P-1", revision="A", operation_lines=[
+        OperationLine(op_type="Mill", description="Mill the profile", total_minutes=5),
+    ])
+    PartBuildStore.save(build)
+    year = date.today().year
+    order = PurchaseOrder(po_number="PO-1", customer="Example", date_received=f"{year}-01-02")
+    order.add_line_item("P-1", "A", 9, f"{year}-06-01", build.entity_id).unit_price = 12
+    PurchaseOrderStore.save(order)
+
+    _refused(lambda: shop.save_pricing_analysis("Example", "P-1", "A", year), 403, "forbidden")
+    _refused(lambda: shop.stock_label_files("Example", "P-1", "A", year, 5.0, tmp_path), 403, "forbidden")
+    _refused(lambda: office.save_pricing_analysis("Example", "P-1", "A", year, proposed="0"), 400, "invalid")
+    _refused(lambda: office.save_pricing_analysis("Example", "P-9", "A", year), 400, "invalid")
+
+    first = sorted(office.save_pricing_analysis("Example", "P-1", "A", year, proposed="19.75"), key=lambda item: item.path)
+    second = sorted(office.save_pricing_analysis("Example", "P-1", "A", year), key=lambda item: item.path)
+    sidecar, pdf = first
+    assert "/PARTS/P-1/REV A/PRICING ANALYSIS/P-1 ANALYSIS (" in pdf.path and sidecar.path == pdf.path[:-4] + ".json"
+    saved = json.loads((server_root / sidecar.path).read_text(encoding="utf-8"))
+    assert (saved["build_id"], saved["proposed"], saved["year"]) == (build.entity_id, "19.75", year)
+    assert "$19.75" in _pdf_text(server_root / pdf.path)
+    assert [item.path for item in second] == [sidecar.path[:-5] + "-02.json", pdf.path[:-4] + "-02.pdf"]
+    assert json.loads((server_root / second[0].path).read_text(encoding="utf-8"))["proposed"] is None
+
+    png, label = office.stock_label_files("Example", "P-1", "A", year, 5.0, tmp_path)
+    assert (png.name, label.name) == (f"Stock Label P-1-A {year} - Example.png", f"Stock Label P-1-A {year} - Example.pdf")
+    assert png.read_bytes().startswith(b"\x89PNG") and f"{year} AVG" in _pdf_text(label)
+    assert not list(server_root.rglob("Stock Label*")) and not _staging(server_root)
+    assert _file_audit(owner) == sorted(("file.generate", item.path) for item in (*first, *second))
 
 
 def test_server_quote_pdf_is_not_filed_when_its_audit_record_fails(auth_api_url, server_root, monkeypatch):

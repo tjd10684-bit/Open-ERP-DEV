@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox
 
-from erp_api.client import ApiClient
+from erp_api.client import ApiClient, CleanupFolder
 from erp_api.local import LocalApiServer
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
@@ -20,7 +20,6 @@ from master_qt.document_folder import DocumentFolderDialog
 from master_qt.document_inbox import DocumentInboxDialog
 from master_qt.folder_cleanup import FolderCleanupDialog, scan
 from master_qt.shell import MasterQtShell
-from part_builder.folder_cleanup import CleanupCandidate
 from part_builder.part_model import PartBuild
 from part_builder.persistence import PartBuildStore
 from qms_common import database, document_store
@@ -277,6 +276,7 @@ def test_folder_cleanup_renames_orphans_and_settles_the_monthly_reminder(app, wo
     root = document_store.setup_document_root(tmp_path / "ERP")
     orphan = root / "100 CUSTOMERS" / "Example Co" / "PARTS" / "EX-9" / "REV A"
     orphan.mkdir(parents=True)
+    (orphan / "drawing.pdf").write_bytes(b"%PDF")
     window = shell(tmp_path, server, client)
     try:
         window.check_folder_cleanup()
@@ -289,10 +289,13 @@ def test_folder_cleanup_renames_orphans_and_settles_the_monthly_reminder(app, wo
             self.delete_all()
             assert infos == ["No eligible folders selected."]
             self.table.topLevelItem(0).setSelected(True)
+            self.show_contents()
+            assert infos[1].splitlines()[:2] == ["100 CUSTOMERS/Example Co/PARTS/EX-9/REV A", "1 file, 4 B"]
+            assert infos[1].splitlines()[-1] == "drawing.pdf"
             answers.append(True)
             self.rename_selected()
-            wait_for(app, lambda: infos[1:])
-            assert infos[1] == "Renamed/flagged 1 of 1 folders."
+            wait_for(app, lambda: infos[2:])
+            assert infos[2] == "Renamed/flagged 1 of 1 folders."
             return 0
 
         monkeypatch.setattr(FolderCleanupDialog, "exec", review)
@@ -306,9 +309,9 @@ def test_folder_cleanup_renames_orphans_and_settles_the_monthly_reminder(app, wo
 
 def test_folder_cleanup_deletes_only_after_typing_delete(app, workspace, tmp_path, monkeypatch):
     _server, client = workspace
-    root = document_store.setup_document_root(tmp_path / "ERP")
-    dialog = FolderCleanupDialog(None, client, root, scan(client, root))
-    eligible = [CleanupCandidate(root / "100 CUSTOMERS" / "Old", read_root_marker(root).root_id, "part", True)]
+    document_store.setup_document_root(tmp_path / "ERP")
+    dialog = FolderCleanupDialog(None, client, scan(client))
+    eligible = [CleanupFolder("100 CUSTOMERS/Old", "part", True, "Deleted part", "", "2026-01-01", 0, 0, (), "a" * 64)]
     applied = []
     monkeypatch.setattr(dialog, "_apply", lambda chosen, rename: applied.append((chosen, rename)))
     try:

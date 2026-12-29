@@ -17,14 +17,12 @@ from erp_api.client import ApiClient, RemoteOperationRates, RemotePartBuildStore
 from part_builder.part_model import ASSEMBLY_PRICING_POLICIES, ExpenseLine, OperationLine, PartBuild
 from qms_common.session_core import jsonable
 
-from .document_panel import DocumentStrip
+from .document_panel import DocumentStrip, FolderMoveOffer, folder_move_offer, local_record_folder
 from .editing import BuilderPage, RefreshCombo, confirm_discard
 from .part_churn import PartChurnDialog, load_churn_context
 from .opening import open_local_or_alert
 from .part_dialogs import ExpenseDialog, RateBook, SaveAsDialog, StepDialog, SubComponentDialog, load_rate_book
-from .part_files import (
-    DRAWINGS, copy_drawings, drawings_to_copy, move_part_folder, part_folder, planned_folder_move,
-)
+from .part_files import DRAWINGS, copy_drawings
 from .part_rates import load_rates, open_rates
 from .part_search import PartCompleter, PartPicker
 from .ribbon import unavailable_action
@@ -588,18 +586,18 @@ class PartBuilderPage(BuilderPage):
             return
         create = self.is_new or as_new
 
-        def write() -> tuple[PartDetails, str, tuple | None]:
+        def write() -> tuple[PartDetails, str, FolderMoveOffer]:
             details = calculate_part(client, draft)
-            drawings = drawings_to_copy(client, source_id, draft) if copy else []
-            reject_duplicate(client, draft, create, "" if self.is_new else self.build.entity_id)
+            reject_duplicate(client, draft, create, source_id)
+            drawings = client.part_drawings_to_copy(source_id, draft) if copy else []
             saved = client.save_part_build(draft, as_new=create)
             details.build = saved
-            problem = copy_drawings(client, saved.entity_id, drawings) if copy else ""
-            move = None if create else planned_folder_move(client, saved)
-            return details, problem, move
+            problem = copy_drawings(client, saved.entity_id, drawings)
+            offer = FolderMoveOffer() if create else folder_move_offer(client, DRAWINGS.record_type, saved.entity_id)
+            return details, problem, offer
 
-        def saved(result: tuple[PartDetails, str, tuple | None]) -> None:
-            details, problem, move = result
+        def saved(result: tuple[PartDetails, str, FolderMoveOffer]) -> None:
+            details, problem, offer = result
             self.show_part(details)
             self.notice.setText(f"Saved {details.build.part_number} Rev {details.build.revision}.")
             self.changed.emit()
@@ -609,26 +607,18 @@ class PartBuilderPage(BuilderPage):
                     f"The new part build was saved, but some or all drawings could not be copied:\n{problem}\n\n"
                     "Use Add Drawings on this new build to finish; do not create another copy.",
                 )
+            move = offer.confirm(self, "Save Part Build", "Part build saved")
             if move is not None:
-                self.offer_folder_move(details.build, move)
+                self.drawing_panel.queue_folder_move(
+                    lambda: client.move_record_folder(move), lambda _: self.drawing_panel.refresh(), move_failed,
+                )
+
+        def move_failed(error: Exception) -> None:
+            message = f"Part build saved, but its folder was not moved:\n{error}"
+            self.notice.setText(message)
+            QMessageBox.warning(self, "Save Part Build", message)
 
         self.run(write, saved)
-
-    def offer_folder_move(self, build: PartBuild, move: tuple) -> None:
-        current, destination = move
-        if not confirm(
-            self, "Save Part Build",
-            f"This record's folder no longer matches its details.\n\nRename\n{current}\nto\n{destination}?",
-        ):
-            return
-        client = self.client
-        if client is None:
-            return
-
-        def moved(_folder: Path) -> None:
-            self.drawing_panel.refresh()
-
-        self.drawing_panel.queue_folder_move(lambda: move_part_folder(client, build), moved, self.failed)
 
     def change_status(self) -> None:
         if not self.lifecycle_ready():
@@ -712,7 +702,7 @@ class PartBuilderPage(BuilderPage):
             open_local_or_alert(self, "Part Documents", folder, "the part folder")
             panel.refresh()
 
-        self.run(lambda: part_folder(client, key), opened)
+        self.run(lambda: local_record_folder(client, DRAWINGS.record_type, key), opened)
 
     def manage_rates(self) -> None:
         if self.client is None or self.busy:

@@ -12,18 +12,17 @@ from PySide6.QtWidgets import (
 )
 
 from crystal_ball.pricing import (
-    CHART_TITLE, MARGIN_FILLS, NO_CHART_DATA, SCOPE_NOTES, STEP_COLUMNS, PricingAnalysis, adjust_for_inflation,
-    chart_layout, chart_note, cpi_note, current_heading, dollar_basis, margin, margin_band, margin_text, money,
-    price_text, profit_per_part, proposed_heading, proposed_price, save_analysis, step_table,
+    CHART_TITLE, MARGIN_FILLS, NO_CHART_DATA, SCOPE_NOTES, STEP_COLUMNS, PricingAnalysis, chart_layout, chart_note,
+    cpi_note, current_heading, dollar_basis, in_dollars, margin, margin_band, margin_text, money, price_text,
+    profit_per_part, proposed_heading, proposed_price, step_table,
 )
 from crystal_ball.projection_model import PartRecord
 from erp_api.client import ApiClient, RemoteCrystalBallStore
-from qms_common.document_store import current_document_root
 from quote_builder.margin import DEFAULT_LIMITS, MarginLimits
 
 from .charts import ChartView, pen, text
 from .crystal_ball_trend import CPI_ADJUSTED, DOLLAR_OPTIONS
-from .generated_files import GeneratedFilesDialog
+from .generated_files import generate_documents, show_generated
 from .requests import Request, api_context
 from .widgets import colors_for, hint, segmented, tree
 
@@ -347,14 +346,8 @@ class PricingPanel(QScrollArea):
         if self.loaded is None:
             return
         analysis = self.loaded
-        if self.adjusted():
-            try:
-                with api_context(self.client):
-                    analysis = adjust_for_inflation(analysis, date.today())
-            except ValueError as error:
-                analysis = replace(analysis, warnings=(
-                    *analysis.warnings, f"Inflation adjustment unavailable; showing nominal dollars: {error}",
-                ))
+        with api_context(self.client):
+            analysis = in_dollars(analysis, adjusted=self.adjusted(), today=date.today())
         self.analysis = analysis
         self.price_label.setText(price_text(analysis))
         self.current_profit.setText(
@@ -404,41 +397,43 @@ class PricingPanel(QScrollArea):
         )
 
     def save(self) -> None:
-        analysis, store, client = self.analysis, self.store, self.client
-        if analysis is None or store is None or client is None or analysis.build_id is None:
+        analysis, client = self.analysis, self.client
+        if analysis is None or self.store is None or client is None or analysis.build_id is None:
             return
         if self.save_request is not None and self.save_request.running:
             return
+        typed = self.proposed.text()
         try:
-            snapshot = replace(analysis, proposed=proposed_price(self.proposed.text()))
+            proposed_price(typed)
         except ValueError as error:
             self.notice.setText(str(error))
             return
-        if snapshot.build_cost is None:
+        if analysis.build_cost is None:
             return
-        build_id = snapshot.build_id
-
-        def generate():
-            with api_context(client):
-                current_document_root()
-                folder = store.prepare_pricing_folder(build_id)
-                return save_analysis(snapshot, part_folder=folder)
-
-        def saved(paths):
-            self.update_proposed()
-            pdf, sidecar = paths
-            GeneratedFilesDialog(
-                self, "Pricing Analysis Saved", pdf, folder=pdf.parent,
-                erp_message="Dated PDF and JSON saved in this part revision's PRICING ANALYSIS folder.",
-                details=f"{pdf.name}\n{sidecar.name}\nNo prices or build processes were changed.",
-            ).show()
+        customer, number, revision, year = analysis.customer, analysis.part_number, analysis.revision, analysis.year
+        adjusted = self.adjusted()
 
         def failed(error: Exception) -> None:
             self.update_proposed()
             QMessageBox.critical(self, "Save Pricing Analysis", str(error))
 
+        def finished(delivered) -> None:
+            self.update_proposed()
+            show_generated(
+                self, "Pricing Analysis Saved", delivered, downloads_subfolder="Open ERP - Pricing Analyses",
+                details="Dated PDF and JSON saved in this part revision's PRICING ANALYSIS folder.\n"
+                        "No prices or build processes were changed.",
+            )
+
         self.save_button.setEnabled(False)
-        self.save_request = Request(self, generate, saved, failed)
+        generate_documents(
+            self, client, lambda action, done: setattr(self, "save_request", Request(self, action, done, failed)),
+            title="Save Pricing Analysis", replace_title="Save Pricing Analysis", filename=f"{number} ANALYSIS.pdf",
+            file=lambda _replace: client.save_pricing_analysis(
+                customer, number, revision, year, proposed=typed, adjusted=adjusted,
+            ),
+            outside=None, after=lambda: None, finished=finished, failed=failed, cancelled=self.update_proposed,
+        )
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)

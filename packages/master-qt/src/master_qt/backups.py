@@ -1,4 +1,4 @@
-"""Database > recovery snapshots and Backup Settings, managed by the API host.
+"""Database > Backup Status, recovery snapshots and Backup Settings, managed by the API host.
 
 As in Tk's API mode, the desktop edits only the retention tiers; extra backup locations are configured
 on the host. A PostgreSQL workspace has no policy here: its server owns scheduled backups.
@@ -6,20 +6,169 @@ on the host. A PostgreSQL workspace has no policy here: its server owns schedule
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QGridLayout, QGroupBox, QLabel, QMessageBox, QPushButton, QSpinBox,
     QVBoxLayout, QWidget,
 )
 
+from erp_api.backup_status import BackupJob, BackupStatus, Destination
 from erp_api.maintenance_client import RemoteBackups
 from qms_common.backup_policy import BackupPolicy
 
 from .requests import RequestOwner
 from .toggle_switch import ToggleSwitch
-from .widgets import bold, hint, warning_label
+from .widgets import bold, hint, set_notice, warning_label
 
 SETTINGS_TITLE = "Backup Settings"
 SNAPSHOTS_TITLE = "Recovery Snapshots"
+STATUS_TITLE = "Backup Status"
+
+
+class BackupStatusDialog(RequestOwner, QDialog):
+    """A quiet sign-in check unless the administrator needs to look at a job."""
+
+    def __init__(self, parent: QWidget, backups: RemoteBackups) -> None:
+        super().__init__(parent)
+        self.backups = backups
+        self.status: BackupStatus | None = None
+        self.setWindowTitle(STATUS_TITLE)
+        self.resize(530, 340)
+        layout = QVBoxLayout(self)
+        self.summary = bold(hint("Checking backups..."), 12)
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.summary)
+        self.messages: dict[Destination, QLabel] = {}
+        self.times: dict[Destination, QLabel] = {}
+        self.retries: dict[Destination, QPushButton] = {}
+        titles: dict[Destination, str] = {"local": "Local backup - database and documents", "offsite": "Off-site copy"}
+        for destination, title in titles.items():
+            group = QGroupBox(title)
+            grid = QGridLayout(group)
+            self.messages[destination] = bold(hint())
+            self.times[destination] = hint()
+            button = self.retries[destination] = QPushButton("Retry")
+            button.setAccessibleName(f"Retry {title}")
+            button.setToolTip("Run a new backup. This briefly disconnects all users." if destination == "local"
+                              else "Copy only missing verified backups without interrupting Open ERP.")
+            button.setAutoDefault(False)
+            button.setEnabled(False)
+            button.clicked.connect(lambda _checked=False, job=destination: self.retry(job))
+            grid.addWidget(self.messages[destination], 0, 0)
+            grid.addWidget(self.times[destination], 1, 0)
+            grid.addWidget(button, 0, 1, 2, 1)
+            grid.setColumnStretch(0, 1)
+            layout.addWidget(group)
+        layout.addWidget(hint("Times are shown on this PC's clock. Refreshes every 30 seconds while open."))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        self.refresh = buttons.addButton("Refresh", QDialogButtonBox.ButtonRole.ActionRole)
+        self.refresh.clicked.connect(lambda: self.check())
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.timer = QTimer(self)
+        self.timer.setInterval(30_000)
+        self.timer.timeout.connect(lambda: self.check(automatic=True))
+        self.finished.connect(lambda: self.timer.stop())
+
+    def _wait(self) -> None:
+        self.timer.stop()
+        self.refresh.setEnabled(False)
+        for button in self.retries.values():
+            button.setEnabled(False)
+
+    def check(self, *, automatic: bool = False) -> None:
+        if not automatic:
+            self.show()
+            self.raise_()
+            self.activateWindow()
+        if not self.busy:
+            self._wait()
+            self.launch(self.backups.status, self._loaded, self._failed)
+
+    def _loaded(self, status: BackupStatus | None) -> None:
+        self.status = status
+        self.refresh.setEnabled(True)
+        if status is None:
+            set_notice(self.summary, "Update the Open ERP server to see Backup Status.")
+            return
+        heading = "Backup needs attention" if status.needs_attention else "Scheduled backups"
+        if status.local.state == "verified" and status.offsite.needs_attention:
+            heading = "Local backup verified. Off-site copy needs attention."
+        set_notice(self.summary, heading, warning=status.needs_attention)
+        for destination, button in self.retries.items():
+            job = status.job(destination)
+            set_notice(self.messages[destination], self._message(destination, job), warning=job.needs_attention)
+            attempt, verified = job.last_attempt, job.last_verified
+            lines = []
+            if attempt:
+                lines.append(f"Last attempt: {attempt.astimezone():%Y-%m-%d %H:%M}")
+            if job.state not in ("disabled", "unavailable"):
+                last = f"{verified.astimezone():%Y-%m-%d %H:%M}" if verified else "None recorded"
+                lines.append(f"Last verified: {last}")
+            self.times[destination].setText("\n".join(lines))
+            button.setEnabled(job.can_retry)
+        if status.needs_attention and not self.isVisible():
+            self.show()
+        if self.isVisible():
+            self.timer.start()
+
+    @staticmethod
+    def _message(destination: Destination, job: BackupJob) -> str:
+        text = {
+            "disabled": "Monitoring is not enabled on this server.",
+            "verified": "Verified successfully.",
+            "failed": ("The backup did not finish successfully. Check the server backup log." if destination == "local"
+                       else "The copy did not finish successfully. Check the connection and off-site storage."),
+            "missed": ("No verified result for the last scheduled run." if destination == "local"
+                       else "No verified copy covering the latest backup due."),
+            "running": "Running. Waiting for verification.",
+            "queued": "Queued. Waiting for the server.",
+            "retrying": "The last attempt failed. The server is waiting to retry.",
+            "unavailable": "Status unavailable. Check the backup service on the server.",
+        }[job.state]
+        if job.state in ("failed", "missed") and not job.can_retry:
+            text += " Retry is not available right now."
+        return text
+
+    def _failed(self, error: Exception) -> None:
+        self.status = None
+        set_notice(self.summary, f"Could not confirm backup status. {error}", warning=True)
+        for destination in self.retries:
+            self.messages[destination].setText("Refresh before retrying.")
+            self.times[destination].clear()
+        self.refresh.setEnabled(True)
+        self.show()
+        self.timer.start()
+
+    def retry(self, destination: Destination) -> None:
+        if self.busy or self.status is None or not self.status.job(destination).can_retry:
+            return
+        self.timer.stop()
+        local = destination == "local"
+        if local and QMessageBox.question(
+            self, "Retry Local Backup",
+            "This backs up the database and documents and briefly disconnects everyone from Open ERP. "
+            "You may need to sign in again.\n\nHas everyone saved their work and stopped using Open ERP?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            self.timer.start()
+            return
+        attempt = self.status.job(destination).last_attempt
+        backups = self.backups
+
+        def queued(_result: None) -> None:
+            self.status = None
+            set_notice(self.summary, "Retry requested. This is not yet a verified backup.")
+            set_notice(self.messages[destination], "Queued. Waiting for the server.")
+            self.refresh.setEnabled(True)
+            self.timer.start()
+
+        self._wait()
+        self.launch(lambda: backups.retry(destination, attempt, confirm_pause=local), queued, self._failed)
+
+    def reject(self) -> None:
+        if not self.busy:
+            super().reject()
 
 
 class BackupSettingsDialog(RequestOwner, QDialog):

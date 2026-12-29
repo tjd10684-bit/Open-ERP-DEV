@@ -569,6 +569,18 @@ def adjust_for_inflation(analysis: PricingAnalysis, today: date) -> PricingAnaly
     return replace(analysis, years=tuple(years), base_year=base_year)
 
 
+def in_dollars(analysis: PricingAnalysis, *, adjusted: bool, today: date) -> PricingAnalysis:
+    """``analysis`` as charged, or CPI-adjusted when asked; if CPI cannot be read, as charged with a warning."""
+    if not adjusted:
+        return analysis
+    try:
+        return adjust_for_inflation(analysis, today)
+    except ValueError as error:
+        return replace(analysis, warnings=(
+            *analysis.warnings, f"Inflation adjustment unavailable; showing nominal dollars: {error}",
+        ))
+
+
 def dollar_basis(analysis: PricingAnalysis) -> str:
     return "Nominal dollars" if analysis.base_year is None else f"{analysis.base_year} dollars (CPI-U)"
 
@@ -889,12 +901,26 @@ def write_pdf(analysis: PricingAnalysis, path: Path) -> None:
                       topMargin=30, bottomMargin=30).build(story)
 
 
-def save_analysis(analysis: PricingAnalysis, *, part_folder: Path | None = None) -> tuple[Path, Path]:
-    """Keep both files or report failure. Exclusive creation never overwrites earlier history."""
+def stamped_analysis(analysis: PricingAnalysis) -> PricingAnalysis:
+    """``analysis`` marked as saved now; only a priced, saved Part Builder record can be saved."""
     if analysis.build_id is None or analysis.build_cost is None:
         raise ValueError("Pricing can only be saved for a part with a priced, saved Part Builder record.")
-    saved_at = datetime.now().astimezone().isoformat()
-    analysis = replace(analysis, saved_at=saved_at)
+    return replace(analysis, saved_at=datetime.now().astimezone().isoformat())
+
+
+def analysis_stem(analysis: PricingAnalysis) -> str:
+    """The saved pair's file name without its suffix or version number, such as ``P-1 ANALYSIS (2026.12.29)``."""
+    stamp = datetime.fromisoformat(str(analysis.saved_at)).strftime("%Y.%m.%d")
+    return sanitize_component(f"{analysis.part_number} ANALYSIS ({stamp})")
+
+
+def analysis_json(analysis: PricingAnalysis) -> bytes:
+    return (json.dumps(analysis.to_dict(), indent=2, ensure_ascii=True, allow_nan=False) + "\n").encode("utf-8")
+
+
+def save_analysis(analysis: PricingAnalysis, *, part_folder: Path | None = None) -> tuple[Path, Path]:
+    """Keep both files or report failure. Exclusive creation never overwrites earlier history."""
+    analysis = stamped_analysis(analysis)
     root = current_document_root()
     if part_folder is None:
         folder = locate_record_folder(root, PART_BUILD, analysis.build_id)
@@ -912,13 +938,12 @@ def save_analysis(analysis: PricingAnalysis, *, part_folder: Path | None = None)
         if not folder.is_dir():
             raise DocumentStoreError("The Part Builder folder prepared by the API host is not available here.")
     destination = ensure_folder(root, relative_folder(root, folder) / PRICING_FOLDER)
-    stamp = datetime.fromisoformat(saved_at).strftime("%Y.%m.%d")
-    stem = sanitize_component(f"{analysis.part_number} ANALYSIS ({stamp})")
+    stem = analysis_stem(analysis)
     with TemporaryDirectory(prefix=".pricing-", dir=destination) as temporary:
         staged = Path(temporary) / "report.pdf"
         write_pdf(analysis, staged)
         pdf_bytes = staged.read_bytes()
-        json_bytes = (json.dumps(analysis.to_dict(), indent=2, ensure_ascii=True, allow_nan=False) + "\n").encode("utf-8")
+        json_bytes = analysis_json(analysis)
         for index in range(1, 10000):
             suffix = "" if index == 1 else f"-{index:02d}"
             pdf = destination / f"{stem}{suffix}.pdf"

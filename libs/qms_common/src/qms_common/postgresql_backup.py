@@ -34,6 +34,24 @@ def _pg_dump() -> str:
     return executable
 
 
+def pg_restore_executable() -> Path:
+    executable = Path(_pg_dump()).with_name("pg_restore.exe" if os.name == "nt" else "pg_restore")
+    if not executable.is_file():
+        raise PostgreSQLBackupError("Install the matching pg_restore beside pg_dump on the API host.")
+    return executable
+
+
+def verify_postgresql_snapshot(archive: Path) -> None:
+    """Read the entire custom archive through pg_restore, without executing SQL or connecting."""
+    result = subprocess.run(
+        [str(pg_restore_executable()), "--exit-on-error", "--file", os.devnull, str(archive)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        encoding="utf-8", errors="replace", timeout=1800,
+    )
+    if result.returncode:
+        raise PostgreSQLBackupError(f"pg_restore could not read the restored database: {result.stderr.strip()}")
+
+
 def create_postgresql_snapshot(
     target: PostgreSQLTarget, *, timeout: int = PO_SNAPSHOT_TIMEOUT, publication: SnapshotPublication | None = None,
 ) -> Path:

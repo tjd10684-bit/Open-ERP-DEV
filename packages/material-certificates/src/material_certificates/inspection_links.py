@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from xml.etree.ElementTree import ParseError, fromstring
 
-from qms_common.database import Connection, begin_write, open_connection
+from qms_common.database import Connection, begin_write, open_connection, table_exists
 from qms_common.document_store import CUSTOMERS_FOLDER, file_sha256, is_root_relative, to_relative
 from qms_common.inspection_documents import (
     SHEET_BATCH, SHEET_DOCUMENTS, SHEET_PLAN, ExcelStorageError, read_batch, read_documents, read_plan_metadata,
@@ -98,6 +98,17 @@ def _insert(connection: Connection, link: InspectionCertificateLink) -> None:
 
 
 class InspectionLinkStore:
+    @staticmethod
+    def move_folder(connection: Connection, old: str, new: str) -> None:
+        """Keep Material Recall's Open Job links current in the folder move transaction."""
+        if table_exists(connection, "inspection_certificate_links"):
+            prefix = old + "/"
+            connection.execute(
+                "UPDATE inspection_certificate_links SET workbook_path = ? || substr(workbook_path, ?) "
+                "WHERE substr(workbook_path, 1, ?) = ?",
+                (new, len(prefix), len(prefix), prefix),
+            )
+
     @staticmethod
     def record(link: InspectionCertificateLink) -> None:
         """Make the index hold ``link`` for its workbook and job record, replacing what it held.

@@ -36,7 +36,7 @@ from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common import database, document_store
 from qms_common.part_stock import part_key as stock_key
-from job_traveler.folders import ensure_job_folder_by_id
+from qms_common.record_folders import JOB
 from qms_common.session_core import DraftStore
 
 
@@ -127,6 +127,7 @@ def tree_items(tree):
 
 @pytest.fixture
 def documents(shop, tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
     monkeypatch.setattr(generated_files, "downloads_folder", lambda: tmp_path / "Downloads")
     monkeypatch.setattr(generated_files, "open_file", lambda _path: None)
     monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.No)
@@ -735,6 +736,7 @@ def test_update_confirms_component_job_removal_before_saving(app, shop, monkeypa
 
 def test_update_offers_to_move_job_folder_when_po_details_change(app, shop, documents, monkeypatch):
     line = shop.line_items[0]
+    monkeypatch.setattr(ApiClient, "document_root_setting", lambda *_: pytest.fail("Desktop folder lookup"))
     prompts = []
     monkeypatch.setattr(
         QMessageBox, "question",
@@ -743,8 +745,7 @@ def test_update_offers_to_move_job_folder_when_po_details_change(app, shop, docu
     with LocalApiServer() as server:
         client = ApiClient(server.base_url, server.token)
         saved_job = po_review.review_line(shop.entity_id, line.entity_id).job
-        with job_builder.api_context(client):
-            old_folder = ensure_job_folder_by_id(documents, saved_job.entity_id)
+        old_folder = documents / client.record_folder(JOB, saved_job.entity_id, create=True)
         shop.po_number = "PO-1-REVISED"
         PurchaseOrderStore.save(shop)
         page = JobBuilderPage(client, initial_line=(shop.entity_id, line.entity_id))
@@ -753,8 +754,7 @@ def test_update_offers_to_move_job_folder_when_po_details_change(app, shop, docu
             page.actions["Create Traveler"].click()
             wait_for(app, lambda: not page.busy and page.line_review is not None)
             assert prompts == ["Update Traveler", "Update Traveler"]
-            with job_builder.api_context(client):
-                new_folder = ensure_job_folder_by_id(documents, saved_job.entity_id)
+            new_folder = documents / client.record_folder(JOB, saved_job.entity_id)
             assert new_folder != old_folder and new_folder.is_dir()
             assert not old_folder.exists()
         finally:

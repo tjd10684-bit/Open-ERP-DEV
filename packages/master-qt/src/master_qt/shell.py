@@ -16,14 +16,13 @@ from PySide6.QtWidgets import (
 
 from erp_api.access import ADMIN_PERMISSION, Access, FULL_ACCESS, INBOX_NEEDS_SCREENS, INBOX_SCREENS
 from erp_api.access_client import RemoteAccessStore
+from erp_api.client import ApiError, CleanupFolder
 from erp_api.maintenance_client import RemoteBackups
 from master_front_end.diagnostics import about_text, log_dir
 from master_front_end.module_registry import MODULES, set_api_client
 from master_front_end.todo_summary import skipped_today
 from qms_common.database import get_database_path
-from qms_common.document_cleanup import acknowledge_reminder, reminder_due
-from qms_common.document_store import DocumentRootNotConfigured, DocumentRootUnavailable, current_document_root
-from part_builder.folder_cleanup import root_identity as cleanup_root_identity
+from qms_common.document_store import DocumentRootUnavailable, current_document_root
 from qms_common.measurement_modules.host import stop_measurement_modules
 from qms_common.theme import DARK, LIGHT, PALETTES
 from qms_common.session_core import (
@@ -32,7 +31,7 @@ from qms_common.session_core import (
 
 from .company_profile import CompanyProfileDialog
 from .app_settings import app_settings
-from .backups import BackupSettingsDialog, HostSnapshotsDialog, restored_message
+from .backups import BackupSettingsDialog, BackupStatusDialog, HostSnapshotsDialog, restored_message
 from .connection import WorkspaceSession
 from .cpi import CPIStartup
 from . import folder_cleanup, opened_files
@@ -213,6 +212,10 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.active_module_id: str | None = None
         self.back_history: list[str] = []
         self.forward_history: list[str] = []
+        self.backup_window: BackupStatusDialog | None = None
+        if (session is not None and session.local_server is None and session.server_session is not None
+                and session.server_session.is_admin and session.server_session.backend == "postgresql"):
+            self.backup_window = BackupStatusDialog(self, RemoteBackups(session.client))
         self.setWindowTitle(
             f"Open ERP {__version__}" + (f" | {session.label}" if session is not None else "")
         )
@@ -295,6 +298,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
             self.session_timer.start(15_000)
             self.launch(session.client.timeout_minutes, self._set_server_timeout, self._server_timeout_failed,
                         queue=True)
+            if self.backup_window is not None:
+                self.backup_window.check(automatic=True)
         elif session is not None and session.local_server is not None:
             self.local_timeout = LocalTimeout(self)
 
@@ -403,6 +408,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.cleanup_timer.stop()
         if self.todo_window is not None:
             self.todo_window.close()
+        if self.backup_window is not None:
+            self.backup_window.close()
         app = QApplication.instance()
         app.removeEventFilter(self)
         stop_measurement_modules()
@@ -484,6 +491,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
             if server:
                 self._workspace_action(menu, "Server Accounts...", self.show_server_accounts,
                                        unavailable=unless(setup_admin, SETUP_ADMIN_ONLY))
+                if self.backup_window is not None:
+                    self._workspace_action(menu, "Backup Status...", self.backup_window.check)
             elif admin_role:
                 self._workspace_action(menu, "Users & Permissions...", self.show_permissions)
             self._workspace_action(menu, "Backup Settings...", self.show_backup_settings,
@@ -732,17 +741,15 @@ class MasterQtShell(RequestOwner, QMainWindow):
     def show_folder_cleanup(self) -> None:
         client = self.session.client
 
-        def opened(found: tuple[Path, list]) -> None:
-            root, candidates = found
+        def opened(candidates: list[CleanupFolder]) -> None:
             self.hide_cleanup_notice()
-            dialog = FolderCleanupDialog(self, client, root, candidates)
+            dialog = FolderCleanupDialog(self, client, candidates)
             dialog.exec()
             dialog.deleteLater()
 
-        self.with_document_root("Folder Cleanup", lambda root: self.launch(
-            lambda: (root, folder_cleanup.scan(client, root, acknowledge=True)), opened,
-            self._report("Folder Cleanup"), queue=True,
-        ))
+        self.launch(
+            lambda: folder_cleanup.scan(client, acknowledge=True), opened, self._report("Folder Cleanup"), queue=True,
+        )
 
     def start_cleanup_reminders(self) -> None:
         """Check now and hourly whether this month's folder cleanup review is due.
@@ -757,16 +764,14 @@ class MasterQtShell(RequestOwner, QMainWindow):
     def check_folder_cleanup(self) -> None:
         client = self.session.client
 
-        def due() -> bool:
-            with api_context(client):
-                return reminder_due(cleanup_root_identity(current_document_root()))
-
         def failed(error: Exception) -> None:
             self.hide_cleanup_notice()
-            if not isinstance(error, DocumentRootNotConfigured):
+            if not (isinstance(error, ApiError) and isinstance(error.detail, dict)
+                    and error.detail.get("error") == "no_folder"):
                 logger.warning("Could not check the monthly folder cleanup reminder: %s", error)
 
-        self.launch(due, lambda is_due: self.show_cleanup_notice() if is_due else self.hide_cleanup_notice(),
+        self.launch(client.cleanup_reminder_due,
+                    lambda is_due: self.show_cleanup_notice() if is_due else self.hide_cleanup_notice(),
                     failed, queue=True)
 
     def show_cleanup_notice(self) -> None:
@@ -791,12 +796,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
 
     def dismiss_cleanup_notice(self) -> None:
         client = self.session.client
-
-        def dismiss() -> None:
-            with api_context(client):
-                acknowledge_reminder(cleanup_root_identity(current_document_root()))
-
-        self.launch(dismiss, lambda _result: self.hide_cleanup_notice(),
+        self.launch(client.acknowledge_cleanup_reminder, lambda _result: self.hide_cleanup_notice(),
                     self._report("Folder Cleanup Reminder"), queue=True)
 
     def restore_draft(self, record: DraftRecord) -> bool | RestoreResult:
@@ -927,6 +927,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
 
             page = JobBuilderPage(
                 self.session.client if self.session is not None else None, stock_allowed="crystal_ball" in self.modules,
+                folder_moves_allowed="part_builder" in self.modules,
                 initial_line=self._job_target, open_part=open_part,
             )
             page.inspection_open = lambda: (

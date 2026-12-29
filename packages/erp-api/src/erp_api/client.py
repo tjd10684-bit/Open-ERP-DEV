@@ -36,6 +36,7 @@ from crystal_ball.projection_model import HistoryEntry, OrderRecord, PartRecord
 from crystal_ball.revisions import RevisionUsage
 from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerInUseError, StaleCustomerError
+from customer_registry.sales_documents import SALES_CUSTOMER
 from employee_registry.persistence import Employee
 from expense_tracker.expense_model import Purchase, purchase_from_dict, purchase_to_dict
 from expense_tracker.reporting import ExpenseRow
@@ -81,7 +82,7 @@ from qms_common.document_store import (
     INBOX_FOLDER, MAX_DOCUMENT_BYTES, DocumentRootNotConfigured, DocumentRootSetting, DocumentRootUnavailable,
     DocumentStoreError,
     current_document_root, ensure_folder, is_root_relative, locate_document_root, payments_folder, receipts_folder,
-    safe_file_name, to_relative, workspace_file_key,
+    rename_no_overwrite, safe_file_name, to_relative, workspace_file_key,
 )
 from quote_builder.margin import MarginLimits
 from quote_builder.quote_model import Quote
@@ -300,6 +301,18 @@ class FileEntry:
 
 
 @dataclass(frozen=True)
+class RecordFolderMove:
+    """A folder move offered by the host. Both names are relative to the workspace's document folder."""
+
+    record_type: str
+    record_id: str
+    root_id: str
+    path: str
+    to: str
+    version: str
+
+
+@dataclass(frozen=True)
 class SavedFile:
     """A file added or sent back. ``changed`` is False when the server already had identical content."""
 
@@ -326,6 +339,48 @@ class GeneratedFile:
     sha256: str
     size: int
     recycled: str | None = None
+
+
+@dataclass(frozen=True)
+class CleanupFolder:
+    """A part revision folder Folder Cleanup found on the API host.
+
+    ``eligible`` folders belong to a recorded Open ERP part deletion and may be deleted. Orphans
+    can only be flagged. Blocked rows have no review version and allow neither action. ``contents``
+    lists the first of its ``file_count`` files (``size`` bytes in all), relative to the folder.
+    """
+
+    path: str
+    part_id: str
+    eligible: bool
+    status: str
+    reason: str
+    deleted_at: str
+    file_count: int
+    size: int
+    contents: tuple[str, ...]
+    version: str
+
+    @classmethod
+    def from_response(cls, data: object) -> CleanupFolder:
+        if not isinstance(data, dict):
+            raise ApiError("The Open ERP API returned an invalid cleanup folder.")
+        texts = ("path", "part_id", "status", "reason", "deleted_at", "version")
+        contents = data.get("contents")
+        if (
+            not all(isinstance(data.get(key), str) for key in texts) or not data["path"]
+            or type(data.get("eligible")) is not bool
+            or not all(type(data.get(key)) is int and data[key] >= 0 for key in ("file_count", "size"))
+            or not isinstance(contents, list) or not all(isinstance(item, str) for item in contents)
+        ):
+            raise ApiError("The Open ERP API returned an invalid cleanup folder.")
+        blocked = not data["eligible"] and bool(data["deleted_at"])
+        if not blocked and not re.fullmatch("[0-9a-f]{64}", data["version"]):
+            raise ApiError("The Open ERP API returned an invalid cleanup folder version.")
+        return cls(
+            data["path"], data["part_id"], data["eligible"], data["status"], data["reason"], data["deleted_at"],
+            data["file_count"], data["size"], tuple(contents), data["version"],
+        )
 
 
 @dataclass(frozen=True)
@@ -710,6 +765,75 @@ class ApiClient:
         """Details of one file or folder; files include their version (sha256)."""
         return FileEntry.from_response(self._files("GET", "/info", params={"path": path}))
 
+    def part_drawings_to_copy(self, source_id: str, candidate: PartBuild) -> list[FileEntry]:
+        """Check the proposed revision and get the original drawing versions before Save As."""
+        if not self._supports("part-drawings"):
+            raise ApiError("Update the Open ERP server to copy manufacturing drawings with Save As.")
+        data = self._files("POST", "/part-drawings", payload={
+            "source_id": source_id, "customer": candidate.customer,
+            "part_number": candidate.part_number, "revision": candidate.revision,
+        })
+        if not isinstance(data, list) or not data:
+            raise ApiError("The Open ERP API returned an invalid drawing list.")
+        entries = [FileEntry.from_response(item) for item in data]
+        if any(entry.is_folder or not re.fullmatch("[0-9a-f]{64}", entry.sha256 or "") for entry in entries):
+            raise ApiError("The Open ERP API returned an invalid drawing version.")
+        return entries
+
+    def copy_part_drawing(self, build_id: str, drawing: FileEntry) -> SavedFile:
+        """Copy a drawing on the host, without downloading it to this PC."""
+        data = self._files(
+            "POST", "/part-drawings/copy", headers={"If-Match": f'"{drawing.sha256}"'},
+            payload={"build_id": build_id, "path": drawing.path},
+        )
+        saved = _saved_file(data, changed_key="created")
+        if saved.sha256 != drawing.sha256:
+            raise ApiError("The copied drawing did not match the original. Check the new part's drawings.")
+        return saved
+
+    def _require_folder_cleanup(self) -> None:
+        if not self._supports("folder-cleanup"):
+            raise ApiError("Update the Open ERP server to use Folder Cleanup.")
+
+    def cleanup_folders(self) -> list[CleanupFolder]:
+        """Scan the host's document folder for deleted-part folders and orphan candidates (Admin only on a server)."""
+        self._require_folder_cleanup()
+        data = self._files("GET", "/cleanup")
+        if not isinstance(data, dict) or not isinstance(data.get("folders"), list):
+            raise ApiError("The Open ERP API returned an invalid Folder Cleanup scan.")
+        return [CleanupFolder.from_response(item) for item in data["folders"]]
+
+    def delete_cleanup_folder(self, folder: CleanupFolder) -> None:
+        """Permanently delete an eligible folder; the host checks it again first."""
+        self._require_folder_cleanup()
+        self._files("POST", "/cleanup/delete", payload={
+            "path": folder.path, "part_id": folder.part_id, "deleted_at": folder.deleted_at, "version": folder.version,
+        })
+
+    def flag_orphan_folder(self, folder: CleanupFolder) -> str:
+        """Add the ``ORPHANED - `` prefix to an orphan candidate; returns its new path."""
+        self._require_folder_cleanup()
+        data = self._files("POST", "/cleanup/rename", payload={
+            "path": folder.path, "part_id": folder.part_id, "version": folder.version,
+        })
+        if not isinstance(data, dict) or not isinstance(data.get("path"), str) or not data["path"]:
+            raise ApiError("The Open ERP API returned an invalid folder name.")
+        return data["path"]
+
+    def cleanup_reminder_due(self) -> bool:
+        """Whether this month's Folder Cleanup review is due; never due on a server without Folder Cleanup."""
+        if not self._supports("folder-cleanup"):
+            return False
+        data = self._files("GET", "/cleanup/reminder")
+        if not isinstance(data, dict) or type(data.get("due")) is not bool:
+            raise ApiError("The Open ERP API returned an invalid Folder Cleanup reminder.")
+        return data["due"]
+
+    def acknowledge_cleanup_reminder(self) -> None:
+        """Count this month's Folder Cleanup review as done."""
+        self._require_folder_cleanup()
+        self._files("PUT", "/cleanup/reminder")
+
     def _require_inbox(self) -> None:
         if not self._supports("document-inbox"):
             raise ApiError("Update the Open ERP server to use the Document Inbox.")
@@ -764,14 +888,36 @@ class ApiClient:
             destination, lambda save: self._files("GET", "/content", params={"path": path}, read=save),
         )
 
-    def _download(self, destination: str | Path, fetch: Callable[[Callable[[HTTPResponse], str]], str]) -> str:
-        """Save what ``fetch`` streams to ``destination`` (replacing it), verified; returns its sha256."""
+    def _require_sales_documents(self) -> None:
+        if not self._supports("sales-documents"):
+            raise ApiError("Update the Open ERP server to use Sales documents.")
+
+    def sales_notes_copy(self, customer_id: str, destination: str | Path) -> str:
+        """Export the workspace's notes or a prefilled template, never replacing an existing copy."""
+        self._require_sales_documents()
+        destination = Path(destination)
+        if destination.suffix.lower() != ".docx":
+            raise ApiError("Choose a Word document filename ending in .docx.")
+        return self._download(
+            destination, lambda save: self._files("GET", "/sales-notes", params={"record_id": customer_id}, read=save),
+            overwrite=False,
+        )
+
+    def _download(
+        self, destination: str | Path, fetch: Callable[[Callable[[HTTPResponse], str]], str], *, overwrite: bool = True,
+    ) -> str:
+        """Verify the streamed download before publishing it. Returns its sha256."""
         target = Path(destination)
         staged = target.with_name(f".open-erp-copy-{uuid4().hex}.tmp")
         try:
             sha256 = fetch(lambda response: _save_download(response, staged, target))
             try:
-                os.replace(staged, target)
+                if overwrite:
+                    os.replace(staged, target)
+                else:
+                    rename_no_overwrite(staged, target)
+            except FileExistsError as error:
+                raise ApiError(f"{target.name} already exists. Choose an unused filename.") from error
             except OSError as error:
                 raise ApiError(f"Could not save {target.name} in {target.parent}: {error}") from error
             return sha256
@@ -849,6 +995,8 @@ class ApiClient:
 
         Without ``create`` nothing is made and None means the record has no folder yet; with it the
         folder is made where Open ERP files that record."""
+        if record_type == SALES_CUSTOMER:
+            self._require_sales_documents()
         if create:
             data = self._files("POST", "/record-folder", payload={"record_type": record_type, "record_id": record_id})
         else:
@@ -857,6 +1005,30 @@ class ApiClient:
         if not (isinstance(path, str) and path or path is None and not create):
             raise ApiError("The Open ERP API returned an invalid record folder.")
         return path
+
+    def plan_record_folder_move(self, record_type: str, record_id: str) -> RecordFolderMove | None:
+        """After saving, check whether the record's existing folder should be renamed."""
+        if not self._supports("record-folder-moves"):
+            raise ApiError("Update the Open ERP server to move folders after renaming records.")
+        try:
+            data = self._files("GET", "/record-folder/move", params={"record_type": record_type, "record_id": record_id})
+        except ApiError as error:
+            if _error_kind(error) == "no_folder":
+                return None
+            raise
+        if data is None:
+            return None
+        if (not isinstance(data, dict) or data.get("record_type") != record_type or data.get("record_id") != record_id
+                or not all(isinstance(data.get(key), str) and data[key] for key in ("root_id", "path", "to", "version"))):
+            raise ApiError("The Open ERP API returned an invalid record folder move.")
+        return RecordFolderMove(record_type, record_id, data["root_id"], data["path"], data["to"], data["version"])
+
+    def move_record_folder(self, move: RecordFolderMove) -> str:
+        """Apply the confirmed offer only while the saved record and folder still match it."""
+        data = self._files("POST", "/record-folder/move", payload=asdict(move))
+        if not isinstance(data, dict) or data.get("path") != move.to:
+            raise ApiError("The Open ERP API did not confirm the requested folder move. Refresh the record.")
+        return move.to
 
     # -- Generated documents ---------------------------------------------------------------------
 
@@ -2005,6 +2177,41 @@ class ApiClient:
             return ensure_folder(current_document_root(), relative)
         except (KeyError, TypeError, ValueError) as error:
             raise ApiError("The Open ERP API returned an invalid pricing folder.") from error
+
+    def _require_crystal_ball_reports(self) -> None:
+        if not self._supports("crystal-ball-reports"):
+            raise ApiError("Update the Open ERP server to save Crystal Ball reports.")
+
+    def save_pricing_analysis(
+        self, customer: str, part_number: str, revision: str, year: int, *, proposed: str = "", adjusted: bool = False,
+    ) -> list[GeneratedFile]:
+        """Have the API work out a part's pricing analysis for ``year`` (CPI-adjusted when ``adjusted``)
+        with the typed ``proposed`` price, and file it as a dated PDF and JSON pair in the part
+        revision's PRICING ANALYSIS folder. Each save is a new pair; nothing is replaced."""
+        self._require_crystal_ball_reports()
+        payload = {
+            "customer": customer, "part_number": part_number, "revision": revision, "year": year,
+            "proposed": proposed, "adjusted": adjusted,
+        }
+        made = _generated_files(self._generated("pricing-analysis", payload))
+        if sorted(PurePosixPath(item.path).suffix.casefold() for item in made) != [".json", ".pdf"]:
+            raise ApiError("The Open ERP API returned an invalid pricing analysis.")
+        return made
+
+    def stock_label_files(
+        self, customer: str, part_number: str, revision: str, year: int, average: float, folder: str | Path,
+    ) -> tuple[Path, Path]:
+        """Have the API draw a part's stock label and save its PNG and PDF in ``folder``, such as a
+        temporary folder; nothing is filed in the ERP. Returns (png, pdf)."""
+        self._require_crystal_ball_reports()
+        payload = {
+            "customer": customer, "part_number": part_number, "revision": revision, "year": year, "average": average,
+        }
+        made = self._unpack(folder, lambda save: self._generated("stock-label", payload, read=save))
+        found = {path.suffix.casefold(): path for path in made}
+        if len(made) != 2 or set(found) != {".png", ".pdf"}:
+            raise ApiError("The Open ERP API returned an invalid stock label.")
+        return found[".png"], found[".pdf"]
 
     def _crystal_ball_write(self, method: str, path: str, payload: Any = None) -> None:
         try:

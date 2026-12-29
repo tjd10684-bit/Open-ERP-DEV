@@ -199,6 +199,11 @@ snapshots. They contain one database, not PostgreSQL server roles or the shared 
 folder. Back up those separately. Use the same major version of the PostgreSQL client tools
 as the server.
 
+The [optional Linux Restic job](./linux-server-install.md#optional-local-restic-backup)
+pairs a fresh dump with the registered document folder under a short API pause. It verifies
+a scratch restore before keeping 14 daily points. It does not replace PO or administrator
+snapshots, a real database restore drill, or an independent off-server copy.
+
 1. On the host running the API, create a private backup folder writable by the OS account
    running Open ERP. Set `OPEN_ERP_POSTGRES_BACKUP_DIR` to its absolute path and make `pg_dump`
    available on that account's `PATH`, or set `OPEN_ERP_PG_DUMP` to the executable's full path.
@@ -281,8 +286,7 @@ rather than to a saved archive, set up and test base backups with WAL archiving 
 
 Moving an existing single-user SQLite database onto the server is a deliberate, verified
 step, not something the app does silently. The command below moves the **database** only;
-copying the document folder and retiring the Google Drive copy are separate steps that are
-not built yet.
+copying the document folder and retiring the Google Drive copy are separate steps.
 
 1. Back up the SQLite database and its documents first. Close Open ERP on every PC, let
    Google Drive (or other sync) finish, and copy the newest `.sqlite3` file to the server.
@@ -308,7 +312,68 @@ not built yet.
    `material_plans.customer_id`) are kept.
 4. Verify records, relationships and workflows on the server before switching production
    work over.
-5. Keep the SQLite backup until the move is confirmed good.
+5. Keep the SQLite backup and the **Moved SQLite SHA-256** from the successful `move`.
+   Check the copied documents, folder tags, file hashes and links, not only the database.
+   Include the Sales check below before opening the new workspace for work.
+
+### Copy legacy Sales files
+
+The old desktop kept `Sales` beside SQLite. Qt uses `Sales` at the **top of the document
+folder**. If there was a Sales folder, copy the entire tree, including hidden `.open-erp-id`
+files, with the closed database. Keep the original untouched. With the API stopped, use the
+**copied** SQLite file that still has `Sales` beside it and the matching destination root:
+
+```bash
+python -m erp_api.server_migration copy-sales "/srv/open-erp/documents/000 DATABASE/Shop.sqlite3" --document-folder /srv/open-erp/documents
+```
+
+The command runs offline, checks the database and `.open-erp-root`, and requires a distinct
+`sales_customer` tag on each customer folder. It stages the copy, compares all relative
+names, empty folders and SHA-256 hashes (including hidden tags) with the original, then
+publishes `Sales` without removing the source. A matching folder already in place is verified
+only. It refuses missing or duplicate tags, redirected paths, a changed source or a different
+destination. Stop and reconcile any discrepancy; never merge over newer work. Neither `check`
+nor `move` transfers documents.
+
+Compare the result with the original PC's file inventory too: the command checks the copy
+on this host, not the earlier transfer to it. Check dated files and saved Word notes in Qt.
+After switching, use only the workspace Sales files, not the archived database-side copies.
+
+### Retire the original desktop copy
+
+**Production cutover only. Never do this during a trial.** First verify the live server's
+records and documents, backups and recovery plan. Keep a separate backup of the old workspace.
+Close Open ERP on every PC, let Drive finish syncing and keep everyone out until the switch
+is complete. Update every PC. Only the operator can confirm that the server is ready; the
+fingerprint checks the database bytes, not the documents or the server's current state.
+
+Run this from a matching source installation on **one desktop**, not on the server. Use the
+original SQLite file and the original document folder containing it, not the copy sent to
+the server. Replace the sample paths and fingerprint:
+
+```powershell
+.\.venv\Scripts\python.exe -m erp_api.server_migration retire "G:\ERP\000 DATABASE\Shop.sqlite3" --document-folder "G:\ERP" --moved-sha256 "<64 hex digits from move>" --confirm RETIRE
+```
+
+This offline command refuses an open, stale, changed or mismatched workspace, SQLite journal
+files and existing archives. If refused, investigate before retrying; do not delete journals
+or force a newer database to match an earlier move. The command:
+
+- Preserves the original database bytes as `Shop.sqlite3.open-erp-retired` and leaves
+  `Shop.sqlite3.open-erp-retired.json` to block reopening or recreating the old path,
+  even if sync brings the original filename back.
+- Renames `.open-erp-root` to `.open-erp-root.retired`. Updated clients refuse to use
+  or re-mark the retired folder. Documents and their hidden record tags stay in place.
+- Attempts to undo a failed rename without overwriting anything. If interrupted, keep
+  everyone out, preserve both copies and check the archive, database and markers before
+  proceeding. Do not remove the stop marker to get past an error.
+
+Wait for the renames and markers to sync to **every** PC. Make the old Drive tree read-only
+using storage permissions; the command does not change sharing or file permissions. Remove
+the old chooser entry and use **Private Server**. Older builds and offline PCs cannot be
+relied on to respect the markers. For an isolated recovery drill, copy the archive to a
+different, unsynced folder under a new `.sqlite3` name. It contains no work entered later
+on the server.
 
 ## 7. Administration notes
 

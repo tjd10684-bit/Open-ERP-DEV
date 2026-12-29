@@ -4,7 +4,6 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from pathlib import PurePosixPath
 from typing import Any
 
 from PySide6.QtCore import QEvent, Qt, Signal
@@ -17,7 +16,6 @@ from PySide6.QtWidgets import (
 
 from master_front_end import __version__
 from erp_api.client import ApiClient, RemoteCrystalBallStore, RemoteJobReviewStore, RemoteProductionLookups
-from job_traveler.folders import job_target
 from job_traveler.job_model import Job, JobTraveler, JobTree
 from job_traveler.po_review import (
     BatchPlan, LineReview, OrderReview, ReviewStore, expected_header, needs_rebuild, review_stamp,
@@ -27,22 +25,18 @@ from job_traveler.stock_check import stock_status
 from job_traveler.traveler_factory import validate_due_date
 from part_builder.part_model import PartBuild
 from po_builder.po_model import PurchaseOrder
-from qms_common.database import DatabaseError
-from qms_common.document_store import (
-    DocumentRootNotConfigured, DocumentRootUnavailable, DocumentStoreError, current_document_root,
-)
 from qms_common.part_stock import StockCounts, part_key as stock_key
-from qms_common.record_folders import JOB, move_record_folder, planned_move
+from qms_common.record_folders import JOB
 from qms_common.session_core import DraftRecord, DraftStore, SessionSaveResult
 
 from .date_field import date_input_dialog
 from .batch_travelers import SKIP, BatchPlanDialog, obsolete_builds, run_line, summary_text, sync_inspection
-from .document_panel import DocumentSource, DocumentStrip
+from .document_panel import DocumentSource, DocumentStrip, FolderMoveOffer, folder_move_offer
 from .editing import button
 from .generated_files import Delivered, complete_generated_files, generate_documents, show_generated
 from .pdf_packet import choose_documents
 from .part_search import PART_LINK_ROLE, OpenPart, PartPicker, bind_part_menu
-from .requests import RequestOwner, api_context
+from .requests import RequestOwner
 from .widgets import PO_CUSTOMER_FILTER, DrawerBox, RecordPicker, set_notice, set_style_property, table
 
 COMPONENT_JOB_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -58,14 +52,6 @@ class OrderSnapshot:
     line_id: str = ""
     line: LineReview | None = None
     line_error: str = ""
-
-
-@dataclass
-class JobFolderPlan:
-    root: Path | None = None
-    target: PurePosixPath | None = None
-    move: tuple[Path, Path] | None = None
-    error: str = ""
 
 
 def read_order(
@@ -92,18 +78,6 @@ def read_order(
 
 def quantity_text(value: float) -> str:
     return f"{value:g}"
-
-
-def plan_job_folder_move(client: ApiClient, job: Job) -> JobFolderPlan:
-    try:
-        with api_context(client):
-            root = current_document_root()
-            target = job_target(root, job)
-            return JobFolderPlan(root, target, planned_move(root, JOB, job.entity_id, target))
-    except DocumentRootNotConfigured:
-        return JobFolderPlan()
-    except (DocumentRootUnavailable, DocumentStoreError, DatabaseError, OSError, RuntimeError, ValueError) as error:
-        return JobFolderPlan(error=str(error))
 
 
 JOB_DOCUMENTS = DocumentSource(
@@ -146,10 +120,12 @@ class JobBuilderPage(RequestOwner, QScrollArea):
     confirms_draft_restore = True
 
     def __init__(self, client: ApiClient | None = None, *, stock_allowed: bool = False,
+                 folder_moves_allowed: bool = True,
                  initial_line: tuple[str, str] | None = None, open_part: OpenPart | None = None) -> None:
         super().__init__()
         self.client = client
         self.stock_allowed = stock_allowed
+        self.folder_moves_allowed = folder_moves_allowed
         self.inspection_open = lambda: False
         self.store = RemoteJobReviewStore(client) if client is not None else None
         self.stock_store = RemoteCrystalBallStore(client) if client is not None else None
@@ -584,21 +560,17 @@ class JobBuilderPage(RequestOwner, QScrollArea):
                 allow_component_removal=bool(removed_components),
             )
             note, _synced = sync_inspection(client, job, inspection_open)
-            folder_plan = plan_job_folder_move(client, job) if traveler_id else None
-            return job, traveler, note, folder_plan
+            offer = (folder_move_offer(client, JOB, job.entity_id)
+                     if traveler_id and self.folder_moves_allowed else FolderMoveOffer())
+            return traveler, note, offer
 
         def saved(result):
-            job, traveler, note, folder_plan = result
+            traveler, note, offer = result
             self._set_busy(False)
             self._clear_component_edits()
             self.notice.setText(f"Traveler saved. {note}")
             self.changed.emit()
-            if folder_plan is not None:
-                self._offer_job_folder_move(
-                    job, folder_plan, lambda: self.load_order(po_id, line_id, traveler.entity_id),
-                )
-            else:
-                self.load_order(po_id, line_id, traveler.entity_id)
+            self._offer_job_folder_move(offer, lambda: self.load_order(po_id, line_id, traveler.entity_id))
 
         self._start("Saving reviewed traveler...", write, saved)
 
@@ -689,36 +661,14 @@ class JobBuilderPage(RequestOwner, QScrollArea):
             self._obsolete_part_approvals.add(key)
         return True
 
-    def _offer_job_folder_move(self, job: Job, plan: JobFolderPlan, finished) -> None:
-        if plan.error:
-            message = f"Traveler saved, but its document folder could not be checked for a move:\n{plan.error}"
-            self.notice.setText(message)
-            QMessageBox.warning(self, "Update Traveler", message)
-            finished()
-            return
-        if plan.move is None or plan.root is None or plan.target is None:
-            finished()
-            return
-        current, destination = plan.move
-        if QMessageBox.question(
-            self, "Update Traveler",
-            "This record's folder no longer matches its details.\n\n"
-            f"Rename\n{current}\nto\n{destination}?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        ) != QMessageBox.StandardButton.Yes:
-            finished()
-            return
+    def _offer_job_folder_move(self, offer: FolderMoveOffer, finished) -> None:
+        move = offer.confirm(self, "Update Traveler", "Traveler saved")
         client = self.client
-        if client is None:
+        if move is None or client is None:
             finished()
             return
 
-        def move_folder() -> Path:
-            with api_context(client):
-                return move_record_folder(plan.root, JOB, job.entity_id, plan.target)
-
-        def moved(folder: Path) -> None:
+        def moved(folder: str) -> None:
             self._set_busy(False)
             self.notice.setText(f"Traveler saved and its document folder moved to {folder}.")
             finished()
@@ -732,7 +682,7 @@ class JobBuilderPage(RequestOwner, QScrollArea):
 
         self.set_status("Moving the job document folder...", "hint")
         self._set_busy(True)
-        self.launch(move_folder, moved, move_failed)
+        self.launch(lambda: client.move_record_folder(move), moved, move_failed)
 
     def _selected_component_id(self) -> str:
         selected = self.components.selectedItems()

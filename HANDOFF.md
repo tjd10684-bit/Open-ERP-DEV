@@ -26,12 +26,110 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Stopping point (2026-12-29, ADR 0029 phase 4):** Continue on `wip/qb1-job-workbooks`.
+- **Stopping point (2026-12-29, cutover safeguards):** ADR 0029 phases 1-4 are implemented.
+  Next: check the first unattended backup and verify the remaining workflows on a
+  disposable PostgreSQL workspace (see **Open work**). No production move or release.
+  **Full suite:** 4,373 passed in 25 groups, none failed or skipped (`--workers 2`,
+  11 min 2 s), including disposable Restic and rclone. The first run exposed a Windows
+  reset checking an unserved backup route; the test now checks both 404s without a body.
+  A later parallel run paused in the legacy inspection Ctrl+N test; all 31 tests in
+  its file passed alone before the clean full run. The tour's 21 Qt pages were refreshed;
+  all 49 image sizes were within 2% of `v0.4.8`. The legacy pages and checklist are unchanged.
+  [Desktop retirement](./docs/postgresql-server.md#retire-the-original-desktop-copy) is
+  implemented and tested with disposable files only. No live or training data was changed.
+  `move` prints the source fingerprint. The separate `retire` command runs on the original
+  PC only after production verification, never during a rehearsal. Old PCs must be updated
+  and synced; making the Drive tree read-only is still an operator step. 230 targeted
+  retirement checks passed (failed renames, late sync, recovery, chooser and guide tests).
+  **Sales is implemented** (`sales-documents` in `/health`). Qt opens the customer's
+  tagged folder under the document root via the API, sends back edits and exports Word
+  copies. The separate [copy-sales command](./docs/postgresql-server.md#copy-legacy-sales-files)
+  verifies old files and tags without deleting originals. 111 focused tests passed on this
+  PC, including authenticated SQLite, Qt, legacy Tk, transfer failures, retirement, server
+  pins and user guide. The customer package wheel contains the original template.
+  **Local Restic backup enabled on the training server** (cutover step 7). 40 focused checks passed
+  with real disposable Restic 0.20.0 on Windows, simulated PostgreSQL tools and a simulated
+  systemctl. Two document versions restored; unchanged data was reused, 14 daily points
+  retained, pending and unrelated snapshots preserved.
+  **Training rehearsal passed (2026-12-29)** on `c4182c8` with a temporary backup code
+  overlay and separate systemd unit, not a server update. Timeout recovery and HTTPS
+  checked; 1.75 s stop/start, 2.13 s scratch restore/compare. All 105 public tables,
+  22,849 rows, 18 files and workspace IDs matched. Only 4/236 linked folders were present
+  and 1/10 certificate hashes verified in the training source and restore. Not a cutover
+  sign-off. A separate Google Drive web round trip restored two synthetic revisions
+  byte for byte with offline test keys.
+  No training or live data went to Drive. Next: independent backup storage, approved
+  unattended transfers and a full server recovery rehearsal (step 7). PostgreSQL
+  workflow checks (including Sales) and migration rehearsal remain pending.
+- **Direct Drive rehearsal passed (2026-12-29, synthetic files only).** The training
+  host has verified rclone v1.76.1 and a private `erpdrive` remote (`drive.file`).
+  Two dummy revisions restored exactly after taking the local test repository offline.
+  Full remote check passed, pending excluded, no duplicates on retry, HTTPS and timer
+  active. 47 focused checks passed locally. The temporary service was removed; **no
+  automatic upload or ERP data transfer is approved**.
+- **Drive sign-in replaced after the rehearsal (2026-12-29).** The operator confirmed
+  Personal mode for one account. Restricted read-only checks, automatic renewal after
+  simulating a stale access cache, and a new process using the saved connection passed.
+  The repeat dummy drill on this client passed: two verified points, pending excluded,
+  same IDs on retry, full Drive check and exact restores without the local test repository
+  or its key. HTTPS and timer active afterward. Recheck access on or after 2027-01-06.
+  See the [off-site guide](./docs/linux-server-install.md#optional-off-site-copy-with-rclone).
+- **Both recovery passwords verified (2026-12-29).** The independent local copy
+  opened the local repository without the service credential. **Keep the permanent
+  `Open-ERP-Backups` Drive folder; do not delete or reinitialize it.** It contains
+  one synthetic snapshot only. On a separate Windows PC the operator downloaded it
+  from Drive, matched the snapshot reference, checked all data and restored the exact
+  80-byte file using the independently held off-site password, without the server.
+  That password is not installed on Linux. No ERP uploads or scheduled transfers.
+- **Backup Status and Retry built in development only (2026-12-29).** Qt PostgreSQL
+  setup administrators get a sign-in warning for problems and **Database > Backup
+  Status...**. The API audits requests before signalling the paired job (confirm the
+  pause) or separately enabled copy job. No external monitor, installed changes or
+  automatic transfer. [Operator setup and checks](./docs/linux-server-install.md#optional-backup-status-and-retry).
+  The systemd hooks and watchers have only been simulated. Get approval before a
+  training-server rehearsal of failures, missed runs, Retry, cleanup and API return.
+- **Nightly job activated after the rehearsal (2026-12-29).** The existing enabled
+  `open-erp-backup.timer` now runs the paired job. First manual service run verified
+  snapshot `9291f980`, 14 daily points configured, API responding over checked HTTPS.
+  Next due 2026-12-30 02:30 EST. **Check the first unattended run** in
+  `sudo journalctl -u open-erp-backup -n 50 --no-pager`: a new verified ID, applied
+  retention and successful exit. The ERP checkout remains `c4182c8`. The service's
+  `workspace-backup.conf` uses `/opt/open-erp/training-backup` for the helper and three
+  backup modules only. [Replace that override](./docs/linux-server-install.md#updating-open-erp)
+  when upgrading to a release containing the paired job. Do **not** reinitialize
+  `/srv/open-erp/restic` or replace its password.
+- **Previous step (2026-12-29, ADR 0029 phase 4):**
   Quality Builder, Shop Board documents, PO supporting files, Finance files and Document
-  Inbox are together on this branch. No merge to `main`, deployment or real data move.
-  **Next after approval: Part Builder's Save As drawing copy**, then Folder Cleanup,
-  Crystal Ball reports and folder moves after renames. Keep the training server unchanged
-  until a separate update is approved.
+  Inbox are implemented together. No deployment or real data move.
+  **Phase 4 is built.** Next: verify the latest areas on disposable
+  PostgreSQL, then work through the pre-migration safeguards in **Open work**.
+  Keep the training server unchanged until a separate update is approved.
+  - **Folder moves after renames** (`record-folder-moves` in `/health`): Qt asks after
+    saving a contact, part, PO or traveler. The host proposes and rechecks the move,
+    including the saved version, tag, destination and permissions. The audit, descendant
+    folder links and Material Recall workbook paths change together. No shared drive
+    needed. Declining or failing to move leaves the record saved. File Explorer still
+    needs a local folder. Metrology's **View PDF** downloads a private copy.
+  - **Checks:** 83 focused tests passed on SQLite, including all four Qt workflows
+    without a mapped drive, concurrent edits, blocked moves, failed audit, failed
+    rename, rollback after a failed commit, Material Recall, Metrology and the guides.
+  - **Folder Cleanup** (`folder-cleanup` in `/health`) runs on the API host. Admin only;
+    each delete or flag must match the scan's folder version and current eligibility.
+    The version covers the entire tree, not just the first 100 files shown by Qt's
+    **Show Contents...**. Changes are audited; blocked folders allow neither action.
+  - **Crystal Ball reports** (`crystal-ball-reports`): the API works out and files each
+    pricing analysis as a new PDF/JSON pair (`-02` for a second save that day). A copy is
+    saved to Downloads. Stock labels come back as a PNG and PDF and are not filed.
+  - Checks on SQLite: 84 focused workflow tests passed, then 56 overlapping cleanup,
+    guide and toolkit checks passed after the final recheck change. Includes a file
+    added after review, an edit beyond the preview and an unlisted folder. PostgreSQL
+    verification still pending.
+  - **Part Builder > Save As** (`part-drawings` in `/health`) checks the original
+    drawings and proposed revision before creating a build. The API copies each checked
+    version on the host. A partial failure leaves the new build open with a warning.
+    13 targeted tests passed on SQLite, including authenticated file routes and Qt
+    without a shared drive. PostgreSQL verification still pending for this step.
+- **Previous step (Finance files and Document Inbox):**
   - Qt uploads receipts, supplier credit memos, bank evidence and invoice payment documents
     through the [file API](./packages/erp-api/README.md#document-files). Records keep the
     returned links. Interactive reconciliation reports download verified attachments into
@@ -108,8 +206,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   job workbooks through the server):** Committed to branch `wip/qb1-job-workbooks` (not `main`;
   the training server still runs `c4182c8` from `main`). Quality Builder's move is split into
   3 steps: (1) job workbooks, (2) plans, drawings and images (`fill_waiting_jobs` moves to the
-  server), (3) reports. Step 1 code (`0142566`), testing (`0d30392`) and documentation are
-  complete on the work branch. Not yet merged or deployed.
+  server), (3) reports. Step 1 code (`0142566`), testing (`0d30392`) and documentation
+  (`d5b6c53`) are complete. Not yet deployed.
   - **Server:** `inspection_front_end/job_service.py` (read/save a job by key, sha256 version
     check, batch check, certificate attach) and `erp_api/inspection_jobs.py` (routes; every
     save records the Material Recall link, `_record_material`, and returns a warning note if
@@ -592,7 +690,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   stale-edit checks, pricing lookups, rounding/PDF settings and follow-up records use the API.
   Metrology inventory, asset-tag settings, shared lookup lists and calibration history now use
   the API through the remote Metrology store; the Metrology schema and tag operations support
-  PostgreSQL. Calibration PDF viewing remains local and needs access to the shared document root.
+  PostgreSQL. Qt now downloads calibration PDFs through the file API.
   Material Planner saved plans, remembered materials, PO imports and certificate lookups now use
   the API through remote stores. Its remembered-material schema and queries support PostgreSQL;
   cut-sheet PDFs remain local.
@@ -604,9 +702,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   needs validation.
   Crystal Ball part history, stock, yearly history, pricing analysis and revision usage now use
   `RemoteCrystalBallStore` in API mode. Combine / Set Revision snapshots on the API host and applies
-  its cross-module rewrites atomically; PostgreSQL execution still needs live validation. Pricing
-  reports and stock labels remain local; the API supplies label settings and prepares the shared
-  Part Builder folder before a pricing report is saved. The focused Crystal Ball/API/shell coverage
+  its cross-module rewrites atomically; PostgreSQL execution still needs live validation. The
+  API files pricing reports and draws stock labels (ADR 0029 phase 4); the
+  desktop keeps copies in Downloads. The focused Crystal Ball/API/shell coverage
   passed **170 tests**.
   Expense Tracker entry and overview use `RemoteExpenseStore` in API mode for purchases, bills,
   supplier credits, and supplier/category reference data. Qt uploads receipts and credit
@@ -746,13 +844,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 - [ ] **Move the real data to the server (owner plan, 2026-12-28).** The shop uses all nine
   ADR 0029 phase 4 areas most weeks, so all of phase 4 comes before the move; the guard rails
-  stay (version check, "not on the server yet" messages). Order: (1) phase 4 area by area:
-  certificates (**done** 2026-12-28), Quality Builder (job workbooks, plans, drawings, images,
-  reports and asset lists **tested on the work branch**), Shop Board drawings and card
-  documents, PO supporting files, Finance files and Document Inbox (**tested on the work
-  branch**), then Part Builder's Save As drawing copy, Folder Cleanup, Crystal Ball reports
-  and folder moves after renames; (2) the retired marker, the Sales notes home and document
-  backups with an off-server copy (cutover steps 5 to 7); (3) the way back: turn the server's
+  stay (version check, "not on the server yet" messages). Order: (1) phase 4 **implemented**;
+  finish PostgreSQL checks for Save As drawing copies, Folder Cleanup,
+  Crystal Ball reports, record-folder moves, calibration PDF viewing and Sales;
+  (2) desktop retirement, Sales transfer and paired local backups built and tested on copies
+  only; still need full recovery away from the server and independent copies (cutover step 7);
+  (3) the way back: turn the server's
   data into a single-user SQLite workspace (module JSON exports and
   `erp_api.recovery.restore_database_from_exports`), so the shop can fall back; (4) the version
   check (item 11 below); (5) pin the build tools and release (the installed PCs run 0.4.8, which
@@ -879,9 +976,13 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
     only colors. Not a web page served by the API (a browser sign-in would be a new door to
     protect) and not a Cockpit add-on (JavaScript, and a Linux login instead of an Open ERP one).
 
+  **Partial:** backup results and Retry have their own setup-administrator-only window.
+  The broader Server Status window below is still planned.
+
   **What it shows:** API running and its version (`/health`); database type (`/v1/workspace`) and
-  size; the last nightly backup (newest `open-erp-*.dump` in `OPEN_ERP_POSTGRES_BACKUP_DIR`: time
-  and size, warning when older than about a day; on PostgreSQL the API can take a backup but not
+  size; the last verified nightly job per destination, including failures and missed runs
+  (a new `open-erp-*.dump` alone could be a PO snapshot or an incomplete paired job).
+  Also show standalone dump time and size (on PostgreSQL the API can take a backup but not
   list them, see [maintenance.py](./packages/erp-api/src/erp_api/maintenance.py)); free space for
   the backup and document folders (warning below 10%); when the server certificate expires
   (2029-03-30 for the one made at install; 825 days each time it's renewed; warning 60 days ahead)
@@ -941,7 +1042,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      records in 104 tables in 2.8 s; a second move was refused. Found live: the deferred
      `purchase_orders.blanket_order_id` link needs `SET CONSTRAINTS ALL IMMEDIATE` before the
      guards are paused, and seeding roles imported Tk (fixed with `module_catalog`). Not yet
-     done: documents (step 4), the retired marker (step 5), Sales notes (step 6) and a Qt wizard.
+     done: document-tree transfer and verification (step 4) and a Qt wizard. Retirement and
+     Sales transfer are separate commands (steps 5 and 6).
      **Shop server (2026-12-25):** `check` and `move` ran on the real server with a training
      copy: 22,806 records in 104 tables.
   3. **Verify the data.** Compare row counts and content per table and check foreign keys. Compare
@@ -958,30 +1060,46 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      All links are root-relative except imported quote history's `source_file`, which is shown
      as text only; leave it. The [Linux guide's step 8](./docs/linux-server-install.md#8-copy-the-document-folder)
      copies and registers the folder on the server.
-  5. **Retire the Drive copies.** Archive the SQLite file as the rollback copy. Disable the old
-     folder's root marker and make the folder read-only: each PC remembers the old location for
-     the root ID (`document_roots.json`), so a live old marker would split the documents the way
-     the database split. Code change: a "retired" marker that `locate_document_root` refuses,
-     telling the user to switch to the server.
-  6. **Files beside the SQLite file.** Sales contact notes live in `Sales` beside the database
-     (`sales_documents.py`); PostgreSQL has no such folder yet, so give them a home inside the
-     document root. SQLite backups are archived with the old file; finish or discard drafts
-     before cutover (PostgreSQL drafts are per user on each PC).
-  7. **Back up together.** Schedule server backups of PostgreSQL and the documents together;
-     restore drills test both. The kit's nightly timer backs up the database only. Since
-     2026-12-26 files added through the file lists are written on the server, so add this before
-     real use.
+  5. **Retire the Drive copies (built, not run on real data).** Follow the
+     [production-only instructions](./docs/postgresql-server.md#retire-the-original-desktop-copy).
+     `retire` archives SQLite without changing its bytes, blocks the original path and
+     disables the old document marker. Check every PC has synced, make the old tree
+     read-only and use Private Server. This is not a backup of future server work.
+  6. **Sales transfer (built, run during step 4 before retirement).** Qt uses `Sales` at the
+     top of the document root. Run [copy-sales](./docs/postgresql-server.md#copy-legacy-sales-files)
+     on the copied SQLite file beside the old `Sales` folder. Compare with the original PC's
+     inventory and test the saved notes, projects and a renamed customer. Keep SQLite backups
+     with the old file; finish or discard drafts before cutover (PostgreSQL drafts are per user
+     on each PC).
+  7. **Back up together before cutover.** The existing 02:30 timer remains database-only
+     unless the [local Restic drop-in](./docs/linux-server-install.md#optional-local-restic-backup)
+     is installed. `qms_common.workspace_backup.BackupProvider` is the replaceable interface.
+     The job checks the selected PostgreSQL connection and active registered root, pauses a
+     running API for one dump and file snapshot, then resumes before verifying a scratch
+     restore. Only verified snapshots enter scoped retention. Run the integration test by
+     setting `OPEN_ERP_TEST_RESTIC` to a verified executable for `test_workspace_backup.py`.
+     [Training results](./docs/linux-server-install.md#optional-local-restic-backup) cover
+     the local job, not disaster recovery. Documents and backups currently share a disk.
+     Still needed: confirm unattended runs, provision separate local storage and
+     independent off-site and offline/immutable protection. Google Drive is a candidate for
+     commercial files, not the live sync tree. The independent Windows restore covered
+     synthetic data only. In the local outage drill (2026-12-29), a manual worker rerun
+     copied both missed points and a repeat copied none. Before unattended transfers,
+     recheck authorization, test scheduled retries and alerts for failed or missed jobs,
+     and obtain approval for the destination and data.
+     Set `OPEN_ERP_TEST_RESTIC` and `OPEN_ERP_TEST_RCLONE`
+     to verified executables for the local-only copy test in `tests/test_linux_server_kit.py`.
+     Rebuild on another host; verify the complete
+     tree, links, certificate hashes, totals and board positions. See the
+     [3-2-1, GFS and CMMC design](./docs/workspace-and-access-roadmap.md#7-backup-and-recovery-decision-2026-12-29).
   8. **Decided (2026-12-26): the API serves the files**
      ([ADR 0029](./docs/adr/0029-api-serves-document-files.md)), not a Samba share, so employee
      and finance files keep their roles and audit and phones can use the same routes later.
      Phases: 1 the file service and 2 the Qt record file lists are **done**; 3 generated
-     documents is **done on the work branch**, including the Shop Board card's document list;
-     4 the rest, **in progress** (certificates done, inspection jobs, plans, drawings,
-     images, reports, asset lists, Shop Board drawing lookup, PO supporting files, Finance
-     files and Document Inbox tested on the work branch; left: Part Builder's Save As
-     drawing copy, Folder Cleanup, Crystal Ball reports and folder moves after
-     renames); 5 copy the Drive tree, check every hash, retire the Drive copy. Until phase 4
-     is complete the remaining actions use the PC's folder, even on a server. Follow-ups found while
+     documents is **done**, including the Shop Board card's document list;
+     4 the remaining document workflows **implemented** (see Current state
+     for verification still needed); 5 copy the Drive tree, check every hash, retire the
+     Drive copy **not started**. Follow-ups found while
      building it: Shop Floor can't list the folder's top level (it counts as office files); the PC
      checks the 500 MB limit before sending, but a server with a lower limit would refuse while
      the upload is still arriving, which may show as a connection error; putting back a recycled

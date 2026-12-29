@@ -115,3 +115,22 @@ def test_unsuccessful_dump_never_leaves_a_published_archive(configured_backup, m
 
     assert "test-vault-password" not in str(exc.value)
     assert not list(destination.iterdir())
+
+
+def test_verification_reads_the_restored_dump_without_opening_a_database(configured_backup, monkeypatch):
+    dump, destination = configured_backup
+    restore = dump.with_name("pg_restore.exe" if os.name == "nt" else "pg_restore")
+    archive = destination / "recovered.dump"
+    with pytest.raises(DatabaseError, match="matching pg_restore"):
+        backup.pg_restore_executable()
+    restore.touch()
+
+    def run(args, **kwargs):
+        assert args[0] == str(restore) and args[-1] == str(archive)
+        assert args[args.index("--file") + 1] == os.devnull
+        assert "--list" not in args and "-d" not in args and not any(a.startswith("--dbname") for a in args)
+        return subprocess.CompletedProcess(args, 1, stderr="truncated data")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(DatabaseError, match="truncated data"):
+        backup.verify_postgresql_snapshot(archive)

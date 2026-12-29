@@ -11,17 +11,19 @@ accepted, so a move can never overwrite work.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import tempfile
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 
 from .database import (
+    RETIRED_SUFFIX,
     WORKSPACE_ID_KEY,
     DatabaseError,
     begin_write,
@@ -29,10 +31,16 @@ from .database import (
     create_database_file,
     has_suite_schema,
     open_connection,
+    require_active_workspace,
+    retirement_marker,
     table_columns,
     table_names,
 )
 from .database_adapter import PostgreSQLConnection
+from .document_store import (
+    RETIRED_ROOT_MARKER, ROOT_MARKER_NAME, file_sha256, is_document_root, read_root_setting,
+    rename_no_overwrite, write_marker_once,
+)
 from .sync_guard import SaveStamp, check_stale, database_stamp, in_use_path, open_elsewhere
 
 SchemaStep = Callable[..., None]
@@ -62,6 +70,7 @@ class MoveReport:
     counters: list[str] = field(default_factory=list)
     committed: bool = False
     seconds: float = 0.0
+    source_sha256: str = ""
 
     @property
     def rows(self) -> int:
@@ -91,7 +100,13 @@ def move_workspace(
     with tempfile.TemporaryDirectory(prefix="open-erp-move-") as folder:
         copy = Path(folder) / "copy.sqlite3"
         say("Bringing a private copy up to this version's tables (the file itself is not changed)")
+        # A fingerprint of the main file alone cannot identify uncheckpointed WAL contents.
+        _require_closed(source)
+        report.source_sha256 = file_sha256(source)
         _private_copy(source, copy)
+        _require_closed(source)
+        if file_sha256(source) != report.source_sha256:
+            raise MoveRefused("The SQLite file changed while it was being copied. Close Open ERP and try again.")
         _run_steps(copy, schema_steps)
         _check_links(copy)
         seeded = seeded_tables(Path(folder) / "new.sqlite3", schema_steps)
@@ -126,6 +141,80 @@ def move_workspace(
             reader.close()
     report.seconds = time.monotonic() - started
     return report
+
+
+def _require_closed(source: Path) -> None:
+    files = [source.with_name(source.name + suffix) for suffix in ("-wal", "-shm", "-journal")]
+    for path in [in_use_path(source), *files]:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        raise MoveRefused(
+            f"Cannot proceed while {path.name} exists. "
+            "Close Open ERP on every PC and wait for sync. Do not delete SQLite journal files."
+        )
+
+
+def check_workspace_documents(source: Path, root: Path) -> tuple[str, str]:
+    """Check the closed database against the chosen root, returning the workspace and root IDs."""
+    _require_closed(source)
+    _check_source(source)
+    with closing(connect_existing(source, mode="ro")) as connection:
+        setting = read_root_setting(connection)
+        workspace_id = _workspace_id(connection)
+    if not workspace_id or setting is None or not is_document_root(root, setting.root_id):
+        raise MoveRefused("The document folder marker does not match this workspace.")
+    return workspace_id, setting.root_id
+
+
+def retire_workspace(source: Path, root: Path, *, moved_sha256: str) -> Path:
+    """Archive the original desktop copy only after a separately verified server move.
+
+    Never discover the root by ID: the live server folder has the same ID as this one.
+    The original SQLite file and its marker are renamed, not rewritten or deleted.
+    """
+    source, root = source.expanduser().resolve(), root.expanduser().resolve()
+    require_active_workspace(source)
+    if root not in source.parents:
+        raise MoveRefused("Choose the original document folder containing the desktop database.")
+    archive = source.with_name(source.name + RETIRED_SUFFIX)
+    marker = retirement_marker(source)
+    retired_root = root / RETIRED_ROOT_MARKER
+    if os.path.lexists(archive) or os.path.lexists(retired_root):
+        raise MoveRefused("A retirement archive already exists. Nothing was overwritten.")
+    workspace_id, root_id = check_workspace_documents(source, root)
+    digest = file_sha256(source)
+    if digest != moved_sha256.lower():
+        raise MoveRefused("This database does not match the completed move. Check for newer work before retiring it.")
+
+    # Block new opens before renaming either file. Never replace a file brought back by sync.
+    write_marker_once(marker, {"workspace_id": workspace_id, "root_id": root_id, "sha256": digest})
+    archived = False
+    try:
+        _require_closed(source)
+        rename_no_overwrite(source, archive)
+        archived = True
+        _require_closed(source)
+        if file_sha256(archive) != digest or not is_document_root(root, root_id) or os.path.lexists(source):
+            raise MoveRefused("The database or document folder changed during retirement.")
+        rename_no_overwrite(root / ROOT_MARKER_NAME, retired_root)
+    except (OSError, DatabaseError) as error:
+        if archived and os.path.lexists(retired_root):
+            raise MoveRefused(
+                f"Retirement interrupted: {error}. Both locations remain blocked. Check {archive} and {retired_root}."
+            ) from error
+        try:
+            if archived:
+                rename_no_overwrite(archive, source)
+            marker.unlink()
+        except OSError as undo_error:
+            raise MoveRefused(
+                f"Retirement interrupted: {error}. The workspace remains blocked. "
+                f"Check {source} and {archive} before continuing: {undo_error}"
+            ) from undo_error
+        raise
+    return archive
 
 
 def copy_order(tables: Iterable[str], links: Iterable[tuple[str, str]]) -> list[str]:

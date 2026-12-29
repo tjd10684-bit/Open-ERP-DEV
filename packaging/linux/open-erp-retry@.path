@@ -1,0 +1,10 @@
+# Optional. Enable @backup for the paired job, @offsite only after separate approval.
+[Unit]
+Description=Watch for an Open ERP %i retry request
+
+[Path]
+PathExists=/run/open-erp-retry/open-erp-%i
+Unit=open-erp-%i.service
+
+[Install]
+WantedBy=multi-user.target

@@ -14,15 +14,20 @@ import functools
 import hashlib
 import importlib.metadata as metadata
 import importlib.util
+import json
 import os
 import re
+import runpy
+import secrets
 import shlex
 import shutil
 import ssl
 import subprocess
 import sys
 import tomllib
+from datetime import datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from packaging.markers import default_environment
@@ -193,6 +198,252 @@ def find_bash():
         git_bash = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "bash.exe"
         return str(git_bash) if git_bash.is_file() else None
     return shutil.which("bash")
+
+
+@pytest.fixture
+def offsite(tmp_path, monkeypatch):
+    local = tmp_path / "local"
+    local.mkdir()
+    for name, value in (("RESTIC_PASSWORD_FILE", secrets.token_hex()),
+                        ("OPEN_ERP_OFFSITE_PASSWORD_FILE", secrets.token_hex()),
+                        ("RCLONE_CONFIG", "[fixture]\ntype = local\n")):
+        path = tmp_path / name
+        path.write_text(value, encoding="utf-8")
+        path.chmod(0o600)
+        monkeypatch.setenv(name, str(path))
+    monkeypatch.setenv("RESTIC_REPOSITORY", str(local))
+    monkeypatch.setenv("OPEN_ERP_OFFSITE_REPOSITORY", "rclone:fixture:secondary")
+    monkeypatch.chdir(tmp_path)
+    return runpy.run_path(str(KIT / "copy-verified.py")), local, uuid4()
+
+
+def test_offsite_allows_only_the_services_own_systemd_password_acls(offsite, monkeypatch, tmp_path):
+    job, _, _ = offsite
+    folder = Path("/run/credentials/open-erp-offsite.service")
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(folder))
+    check = job["check_private_mode"]
+    key = folder / "local-key"
+    check("RESTIC_PASSWORD_FILE", key, mode=0o440, uid=0)
+    check("OPEN_ERP_OFFSITE_PASSWORD_FILE", folder / "remote-key", mode=0o440, uid=0)
+    for name, path, mode, uid in (
+        ("RESTIC_PASSWORD_FILE", key, 0o444, 0),
+        ("RESTIC_PASSWORD_FILE", key, 0o440, 1000),
+        ("RESTIC_PASSWORD_FILE", folder.parent / "another.service" / "local-key", 0o440, 0),
+        ("RCLONE_CONFIG", key, 0o440, 0),
+    ):
+        with pytest.raises(job["TransferError"], match="group and other"):
+            check(name, path, mode=mode, uid=uid)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
+    with pytest.raises(job["TransferError"], match="group and other"):
+        check("RESTIC_PASSWORD_FILE", tmp_path / "local-key", mode=0o440, uid=0)
+
+
+def test_offsite_requires_an_independent_password(offsite):
+    job, local, workspace = offsite
+    (local / "config").touch()
+    key = Path(os.environ["RESTIC_PASSWORD_FILE"]).read_bytes()
+    Path(os.environ["OPEN_ERP_OFFSITE_PASSWORD_FILE"]).write_bytes(key + b"\n")
+    with pytest.raises(job["TransferError"], match="independent"):
+        job["copy_verified"](workspace)
+
+
+def test_offsite_rejects_mismatched_or_disabled_monitor_before_accessing_repositories(offsite, monkeypatch):
+    job, _, workspace = offsite
+    monkeypatch.setenv("OPEN_ERP_MONITOR_WORKSPACE", str(uuid4()))
+    with pytest.raises(job["TransferError"], match="monitored workspace"):
+        job["copy_verified"](workspace)
+    monkeypatch.setenv("OPEN_ERP_MONITOR_WORKSPACE", str(workspace))
+    monkeypatch.setenv("OPEN_ERP_MONITOR_OFFSITE", "0")
+    with pytest.raises(job["TransferError"], match="not enabled"):
+        job["copy_verified"](workspace)
+
+
+@pytest.mark.parametrize("destination,instance", [("local", "backup"), ("offsite", "offsite")])
+def test_retry_watcher_and_completion_hooks_match_the_api(tmp_path, monkeypatch, destination, instance):
+    from erp_api import backup_status
+
+    watcher = dict(line.replace("%i", instance).split("=", 1)
+                   for line in kit_lines("open-erp-retry@.path") if "=" in line)
+    service = watcher["Unit"]
+    assert (KIT / service).is_file()
+    name = service.removesuffix(".service")
+    signals, records = tmp_path / "run", tmp_path / "state"
+    signals.mkdir()
+    records.mkdir()
+    assert watcher["PathExists"].startswith(backup_status._REQUESTS.as_posix() + "/")
+    monkeypatch.setattr(backup_status, "_REQUESTS", signals)
+    monkeypatch.setattr(backup_status, "_RECORDS", records)
+    workspace = str(uuid4())
+    folder = f"/etc/systemd/system/{service}.d"
+    monkeypatch.setattr(backup_status, "_unit", lambda unit: {
+        "LoadState": "loaded", "ActiveState": "inactive" if unit == service else "active", "Unit": service,
+        "DropInPaths": f"{folder}/backup-status.conf {folder}/workspace-backup.conf",
+    })
+
+    def state():
+        return backup_status._job(workspace, destination, datetime.now().astimezone() - timedelta(days=1)).state
+
+    # Render the installed hook paths against temporary folders, never the machine's /run or /var.
+    def hook(phase):
+        line = next(line for line in kit_lines("backup-status.conf") if line.startswith(phase + "=")
+                    and ("/touch " in line or "/rm " in line))
+        target = line.split()[-1].replace("%p", name).replace("${OPEN_ERP_MONITOR_WORKSPACE}", workspace)
+        if phase == "ExecStopPost":
+            assert target == watcher["PathExists"]
+            (signals / Path(target).name).unlink()
+        else:
+            (records / target.removeprefix("${STATE_DIRECTORY}/")).touch()
+
+    assert state() == "missed"
+    backup_status.queue(destination)
+    assert state() == "queued"
+    with pytest.raises(FileExistsError):
+        backup_status.queue(destination)
+    hook("ExecStartPre")
+    hook("ExecStopPost")  # Interrupted before the success hook.
+    assert state() == "failed"
+    backup_status.queue(destination)
+    hook("ExecStartPre")
+    hook("ExecStartPost")
+    hook("ExecStopPost")
+    assert state() == "verified"
+
+
+@pytest.mark.parametrize("failure", ["unavailable", "copy", "different", "check"])
+def test_offsite_fails_closed_without_changing_local_history(offsite, monkeypatch, failure):
+    job, local, workspace = offsite
+    (local / "config").touch()
+    scope = f"open-erp-{workspace}"
+    point = dict(id="a" * 64, original="b" * 64, tree="c" * 64, time="2026-12-29T02:30:00Z", hostname=scope, tags=[scope])
+    copied = False
+
+    def run(args, **kwargs):
+        nonlocal copied
+        local_read = args[args.index("--repo") + 1] == str(local)
+        assert not {"init", "forget", "prune", "unlock"} & set(args)
+        if local_read:
+            assert "snapshots" in args
+            data = [point]
+        elif failure == "unavailable" or failure in args:
+            return subprocess.CompletedProcess(args, 1, stderr="private authorization details")
+        elif "copy" in args:
+            assert args[-1] == point["id"]
+            copied = True
+            data = []
+        else:
+            tree = "d" * 64 if failure == "different" else point["tree"]
+            data = [dict(point, id="e" * 64, tree=tree)] if copied else []
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(data))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(job["TransferError"], match="different" if failure == "different" else "failed") as exc:
+        job["copy_verified"](workspace)
+    assert "private authorization details" not in str(exc.value)
+    assert copied == (failure in {"different", "check"})
+
+
+@pytest.mark.skipif(not all(os.environ.get(k) for k in ("OPEN_ERP_TEST_RESTIC", "OPEN_ERP_TEST_RCLONE")),
+                    reason="Set OPEN_ERP_TEST_RESTIC and OPEN_ERP_TEST_RCLONE for a local-only transfer test.")
+def test_restic_rclone_offsite_round_trip_excludes_pending_and_other_workspaces(offsite, monkeypatch, tmp_path):
+    job, local, workspace = offsite
+    monkeypatch.setenv("OPEN_ERP_MONITOR_WORKSPACE", str(workspace))
+    monkeypatch.setenv("OPEN_ERP_MONITOR_OFFSITE", "1")
+    restic = os.environ["OPEN_ERP_TEST_RESTIC"]
+    monkeypatch.setenv("OPEN_ERP_RESTIC", restic)
+    monkeypatch.setenv("PATH", str(Path(os.environ["OPEN_ERP_TEST_RCLONE"]).parent) + os.pathsep + os.environ["PATH"])
+    target = os.environ["OPEN_ERP_OFFSITE_REPOSITORY"]
+    password = os.environ["RESTIC_PASSWORD_FILE"]
+    remote_key = os.environ["OPEN_ERP_OFFSITE_PASSWORD_FILE"]
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("RESTIC_", "RCLONE_"))}
+    env["RCLONE_CONFIG"] = os.environ["RCLONE_CONFIG"]
+
+    def call(repo, key, *args, data=None):
+        return subprocess.run(
+            [restic, "--no-cache", "--quiet", "--json", "--repo", repo, "--password-file", key, *args],
+            input=data, capture_output=True, check=True, env=env, timeout=90,
+        ).stdout
+
+    call(local, password, "init")
+    call(target, remote_key, "init", "--from-repo", local, "--from-password-file", password, "--copy-chunker-params")
+    scope = f"open-erp-{workspace}"
+    expected = {}
+    for host, data in [(scope, b"revision one"), (scope, b"revision two"), (f"open-erp-{uuid4()}", b"unrelated")]:
+        result = call(local, password, "backup", "--stdin", "--host", host, "--tag", host + "-pending",
+                      data=data)
+        original = json.loads(result)["snapshot_id"]
+        call(local, password, "tag", "--set", host, original)
+        if host == scope:
+            expected[original] = data
+    call(local, password, "backup", "--stdin", "--host", scope, "--tag", scope + "-pending", data=b"partial")
+    job["copy_verified"](workspace)
+    job["copy_verified"](workspace)
+    assert len(json.loads(call(local, password, "snapshots"))) == 4
+    local.rename(tmp_path / "unavailable")
+    points = json.loads(call(target, remote_key, "snapshots"))
+    assert len(points) == 2 and {point["original"] for point in points} == set(expected)
+    call(target, remote_key, "check", "--read-data")
+    for point in points:
+        dest = tmp_path / point["id"]
+        call(target, remote_key, "restore", point["id"], "--target", dest, "--verify")
+        assert (dest / "stdin").read_bytes() == expected[point["original"]]
+
+
+@pytest.mark.parametrize("initial, failure, commands", [
+    ("active", "", ["stop", "start"]),
+    ("active", "preflight", []),
+    ("active", "capture", ["stop", "start"]),
+    ("active", "stop", ["stop", "start"]),
+    ("inactive", "", []),
+    ("inactive", "capture", []),
+    ("activating", "pause", []),
+])
+def test_workspace_job_resumes_only_the_api_it_stopped(tmp_path, initial, failure, commands):
+    bash = find_bash()
+    if not bash:
+        pytest.skip("The API pause helper needs bash.")
+    (tmp_path / "state").write_text(initial)
+    script = r"""
+    systemctl() {
+        case "$1" in
+            show) if [ "$3" = Result ]; then echo success; else cat state; fi ;;
+            stop) echo stop >> actions; echo inactive > state; [ "$failure" != stop ] ;;
+            start) echo start >> actions; echo active > state ;;
+            is-active) [ "$(cat state)" = active ] ;;
+            *) exit 2 ;;
+        esac
+    }
+    source "$1" "$2"
+    """
+    steps = [line.split("=", 1) for line in kit_lines("workspace-backup.conf")
+             if line.startswith(("ExecStart=", "ExecStopPost=")) and line != "ExecStart="]
+    ran = []
+    failed = False
+    for phase, command in steps:
+        if phase == "ExecStart" and failed:
+            continue
+        args = shlex.split(command)
+        if args[0] == "+/bin/bash":
+            result = subprocess.run(
+                [bash, "-c", script, "bash", (KIT / Path(args[1]).name).as_posix(), args[2]],
+                env=dict(os.environ, RUNTIME_DIRECTORY=tmp_path.as_posix(), failure=failure),
+                cwd=tmp_path, capture_output=True, text=True, timeout=15,
+            )
+            if result.returncode:
+                assert failure in ("stop", "pause") and args[2] == "pause", result.stderr
+                failed = True
+        else:
+            action = args[args.index("qms_common.workspace_backup") + 1]
+            ran.append((action, (tmp_path / "state").read_text().strip()))
+            failed = failure == action
+    assert failed == bool(failure)
+    assert ran[0] == ("preflight", initial)
+    if not failure:
+        assert ran[1:] == [("capture", "inactive"), ("verify", initial)]
+    else:
+        assert "verify" not in dict(ran)
+    assert (tmp_path / "state").read_text().strip() == initial
+    actions = tmp_path / "actions"
+    assert (actions.read_text().splitlines() if actions.exists() else []) == commands
 
 
 @pytest.fixture(scope="module")

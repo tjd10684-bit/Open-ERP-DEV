@@ -11,14 +11,14 @@ Links are root-relative (``100 CUSTOMERS/ACME - Acme Corp/...``) and resolve on 
 from __future__ import annotations
 
 import os
-import sqlite3
 import time
 from collections.abc import Iterable
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from . import desktop_api
-from .database import open_connection, schema_setup
+from .database import Connection, open_connection, schema_setup
 from .document_store import (
     DocumentStoreError,
     ensure_folder,
@@ -47,12 +47,12 @@ CREATE TABLE IF NOT EXISTS record_folders (
 
 
 @schema_setup
-def ensure_schema(connection: sqlite3.Connection) -> None:
+def ensure_schema(connection: Connection) -> None:
     connection.execute(_TABLE_SQL)
 
 
 def get_record_folder(
-    record_type: str, record_id: str, *, connection: sqlite3.Connection | None = None
+    record_type: str, record_id: str, *, connection: Connection | None = None
 ) -> str | None:
     """The stored root-relative folder link for a record, or None."""
     if connection is None:
@@ -72,7 +72,7 @@ def get_record_folder(
 
 
 def set_record_folder(
-    record_type: str, record_id: str, link: str, *, connection: sqlite3.Connection | None = None
+    record_type: str, record_id: str, link: str, *, connection: Connection | None = None
 ) -> None:
     if connection is None:
         client = desktop_api.current()
@@ -199,9 +199,11 @@ RENAME_ATTEMPTS = 5
 RENAME_RETRY_SECONDS = 0.2
 
 
-def _rename(current: Path, destination: Path) -> None:
+def rename_folder(current: Path, destination: Path) -> None:
     """Rename, retrying briefly: antivirus, indexing or a sync client can hold a file open for a moment."""
     for attempt in range(1, RENAME_ATTEMPTS + 1):
+        if os.path.lexists(destination) and current != destination:
+            raise FileExistsError(f"A folder already exists at {destination}; nothing was moved.")
         try:
             current.rename(destination)
             return
@@ -227,7 +229,7 @@ def move_record_folder(
         raise DocumentStoreError(f"A folder already exists at {destination}; nothing was moved.")
     old_link = _link_for(base, current)
     try:
-        _rename(current, destination)
+        rename_folder(current, destination)
     except OSError as error:
         raise DocumentStoreError(f"Could not move {current} to {destination}: {error}") from error
     new_link = _link_for(base, destination)
@@ -241,9 +243,11 @@ def move_record_folder(
     return destination
 
 
-def move_folder_links(record_type: str, record_id: str, old_link: str, new_link: str) -> None:
+def move_folder_links(
+    record_type: str, record_id: str, old_link: str, new_link: str, *, connection: Connection | None = None,
+) -> None:
     """Update the moved record and its descendants in one database transaction."""
-    with open_connection() as connection:
+    with open_connection() if connection is None else nullcontext(connection) as connection:
         ensure_schema(connection)
         set_record_folder(record_type, record_id, new_link, connection=connection)
         prefix = old_link + "/"
@@ -267,8 +271,10 @@ __all__ = [
     "ensure_schema",
     "get_record_folder",
     "locate_record_folder",
+    "move_folder_links",
     "move_record_folder",
     "planned_move",
     "relative_folder",
+    "rename_folder",
     "set_record_folder",
 ]

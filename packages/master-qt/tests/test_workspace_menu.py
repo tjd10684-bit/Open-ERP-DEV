@@ -12,7 +12,8 @@ from PySide6.QtCore import QEvent, QSettings, QTimer, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 
-from erp_api.client import ApiClient
+from erp_api.backup_status import BackupJob, BackupStatus
+from erp_api.client import ApiClient, ApiError
 from erp_api.local import LocalApiServer
 from erp_api.maintenance_client import RemoteBackups
 from erp_api.access import ADMIN_ROLE, FULL_ACCESS, OFFICE_ROLE, SHOP_FLOOR_ROLE, Access
@@ -353,7 +354,7 @@ SERVER_COMMANDS = (
     "Create Recovery Snapshot Now", "Browse and Restore Host Snapshots...", "Document Folder...",
     "Open Document Folder", "Document Inbox...", "Folder Cleanup...", "Company Profile...", "Session Timeout...",
     "Unsaved Drafts...", "Users & Permissions...", "Server Accounts...", "Backup Settings...", "To Do Settings...",
-    "Margin Colors...",
+    "Margin Colors...", "Backup Status...",
 )
 
 
@@ -378,6 +379,7 @@ def test_server_database_menu_follows_the_role_and_the_setup_administrator(app, 
         (OFFICE_ROLE, True): everyone | {
             "Create Recovery Snapshot Now": "", "Document Inbox...": "", "Folder Cleanup...": ADMIN_ROLE_ONLY,
             "Session Timeout...": ADMIN_ROLE_ONLY, "Server Accounts...": "", "Backup Settings...": "",
+            "Backup Status...": "",
         },
         (ADMIN_ROLE, False): everyone | {
             "Create Recovery Snapshot Now": SETUP_ADMIN_ONLY, "Document Inbox...": "", "Folder Cleanup...": "",
@@ -393,6 +395,106 @@ def test_server_database_menu_follows_the_role_and_the_setup_administrator(app, 
             assert window.todo_action.isEnabled()
         finally:
             close_when_idle(app, window)
+
+
+def test_backup_check_at_sign_in_only_warns_setup_admins_and_confirms_local_pause(
+    app, workspace, tmp_path, monkeypatch,
+):
+    server, client = workspace
+    status = BackupStatus(local=BackupJob(state="missed", can_retry=True), offsite=BackupJob(state="disabled"))
+    checks, retries = [], []
+
+    def check(_self):
+        checks.append(status)
+        return status
+
+    def retry(_self, destination, attempt, *, confirm_pause):
+        retries.append((destination, attempt, confirm_pause))
+
+    monkeypatch.setattr(RemoteBackups, "status", check)
+    monkeypatch.setattr(RemoteBackups, "retry", retry)
+    for window in (shell(tmp_path, client, server), server_shell(tmp_path, client, ADMIN_ROLE)):
+        assert window.backup_window is None
+        close_when_idle(app, window)
+    assert not checks
+    window = server_shell(tmp_path, client, OFFICE_ROLE, is_admin=True)
+    try:
+        dialog = window.backup_window
+        wait_for(app, lambda: dialog.isVisible() and not dialog.busy)
+        assert checks == [status] and "scheduled" in dialog.messages["local"].text()
+        assert not dialog.retries["offsite"].isEnabled()
+        asked = []
+
+        def cancel(_dialog, _title, text, _buttons, default):
+            asked.append(text)
+            return default
+
+        monkeypatch.setattr(QMessageBox, "question", cancel)
+        dialog.retries["local"].click()
+        assert "disconnects everyone" in asked[0] and not retries
+        monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+        dialog.retries["local"].click()
+        dialog.retries["local"].click()
+        wait_for(app, lambda: not dialog.busy)
+        assert retries == [("local", None, True)]
+        assert "Queued" in dialog.messages["local"].text() and not dialog.retries["local"].isEnabled()
+        status = BackupStatus(local=BackupJob(state="running"), offsite=BackupJob(state="disabled"))
+        dialog.timer.timeout.emit()
+        wait_for(app, lambda: not dialog.busy)
+        assert "Running" in dialog.messages["local"].text() and not dialog.retries["local"].isEnabled()
+        dialog.close()
+        assert not dialog.timer.isActive()
+    finally:
+        close_when_idle(app, window)
+
+
+def test_backup_status_failure_at_sign_in_warns_without_offering_a_blind_retry(app, workspace, tmp_path, monkeypatch):
+    _, client = workspace
+
+    def unavailable(_self):
+        raise ApiError("Cannot reach the server.")
+
+    monkeypatch.setattr(RemoteBackups, "status", unavailable)
+    window = server_shell(tmp_path, client, ADMIN_ROLE, is_admin=True)
+    try:
+        dialog = window.backup_window
+        wait_for(app, lambda: dialog.isVisible() and not dialog.busy)
+        assert "Cannot reach the server" in dialog.summary.text()
+        assert dialog.refresh.isEnabled() and not any(button.isEnabled() for button in dialog.retries.values())
+    finally:
+        close_when_idle(app, window)
+
+
+def test_healthy_login_is_quiet_and_offsite_retry_does_not_request_a_local_backup(
+    app, workspace, tmp_path, monkeypatch,
+):
+    _, client = workspace
+    status = BackupStatus(local=BackupJob(state="verified"), offsite=BackupJob(state="disabled"))
+    monkeypatch.setattr(RemoteBackups, "status", lambda _self: status)
+    attempts = []
+
+    def fail(_self, destination, _attempt, *, confirm_pause):
+        attempts.append((destination, confirm_pause))
+        raise ApiError("Another administrator already retried. Refresh.")
+
+    monkeypatch.setattr(RemoteBackups, "retry", fail)
+    window = server_shell(tmp_path, client, ADMIN_ROLE, is_admin=True)
+    try:
+        dialog = window.backup_window
+        wait_for(app, lambda: dialog.status is status)
+        assert not dialog.isVisible()
+        status = BackupStatus(local=status.local, offsite=BackupJob(state="failed", can_retry=True))
+        action(window, "Backup Status...").trigger()
+        wait_for(app, lambda: dialog.status is status)
+        assert dialog.isVisible() and "Local backup verified" in dialog.summary.text()
+        assert not dialog.retries["local"].isEnabled()
+        dialog.retries["offsite"].click()
+        wait_for(app, lambda: not dialog.busy)
+        assert attempts == [("offsite", False)]
+        assert "already retried" in dialog.summary.text()
+        assert not dialog.retries["offsite"].isEnabled()
+    finally:
+        close_when_idle(app, window)
 
 
 def test_server_session_locks_after_the_shared_idle_timeout(app, workspace, tmp_path, monkeypatch):

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -13,8 +13,9 @@ from PySide6.QtWidgets import (
 
 from customer_registry.customer_model import Contact, Customer
 from erp_api.client import ApiClient, RemoteCustomerStore
-from qms_common.document_store import customer_folder
+from qms_common.record_folders import CUSTOMER
 
+from .document_panel import FolderMoveOffer, folder_move_offer, local_record_folder
 from .opening import open_local
 from .requests import RequestOwner
 from .toggle_switch import ToggleSwitch
@@ -295,13 +296,25 @@ class ContactRegistryPage(RequestOwner, QWidget):
             self.notice.setText("Enter a Name before saving.")
             return
         as_new = self._saved_id is None
+        client = self.client
 
-        def save_action(overwrite=False):
-            return self.store.save(customer, as_new=as_new, overwrite=overwrite)
+        def save_action(overwrite=False) -> FolderMoveOffer:
+            self.store.save(customer, as_new=as_new, overwrite=overwrite)
+            if as_new or client is None or not customer.customer_code:
+                return FolderMoveOffer()
+            return folder_move_offer(client, CUSTOMER, customer.entity_id)
 
-        def saved(_result=None) -> None:
-            self._write_customer(customer)
+        def move_failed(error: Exception) -> None:
+            QMessageBox.warning(self, "Save Contact", f"Contact saved, but its folder was not moved:\n{error}")
             self.refresh()
+
+        def saved(offer: FolderMoveOffer) -> None:
+            self._write_customer(customer)
+            move = offer.confirm(self, "Save Contact", "Contact saved")
+            if move is None or client is None:
+                self.refresh()
+                return
+            self.launch(lambda: client.move_record_folder(move), lambda _: self.refresh(), move_failed, freeze=True)
 
         def failed(error: Exception) -> None:
             self.setEnabled(True)
@@ -423,28 +436,15 @@ class ContactRegistryPage(RequestOwner, QWidget):
         if not self._saved_id:
             self.notice.setText("Save the contact first.")
             return
-        identity = self._saved_id
+        client, identity = self.client, self._saved_id
 
-        def locate_folder():
-            saved = self.store.load(identity)
-            if saved is None:
-                raise ValueError("This contact is no longer in the workspace.")
-            if not saved.customer_code.strip():
-                raise ValueError("Give this contact a Contact Code before opening its documents.")
-            return saved, self.client.document_root()
-
-        def open_folder(result) -> None:
-            customer, root = result
-            folder = Path(root).joinpath(*PurePosixPath(str(
-                customer_folder(customer.customer_code, customer.name)
-            )).parts)
-            folder.mkdir(parents=True, exist_ok=True)
+        def open_folder(folder: Path) -> None:
             if not open_local(folder):
                 self.notice.setText(f"Could not open {folder}.")
             else:
                 self.notice.setText("Contact documents folder opened.")
 
-        self._run(locate_folder, open_folder)
+        self._run(lambda: local_record_folder(client, CUSTOMER, identity), open_folder)
 
     def confirm_close(self) -> bool:
         return not self.busy and self._confirm_discard()

@@ -85,16 +85,21 @@ one. Bank statement files are copied to the server when you import them. The
 server checks every request and records every saved change.
 On the Database menu, Session Timeout, To Do Settings, Margin Colors, Folder
 Cleanup and the CPI update need the Admin role; Create Recovery Snapshot Now,
-Backup Settings and Server Accounts need a server setup administrator. Restore
+Backup Settings, Backup Status and Server Accounts need a setup administrator. Restore
 snapshots on the server PC. Document Folder only finds the folder the server PC
 set up; it cannot set one up, rename it or change it. The file lists (Part
 Builder drawings, PO customer documents, Job Documents and Employee Files) show
 the server's own files; see Stored files. In Qt, Quality Builder plans, jobs,
 drawings, images and reports, Shop Board PDFs, PO supporting files, Finance
-attachments and Document Inbox also use the server. Some tasks, including Folder
-Cleanup and copying drawings with Part Builder's Save As, still need the document
-folder on this PC. Unsaved drafts stay on
-this PC, kept separately for each server workspace and account. The older Tk
+attachments, Document Inbox, Part Builder's Save As drawing copies, Folder
+Cleanup and Crystal Ball pricing reports and stock labels also use the server.
+After saving a contact, part, PO or traveler, you may be offered a folder
+rename. Check both paths. Yes moves the folder on the server and updates
+the links inside it, including Material Recall jobs. No keeps the old folder
+linked. If the move fails, the record is still saved. Only opening the folder
+in File Explorer needs access to it from this PC.
+Unsaved drafts stay on this PC, kept separately for each server
+workspace and account. The older Tk
 window opens only the Master Schedule.
 Open ERP locks the server session after the shop's idle timeout (Database >
 Session Timeout; other PCs use a new value from their next sign-in) and checks
@@ -376,7 +381,19 @@ table, check that Open ERP is at least as new as the copy that made the backup.
 A later startup failure
 returns you to the chooser so you can choose another file or recover.
 
-Database > Create Recovery Snapshot Now creates a SQLite backup and readable JSON
+On a PostgreSQL server, Database > Backup Status... shows setup administrators
+the last attempt and last verified result for the database and documents, and
+for the optional off-site copy. When monitoring is enabled, problems open this
+window at sign-in. It refreshes every 30 seconds while open. If the server is
+down, it cannot warn you through Open ERP.
+
+For a failed or missed backup, use Retry if available. Before a local Retry,
+have everyone save and stop work. It briefly disconnects everyone; you may
+need to sign in again. Off-site Retry copies missing verified backups without
+disconnecting users. Queued does not mean verified. Check the result again.
+Create Recovery Snapshot Now on this server backs up only the database.
+
+On a desktop, Database > Create Recovery Snapshot Now creates a SQLite backup and readable JSON
 exports beside the selected database in <database-name>_backups. When automatic
 backups are enabled (the default), they also run hourly and on close. Keep an
 independent backup outside the synced folder.
@@ -411,6 +428,12 @@ a backup on purpose. While Open ERP is open, <database-name>.open-erp-in-use.jso
 marks the computer using the database; another computer opening it is warned and can
 open anyway or exit. Leave both files in place. Every computer must run 0.2.23 or
 later for the check to work, and it needs Drive to have delivered the small files.
+
+Retired workspaces
+After the shop switches to a server, a retired desktop workspace cannot be
+opened with Open Anyway. Choose Private Server. Do not recreate the old file,
+remove retirement markers or mark the old document folder as active again.
+If you cannot connect, ask your administrator before entering any more work.
 
 New snapshots include suite.json for database metadata and historical import audits.
 Older snapshots remain supported, but JSON cannot recover data that was never exported.
@@ -649,15 +672,18 @@ already quoted or ordered, use New Part Build or Save As so the old revision
 keeps its history. Session timeout saves valid changes or keeps a recoverable
 draft.
 
-Save As (part families): right-click Save and choose Save As... Enter the new
-Part # and Revision. The customer, description, build steps, expenses, tooling
+Save As (part families): open the arrow beside Save in Qt (right-click Save
+in Tk) and choose Save As... Enter the new Part # and Revision. The customer,
+description, build steps, expenses, tooling
 churn and assembly settings are copied, including unsaved edits; the original
 saved build is not changed and the screen switches to the new Active build.
 Save As never overwrites an existing customer/part/revision. Copy
 manufacturing drawings is off by default; tick it to copy the original build's
 drawings into the new part's folder. Other documents and inspection plans are
-not copied. If the drawing copy fails, the new build is still saved: use Add
-Drawings... on it rather than making another copy.
+not copied. Qt checks for drawings before saving. If none are on file, uncheck
+the option to save without them. If a drawing changes or fails to copy after
+the new build is saved, use Add Drawings... on that build to finish rather
+than making another copy.
 
 If the part changed after you opened it, Save or a lifecycle change is refused rather
 than overwriting newer work. Keep a note of your edits, reload the saved part and
@@ -732,8 +758,8 @@ Save the build first. Manufacturing Drawings lists the clean prints in the
 revision's DRAWINGS folder. Add Drawings... or drop files on the box to copy
 them in. Open, Send Back Changes and Show in Explorer work as described under
 Stored files; Remove Selected... asks, then moves the stored copies to the
-recycle area for every computer. A new
-revision starts with no drawings. Documents... opens the revision folder
+recycle area for every computer. A new revision starts with no drawings unless
+you copy them with Save As. Documents... opens the revision folder
 (100 CUSTOMERS\<customer>\PARTS\<part #>\REV x, with DRAWINGS, PROGRAMS,
 INSPECTION PLAN and JOBS); use Add Files... or drop files to copy them in.
 Folders need Database > Document Folder... and the customer in Contact Registry
@@ -753,7 +779,13 @@ Part Builder > Delete Part Build... is only for unused or test builds. If
 quotes, PO or invoice lines, jobs, Crystal Ball, material plans or workbooks in
 its folder use it, the message lists them and offers Mark Obsolete instead.
 Otherwise type DELETE. A recovery snapshot is taken first and document folders
-are kept (Database > Folder Cleanup... can remove them later).
+are kept (Database > Folder Cleanup... can remove them later). Folder Cleanup
+is for the Admin role. It lists folders of deleted parts, which can be deleted,
+and part folders with no saved record, which can only be flagged ORPHANED for
+review. Show Contents... lists up to 100 files. The server checks the whole
+folder again before deleting or flagging it. If anything changed, refresh and
+review it again. Blocked folders cannot be deleted or flagged. Deletion is
+permanent: back up the document folder first and stop other users editing it.
 
 Manage Operation Rates
 Part Builder > Manage Operation Rates... sets shared rates; changes save at
@@ -2445,8 +2477,9 @@ profit and margin use that raised cost. The build steps and chart still use
 the original saved build cost. Quantities and PO line prices never change.
 
 Margin colors follow Database > Margin Colors... (see QUOTE BUILDER). Save
-PDF + JSON writes a dated pair into the part revision's PRICING ANALYSIS
-folder, visible in Part Documents. The PDF includes both profit lines, color
+PDF + JSON files a dated pair in the part revision's PRICING ANALYSIS
+folder, visible in Part Documents, and saves a copy in Downloads > Open ERP -
+Pricing Analyses. The PDF includes both profit lines, color
 key, build steps, chart and PO lines. JSON also records calculation inputs,
 price sources, CPI basis and the margin limits used. Repeated saves are
 numbered rather than overwriting history. Nothing reprices existing records.
@@ -2791,30 +2824,27 @@ SALES
 Sales is a shared customer notebook for sales and engineering. Keep customer
 conversations, requirements, engineering questions, decisions and follow-up
 actions together so both teams know what was discussed and agreed. Use dated
-entries and identify who recorded them; your document platform's version
-history provides traceability. This is not a CRM, chat system or document editor.
+entries and identify who recorded them. This is not a CRM or document editor.
 
-Select a customer and Open Customer Folder, double-click, or press Enter to open
-their Sales folder in the file manager. Choose any dated or project document there.
-Opening the folder does not create or open a default document. Refresh reloads
-the customer list; Show inactive includes former customers.
+In Qt, select a customer and choose Open Customer Folder, double-click or press
+Enter. The Sales Files drawer shows that customer's files from the workspace.
+Refresh reloads the list; Show inactive includes former customers. Browsing does
+not create a folder or document. Use Add Files... or drop dated or project files
+on the drawer. Open downloads a private copy. Save your edits in the editor,
+then use Send Back Changes so others can see them. If someone else saved first,
+keep both versions by adding yours as a new file.
 
-Documents live in Sales\<Customer Name>\Customer Contact Notes.docx beside the
-selected database, not in the separately configured Document Folder. Hidden folder
-tags keep customers linked after renames and distinguish duplicate names. Keep
-these tags and the customer folders directly under Sales.
+Save As Copy... exports the last saved Customer Contact Notes.docx. If none is
+on file, it fills a new Word template with the customer's details and active
+contacts. Choose an unused .docx filename. The copy opens in your usual editor;
+it is independent, not sent back automatically. To start shared notes, save it
+as Customer Contact Notes.docx and add it to Sales Files.
 
-Save As Copy... exports Customer Contact Notes.docx if present (or a new template
-populated with customer details and active contacts)
-to an unused .docx filename and opens it. It never replaces existing files or
-changes the default notes location. Save editor changes before copying.
-
-Files open in the computer's default .docx app. For collaborative editing, open
-the file through Google Drive / Docs in your browser and manage sharing there.
-Open ERP does not upload files or integrate with Google's API. Converting to a
-native Google Doc creates a separate file; those edits do not update this Word
-document. Database single-writer precautions still apply. Sales files require
-their own backup and are not included in database recovery snapshots.
+Qt keeps Sales\<Customer Name> inside the workspace Document Folder. Hidden tags
+keep files linked after a rename and distinguish duplicate names. The old Tk
+desktop used Sales beside SQLite instead. If old files need transferring, ask
+the administrator to verify and copy them before starting another set. Back up
+the whole document folder: database recovery snapshots do not include the files.
 
 EXPENSE TRACKER
 Record and review purchases and expenses.
@@ -3207,7 +3237,8 @@ Calibration certificates
 In a tool's calibration history, record the calibration date and Certificate /
 Reference # and optionally select its PDF. You can also attach the first PDF to
 an existing calibration event and view it from the history.
-Attachments require the shared Document Folder. PDFs are copied into
+Attachments require the workspace's Document Folder. In Qt, View PDF opens
+a downloaded copy without needing a shared drive. PDFs are stored in
 400 QUALITY / CALIBRATION CERTIFICATES, with portable links that work across
 computers. Keep that document folder backed up along with the database.
 Database recovery exports preserve links, not the PDF contents.

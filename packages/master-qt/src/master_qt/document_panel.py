@@ -24,9 +24,9 @@ from PySide6.QtWidgets import (
     QPushButton, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from erp_api.client import ApiClient, ApiError, FileEntry
+from erp_api.client import ApiClient, ApiError, FileEntry, RecordFolderMove
 from qms_common.database import DatabaseError
-from qms_common.document_store import DocumentStoreError, current_document_root
+from qms_common.document_store import DocumentStoreError, current_document_root, to_absolute
 from qms_common.documents import show_in_file_manager
 
 from . import opened_files
@@ -82,6 +82,32 @@ class DocumentSource:
     warn_empty: bool = True
     pending: bool = False
     pending_message: str = ""
+
+
+@dataclass(frozen=True)
+class FolderMoveOffer:
+    """A folder check happens after the save; its failure must not look like a failed save."""
+
+    move: RecordFolderMove | None = None
+    error: str = ""
+
+    def confirm(self, parent: QWidget, title: str, saved: str) -> RecordFolderMove | None:
+        if self.error:
+            QMessageBox.warning(parent, title, f"{saved}, but its folder could not be checked for a move:\n{self.error}")
+        if self.move is not None and QMessageBox.question(
+            parent, title, "This record's folder no longer matches its details.\n\n"
+            f"Rename\n{self.move.path}\nto\n{self.move.to}?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes:
+            return self.move
+        return None
+
+
+def folder_move_offer(client: ApiClient, record_type: str, key: str) -> FolderMoveOffer:
+    try:
+        return FolderMoveOffer(client.plan_record_folder_move(record_type, key))
+    except ApiError as error:
+        return FolderMoveOffer(error=str(error))
 
 
 def inside(path: str, folder: str) -> bool:
@@ -159,6 +185,18 @@ def delete_documents(client: ApiClient, selected: list[FileEntry]) -> list[str]:
         except ApiError as error:
             errors.append(f"{entry.name}: {error}")
     return errors
+
+
+def local_record_folder(client: ApiClient, record_type: str, key: str) -> Path:
+    """Show the linked folder if accessible here; never create an alternative on this PC."""
+    root = local_location(client, "")
+    if root is not None:
+        folder = client.record_folder(record_type, key, create=True)
+        if folder:
+            local = to_absolute(root, folder)
+            if local.is_dir():
+                return local
+    raise DocumentStoreError("This workspace's document folder is not available in File Explorer on this PC.")
 
 
 def local_location(client: ApiClient, path: str) -> Path | None:

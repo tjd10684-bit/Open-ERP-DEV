@@ -6,6 +6,7 @@ Update Stock, Edit Part Info, Edit History, Add Part and revision changes save t
 from calendar import month_abbr
 from collections.abc import Callable, Sequence
 from datetime import date
+import tempfile
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QWheelEvent
@@ -19,7 +20,7 @@ from crystal_ball.forecast_model import DemandOutlook, ForecastGroup, demand_out
 from crystal_ball.projection_model import (
     AVERAGE_YEARS, QUANTITY, REVENUE, PartRecord, filter_parts, rank_parts, summarize,
 )
-from crystal_ball.stock_label import average_text, label_title, save_stock_label
+from crystal_ball.stock_label import average_text, keep_stock_label, label_title, stock_label_stem
 from erp_api.access import ADMIN_PERMISSION, FULL_ACCESS, Access
 from erp_api.client import ApiClient, RemoteCrystalBallStore
 from qms_common.inflation import UPDATE_LABEL, refresh_cpi
@@ -877,16 +878,16 @@ class CrystalBallPage(RequestOwner, QScrollArea):
         self.part_menu().exec(self.table.viewport().mapToGlobal(position))
 
     def print_stock_label(self) -> None:
-        part, store = self.selected_part(), self.store
-        if part is None or store is None or self.busy:
+        part, client = self.selected_part(), self.client
+        if part is None or self.store is None or client is None or self.busy:
             return
         customer, number, revision = part.customer, part.part_number, part.revision
         year, average = self.year, part.average(self.year)
 
         def generate():
-            return save_stock_label(
-                customer, number, revision, year, average, company=store.load_stock_label_settings(),
-            )
+            with tempfile.TemporaryDirectory(prefix="open-erp-stock-label-") as temporary:
+                png, pdf = client.stock_label_files(customer, number, revision, year, average, temporary)
+                return keep_stock_label(png, pdf, stock_label_stem(customer, number, revision, year))
 
         def saved(paths):
             png, _pdf = paths

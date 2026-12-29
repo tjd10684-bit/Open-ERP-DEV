@@ -13,31 +13,28 @@ from PySide6.QtWidgets import (
 )
 
 import qtawesome  # after PySide6, so QtAwesome's qtpy layer binds to the same Qt
-from erp_api.client import ApiClient, ApiError, RemotePurchaseOrderStore
+from erp_api.client import ApiClient, ApiError, RecordFolderMove, RemotePurchaseOrderStore
 from part_builder.part_model import PartBuild
-from po_builder.folders import ensure_purchase_order_folder_by_id, purchase_order_target
 from po_builder.persistence import (
     DueDateChange, DueDateHistoryEntry, OrderAction, OrderActionEntry, QuantityChange, QuantityHistoryEntry,
 )
 from po_builder.po_model import (
     ORDER_TYPES, PurchaseOrder, PurchaseOrderLineItem, optional_unit_price, without_typed_release_suffix,
 )
-from qms_common.database import DatabaseError
-from qms_common.document_store import (
-    DocumentRootNotConfigured, DocumentRootUnavailable, DocumentStoreError, current_document_root,
-)
 from qms_common.number_input import positive_whole_number
 from qms_common.part_stock import part_key
-from qms_common.record_folders import PURCHASE_ORDER, move_record_folder, planned_move
+from qms_common.record_folders import PURCHASE_ORDER
 from qms_common.session_core import jsonable
 
-from .document_panel import DocumentSource, DocumentStrip, file_documents
+from .document_panel import (
+    DocumentSource, DocumentStrip, FolderMoveOffer, file_documents, folder_move_offer, local_record_folder,
+)
 from .editing import BuilderPage, RefreshCombo, confirm_discard
 from .date_field import DateField
 from .opening import open_local_or_alert
 from .order_lines import ORDER_COLUMNS, description_key, line_descriptions
 from .part_search import PartCompleter, ask_to_switch_customer, load_active_part, pick_active_part
-from .requests import RequestOwner, api_context
+from .requests import RequestOwner
 from .widgets import PO_CUSTOMER_FILTER, ColumnMemory, ElidedLabel, RecordPicker, hint, menu_button, table
 
 LINE_ACTIONS = (
@@ -294,11 +291,6 @@ def file_supporting_files(client: ApiClient, order_id: str, paths: list[Path], f
         raise ValueError(f"{message}\n{error}") from error
     if failed:
         raise ValueError(f"{message}\n{details}")
-
-
-def purchase_order_folder(client: ApiClient, po_id: str) -> Path:
-    with api_context(client):
-        return ensure_purchase_order_folder_by_id(current_document_root(), po_id)
 
 
 CUSTOMER_DOCUMENTS = DocumentSource(
@@ -855,7 +847,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
             open_local_or_alert(self, "PO Documents", folder, "the PO folder")
             panel.refresh()
 
-        self.run(lambda: purchase_order_folder(client, key), opened)
+        self.run(lambda: local_record_folder(client, PURCHASE_ORDER, key), opened)
 
     def ribbon_menu(self) -> QMenu:
         menu = QMenu("PO Builder", self)
@@ -1143,36 +1135,22 @@ class PurchaseOrderBuilderPage(BuilderPage):
                     return
                 self.obsolete_part_approvals.add(key)
 
-            def save_and_plan():
+            def save_and_plan() -> tuple[PurchaseOrder, FolderMoveOffer]:
                 order = save_order(self.client, draft, baseline)
                 if baseline is None:
-                    return order, None, ""
-                try:
-                    with api_context(self.client):
-                        root = current_document_root()
-                        target = purchase_order_target(root, order)
-                        move = planned_move(root, PURCHASE_ORDER, order.entity_id, target)
-                    return order, (root, target, move), ""
-                except DocumentRootNotConfigured:
-                    return order, None, ""
-                except (DocumentRootUnavailable, DocumentStoreError, DatabaseError, OSError, ValueError) as error:
-                    return order, None, str(error)
+                    return order, FolderMoveOffer()
+                return order, folder_move_offer(self.client, PURCHASE_ORDER, order.entity_id)
 
-            def saved(result):
-                order, folder_plan, folder_error = result
+            def saved(result: tuple[PurchaseOrder, FolderMoveOffer]):
+                order, offer = result
                 held = list(self.documents.pending)
                 self.show_purchase_order(order)
                 self.notice.setText(f"Saved PO {order.display_number}.")
                 self.documents.file_pending(held)
                 self.changed.emit()
-                if folder_error:
-                    message = f"PO saved, but its folder could not be checked for a move:\n{folder_error}"
-                    self.notice.setText(message)
-                    QMessageBox.warning(self, "Save PO", message)
-                elif folder_plan is not None:
-                    root, target, move = folder_plan
-                    if move is not None:
-                        self.offer_folder_move(order, root, target, move)
+                move = offer.confirm(self, "Save PO", "PO saved")
+                if move is not None:
+                    self.move_folder(order, move)
 
             self.run(save_and_plan, saved)
 
@@ -1203,21 +1181,12 @@ class PurchaseOrderBuilderPage(BuilderPage):
             self.po_number.setText(base)
         return True
 
-    def offer_folder_move(self, order: PurchaseOrder, root: Path, target, move: tuple[Path, Path]) -> None:
-        current, destination = move
-        if QMessageBox.question(
-            self, "Save PO",
-            "This record's folder no longer matches its details.\n\n"
-            f"Rename\n{current}\nto\n{destination}?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        ) != QMessageBox.StandardButton.Yes:
-            return
+    def move_folder(self, order: PurchaseOrder, move: RecordFolderMove) -> None:
         client = self.client
         if client is None:
             return
 
-        def moved(_folder: Path) -> None:
+        def moved(_folder: str) -> None:
             self.documents.refresh()
             self.notice.setText(f"Saved PO {order.display_number} and moved its document folder.")
 
@@ -1226,11 +1195,7 @@ class PurchaseOrderBuilderPage(BuilderPage):
             self.notice.setText(message)
             QMessageBox.warning(self, "Save PO", message)
 
-        def move_folder() -> Path:
-            with api_context(client):
-                return move_record_folder(root, PURCHASE_ORDER, order.entity_id, target)
-
-        self.documents.queue_folder_move(move_folder, moved, move_failed)
+        self.documents.queue_folder_move(lambda: client.move_record_folder(move), moved, move_failed)
 
     def unlink_part(self, *_args) -> None:
         self.part_id = ""

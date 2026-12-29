@@ -24,6 +24,7 @@ from qms_common.document_store import (
 )
 
 from . import accounts, auth, files, inspection_jobs
+from .files import checked_area_path as _checked
 from .server_routes import QUALITY
 
 
@@ -90,15 +91,6 @@ def _errors() -> Iterator[None]:
             )) from error
         except SyntaxError as error:
             raise DocumentStoreError("The inspection workbook could not be read.") from error
-
-
-def _checked(
-    role: accounts.AccessRole | None, root: Path, key: str, level: str, area: files.Area,
-) -> Path:
-    parts, path = files._locate(root, key)
-    if files._require(role, root, path, parts, level) is not area or path != root.joinpath(*files._parts(key)):
-        raise files._invalid(f"Choose a location in {area.name}.")
-    return path
 
 
 def _revision(

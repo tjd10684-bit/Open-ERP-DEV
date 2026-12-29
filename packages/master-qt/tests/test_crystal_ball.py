@@ -17,10 +17,10 @@ from crystal_ball import stock_label
 from crystal_ball.persistence import CrystalBallStore
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
-from erp_api.client import ApiClient
+from erp_api.client import ApiClient, ApiError
 from erp_api.local import LocalApiServer
 from erp_api.access import ADMIN_PERMISSION, FULL_ACCESS, Access
-from master_qt import cpi, crystal_ball, crystal_ball_pricing
+from master_qt import cpi, crystal_ball, generated_files
 from master_qt.connection import WorkspaceSession
 from master_qt.crystal_ball import CUSTOMER_COMPARISON, FORECASTING, PRICING, RANKINGS, CrystalBallPage
 from master_qt.generated_files import GeneratedFilesDialog
@@ -32,7 +32,7 @@ from part_builder.part_model import OperationLine, PartBuild
 from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
-from qms_common import database, desktop_api, document_store, inflation
+from qms_common import database, document_store, inflation
 from qms_common.company_profile import CompanyProfile
 
 YEAR = date.today().year
@@ -151,15 +151,15 @@ def test_stock_label_context_menu_saves_selected_snapshot_with_workspace_setting
             action = menus[-1].actions()[0]
             assert action.text() == "Print Stock Label..." and action.isEnabled()
 
-            load_settings = page.store.load_stock_label_settings
+            draw_label = page.client.stock_label_files
 
-            def wait_for_settings():
+            def wait_for_label(*args):
                 started.set()
                 if not release.wait(10):
                     raise TimeoutError("Test did not release stock-label generation.")
-                return load_settings()
+                return draw_label(*args)
 
-            monkeypatch.setattr(page.store, "load_stock_label_settings", wait_for_settings)
+            monkeypatch.setattr(page.client, "stock_label_files", wait_for_label)
             action.trigger()
             wait_for(app, started.is_set)
             select(page, "BRKT")
@@ -209,12 +209,12 @@ def test_stock_label_missing_selection_and_failures_are_reported(app, shop, tmp_
             page.print_stock_label()
             assert not page.busy and not errors
             select(page, "P-1")
-            load_settings = page.store.load_stock_label_settings
+            draw_label = page.client.stock_label_files
 
-            def unavailable():
-                raise OSError("Workspace settings unavailable")
+            def unavailable(*_args):
+                raise ApiError("Workspace settings unavailable")
 
-            monkeypatch.setattr(page.store, "load_stock_label_settings", unavailable)
+            monkeypatch.setattr(page.client, "stock_label_files", unavailable)
             page.part_menu().actions()[0].trigger()
             wait_for(app, lambda: not page.busy)
             assert errors and "Workspace settings unavailable" in errors[0][1]
@@ -223,8 +223,8 @@ def test_stock_label_missing_selection_and_failures_are_reported(app, shop, tmp_
             def save_failed(*_args, **_kwargs):
                 raise OSError("Downloads not writable")
 
-            monkeypatch.setattr(page.store, "load_stock_label_settings", load_settings)
-            monkeypatch.setattr(crystal_ball, "save_stock_label", save_failed)
+            monkeypatch.setattr(page.client, "stock_label_files", draw_label)
+            monkeypatch.setattr(crystal_ball, "keep_stock_label", save_failed)
             page.part_menu().actions()[0].trigger()
             wait_for(app, lambda: not page.busy)
             assert "Downloads not writable" in errors[-1][1]
@@ -328,6 +328,7 @@ def test_pricing_loads_in_background_and_prices_a_proposal(app, shop):
 
 def test_pricing_saves_snapshot_pair_and_preserves_history(app, shop, tmp_path, monkeypatch):
     root = document_store.setup_document_root(tmp_path / "Documents")
+    monkeypatch.setattr(generated_files, "downloads_folder", lambda: tmp_path / "Downloads")
     monkeypatch.setattr(inflation, "CPI_ANNUAL", inflation.CPI_ANNUAL.copy())
     monkeypatch.setattr(inflation, "_refresh_state", None)
     dialogs, errors = [], []
@@ -349,22 +350,15 @@ def test_pricing_saves_snapshot_pair_and_preserves_history(app, shop, tmp_path, 
             pricing.proposed.setText("19.75")
             assert pricing.save_button.isEnabled()
 
-            prepare_folder = pricing.store.prepare_pricing_folder
-            write_pair = crystal_ball_pricing.save_analysis
+            file_pair = page.client.save_pricing_analysis
 
-            def prepare(build):
-                assert desktop_api.current() is page.client
+            def save(*args, **kwargs):
                 started.set()
                 if not release.wait(10):
                     raise TimeoutError("Test did not release pricing generation.")
-                return prepare_folder(build)
+                return file_pair(*args, **kwargs)
 
-            def save(snapshot, **kwargs):
-                assert desktop_api.current() is page.client
-                return write_pair(snapshot, **kwargs)
-
-            monkeypatch.setattr(pricing.store, "prepare_pricing_folder", prepare)
-            monkeypatch.setattr(crystal_ball_pricing, "save_analysis", save)
+            monkeypatch.setattr(page.client, "save_pricing_analysis", save)
             pricing.save_button.click()
             wait_for(app, started.is_set)
             assert not pricing.save_button.isEnabled()
@@ -388,7 +382,9 @@ def test_pricing_saves_snapshot_pair_and_preserves_history(app, shop, tmp_path, 
             with fitz.open(pdf) as document:
                 text = "\n".join(sheet.get_text() for sheet in document)
             assert "P-1 REV A" in text and "$19.75" in text
-            assert len(dialogs) == 1 and dialogs[0].folder == pdf.parent
+            downloads = tmp_path / "Downloads" / "Open ERP - Pricing Analyses"
+            assert len(dialogs) == 1 and dialogs[0].folder == downloads
+            assert sorted(path.name for path in downloads.iterdir()) == sorted([pdf.name, sidecar.name])
             assert "No prices or build processes were changed." in "\n".join(
                 label.text() for label in dialogs[0].findChildren(QLabel)
             )
@@ -436,9 +432,9 @@ def test_pricing_save_validates_input_and_reports_failures(app, shop, tmp_path, 
             document_store.setup_document_root(tmp_path / "Documents")
 
             def fail_write(*_args, **_kwargs):
-                raise OSError("Report disk full")
+                raise ApiError("Report disk full")
 
-            monkeypatch.setattr(crystal_ball_pricing, "save_analysis", fail_write)
+            monkeypatch.setattr(page.client, "save_pricing_analysis", fail_write)
             pricing.save_button.click()
             wait_for(app, lambda: not pricing.save_request.running)
             assert "Report disk full" in errors[-1][1]

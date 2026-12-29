@@ -51,6 +51,7 @@ def register_setup(app: FastAPI) -> None:
     router = APIRouter(dependencies=[Depends(auth.require_admin)])
     settings.register_company_write(router)
     maintenance.register_backup_setup(router)
+    maintenance.register_server_jobs(router)
 
     @router.get("/v1/setup/documents")
     def documents() -> dict[str, str]:

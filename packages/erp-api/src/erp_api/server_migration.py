@@ -3,19 +3,25 @@
 Run ``check`` first: it does the whole move, checks it, then undoes it, so nothing is kept. ``move``
 repeats every check and keeps the result. The SQLite file is only read, never changed.
 
-Run it as the account that runs the API (the connection saved with ``erp_api.server_database``),
-with the API stopped, before anyone signs in to the server.
+Run check and move as the API account with the API stopped, before creating server accounts.
+After copying the documents, use copy-sales for any Sales files beside the copied SQLite file.
+Only after verifying the live server and its documents, run retire on the original desktop PC.
 """
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import tempfile
 from argparse import ArgumentParser
 from pathlib import Path
+from shutil import copytree
 
+from customer_registry.sales_documents import SALES_CUSTOMER, SALES_FOLDER, sales_folder_tag
 from qms_common.database import DatabaseError, get_database_target, initialize_database, open_connection
 from qms_common.database_targets import PostgreSQLTarget
-from qms_common.workspace_move import MoveReport, SchemaStep, move_workspace
+from qms_common.document_store import DocumentStoreError, file_sha256
+from qms_common.workspace_move import MoveReport, SchemaStep, check_workspace_documents, move_workspace, retire_workspace
 
 
 def schema_steps() -> list[SchemaStep]:
@@ -101,12 +107,73 @@ def describe(report: MoveReport) -> str:
     lines.append(f"  Took {report.seconds:.1f} s")
     if report.committed:
         lines += [
+            f"  Moved SQLite SHA-256: {report.source_sha256}",
             "Next: keep the SQLite file as a backup, start the API, create the first server account,",
-            "then check the records on the server before the shop stops using the desktop copy.",
+            "then check the records and documents on the server. Do not retire a training copy.",
         ]
     else:
         lines.append(f"Next: when the desktops have closed Open ERP, run: move {report.source}")
     return "\n".join(lines)
+
+
+def _sales_tree(folder: Path) -> dict[Path, str]:
+    """Relative names, empty directories and hashes of every regular file, including the hidden tags."""
+    if not folder.is_dir() or folder.resolve() != folder:
+        raise DocumentStoreError(f"Expected a Sales folder, not a missing or redirected path: {folder}")
+    customers: set[str] = set()
+    entries: dict[Path, str] = {}
+
+    def visit(directory: Path) -> None:
+        for child in directory.iterdir():
+            key = child.relative_to(folder)
+            if child.is_symlink() or child.resolve() != child:
+                raise DocumentStoreError(f"Sales contains a redirected path: {key}")
+            if child.is_dir():
+                if directory == folder:
+                    tag = sales_folder_tag(child)
+                    if tag is None or tag.record_type != SALES_CUSTOMER:
+                        raise DocumentStoreError(f"Missing or incorrect Sales customer tag in {key}.")
+                    if tag.record_id in customers:
+                        raise DocumentStoreError(f"Duplicate Sales customer tag in {key}.")
+                    customers.add(tag.record_id)
+                entries[key] = ""
+                visit(child)
+            elif child.is_file():
+                entries[key] = file_sha256(child)
+            else:
+                raise DocumentStoreError(f"Not a regular Sales document: {key}")
+
+    visit(folder)
+    return entries
+
+
+def copy_sales(database: Path, root: Path) -> str:
+    """Verify an offline Sales transfer before making the new directory visible. Never merge trees."""
+    database, root = database.expanduser().resolve(), root.expanduser().resolve()
+    identity = check_workspace_documents(database, root)
+    source, destination = database.parent / SALES_FOLDER, root / SALES_FOLDER
+    if source in destination.parents or destination in source.parents:
+        raise DocumentStoreError("The old and new Sales folders cannot be inside each other.")
+    expected = _sales_tree(source)
+    count = sum(bool(digest) for digest in expected.values())
+    if any(path != destination and path.name.casefold() == SALES_FOLDER.casefold() for path in root.iterdir()):
+        raise DocumentStoreError("Another folder differs from Sales only in capitalization. Check it before copying.")
+    if os.path.lexists(destination):
+        if _sales_tree(destination) != expected:
+            raise DocumentStoreError("The destination Sales folder differs. Nothing was merged or overwritten.")
+        return f"Already in place. Verified {count} Sales files including customer tags at {destination}."
+
+    with tempfile.TemporaryDirectory(prefix=".open-erp-copy-", dir=root) as temp:
+        staged = Path(temp) / SALES_FOLDER
+        copytree(source, staged, symlinks=True)
+        if _sales_tree(staged) != expected or _sales_tree(source) != expected:
+            raise DocumentStoreError("Sales files changed or did not copy correctly. Check the source and try again.")
+        if check_workspace_documents(database, root) != identity:
+            raise DocumentStoreError("The workspace or document folder changed during the copy.")
+        if os.path.lexists(destination):
+            raise DocumentStoreError("The destination Sales folder appeared during the copy. Check it before retrying.")
+        staged.rename(destination)
+    return f"Copied and verified {count} Sales files including customer tags at {destination}. Originals kept."
 
 
 def main() -> None:
@@ -118,10 +185,32 @@ def main() -> None:
     ):
         command = actions.add_parser(action, help=text)
         command.add_argument("file", type=Path, help="The Open ERP .sqlite3 file copied from the desktops.")
+    sales = actions.add_parser("copy-sales", help="Verify and copy legacy Sales documents without replacing files.")
+    sales.add_argument("file", type=Path, help="Closed SQLite copy with the original Sales folder beside it.")
+    sales.add_argument("--document-folder", type=Path, required=True, help="Matching destination document root.")
+    retire = actions.add_parser("retire", help="Archive the old desktop workspace after verifying the live server.")
+    retire.add_argument("file", type=Path, help="The original SQLite file on the desktop, not the server copy.")
+    retire.add_argument("--document-folder", type=Path, required=True, help="Original folder containing the database.")
+    retire.add_argument("--moved-sha256", required=True, help="SQLite SHA-256 printed by the completed move.")
+    retire.add_argument("--confirm", choices=["RETIRE"], required=True, help="Confirm the server copy was verified.")
     args = parser.parse_args()
+    if args.action == "copy-sales":
+        try:
+            print(copy_sales(args.file, args.document_folder))
+        except (OSError, RuntimeError, sqlite3.Error) as error:
+            raise SystemExit(f"Sales transfer failed. {error}") from error
+        return
+    if args.action == "retire":
+        try:
+            archive = retire_workspace(args.file, args.document_folder, moved_sha256=args.moved_sha256)
+        except (OSError, RuntimeError, sqlite3.Error) as error:
+            raise SystemExit(f"Retirement failed. {error}") from error
+        print(f"Desktop workspace retired. Keep the archive at {archive}.")
+        print("Let every PC finish syncing, make the old folder read-only and use Private Server.")
+        return
     try:
         report = run(args.file, commit=args.action == "move")
-    except (RuntimeError, sqlite3.Error) as error:
+    except (OSError, RuntimeError, sqlite3.Error) as error:
         raise SystemExit(f"Nothing was moved. {error}") from error
     print(describe(report))
 

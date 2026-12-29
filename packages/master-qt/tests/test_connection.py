@@ -197,6 +197,22 @@ def test_lock_retry_then_api_retry_rechecks_sync_before_preparing(tmp_path, monk
     assert "Database locked" in text and "Local API unavailable" in text
 
 
+def test_retired_workspace_never_offers_retry_or_open_anyway(app, tmp_path, chooser_settings):
+    registry, _ = chooser_settings
+    path = tmp_path / "Shop.sqlite3"
+    registry.remember(path)
+    database.retirement_marker(path).write_text("{}")
+    dialog = WorkspaceDialog(None)
+    try:
+        dialog.connect()
+        wait_for_request(app, dialog)
+        assert "Retired" in dialog.status.text() and "Private Server" in dialog.status.text()
+        assert dialog.session is None and "Retry " not in dialog.opening.snapshot()[0]
+        assert not path.exists() and not sync_guard.in_use_path(path).exists()
+    finally:
+        dialog.close()
+
+
 def test_missing_file_retries_are_bounded_and_cancelable(app, monkeypatch, tmp_path, chooser_settings):
     registry, _ = chooser_settings
     registry.remember(tmp_path / "missing.sqlite3")

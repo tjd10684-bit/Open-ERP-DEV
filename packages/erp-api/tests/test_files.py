@@ -1,26 +1,35 @@
 """The document folder served through the API: the desktop's local API and a shop server's role rules."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from docx import Document
 
-from customer_registry.customer_model import Customer
+from customer_registry.customer_model import Contact, Customer
 from customer_registry.persistence import CustomerStore
+from customer_registry.sales_documents import NOTES_NAME, SALES_CUSTOMER, ensure_sales_folder
 from employee_registry.persistence import Employee, EmployeeStore
 from erp_api import accounts, files
 from erp_api.client import ApiClient, ApiError, FileChangedError
 from erp_api.local import LocalApiServer
+from erp_api.server_migration import copy_sales
 from job_traveler.job_model import Job
 from job_traveler.persistence import JobStore
+from material_certificates.persistence import Certificate, CertificateStore
+from part_builder import lifecycle
 from part_builder.part_model import PartBuild
 from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common import database, document_store
 from qms_common.database import DatabaseError
-from qms_common.record_folders import CUSTOMER, EMPLOYEE, JOB, PART_BUILD, PURCHASE_ORDER, move_record_folder
+from qms_common.record_folders import (
+    CUSTOMER, EMPLOYEE, JOB, PART_BUILD, PURCHASE_ORDER, get_record_folder, move_record_folder,
+)
 
 from erp_api_testkit import role_client, shop_and_office
 
@@ -307,6 +316,372 @@ def test_server_record_folders_follow_role_rules_and_new_ones_are_audited(auth_a
     assert office.record_folder(EMPLOYEE, employee.entity_id) is None
 
     assert _file_audit(owner) == sorted([("file.make_folder", job_folder), ("file.make_folder", order_folder)])
+
+
+def test_server_sales_files_follow_customer_identity_and_export_without_overwriting(
+    auth_api_url, server_root, tmp_path, monkeypatch,
+):
+    owner, shop, office = shop_and_office(auth_api_url)
+    customer = Customer(name="A/B", contacts=[Contact(name="Current"), Contact(name="Former", inactive=True)])
+    CustomerStore.save(customer, as_new=True)
+    key = customer.entity_id
+    target = tmp_path / "notes.docx"
+    _refused(lambda: shop.record_folder(SALES_CUSTOMER, key, create=True), 403, "forbidden")
+    _refused(lambda: shop.sales_notes_copy(key, target), 403, "forbidden")
+    assert office.record_folder(SALES_CUSTOMER, key) is None
+    office.sales_notes_copy(key, target)
+    doc = Document(str(target))
+    assert "A/B" in "\n".join(p.text for p in doc.paragraphs)
+    assert [row.cells[0].text for row in doc.tables[0].rows[1:]] == ["Current"]
+    assert not (server_root / "Sales").exists()
+
+    def fail_audit(*_args):
+        raise DatabaseError("audit unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(accounts, "audit_business_transaction", fail_audit)
+        with pytest.raises(ApiError, match="audit record failed"):
+            office.record_folder(SALES_CUSTOMER, key, create=True)
+    assert not (server_root / "Sales").exists()
+    (server_root / "Sales/A-B").mkdir(parents=True)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        folder, simultaneous = workers.map(lambda _: office.record_folder(SALES_CUSTOMER, key, create=True), range(2))
+    assert simultaneous == folder
+    assert folder == "Sales/A-B (2)"
+    path = f"{folder}/{NOTES_NAME}"
+    _refused(lambda: shop.list_files(folder), 403, "forbidden")
+    _refused(lambda: shop.add_file(path, target), 403, "forbidden")
+    doc.add_paragraph("Saved meeting notes")
+    doc.save(target)
+    office.add_file(path, target)
+    _refused(lambda: shop.download_file(path, tmp_path / "private.docx"), 403, "forbidden")
+    customer.name = "Renamed"
+    CustomerStore.save(customer)
+    assert office.record_folder(SALES_CUSTOMER, key) == folder
+    copy = tmp_path / "copy.docx"
+    office.sales_notes_copy(key, copy)
+    assert target.read_bytes() == copy.read_bytes()
+    copy.write_bytes(b"do not replace")
+    with pytest.raises(ApiError, match="already exists"):
+        office.sales_notes_copy(key, copy)
+    assert copy.read_bytes() == b"do not replace"
+    assert _file_audit(owner).count(("file.make_folder", folder)) == 1
+    assert ("file.download", path) in _file_audit(owner)
+    duplicate = server_root / "Sales/Duplicate"
+    duplicate.mkdir()
+    document_store.write_folder_tag(duplicate, SALES_CUSTOMER, key)
+    _refused(lambda: office.sales_notes_copy(key, tmp_path / "duplicate.docx"), 409, "document")
+
+
+def test_sales_requires_transferring_legacy_tagged_files_before_starting_another_folder(local_client, local_root, tmp_path):
+    customer = Customer(name="Older Name")
+    CustomerStore.save(customer)
+    legacy = ensure_sales_folder(database.get_database_path().parent, customer)
+    (legacy / NOTES_NAME).write_bytes(b"existing notes")
+    (legacy / "Project A.pdf").write_bytes(b"discussion")
+    customer.name = "New Name"
+    CustomerStore.save(customer)
+    key = customer.entity_id
+    copy = tmp_path / "export.docx"
+    with pytest.raises(ApiError, match="older Sales files"):
+        local_client.record_folder(SALES_CUSTOMER, key, create=True)
+    with pytest.raises(ApiError, match="older Sales files"):
+        local_client.sales_notes_copy(key, copy)
+    assert not copy.exists() and not (local_root / "Sales").exists()
+    copy_sales(database.get_database_path(), local_root)
+    folder = local_client.record_folder(SALES_CUSTOMER, key)
+    assert folder == "Sales/Older Name"
+    assert {entry.name for entry in local_client.list_files(folder)} == {NOTES_NAME, "Project A.pdf"}
+    local_client.sales_notes_copy(key, copy)
+    assert copy.read_bytes() == b"existing notes"
+    CustomerStore.delete(key)
+    _refused(lambda: local_client.record_folder(SALES_CUSTOMER, key), 409, "document")
+
+
+def test_sales_beside_same_named_database_keeps_backups_sealed(local_client, tmp_path, monkeypatch):
+    root = tmp_path / "ERP"
+    target = database.create_database_file(root / "Sales.sqlite3")
+    monkeypatch.setattr(database, "_database_path", target)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
+    document_store.setup_document_root(root)
+    customer = Customer(name="Contact")
+    CustomerStore.save(customer)
+    folder = ensure_sales_folder(root, customer)
+    (folder / NOTES_NAME).write_bytes(b"original")
+    assert "Already in place" in copy_sales(target, root)
+    local_client.sales_notes_copy(customer.entity_id, tmp_path / "copy.docx")
+    assert (tmp_path / "copy.docx").read_bytes() == b"original"
+    for sealed in ("Sales.sqlite3", "Sales_backups", "Sales_drafts"):
+        _refused(lambda: local_client.list_files(sealed), 403, "sealed")
+
+
+def test_sales_refuses_suppliers_missing_root_and_old_server(local_client, tmp_path, monkeypatch):
+    target = database.create_database_file(tmp_path / "test.sqlite3")
+    monkeypatch.setattr(database, "_database_path", target)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
+    supplier = Customer(name="Supplier", is_customer=False, is_supplier=True)
+    CustomerStore.save(supplier)
+    export = tmp_path / "copy.docx"
+    _refused(lambda: local_client.sales_notes_copy(supplier.entity_id, export), 409, "no_folder")
+    root = document_store.setup_document_root(tmp_path / "documents")
+    _refused(lambda: local_client.sales_notes_copy(supplier.entity_id, export), 409, "document")
+    _refused(lambda: local_client.record_folder(SALES_CUSTOMER, supplier.entity_id, create=True), 409, "document")
+    monkeypatch.setattr(local_client, "_features", frozenset({"files"}))
+    with pytest.raises(ApiError, match="Update the Open ERP server"):
+        local_client.record_folder(SALES_CUSTOMER, supplier.entity_id)
+    with pytest.raises(ApiError, match="Update the Open ERP server"):
+        local_client.sales_notes_copy(supplier.entity_id, export)
+    assert not export.exists() and not (root / "Sales").exists()
+
+
+def test_server_record_folder_move_follows_saved_part_and_updates_job_links(auth_api_url, server_root, monkeypatch):
+    owner, shop, office = shop_and_office(auth_api_url)
+    build, _order, job, _employee = _saved_records()
+    assert office.plan_record_folder_move(PART_BUILD, build.entity_id) is None
+    assert office.record_folder(PART_BUILD, build.entity_id) is None
+    job_path = office.record_folder(JOB, job.entity_id, create=True)
+    original = office.record_folder(PART_BUILD, build.entity_id)
+    (server_root / job_path / "traveler.pdf").write_bytes(b"keep")
+    certificate_pdf = server_root / "200 MATERIAL CERTS" / "C1.pdf"
+    certificate_pdf.write_bytes(b"%PDF C1")
+    cert, _ = CertificateStore.register(Certificate(cert_number="C1"), certificate_pdf)
+    workbook = f"{original}/JOBS/inspection.xlsx"
+    (server_root / workbook).write_bytes(b"inspection")
+    shop.record_inspection_certificate(workbook, cert.entity_id)
+    assert office.plan_record_folder_move(PART_BUILD, build.entity_id) is None
+    build.revision = "C"
+    PartBuildStore.save(build)
+    _refused(lambda: shop.plan_record_folder_move(PART_BUILD, build.entity_id), 403, "forbidden")
+    move = office.plan_record_folder_move(PART_BUILD, build.entity_id)
+    assert move.path == original and move.to == original.replace("REV B", "REV C")
+    assert not (server_root / move.to).exists()
+    _refused(lambda: shop.move_record_folder(move), 403, "forbidden")
+    _refused(lambda: office.move_record_folder(replace(move, to="100 CUSTOMERS/Other")), 409, "document")
+    _refused(lambda: office.move_record_folder(replace(move, root_id="other")), 409, "document")
+
+    def fail_audit(*_args):
+        raise DatabaseError("audit unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(accounts, "audit_business_transaction", fail_audit)
+        with pytest.raises(ApiError, match="audit record failed"):
+            office.move_record_folder(move)
+
+    def fail_rename(*_args):
+        raise PermissionError("folder busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "rename_folder", fail_rename)
+        _refused(lambda: office.move_record_folder(move), 503, "unavailable")
+
+    @contextmanager
+    def fail_commit():
+        with database.open_connection() as connection:
+            yield connection
+            if (server_root / move.to).is_dir():
+                raise DatabaseError("commit failed after rename")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "open_connection", fail_commit)
+        error = _refused(lambda: office.move_record_folder(move), 503, "unavailable")
+        assert "folder links" in str(error)
+    assert get_record_folder(JOB, job.entity_id) == job_path and (server_root / job_path).is_dir()
+    assert office.certificate_uses(cert.entity_id)[0]["workbook_path"] == workbook
+    assert office.move_record_folder(move) == move.to
+    new_job = job_path.replace(original, move.to)
+    assert get_record_folder(PART_BUILD, build.entity_id) == move.to
+    assert get_record_folder(JOB, job.entity_id) == new_job
+    assert not (server_root / original).exists()
+    assert (server_root / new_job / "traveler.pdf").read_bytes() == b"keep"
+    recalled = office.certificate_uses(cert.entity_id)[0]["workbook_path"]
+    assert recalled == workbook.replace(original, move.to)
+    assert (server_root / recalled).read_bytes() == b"inspection"
+    _refused(lambda: office.move_record_folder(move), 409, "document")
+    assert _file_audit(owner) == sorted([
+        ("file.make_folder", job_path), ("file.move", original), ("file.move", move.to),
+    ])
+
+
+def test_record_folder_move_refuses_late_rename_occupied_target_and_missing_tag(auth_api_url, server_root, monkeypatch):
+    owner, _shop, office = shop_and_office(auth_api_url)
+    _build, order, *_ = _saved_records()
+    original = office.record_folder(PURCHASE_ORDER, order.entity_id, create=True)
+    order.po_number = "4501"
+    PurchaseOrderStore.save(order)
+    move = office.plan_record_folder_move(PURCHASE_ORDER, order.entity_id)
+
+    def edit_before_lock(connection):
+        order.po_number = "4502"
+        PurchaseOrderStore.save(order)
+        database.begin_write(connection)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "begin_write", edit_before_lock)
+        _refused(lambda: office.move_record_folder(move), 409, "document")
+    assert not (server_root / move.to).exists()
+    _refused(lambda: office.move_record_folder(move), 409, "document")
+    move = office.plan_record_folder_move(PURCHASE_ORDER, order.entity_id)
+    sealed = server_root / original / "backup.sqlite3"
+    sealed.write_bytes(b"protected")
+    _refused(lambda: office.move_record_folder(move), 403, "sealed")
+    sealed.unlink()
+    taken = server_root / move.to
+    taken.mkdir()
+    assert office.plan_record_folder_move(PURCHASE_ORDER, order.entity_id) is None
+    _refused(lambda: office.move_record_folder(move), 409, "document")
+    assert taken.is_dir() and not list(taken.iterdir())
+    taken.rmdir()
+    (server_root / original / document_store.FOLDER_TAG_NAME).unlink()
+    _refused(lambda: office.move_record_folder(move), 409, "document")
+    assert (server_root / original).is_dir() and not taken.exists()
+    assert get_record_folder(PURCHASE_ORDER, order.entity_id) == original
+    assert _file_audit(owner) == [("file.make_folder", original)]
+
+
+def test_server_save_as_copies_only_drawings_and_audits_the_actual_name(auth_api_url, server_root):
+    owner, shop, office = shop_and_office(auth_api_url)
+    target, *_ = _saved_records()
+    source = PartBuild(customer="Example", part_number="P-1", revision="A")
+    PartBuildStore.save(source)
+    assert office.record_folder(PART_BUILD, source.entity_id, create=True) == REVISION
+    nested = server_root / REVISION / "DRAWINGS" / "CAD" / "P-1.step"
+    nested.parent.mkdir()
+    nested.write_bytes(b"model")
+    _refused(lambda: shop.part_drawings_to_copy(source.entity_id, target), 403, "forbidden")
+    _refused(lambda: office.part_drawings_to_copy(source.entity_id, replace(target, customer="Unknown")), 409, "document")
+    drawings = office.part_drawings_to_copy(source.entity_id, target)
+    assert [item.name for item in drawings] == ["P-1.pdf", "P-1.step"]
+    assert office.record_folder(PART_BUILD, target.entity_id) is None
+    drawing = drawings[0]
+    _refused(lambda: shop.copy_part_drawing(target.entity_id, drawing), 403, "forbidden")
+    _refused(lambda: office.copy_part_drawing(target.entity_id, office.file_info(PROGRAM)), 400, "invalid")
+    _refused(lambda: office.copy_part_drawing(target.entity_id, replace(drawing, sha256=None)), 428, "version_required")
+    _refused(lambda: office.copy_part_drawing("missing", drawing), 409, "document")
+    folder = office.record_folder(PART_BUILD, target.entity_id, create=True)
+    existing = server_root / folder / "DRAWINGS" / drawing.name
+    existing.write_bytes(b"different")
+    saved = office.copy_part_drawing(target.entity_id, drawing)
+    assert saved.changed and saved.path == f"{folder}/DRAWINGS/P-1-02.pdf"
+    assert not office.copy_part_drawing(target.entity_id, drawing).changed
+    assert existing.read_bytes() == b"different"
+    assert (server_root / saved.path).read_bytes() == (server_root / DRAWING).read_bytes() == b"%PDF drawing"
+    assert _file_audit(owner) == sorted([
+        ("file.make_folder", REVISION), ("file.make_folder", folder), ("file.add", saved.path),
+    ])
+
+
+def test_server_drawing_copy_rechecks_source_and_removes_unaudited_copies(
+    auth_api_url, server_root, monkeypatch,
+):
+    owner, _shop, office = shop_and_office(auth_api_url)
+    target, *_ = _saved_records()
+    folder = office.record_folder(PART_BUILD, target.entity_id, create=True)
+    drawing = office.file_info(DRAWING)
+    original = server_root / DRAWING
+    destination = server_root / folder / "DRAWINGS" / drawing.name
+    copy = files.shutil.copy2
+
+    def change_after_staging(source, staged):
+        copy(source, staged)
+        original.write_bytes(b"new version")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files.shutil, "copy2", change_after_staging)
+        _refused(lambda: office.copy_part_drawing(target.entity_id, drawing), 412, "changed")
+    _refused(lambda: office.copy_part_drawing(target.entity_id, drawing), 412, "changed")
+    assert not destination.exists()
+
+    def fail_audit(*_args):
+        raise DatabaseError("audit unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(accounts, "audit_business_transaction", fail_audit)
+        with pytest.raises(ApiError, match="audit record failed"):
+            office.copy_part_drawing(target.entity_id, office.file_info(DRAWING))
+    assert not destination.exists() and original.read_bytes() == b"new version"
+    assert not list(server_root.glob(".open-erp-copy-*"))
+    assert _file_audit(owner) == [("file.make_folder", folder)]
+
+
+def test_server_folder_cleanup_is_admin_only_rechecked_and_audited(auth_api_url, server_root, monkeypatch):
+    owner, shop, office = shop_and_office(auth_api_url)
+    admin, _ = role_client(auth_api_url, owner, "boss", accounts.AccessRole.ADMIN)
+    CustomerStore.save(Customer(name="Example", customer_code="EX"), as_new=True)
+    build = PartBuild(customer="Example", part_number="P-8", revision="A")
+    PartBuildStore.save(build)
+    folder = admin.record_folder(PART_BUILD, build.entity_id, create=True)
+    (server_root / folder / "DRAWINGS").mkdir(exist_ok=True)
+    (server_root / folder / "DRAWINGS" / "P-8.pdf").write_bytes(b"%PDF old")
+    lifecycle.delete_unused(build.entity_id)
+
+    for person in (shop, office):
+        _refused(person.cleanup_folders, 403, "forbidden")
+        _refused(person.acknowledge_cleanup_reminder, 403, "forbidden")
+    deleted, orphan = sorted(admin.cleanup_folders(), key=lambda found: not found.eligible)
+    assert (deleted.path, deleted.eligible, deleted.status) == (folder, True, "Deleted part")
+    assert "DRAWINGS/P-8.pdf" in deleted.contents and deleted.size >= len(b"%PDF old")
+    # The seeded, untagged revision folder has no recorded deletion, so it may only be flagged.
+    assert (orphan.path, orphan.eligible) == (REVISION, False)
+    assert admin.cleanup_reminder_due()
+    admin.acknowledge_cleanup_reminder()
+    assert not admin.cleanup_reminder_due()
+
+    _refused(lambda: admin.delete_cleanup_folder(replace(deleted, path="../outside")), 400, "invalid")
+    _refused(lambda: admin.delete_cleanup_folder(replace(deleted, deleted_at="2000-01-01")), 409, "document")
+    _refused(lambda: admin.flag_orphan_folder(deleted), 409, "document")
+
+    added = server_root / folder / "DRAWINGS" / "added-after-review.pdf"
+    added.write_bytes(b"keep this")
+    with pytest.raises(ApiError, match="changed since the scan") as stale:
+        admin.delete_cleanup_folder(deleted)
+    assert stale.value.status == 409 and added.read_bytes() == b"keep this"
+    assert _file_audit(owner) == [("file.make_folder", folder)]
+    deleted, = [item for item in admin.cleanup_folders() if item.eligible]
+    assert "DRAWINGS/added-after-review.pdf" in deleted.contents
+
+    def fail_audit(*_args):
+        raise DatabaseError("audit unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(accounts, "audit_business_transaction", fail_audit)
+        with pytest.raises(ApiError, match="audit record failed"):
+            admin.delete_cleanup_folder(deleted)
+    assert (server_root / folder / "DRAWINGS" / "P-8.pdf").is_file()
+
+    admin.delete_cleanup_folder(deleted)
+    flagged = admin.flag_orphan_folder(orphan)
+    assert not (server_root / folder).exists() and (server_root / flagged / "DRAWINGS" / "P-1.pdf").is_file()
+    assert flagged == REVISION.replace("REV A", "ORPHANED - REV A")
+    reviewed, = admin.cleanup_folders()
+    assert reviewed.path == flagged and reviewed.contents == orphan.contents and not reviewed.eligible
+    assert _file_audit(owner) == sorted([
+        ("file.cleanup.delete", folder), ("file.cleanup.rename", REVISION), ("file.make_folder", folder),
+    ])
+
+
+def test_server_cleanup_refuses_unlisted_folders_and_edits_beyond_the_preview(auth_api_url, server_root):
+    owner, _shop, _office = shop_and_office(auth_api_url)
+    admin, _ = role_client(auth_api_url, owner, "boss", accounts.AccessRole.ADMIN)
+    archive = server_root / REVISION / "manual archive"
+    archive.mkdir()
+    for index in range(101):
+        (archive / f"file-{index:03}.txt").write_bytes(b"first")
+    orphan, = admin.cleanup_folders()
+    assert orphan.file_count == 103 and len(orphan.contents) == 100
+    unlisted = replace(orphan, path=archive.relative_to(server_root).as_posix())
+    with pytest.raises(ApiError, match="not a current orphan candidate"):
+        admin.flag_orphan_folder(unlisted)
+    assert archive.is_dir()
+
+    last = archive / "file-100.txt"
+    assert last.relative_to(server_root / REVISION).as_posix() not in orphan.contents
+    last.write_bytes(b"other")
+    _refused(lambda: admin.flag_orphan_folder(orphan), 409, "document")
+    assert last.read_bytes() == b"other" and _file_audit(owner) == []
+    refreshed, = admin.cleanup_folders()
+    assert (refreshed.size, refreshed.contents) == (orphan.size, orphan.contents)
+    flagged = admin.flag_orphan_folder(refreshed)
+    assert (server_root / flagged / archive.name / last.name).read_bytes() == b"other"
 
 
 def test_server_inbox_files_nested_documents_to_saved_records_only(auth_api_url, server_root):

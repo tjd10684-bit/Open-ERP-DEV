@@ -1,19 +1,25 @@
 """Server setup: company profile, shared documents, backup policy and snapshots, and who may change them."""
 
+import os
 import sqlite3
+import subprocess
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import datetime, timedelta
 from types import SimpleNamespace
+from uuid import uuid4
 
 import keyring
 import pytest
 
-from erp_api import accounts, audit, server_database, server_migration, server_pilot
+from erp_api import accounts, audit, backup_status, server_database, server_migration, server_pilot
 from erp_api.access_client import RemoteAccessStore
 from erp_api.client import ApiClient, ApiError
 from erp_api.maintenance_client import RemoteBackups
-from qms_common import database
+from erp_api.recovery import restore_database_from_sqlite
+from qms_common import database, document_store
 from qms_common.database import DatabaseError, open_connection
+from qms_common.database_targets import PostgreSQLTarget
 
 from erp_api_testkit import OPERATOR_PASSWORD, OWNER_PASSWORD, shop_and_office
 
@@ -36,10 +42,14 @@ def test_server_pilot_only_exposes_administrator_setup_and_identity(auth_api_url
         with pytest.raises(ApiError) as error:
             RemoteAccessStore(client).load()
         assert error.value.status == 404
-    for read in (operator.company_profile, operator.server_documents, RemoteBackups(operator).policy):
+    for read in (operator.company_profile, operator.server_documents, RemoteBackups(operator).policy,
+                 RemoteBackups(operator).status):
         with pytest.raises(ApiError) as error:
             read()
         assert error.value.status == 403
+    with pytest.raises(ApiError) as error:
+        RemoteBackups(operator).retry("local", None, confirm_pause=True)
+    assert error.value.status == 403
 
     owner.save_company_profile(replace(owner.company_profile(), name="Setup Test"))
     assert owner.company_profile().name == "Setup Test"
@@ -49,6 +59,8 @@ def test_server_pilot_only_exposes_administrator_setup_and_identity(auth_api_url
     server_pilot.main()
     assert owner.server_documents() == {"status": "ready", "name": folder.name}
     backups = RemoteBackups(owner)
+    status = backups.status()
+    assert status.local.state == status.offsite.state == "disabled"
     policy = backups.policy()
     assert policy is not None
     backups.save(replace(policy, keep_daily_days=15))
@@ -72,6 +84,172 @@ def test_server_pilot_only_exposes_administrator_setup_and_identity(auth_api_url
     with pytest.raises(ApiError) as error:
         operator.current_user()
     assert error.value.status == 401
+
+
+@pytest.fixture
+def monitored(auth_api_url, tmp_path, monkeypatch):
+    accounts.create_first_admin("owner", OWNER_PASSWORD)
+    client = ApiClient(auth_api_url)
+    client.login("owner", OWNER_PASSWORD)
+    workspace = client.workspace()["workspace_id"]
+    # The real setup routes, workspace identity and audit use the disposable auth database.
+    target = PostgreSQLTarget("fixture", "shop", "openerp")
+    monkeypatch.setattr(backup_status, "get_database_target", lambda: target)
+    monkeypatch.setenv("OPEN_ERP_BACKUP_CONNECTION", target.id)
+    monkeypatch.setenv("OPEN_ERP_MONITOR_WORKSPACE", workspace)
+    monkeypatch.delenv("OPEN_ERP_MONITOR_OFFSITE", raising=False)
+    requests = tmp_path / "requests"
+    requests.mkdir()
+    monkeypatch.setattr(backup_status, "_REQUESTS", requests)
+    monkeypatch.setattr(backup_status, "_RECORDS", tmp_path)
+    units = {}
+    for job in ("backup", "offsite"):
+        service = f"open-erp-{job}.service"
+        folder = f"/etc/systemd/system/{service}.d"
+        units[service] = {"ActiveState": "inactive", "DropInPaths": f"{folder}/backup-status.conf"}
+        if job == "backup":
+            units[service]["DropInPaths"] += f" {folder}/workspace-backup.conf"
+        units[f"open-erp-retry@{job}.path"] = {"ActiveState": "active", "Unit": service}
+
+    def show(command, **kwargs):
+        assert command[:2] == ["/usr/bin/systemctl", "show"]
+        output = "LoadState=loaded\n" + "\n".join(f"{k}={v}" for k, v in units[command[-1]].items())
+        return subprocess.CompletedProcess(command, 0, stdout=output)
+
+    monkeypatch.setattr(subprocess, "run", show)
+
+    def stamp(job, event, when):
+        path = tmp_path / f"{workspace}.open-erp-{job}.{event}"
+        path.touch()
+        os.utime(path, (when.timestamp(), when.timestamp()))
+
+    return client, RemoteBackups(client), units, requests, stamp
+
+
+def test_backup_monitor_deadline_interrupted_run_and_unavailable_service(monitored, monkeypatch):
+    client, backups, units, requests, stamp = monitored
+
+    class Clock(datetime):
+        now_at = datetime(2026, 12, 29, 4, 29, 59)
+
+        @classmethod
+        def now(cls):
+            return cls.now_at
+
+    monkeypatch.setattr(backup_status, "datetime", Clock)
+    previous = datetime(2026, 12, 28, 2, 40)
+    stamp("backup", "attempt", previous - timedelta(minutes=10))
+    stamp("backup", "verified", previous)
+    assert backups.status().local.state == "verified"
+    Clock.now_at += timedelta(seconds=1)
+    assert backups.status().local.state == "missed"
+    stamp("backup", "attempt", Clock.now_at)
+    unit = units["open-erp-backup.service"]
+    unit["ActiveState"] = "activating"
+    assert backups.status().local.state == "running"
+    unit["ActiveState"] = "inactive"
+    failed = backups.status().local
+    assert failed.state == "failed" and failed.last_verified == previous.astimezone()
+    stamp("backup", "verified", Clock.now_at + timedelta(minutes=1))
+    Clock.now_at += timedelta(minutes=2)
+    assert not backups.status().needs_attention
+    monkeypatch.setenv("OPEN_ERP_MONITOR_OFFSITE", "1")
+    stamp("offsite", "attempt", Clock.now_at - timedelta(minutes=3))
+    stamp("offsite", "verified", Clock.now_at)
+    assert backups.status().offsite.state == "missed"  # Began before the local retry verified.
+    stamp("offsite", "attempt", Clock.now_at)
+    assert not backups.status().needs_attention
+    stamp("backup", "verified", Clock.now_at + timedelta(days=1))
+    assert backups.status().local.state == "unavailable"
+    stamp("backup", "verified", Clock.now_at)
+    unit["DropInPaths"] = ""
+    assert backups.status().local.state == "unavailable"
+    monkeypatch.setenv("OPEN_ERP_MONITOR_WORKSPACE", str(uuid4()))
+    with pytest.raises(ApiError) as error:
+        backups.retry("local", None, confirm_pause=True)
+    assert error.value.status == 503 and not list(requests.iterdir())
+
+
+def test_backup_monitor_distinguishes_unclaimed_signals_from_systemd_jobs(monitored, monkeypatch):
+    _, backups, units, requests, _ = monitored
+    monkeypatch.setenv("OPEN_ERP_MONITOR_OFFSITE", "1")
+    request = requests / "open-erp-offsite"
+    request.touch()
+    assert backups.status().offsite.state == "queued"
+    assert not backups.status().local.can_retry
+    watcher = units["open-erp-retry@offsite.path"]
+    watcher["ActiveState"] = "failed"
+    assert backups.status().offsite.state == "unavailable"
+    watcher["ActiveState"] = "active"
+    stale = (datetime.now() - timedelta(hours=1)).timestamp()
+    os.utime(request, (stale, stale))
+    assert backups.status().offsite.state == "unavailable"
+    units["open-erp-offsite.service"]["Job"] = "123"
+    assert backups.status().offsite.state == "queued"
+    with pytest.raises(ApiError) as error:
+        backups.retry("local", None, confirm_pause=True)
+    assert error.value.status == 409 and not (requests / "open-erp-backup").exists()
+
+
+def test_retry_requires_consent_and_a_fresh_failed_job_and_queues_just_one_request(monitored, monkeypatch):
+    client, backups, units, requests, stamp = monitored
+    assert backups.status().offsite.state == "disabled"
+    for destination in ("offsite", "local"):
+        with pytest.raises(ApiError) as error:
+            backups.retry(destination, None, confirm_pause=False)
+        assert error.value.status == 409
+    with pytest.raises(ApiError) as error:
+        client._request("POST", "/v1/backups/retry", payload={
+            "destination": "../other", "expected_attempt": None, "command": "other",
+        })
+    assert error.value.status == 422
+    stamp("backup", "attempt", datetime.now() - timedelta(minutes=2))
+    with pytest.raises(ApiError) as error:
+        backups.retry("local", None, confirm_pause=True)
+    assert error.value.status == 409
+    attempt = backups.status().local.last_attempt
+    assert attempt is not None and not list(requests.iterdir())
+    backups.retry("local", attempt, confirm_pause=True)
+    assert (requests / "open-erp-backup").read_bytes() == b""
+    assert backups.status().local.state == "queued"
+    with pytest.raises(ApiError) as error:
+        backups.retry("local", attempt, confirm_pause=True)
+    assert error.value.status == 409
+    (requests / "open-erp-backup").unlink()
+    stamp("backup", "verified", datetime.now())
+    with pytest.raises(ApiError) as error:
+        backups.retry("local", attempt, confirm_pause=True)
+    assert error.value.status == 409
+
+    monkeypatch.setenv("OPEN_ERP_MONITOR_OFFSITE", "1")
+    watcher = units["open-erp-retry@offsite.path"]
+    watcher["ActiveState"] = "inactive"
+    assert not backups.status().offsite.can_retry
+    watcher["ActiveState"] = "active"
+    units["open-erp-offsite.service"]["SubState"] = "auto-restart"
+    assert backups.status().offsite.state == "retrying"
+    with pytest.raises(ApiError) as error:
+        backups.retry("offsite", None, confirm_pause=False)
+    assert error.value.status == 409
+    units["open-erp-offsite.service"]["SubState"] = "failed"
+    units["open-erp-offsite.service"]["ActiveState"] = "failed"
+    backups.retry("offsite", None, confirm_pause=False)
+    assert list(requests.iterdir()) == [requests / "open-erp-offsite"]
+    assert sorted(e.target_id for e in client.auth_audit_history() if e.action == "setup.backup_retry.request") == [
+        "local", "offsite",
+    ]
+
+
+def test_cannot_signal_backup_job_when_admin_audit_fails(monitored, monkeypatch):
+    _, backups, _, requests, _ = monitored
+
+    def reject(*_args):
+        raise DatabaseError("audit unavailable")
+
+    monkeypatch.setattr(accounts, "_record_audit", reject)
+    with pytest.raises(ApiError, match="audit record failed"):
+        backups.retry("local", None, confirm_pause=True)
+    assert not list(requests.iterdir())
 
 
 def test_setup_audit_failure_rolls_back_settings_and_prevents_snapshot_publication(
@@ -244,3 +422,97 @@ def test_server_migration_refuses_when_this_account_still_uses_a_sqlite_file(hos
 
     with pytest.raises(SystemExit, match=r"(?s)Nothing was moved\..*server_database save --peer"):
         server_migration.main()
+
+
+@pytest.fixture
+def old_sales(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
+    root = tmp_path / "Documents"
+    database_file = database.create_database_file(root / "000 DATABASE" / "Shop.sqlite3")
+    document_store.setup_document_root(root, database_path=database_file)
+    folder = database_file.parent / "Sales" / "Customer"
+    (folder / "Projects" / "Empty").mkdir(parents=True)
+    document_store.write_folder_tag(folder, "sales_customer", "customer-id")
+    (folder / "Customer Contact Notes.docx").write_bytes(b"saved edits")
+    (folder / "Projects" / "January.pdf").write_bytes(b"proposal")
+    return database_file, root, folder
+
+
+def test_copy_sales_verifies_all_files_leaves_originals_and_refuses_conflicting_destination(old_sales, monkeypatch, capsys):
+    source, root, folder = old_sales
+    monkeypatch.setattr(server_migration, "server_target", lambda: pytest.fail("Sales copy contacted the server"))
+    monkeypatch.setattr("sys.argv", ["server_migration", "copy-sales", str(source), "--document-folder", str(root)])
+    original_tag = (folder / document_store.FOLDER_TAG_NAME).read_bytes()
+    server_migration.main()
+    assert "Copied and verified 3 Sales files" in capsys.readouterr().out
+    new = root / "Sales" / folder.name
+    for location in (folder, new):
+        assert (location / document_store.FOLDER_TAG_NAME).read_bytes() == original_tag
+        assert (location / "Customer Contact Notes.docx").read_bytes() == b"saved edits"
+        assert (location / "Projects" / "January.pdf").read_bytes() == b"proposal"
+        assert (location / "Projects" / "Empty").is_dir()
+    server_migration.main()
+    assert "Already in place" in capsys.readouterr().out
+    (new / "Customer Contact Notes.docx").write_bytes(b"new work")
+    with pytest.raises(SystemExit, match="Nothing was merged or overwritten"):
+        server_migration.main()
+    assert (new / "Customer Contact Notes.docx").read_bytes() == b"new work"
+    assert (folder / "Customer Contact Notes.docx").read_bytes() == b"saved edits"
+
+
+def test_copy_sales_refuses_wrong_root_missing_or_duplicate_tags(old_sales, tmp_path):
+    source, root, folder = old_sales
+    other = document_store.create_document_root(tmp_path / "Other", "different")
+    with pytest.raises(DatabaseError, match="does not match"):
+        server_migration.copy_sales(source, other)
+    duplicate = folder.with_name("Second")
+    duplicate.mkdir()
+    with pytest.raises(document_store.DocumentStoreError, match="Missing or incorrect"):
+        server_migration.copy_sales(source, root)
+    document_store.write_folder_tag(duplicate, "sales_customer", "customer-id")
+    with pytest.raises(document_store.DocumentStoreError, match="Duplicate"):
+        server_migration.copy_sales(source, root)
+    assert not (other / "Sales").exists() and not (root / "Sales").exists()
+
+
+@pytest.mark.parametrize("changed", ["source", "staged"])
+def test_copy_sales_never_publishes_an_incomplete_or_outdated_tree(old_sales, monkeypatch, changed):
+    source, root, folder = old_sales
+    copytree = server_migration.copytree
+
+    def alter_after_copy(src, dst, **kwargs):
+        copytree(src, dst, **kwargs)
+        customer = folder if changed == "source" else dst / folder.name
+        (customer / "Projects" / "January.pdf").write_bytes(b"new work")
+
+    monkeypatch.setattr(server_migration, "copytree", alter_after_copy)
+    with pytest.raises(document_store.DocumentStoreError, match="changed or did not copy"):
+        server_migration.copy_sales(source, root)
+    assert not (root / "Sales").exists() and not list(root.glob(".open-erp-copy-*"))
+    assert (folder / "Customer Contact Notes.docx").read_bytes() == b"saved edits"
+
+
+def test_retirement_requires_explicit_confirmation_and_does_not_use_the_server(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
+    root = tmp_path / "ERP"
+    source = database.create_database_file(root / "Shop.sqlite3")
+    document_store.setup_document_root(root, database_path=source)
+    backup = tmp_path / "before.sqlite3"
+    backup.write_bytes(source.read_bytes())
+    digest = document_store.file_sha256(source)
+    report = server_migration.MoveReport(source, None, source_sha256=digest)
+    assert digest not in server_migration.describe(report)
+    assert digest in server_migration.describe(replace(report, committed=True))
+    monkeypatch.setattr(server_migration, "server_target", lambda: pytest.fail("Retirement contacted the server"))
+    command = ["server_migration", "retire", str(source), "--document-folder", str(root), "--moved-sha256", digest]
+    monkeypatch.setattr("sys.argv", command)
+    with pytest.raises(SystemExit) as error:
+        server_migration.main()
+    assert error.value.code == 2 and source.is_file()
+    monkeypatch.setattr("sys.argv", command + ["--confirm", "RETIRE"])
+    server_migration.main()
+    assert "Desktop workspace retired" in capsys.readouterr().out
+    with pytest.raises(database.RetiredWorkspace, match="Private Server"):
+        restore_database_from_sqlite(source, backup)
+    assert not source.exists()
+    assert restore_database_from_sqlite(tmp_path / "restored.sqlite3", backup).is_file()

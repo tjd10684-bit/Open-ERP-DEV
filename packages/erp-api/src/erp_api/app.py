@@ -1545,7 +1545,9 @@ def create_app(
             "status": "ok", "api_version": API_VERSION,
             "features": ["invoiced-quantities", "batch-preview", "scenario-versions", "files", "generated-documents",
                          "material-recall", "material-labels", "inspection-jobs", "inspection-plans",
-                         "inspection-reports", "shop-board-documents", "document-inbox"],
+                         "inspection-reports", "shop-board-documents", "document-inbox", "part-drawings",
+                         "folder-cleanup", "crystal-ball-reports", "record-folder-moves", "sales-documents",
+                         *(["backup-status"] if token is None else [])],
         }
 
     @app.get("/v1/workspace")
@@ -1558,7 +1560,10 @@ def create_app(
             }
 
     if token is None:
-        from . import files, generated, inspection_jobs, inspection_plans, job_certificates, server_pilot, server_schedule
+        from . import (
+            files, folder_cleanup, generated, inspection_jobs, inspection_plans, job_certificates, server_pilot,
+            server_schedule,
+        )
         from .accounts import AccessRole
 
         auth.register(app)
@@ -1567,6 +1572,7 @@ def create_app(
         server_schedule.register(app)
         job_certificates.register_server(app)
         files.register(app, server=True)
+        folder_cleanup.register(app, server=True)
         generated.register(app, server=True)
         inspection_jobs.register(app, server=True)
         inspection_plans.register(app, server=True)
@@ -1595,8 +1601,8 @@ def create_app(
         self_managed = list(app.router.routes)
 
     from . import (
-        agent_reads, blankets, desktop_access, documents, files, generated, inspection_jobs, inspection_plans, job_certificates,
-        maintenance, material_recall, settings,
+        agent_reads, blankets, desktop_access, documents, files, folder_cleanup, generated, inspection_jobs,
+        inspection_plans, job_certificates, maintenance, material_recall, settings,
     )
 
     agent_reads.register(app)
@@ -1609,6 +1615,7 @@ def create_app(
     settings.register(app)
     if token is not None:
         files.register(app, server=False)
+        folder_cleanup.register(app, server=False)
         generated.register(app, server=False)
         inspection_jobs.register(app, server=False)
         inspection_plans.register(app, server=False)

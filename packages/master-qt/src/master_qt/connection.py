@@ -23,7 +23,9 @@ from master_front_end.sync_guard_dialog import in_use_message, stale_message
 from master_front_end.workspace_connection import ServerProfiles, ServerSession, connect_server
 from master_front_end.workspace_startup import LocalApiStartupError, start_local_api
 from qms_common import sync_guard
-from qms_common.database import DatabaseRegistry, configure_database, create_database_file
+from qms_common.database import (
+    DatabaseRegistry, RetiredWorkspace, configure_database, create_database_file, require_active_workspace,
+)
 from qms_common.database_picker import check_database
 from qms_common.session_core import server_draft_folder, use_draft_folder
 
@@ -163,7 +165,12 @@ def _preflight(
     progress: OpeningProgress,
 ) -> tuple[Path, Access, bool, sync_guard.StaleCopy | None]:
     progress.step("Locating database file", cancellable=True)
-    path = path.expanduser().resolve(strict=True)
+    path = path.expanduser()
+    try:
+        require_active_workspace(path)
+    except RetiredWorkspace as error:
+        raise FileCheckError("Retired", str(error)) from error
+    path = path.resolve(strict=True)
     progress.step("Checking SQLite integrity", cancellable=True)
     state, message = check_database(path, time_limit=None, lock_timeout=10,
                                     cancelled=progress.cancelled.is_set, raise_busy=True)

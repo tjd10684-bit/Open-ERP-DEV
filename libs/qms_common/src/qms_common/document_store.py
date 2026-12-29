@@ -24,8 +24,10 @@ from typing import Iterable, Iterator
 
 from . import desktop_api
 from .database import (
+    Connection,
     DOCUMENT_ROOT_ID_KEY,
     DOCUMENT_ROOT_NAME_KEY,
+    RETIRED_SUFFIX,
     get_config_dir,
     get_database_target,
     open_connection,
@@ -34,6 +36,7 @@ from .database import (
 from .database_targets import PostgreSQLTarget
 
 ROOT_MARKER_NAME = ".open-erp-root"
+RETIRED_ROOT_MARKER = ".open-erp-root.retired"
 FOLDER_TAG_NAME = ".open-erp-id"
 MARKER_FORMAT = 1
 RECYCLE_FOLDER_NAME = ".open-erp-recycle"
@@ -76,7 +79,7 @@ _RESERVED_NAMES = {
     *(f"LPT{number}" for number in range(1, 10)),
 }
 _SYSTEM_FILE_NAMES = {
-    "desktop.ini", "thumbs.db", ".ds_store", ROOT_MARKER_NAME, FOLDER_TAG_NAME,
+    "desktop.ini", "thumbs.db", ".ds_store", ROOT_MARKER_NAME, RETIRED_ROOT_MARKER, FOLDER_TAG_NAME,
     ".open-erp-inspection-images",
 }
 _SYSTEM_PREFIXES = (
@@ -156,9 +159,9 @@ def _hide(path: Path) -> None:
         pass
 
 
-def _write_once(path: Path, payload: dict[str, object], temp_prefix: str) -> None:
+def write_marker_once(path: Path, payload: dict[str, object]) -> None:
     """Write a hidden JSON file without ever replacing an existing one."""
-    temp = path.parent / f"{temp_prefix}{uuid.uuid4().hex}.tmp"
+    temp = path.parent / f".open-erp-tag-{uuid.uuid4().hex}.tmp"
     try:
         temp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         _hide(temp)
@@ -175,8 +178,8 @@ def _read_json(path: Path) -> dict[str, object] | None:
     return data if isinstance(data, dict) else None
 
 
-def read_root_marker(folder: str | Path) -> RootMarker | None:
-    data = _read_json(Path(folder) / ROOT_MARKER_NAME)
+def _root_marker(path: Path) -> RootMarker | None:
+    data = _read_json(path)
     if data is None:
         return None
     root_id = data.get("root_id")
@@ -187,6 +190,23 @@ def read_root_marker(folder: str | Path) -> RootMarker | None:
         name=str(data.get("name", "")),
         created_at=str(data.get("created_at", "")),
     )
+
+
+def read_root_marker(folder: str | Path) -> RootMarker | None:
+    root = Path(folder)
+    marker = _root_marker(root / ROOT_MARKER_NAME)
+    # A delayed sync can bring back the active marker. Retirement takes precedence.
+    if marker is not None and (root / RETIRED_ROOT_MARKER).exists():
+        return None
+    return marker
+
+
+_RETIRED_MESSAGE = "This document folder was retired. Switch to the server workspace instead."
+
+
+def _require_active_root(root: Path) -> None:
+    if (root / RETIRED_ROOT_MARKER).exists():
+        raise DocumentRootUnavailable(_RETIRED_MESSAGE)
 
 
 def is_document_root(folder: str | Path, root_id: str) -> bool:
@@ -203,6 +223,7 @@ def create_document_root(folder: str | Path, root_id: str) -> Path:
     if not root_id or not root_id.strip():
         raise DocumentStoreError("A document root needs a root ID.")
     root = Path(folder).expanduser().resolve()
+    _require_active_root(root)
     marker = read_root_marker(root) if root.is_dir() else None
     if marker is not None and marker.root_id != root_id:
         raise DocumentStoreError(
@@ -212,7 +233,7 @@ def create_document_root(folder: str | Path, root_id: str) -> Path:
         root.mkdir(parents=True, exist_ok=True)
         if marker is None:
             try:
-                _write_once(
+                write_marker_once(
                     root / ROOT_MARKER_NAME,
                     {
                         "format": MARKER_FORMAT,
@@ -220,7 +241,6 @@ def create_document_root(folder: str | Path, root_id: str) -> Path:
                         "name": root.name,
                         "created_at": datetime.now().isoformat(timespec="seconds"),
                     },
-                    ".open-erp-tag-",
                 )
             except FileExistsError:
                 if not is_document_root(root, root_id):
@@ -263,10 +283,9 @@ def write_folder_tag(folder: str | Path, record_type: str, record_id: str) -> Fo
             f"{path} has an unreadable folder tag; it was left unchanged."
         )
     try:
-        _write_once(
+        write_marker_once(
             path / FOLDER_TAG_NAME,
             {"format": MARKER_FORMAT, "type": record_type, "id": record_id},
-            ".open-erp-tag-",
         )
     except FileExistsError:
         if read_folder_tag(path) != wanted:
@@ -370,15 +389,17 @@ def _children(folder: Path) -> Iterator[Path]:
 
 
 def _candidate_locations(
-    root_name: str, database_path: Path | None, drives: Iterable[Path]
+    root_name: str, database_path: Path | None, drives: Iterable[Path] | None, remembered: Path | None,
 ) -> Iterator[Path]:
+    if remembered is not None:
+        yield remembered
     if database_path is not None:
         for ancestor in database_path.expanduser().resolve().parents:
             yield ancestor
             if root_name:
                 yield ancestor / root_name
     if root_name:
-        for drive in drives:
+        for drive in available_drives() if drives is None else drives:
             yield drive  # A share mapped straight to the root, e.g. "Z:\"
             yield drive / root_name
             # Cloud drives often add one level, e.g. "G:\My Drive\<root>".
@@ -401,20 +422,25 @@ def locate_document_root(
     """
     registry = registry if registry is not None else DocumentRootRegistry()
     remembered = registry.get(root_id)
-    if remembered is not None and is_document_root(remembered, root_id):
-        return remembered
-    search_drives = available_drives() if drives is None else drives
     database = Path(database_path) if database_path else None
     seen: set[str] = set()
-    for candidate in _candidate_locations(root_name, database, search_drives):
+    retired = False
+    for candidate in _candidate_locations(root_name, database, drives, remembered):
         key = os.path.normcase(str(candidate))
         if key in seen:
             continue
         seen.add(key)
         if is_document_root(candidate, root_id):
+            if candidate == remembered:
+                return candidate
             found = candidate.resolve()
             registry.remember(root_id, found)
             return found
+        old = _root_marker(candidate / RETIRED_ROOT_MARKER)
+        if old is not None and old.root_id == root_id:
+            retired = True
+    if retired:
+        raise DocumentRootUnavailable(_RETIRED_MESSAGE)
     raise DocumentRootUnavailable(
         f"The document folder '{root_name or root_id}' was not found on this computer. "
         "Check that the shared drive is connected, or locate the folder manually."
@@ -426,7 +452,7 @@ def locate_document_root(
 # ---------------------------------------------------------------------------
 
 
-def read_root_setting(connection: sqlite3.Connection) -> DocumentRootSetting | None:
+def read_root_setting(connection: Connection) -> DocumentRootSetting | None:
     try:
         rows = dict(
             connection.execute(
@@ -485,6 +511,7 @@ def setup_document_root(
     """
     registry = registry if registry is not None else DocumentRootRegistry()
     target = Path(folder).expanduser().resolve()
+    _require_active_root(target)
     with _root_change(database_path) as (existing, save):
         if existing is not None:
             raise DocumentStoreError(
@@ -519,6 +546,7 @@ def locate_root_manually(
     """
     registry = registry if registry is not None else DocumentRootRegistry()
     target = Path(folder).expanduser().resolve()
+    _require_active_root(target)
     with _root_change(database_path) as (setting, save):
         if setting is None:
             raise DocumentRootNotConfigured("No document folder has been set up for this database.")
@@ -779,7 +807,8 @@ def _check_length(path: Path) -> None:
 
 def is_system_file(name: str) -> bool:
     lowered = name.casefold()
-    return lowered in _SYSTEM_FILE_NAMES or lowered.startswith(_SYSTEM_PREFIXES)
+    return (lowered in _SYSTEM_FILE_NAMES or lowered.startswith(_SYSTEM_PREFIXES)
+            or lowered.endswith((RETIRED_SUFFIX, RETIRED_SUFFIX + ".json")))
 
 
 def ensure_folder(root: str | Path, relative: str | PurePosixPath) -> Path:

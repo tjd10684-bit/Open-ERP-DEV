@@ -37,7 +37,7 @@ import tempfile
 import zipfile
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 
@@ -46,6 +46,12 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
+from crystal_ball.pricing import (
+    PRICING_FOLDER, analysis_json, analysis_stem, in_dollars, proposed_price, stamped_analysis,
+)
+from crystal_ball.pricing import load_analysis as load_pricing_analysis
+from crystal_ball.pricing import write_pdf as write_pricing_pdf
+from crystal_ball.stock_label import stock_label_pdf, stock_label_png, stock_label_stem
 from customer_registry.folders import (
     customer_by_name, customer_folder_relative, ensure_invoices_folder, ensure_quotes_folder,
 )
@@ -69,6 +75,8 @@ from material_certificates.labels import write_label_png
 from material_certificates.persistence import LABELS_FOLDER, CertificateStore
 from material_planner.model import plan_from_dict
 from material_planner.report import write_plan_pdf
+from part_builder.folders import ensure_part_build_folder
+from part_builder.persistence import PartBuildStore
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
 from qms_common.company_profile import load_company_profile
@@ -80,6 +88,7 @@ from qms_common.document_store import (
     rename_no_overwrite, sanitize_component, to_absolute,
 )
 from qms_common.pdf_combine import PdfDocument, write_combined_pdf
+from qms_common.record_folders import relative_folder
 from quote_builder.persistence import QuoteSettingsStore
 from quote_builder.report_generator import default_report_filename, generate_report
 from tooling_library.model import assembly_from_dict
@@ -122,6 +131,25 @@ class MaterialLabelIn(BaseModel):
 class ToolBuildSheetIn(BaseModel):
     assemblies: list[dict[str, object]]
     include_cost: bool = False
+
+
+class PricingAnalysisIn(BaseModel):
+    customer: str = Field(max_length=128)
+    part_number: str = Field(min_length=1, max_length=128)
+    revision: str = Field(max_length=64)
+    year: int = Field(ge=1900, le=2999)
+    # The proposed selling price as typed, such as "12.50"; blank for none.
+    proposed: str = Field(default="", max_length=40)
+    # Completed years' prices in last year's dollars (CPI-U), as the screen's switch shows them.
+    adjusted: bool = False
+
+
+class StockLabelIn(BaseModel):
+    customer: str = Field(default="", max_length=128)
+    part_number: str = Field(min_length=1, max_length=128)
+    revision: str = Field(default="", max_length=64)
+    year: int = Field(ge=1900, le=2999)
+    average: float = Field(ge=0, allow_inf_nan=False)
 
 
 class InvoiceDocumentIn(BaseModel):
@@ -177,6 +205,17 @@ class SavedPacketsOut(BaseModel):
 def _pdf_name(text: str) -> str:
     """``text`` as a PDF name that works on Windows, macOS and Linux, cleaned as the PCs cleaned it."""
     return f"{sanitize_component(text, limit=len(text))}.pdf"
+
+
+def _free_pair(folder: Path, stem: str, suffixes: Sequence[str]) -> str:
+    """The first of ``stem``, ``stem-02``... that no file in ``folder`` uses with any of ``suffixes``,
+    so files saved together keep one name."""
+    taken = {files._key(item.name) for item in folder.iterdir()}
+    for index in range(1, 10000):
+        name = stem if index == 1 else f"{stem}-{index:02d}"
+        if not any(files._key(name + suffix) in taken for suffix in suffixes):
+            return name
+    raise DocumentStoreError(f"Too many documents named {stem} in this folder; nothing was saved.")
 
 
 @dataclass(frozen=True)
@@ -761,6 +800,52 @@ def register(app: FastAPI, *, server: bool) -> None:
             ),
         )
         return make(request, response, role, [document], file=file, replace=replace)
+
+    @app.post("/v1/generated/pricing-analysis", status_code=201)
+    def generated_pricing_analysis(body: PricingAnalysisIn, request: Request) -> GeneratedOut:
+        """A part's pricing analysis for ``year`` as a dated PDF and its JSON data, filed together in
+        the part revision's ``PRICING ANALYSIS`` folder. The API works the analysis out from its own
+        records, with the proposed price the person typed. Each save is a new pair (``-02``...), never
+        replacing an earlier one."""
+        role = role_of(request)
+        _check_screen(role, server_routes.CRYSTAL_BALL)
+        with _drawing():
+            analysis = load_pricing_analysis(body.customer, body.part_number, body.revision, body.year)
+            analysis = in_dollars(analysis, adjusted=body.adjusted, today=date.today())
+            analysis = stamped_analysis(replace(analysis, proposed=proposed_price(body.proposed)))
+            build = PartBuildStore.load(str(analysis.build_id))
+            if build is None:
+                raise HTTPException(404, files._detail(
+                    "not_found", "The Part Builder record for this pricing analysis no longer exists.",
+                ))
+        with files._file_errors():
+            root = files._root()
+            folder = ensure_folder(root, relative_folder(root, ensure_part_build_folder(root, build)) / PRICING_FOLDER)
+            stem = _free_pair(folder, analysis_stem(analysis), (".pdf", ".json"))
+        documents = [
+            Document(folder=lambda _root: folder, name=f"{stem}.pdf", draw=lambda path: write_pricing_pdf(analysis, path)),
+            Document(
+                folder=lambda _root: folder, name=f"{stem}.json",
+                draw=lambda path: path.write_bytes(analysis_json(analysis)),
+            ),
+        ]
+        return _file(request, role, documents, replace=False)
+
+    @app.post("/v1/generated/stock-label", response_model=None)
+    def generated_stock_label(body: StockLabelIn, request: Request) -> FileResponse:
+        """A part's 62 x 25 mm shelf label as a ZIP holding its PDF and a 300-DPI PNG for the label
+        printer. A stock label is temporary, so nothing is filed. The client sends what the label
+        shows, including the average it worked out."""
+        role = role_of(request)
+        _check_screen(role, server_routes.CRYSTAL_BALL)
+        with _drawing():
+            pdf = stock_label_pdf(body.part_number, body.revision, body.year, body.average, load_company_profile())
+        stem = stock_label_stem(body.customer, body.part_number, body.revision, body.year)
+        stem = sanitize_component(stem, limit=len(stem))
+        return _unfiled([
+            Document(folder=lambda root: root, name=f"{stem}.pdf", draw=lambda path: path.write_bytes(pdf)),
+            Document(folder=lambda root: root, name=f"{stem}.png", draw=lambda path: stock_label_png(pdf, path)),
+        ])
 
     def saved_invoice(role: accounts.AccessRole | None, invoice_id: str) -> tuple[Invoice, PurchaseOrder]:
         _check_screen(role, server_routes.INVOICES)

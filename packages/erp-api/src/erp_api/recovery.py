@@ -48,6 +48,7 @@ from qms_common.database import (
     DatabaseError,
     create_database_file,
     open_connection,
+    require_active_workspace,
 )
 from qms_common.document_store import DocumentRootSetting, write_root_setting
 from qms_common.record_folders import ensure_schema as ensure_record_folder_schema
@@ -149,6 +150,7 @@ def restore_database_from_sqlite(target: Path, source: Path) -> Path:
     from qms_common.database import connect_existing
 
     target, source = Path(target).expanduser().resolve(), Path(source).expanduser().resolve()
+    require_active_workspace(target)
     if target.exists():
         raise FileExistsError(f"Restore destination already exists: {target}")
     created = False

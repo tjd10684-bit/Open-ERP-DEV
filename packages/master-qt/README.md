@@ -241,7 +241,8 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   restore it. Drafts are version-checked and retained if the PO or assembly changed. Traveler
   saves prepare inspection workbooks even while waiting for a plan. Before a rebuild, Qt rechecks and
   confirms obsolete part builds; updates confirm when saved component jobs will be removed.
-  After an update, Job Builder offers to move the job folder if PO details changed its target.
+  After an update, Job Builder offers to move the job folder if PO details changed its target
+  and the user can manage part files.
   **Generate PDF** prints the saved instructions and QR to the job folder and Downloads.
   Select a manufactured component for **Component PDF...** with its own QR and parent assembly.
   **Traveler Packet...** shares the invoice checklist's expandable categories and checkboxes.
@@ -440,8 +441,11 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   Access is scoped to the signed-in employee; Qt does not expose another employee's time records.
 - **Contact Registry:** browse and edit companies and contacts through the API. Deleting a
  company with linked contacts is guarded rather than silently removing those relationships.
-- **Sales:** browse customers from the API. Customer-folder and DOCX actions are disabled because
- there is no safe workspace-aware document API contract for them yet.
+- **Sales:** select a customer and use **Open Customer Folder**, double-click or press Enter for
+  the **Sales Files** drawer. Add, open and send back edits to workspace files through the API.
+  **Save As Copy...** exports the stored Word notes or a prefilled template without overwriting
+  files. The host needs `sales-documents` and a configured document folder. For older notes
+  [copy and verify the Sales folders](../../docs/postgresql-server.md#copy-legacy-sales-files) first.
 - **Expense Tracker:** manage purchases and receipts through the API. Entry groups Purchase,
  Payment and Receipt side by side above the Item editor and Lines; narrow windows stack them.
  The Item editor previews the line total, and its price label reads Amount for flat pricing.
@@ -537,8 +541,8 @@ The [cutover checklist](#cutover-checklist) lists them in working order.
 
 Local startup uses the same preparation routine as Tk, which can upgrade schemas and refresh
 workspace data. **Saves affect the connected workspace.** Use a disposable training copy and
-document folder for migration evaluation. The editors use existing API routes. The four record
-file lists (Part Builder drawings, PO customer documents, Job Documents and Employee Files) use
+document folder for migration evaluation. The editors use existing API routes. The record
+file lists (Part Builder drawings, PO customer documents, Job Documents, Employee Files and Sales Files) use
 the API's file routes. Inspection workbooks and reusable plans stay on the API host. Back up
 the workspace document folder separately from its database.
 
@@ -560,10 +564,24 @@ Folder Cleanup and the CPI update need the Admin role; Create Recovery Snapshot 
 Settings need a server setup administrator; Browse and Restore Host Snapshots and Users &
 Permissions stay greyed out because those are done on the server PC. Each greyed-out command's
 tooltip says why. Document Folder only finds the folder the server PC set up. The record file
-lists, PO supporting files, Shop Board PDFs, Finance attachments and Document Inbox use the
-server's own folder ([Document files](../erp-api/README.md#document-files)). Actions not yet
-moved, such as Folder Cleanup, still use the folder on this PC. Drafts are kept on this PC per
-server workspace and account, and the idle lock uses the server's timeout, read at sign-in.
+lists, PO supporting files, Shop Board PDFs, Finance attachments, Document Inbox, Folder Cleanup
+and Crystal Ball pricing reports use the server's own folder ([Document files](../erp-api/README.md#document-files)).
+Drafts are kept on this PC per server workspace and account, and the idle lock uses the
+server's timeout, read at sign-in.
+
+**Database > Backup Status...** is for PostgreSQL server setup administrators, not the
+Admin role alone. With [monitoring enabled](../../docs/linux-server-install.md#optional-backup-status-and-retry),
+sign-in opens it only for problems. It shows the last attempt and verification for the
+paired backup and optional off-site copy in this PC's time. Refresh manually or leave
+it open for 30-second updates. Local **Retry** asks everyone to stop work first because
+the server briefly disconnects users; off-site **Retry** copies missing verified points
+without interrupting the API. A queued request is not a verified result. Older servers
+without the feature do not trigger sign-in warnings.
+
+**Folder moves after saving** a contact, part, PO or traveler use the API. Review both
+paths before choosing **Yes**. **No** keeps the old folder linked. A failed move does not
+undo the save. A successful move updates child folders and Material Recall workbook links.
+Only opening a folder in File Explorer requires access to it from this PC.
 
 **Database > Document Inbox...** needs access to Contact Registry, Part Builder, PO Builder
 and Job Builder. Drop files or use **Add Files...**. **Open** views a private copy; **Open
@@ -602,9 +620,8 @@ overnight splits, 12-hour entry and employee scoping), contact and sales/expense
 metrology/certificate/tooling workflows, picker selection, the user guide's search and topic jumps,
 update checks and downloads, Company Profile and icon cropping, the Database menu commands (drafts,
 To Do, document folder, inbox and cleanup, snapshots, backup and margin settings, users and
-permissions), and narrow
-layouts. Sales
-customer-folder and DOCX actions remain disabled pending a safe workspace-aware API contract.
+permissions), and narrow layouts. Sales tests include opening a private copy, sending back edits
+and exporting the saved Word notes with desktop document-folder lookup disabled.
 
 `tests/conftest.py` answers any message box, input or file dialog a test didn't patch with the
 cautious choice (Escape) and fails the test with its title and text. Offscreen, nobody can click
@@ -701,6 +718,8 @@ others follow the account's role there.
 23. [x] Master Schedule and Shop Board: **Shop-floor Display...** (read-only, with manual refresh).
 
 The Master Schedule menu opens Machine Capacity and Shop-floor Display through the shared Shop Board.
+
+- [x] Sales: **Open Customer Folder** and **Save As Copy...** through the API.
 
 **Setup**
 

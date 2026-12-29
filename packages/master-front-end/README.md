@@ -40,11 +40,15 @@ recoverable. Payroll calculations and user permissions remain separate work.
 
 ## Sales contact documents
 
+This describes the legacy Tk client. Qt uses the [workspace Sales files](../master-qt/README.md)
+instead. [Copy and verify](../../docs/postgresql-server.md#copy-legacy-sales-files) old files
+before switching; do not keep editing both locations.
+
 **Business Operations > Sales** lists customers from Contact Registry. Select a customer
 and **Open Customer Folder** (or double-click / press Enter) to open their Sales folder
 in the file manager. Choose any dated/project document there. Opening the folder does not
 create or open a default document. **Save As Copy...** can create a Word document from the bundled
-[customer contact template](./src/master_front_end/assets/customer-contact-template.docx),
+[customer contact template](../customer-registry/src/customer_registry/assets/customer-contact-template.docx),
 prefilled with the customer name, reference, permanent ID and active contacts when
 `Customer Contact Notes.docx` does not exist. Existing documents are left unchanged.
 
@@ -68,13 +72,13 @@ file opened here. Avoid maintaining competing copies.
 
 The screen stores no sales notes in SQLite and does not enable simultaneous ERP database use.
 Sales documents, like other external files, need their own backup; database recovery snapshots
-do not include them. `python-docx` is a shell dependency, and the startup self-test exercises
+do not include them. `customer-registry` supplies `python-docx`, and the startup self-test exercises
 the bundled template as well as opening the Sales screen.
 
 In API mode (the default; `OPEN_ERP_API=0` turns it off), the customer list and lookups go through the
 API (`erp_api.client.RemoteCustomerStore`); the Sales folders stay beside the database on this PC.
 A PostgreSQL database has no local database folder, so Open Customer Folder and Save As Copy
-report an error there until Sales documents move to the shared document folder.
+are unavailable there in Tk. Use Qt for server workspaces.
 
 The startup picker labels SQLite files as local or example workspaces. When API mode is enabled,
 the local API reports its stable workspace ID and runs module schema preparation before the

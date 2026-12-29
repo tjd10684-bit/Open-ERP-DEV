@@ -925,7 +925,33 @@ def test_lifecycle_and_delete_flows(app, shop, monkeypatch):
             page.close()
 
 
+def test_part_folder_move_keeps_drawings_without_desktop_folder_access(app, shop, tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
+    root = document_store.setup_document_root(tmp_path / "Documents")
+    monkeypatch.setattr(ApiClient, "document_root_setting", lambda *_: pytest.fail("Desktop folder lookup"))
+    CustomerStore.save(Customer(name="Test customer", customer_code="TC"))
+    build = saved_part("QT-490")
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        old = client.record_folder(DRAWINGS.record_type, build.entity_id, create=True)
+        (root / old / "DRAWINGS" / "print.pdf").write_bytes(b"original")
+        page = PartBuilderPage(client)
+        try:
+            page.load_part(build.entity_id)
+            wait_for(app, lambda: not page.busy and not page.drawing_panel.busy)
+            page.revision.setText("B")
+            page.save()
+            wait_for(app, lambda: not page.busy and not page.drawing_panel.busy)
+            new = client.record_folder(DRAWINGS.record_type, build.entity_id)
+            assert new.endswith("/QT-490/REV B") and not (root / old).exists()
+            assert page.drawing_panel.entries[0].path == f"{new}/DRAWINGS/print.pdf"
+            assert (root / new / "DRAWINGS" / "print.pdf").read_bytes() == b"original"
+        finally:
+            page.close()
+
+
 def test_drawings_add_remove_and_save_as_copy_them(app, shop, tmp_path, monkeypatch):
+    monkeypatch.setattr(ApiClient, "document_root_setting", lambda *_: pytest.fail("Desktop folder lookup"))
     document_store.setup_document_root(tmp_path / "Documents")
     CustomerStore.save(Customer(name="Test customer", customer_code="TC"))
     source = tmp_path / "print.pdf"
@@ -952,6 +978,52 @@ def test_drawings_add_remove_and_save_as_copy_them(app, shop, tmp_path, monkeypa
             panel.list.selectRow(0)
             panel.remove_selected()
             wait_for(app, lambda: not panel.busy and panel.list.rowCount() == 0)
+            page.load_part(build.entity_id)
+            wait_for(app, lambda: not page.busy and not panel.busy and panel.list.rowCount() == 1)
+            assert panel.list.item(0, 0).text() == "print.pdf"
+        finally:
+            page.close()
+
+
+def test_save_as_checks_drawings_first_and_keeps_new_build_on_partial_copy(app, shop, tmp_path, monkeypatch):
+    document_store.setup_document_root(tmp_path / "Documents")
+    CustomerStore.save(Customer(name="Test customer", customer_code="TC"))
+    build = saved_part("QT-510")
+    with LocalApiServer() as server:
+        client = ApiClient(server.base_url, server.token)
+        page = PartBuilderPage(client)
+        page.show()
+        try:
+            page.load_part(build.entity_id)
+            panel = page.drawing_panel
+            wait_for(app, lambda: not page.busy and not panel.busy)
+            accepting(monkeypatch, SaveAsDialog, lambda d: (
+                d.part_number.setText("QT-511"), d.copy_drawings.setChecked(True),
+            ))
+            page.save(as_new=True)
+            wait_for(app, lambda: not page.busy)
+            assert "No manufacturing drawings" in page.notice.text()
+            assert page.build.entity_id == build.entity_id and len(client.part_build_summaries()) == 1
+
+            prints = [tmp_path / name for name in ("a.pdf", "b.pdf")]
+            for path in prints:
+                path.write_bytes(b"original")
+            assert file_documents(client, DRAWINGS, build.entity_id, prints) == ([], "")
+            copy = client.copy_part_drawing
+
+            def change_first(build_id, drawing):
+                if drawing.name == "a.pdf":
+                    prints[0].write_bytes(b"revision")
+                    client.replace_file(drawing.path, prints[0], drawing.sha256)
+                return copy(build_id, drawing)
+
+            monkeypatch.setattr(client, "copy_part_drawing", change_first)
+            page.save(as_new=True)
+            wait_for(app, lambda: not page.busy and not panel.busy)
+            assert page.build.part_number == "QT-511" and len(client.part_build_summaries()) == 2
+            assert panel.list.rowCount() == 1 and panel.list.item(0, 0).text() == "b.pdf"
+            assert shop[-1][0] == "Save Part Build As"
+            assert "Not added: a.pdf" in shop[-1][1] and "do not create another copy" in shop[-1][1]
         finally:
             page.close()
 

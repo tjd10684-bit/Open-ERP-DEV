@@ -20,7 +20,7 @@ what = "The sidebar switches between Qt modules. Job Pipeline screens follow the
 kind = "button"
 target = "Database"
 label = "Workspace commands"
-what = "Find database, recovery, document and preference commands here. In Document Inbox, file scans to a part, PO, job or contact. Review the copies before agreeing to recycle the originals."
+what = "In Document Inbox, file scans to a part, PO, job or contact. Review the copies before recycling originals. On a monitored PostgreSQL server, setup administrators can open Backup Status to check the last verified backup and off-site copy. A local Retry briefly disconnects everyone."
 [[page.hotspots]]
 kind = "button"
 target = "Help"
@@ -72,7 +72,7 @@ what = "Search saved builds by customer and part details. The picker ranks match
 kind = "button"
 target = "Save"
 label = "Save the revision"
-what = "Save the build after editing. Conflicting changes are refused so newer work is not overwritten."
+what = "Save updates the open build. Check both paths before accepting a folder rename. To keep the original revision, use the arrow beside Save and choose Save As... Turn on Copy manufacturing drawings if needed. If a copy fails after saving, finish with Add Drawings on the new build."
 [[page.hotspots]]
 kind = "group"
 target = "Part Info"

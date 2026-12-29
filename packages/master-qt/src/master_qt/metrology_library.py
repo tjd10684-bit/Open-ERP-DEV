@@ -16,14 +16,14 @@ from PySide6.QtWidgets import (
 from erp_api.access import ADMIN_PERMISSION, Access
 from erp_api.client import ApiClient, RemoteMetrologyStore
 from inspection_tools.models import CalibrationEvent, InspectionTool
-from qms_common.document_store import current_document_root, to_absolute
-from qms_common.documents import open_file
 from qms_common.record_search import ranked_search
 
+from . import opened_files
 from .date_field import DateField
 from .editing import ValidatedDialog, registry_combo, registry_search
 from .flow_layout import flow_row, labelled
 from .formatting import parse_number
+from .opening import open_document
 from .requests import RequestOwner, api_context
 from .widgets import hint
 
@@ -535,14 +535,15 @@ class MetrologyLibraryPage(RequestOwner, QWidget):
             if event is None or not event.certificate_path:
                 QMessageBox.information(dialog, "Calibration Certificate", "Select an event with an attached PDF.")
                 return
-            try:
-                with api_context(self.client):
-                    path = to_absolute(current_document_root(), event.certificate_path)
-                    if not path.is_file():
-                        raise OSError(f"Calibration certificate is missing:\n{path}")
-                    open_file(path)
-            except (OSError, ValueError, RuntimeError) as error:
-                QMessageBox.critical(dialog, "Unable to Open Calibration Certificate", str(error))
+            client = self.client
+            if client is None or self.busy:
+                return
+            title = "Unable to Open Calibration Certificate"
+            self.launch(
+                lambda: opened_files.viewing_copy(client, event.certificate_path),
+                lambda copy: open_document(dialog, title, copy.local, "the calibration certificate"),
+                lambda error: QMessageBox.critical(dialog, title, str(error)), freeze=True,
+            )
         attach.clicked.connect(attach_pdf)
         view.clicked.connect(view_pdf)
         close.clicked.connect(dialog.accept)

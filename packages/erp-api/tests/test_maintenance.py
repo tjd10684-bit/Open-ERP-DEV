@@ -80,6 +80,12 @@ def test_postgresql_backup_is_server_managed_except_manual_dump(client, monkeypa
     )
     remote = RemoteBackups(client)
     assert remote.policy() is None
+    assert remote.status() is None
+    # Missing routes reply before reading a body, which can reset the connection on Windows.
+    for method, path in (("GET", "/v1/backups/status"), ("POST", "/v1/backups/retry")):
+        with pytest.raises(ApiError) as error:
+            client._request(method, path)
+        assert error.value.status == 404
     assert remote.snapshot(automatic=True) is None
     assert not calls
     assert remote.snapshot(automatic=False) == "shop.dump"

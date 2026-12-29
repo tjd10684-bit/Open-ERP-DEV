@@ -12,8 +12,10 @@ from PySide6.QtWidgets import QMessageBox
 from customer_registry.customer_model import Contact, Customer
 from erp_api.client import ApiClient
 from erp_api.local import LocalApiServer
+from master_qt import contact_registry
 from master_qt.contact_registry import ContactRegistryPage
-from qms_common import database
+from qms_common import database, document_store
+from qms_common.record_folders import CUSTOMER
 
 
 @pytest.fixture(scope="module")
@@ -70,6 +72,43 @@ def test_contact_registry_saves_company_people_and_deactivation_via_api(app, wor
         updated = workspace.customer(saved.entity_id)
         assert updated.inactive
         assert updated.contacts[0].inactive
+    finally:
+        page.close()
+
+
+def test_contact_folder_move_is_optional_and_uses_the_saved_workspace_name(app, workspace, tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
+    root = document_store.setup_document_root(tmp_path / "Documents")
+    saved = workspace.save_customer(Customer(name="Original", customer_code="EX"), as_new=True)
+    old = workspace.record_folder(CUSTOMER, saved.entity_id, create=True)
+    (root / old / "note.txt").write_text("keep", encoding="utf-8")
+    answers = iter((QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes))
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: next(answers))
+    page = ContactRegistryPage(workspace)
+    try:
+        wait_for(app, page)
+        page.records.setCurrentItem(page.records.topLevelItem(0))
+        page.open_selected()
+        wait_for(app, page)
+        page.fields["name"].setText("Renamed")
+        with monkeypatch.context() as patch:
+            patch.setattr(ApiClient, "document_root_setting", lambda *_: pytest.fail("Desktop folder lookup"))
+            page.save()
+            wait_for(app, page)
+        assert workspace.customer(saved.entity_id).name == "Renamed"
+        assert workspace.record_folder(CUSTOMER, saved.entity_id) == old
+        opened = []
+        monkeypatch.setattr(contact_registry, "open_local", lambda path: opened.append(path) or True)
+        page.open_documents()
+        wait_for(app, page)
+        assert opened == [root / old] and not (root / "100 CUSTOMERS/EX - Renamed").exists()
+        monkeypatch.setattr(ApiClient, "document_root_setting", lambda *_: pytest.fail("Desktop folder lookup"))
+        page.fields["customer_code"].setText("NEW")
+        page.save()
+        wait_for(app, page)
+        new = workspace.record_folder(CUSTOMER, saved.entity_id)
+        assert new == "100 CUSTOMERS/NEW - Renamed" and not (root / old).exists()
+        assert (root / new / "note.txt").read_text(encoding="utf-8") == "keep"
     finally:
         page.close()
 

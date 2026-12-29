@@ -14,13 +14,16 @@ from tkinter import filedialog, messagebox, ttk
 from .database import (
     DatabaseError,
     DatabaseRegistry,
+    RetiredWorkspace,
     WORKSPACE_ID_KEY,
     assign_new_workspace_id,
     configure_database,
     connect_existing,
+    create_database_file,
     ensure_workspace_id,
     has_suite_schema,
     initialize_database,
+    require_active_workspace,
 )
 from .file_field import register_file_drop, single_file_from_drop
 from .gui_helpers import center_window
@@ -52,6 +55,8 @@ def check_database(
             return "Ready", "SQLite quick check passed; opening checks the database again."
         finally:
             connection.close()
+    except RetiredWorkspace as error:
+        return "Retired", str(error)
     except (OSError, DatabaseError) as error:
         return "Unavailable", str(error)
     except sqlite3.Error as error:
@@ -270,10 +275,11 @@ class DatabasePicker:
 
     def _attach(self, path: Path, is_new: bool = False) -> None:
         path = path.expanduser().resolve()
-        if not path.is_file():
-            messagebox.showerror("Database not found", f"The selected file does not exist:\n{path}", parent=self.window)
-            return
         try:
+            if not path.is_file():
+                require_active_workspace(path)
+                messagebox.showerror("Database not found", f"The selected file does not exist:\n{path}", parent=self.window)
+                return
             connection = connect_existing(path)
             try:
                 integrity = connection.execute("PRAGMA quick_check").fetchone()
@@ -296,6 +302,9 @@ class DatabasePicker:
                 connection.commit()
             finally:
                 connection.close()
+        except RetiredWorkspace as error:
+            messagebox.showerror("Workspace retired", str(error), parent=self.window)
+            return
         except (OSError, sqlite3.Error, DatabaseError) as error:
             messagebox.showerror(
                 "Unable to open database", f"{error}\n\nThe database was not opened. "
@@ -401,6 +410,7 @@ class DatabasePicker:
         target_connection = None
         copy_error: Exception | None = None
         try:
+            require_active_workspace(target)
             if not source.is_file():
                 raise DatabaseError(f"The selected workspace does not exist: {source}")
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -478,15 +488,8 @@ class DatabasePicker:
             )
             return
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            connection = sqlite3.connect(path)
-            try:
-                initialize_database(connection)
-                connection.commit()
-            finally:
-                connection.close()
+            path = create_database_file(path)
         except (OSError, sqlite3.Error, DatabaseError) as error:
-            path.unlink(missing_ok=True)
             messagebox.showerror("Unable to create database", str(error), parent=self.window)
             return
         self._attach(path, is_new=True)

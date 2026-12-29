@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QItemSelectionModel, QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QPushButton, QTableWidget
 
 from customer_registry.customer_model import Customer
 from erp_api.client import (
@@ -125,6 +125,20 @@ def test_metrology_inventory_calibration_history_and_admin_guard(app, workspace,
         attached = store.attach_calibration_certificate(event.id, pdf)
         assert attached.certificate_path.startswith("400 QUALITY/CALIBRATION CERTIFICATES/")
         assert (root / attached.certificate_path).is_file()
+
+        def view_certificate(dialog):
+            dialog.findChild(QTableWidget).selectRow(0)
+            next(button for button in dialog.findChildren(QPushButton) if button.text() == "View PDF").click()
+            return QDialog.DialogCode.Accepted
+
+        opened = []
+        monkeypatch.setattr(ApiClient, "document_root_setting", lambda *_: pytest.fail("Desktop folder lookup"))
+        monkeypatch.setattr(metrology_library, "open_document", lambda _parent, _title, path, _what: opened.append(path))
+        monkeypatch.setattr(QDialog, "exec", view_certificate)
+        page._show_history([attached])
+        wait_for(app, page)
+        assert len(opened) == 1 and root not in opened[0].parents
+        assert opened[0].read_bytes() == pdf.read_bytes()
 
         admin = MetrologyLibraryPage(client, access=Access(permissions=frozenset({ADMIN_PERMISSION})))
         try:

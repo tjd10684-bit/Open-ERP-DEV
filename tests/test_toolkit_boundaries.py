@@ -97,6 +97,7 @@ import importlib, pathlib, pkgutil, sys, tempfile
 for name in ("tkinter", "master_front_end", "master_qt", "PySide6"):
     sys.modules[name] = None
 import erp_api
+import qms_common.workspace_backup
 for module in pkgutil.walk_packages(erp_api.__path__, "erp_api."):
     if module.name != "erp_api.schedule_preview":
         importlib.import_module(module.name)

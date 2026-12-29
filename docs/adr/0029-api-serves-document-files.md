@@ -1,6 +1,6 @@
 # ADR 0029: The Open ERP API serves the document folder
 
-**Status:** Accepted; phases 1 through 3 built on the work branch, phase 4 in progress
+**Status:** Accepted; phases 1 through 4 implemented. Live data migration has not started.
 **Date:** 2026-12-26
 **Builds on:** ADR 0020 (app-managed document storage), ADR 0025 (one API for every client)
 **Replaces:** the network-share option in HANDOFF's "Decide file security"
@@ -35,7 +35,7 @@ it either. The API already checks every request and records every change.
    `.open-erp-recycle` area and are kept for 90 days. Putting one back is done by hand for now.
 5. **Audit.** On a server, every change is recorded as the signed-in person in the same
    transaction; if the record can't be written, the change isn't made. Downloads are recorded only
-   for finance and employee files.
+   for finance, employee and Sales files.
 
 Files are limited to 500 MB. An added file never replaces another: a taken name gets `-02`, `-03`.
 
@@ -76,6 +76,12 @@ Files are limited to 500 MB. An added file never replaces another: a taken name 
     PO, job or contact. Only after confirmation may it recycle the inbox original, and only
     if both the original and the filed copy still match that version. A failed filing or
     a newer scan must not lose the original.
+11. **Sales stays with the customer ID.** Use `Sales/<customer folder>` in the document
+    root, separate from `100 CUSTOMERS`. The existing `sales_customer` tag identifies the
+    folder even after a rename. Browse and edit through the file routes. Export the saved
+    default Word notes, or populate a template on the host if absent. Neither browsing nor
+    exporting creates a workspace file. A separate [verified transfer](../postgresql-server.md#copy-legacy-sales-files)
+    copies legacy folders; never serve the database directory.
 
 ## Rollout
 
@@ -83,20 +89,28 @@ Files are limited to 500 MB. An added file never replaces another: a taken name 
 2. **Done (2026-12-26):** the Qt record file lists: Part Builder drawings, PO Builder customer
    documents, Job Builder job documents and Employee Registry files (`master_qt.document_panel`,
    `master_qt.opened_files`).
-3. **Done on the work branch:** generated documents and the Qt Shop Board card's document
+3. **Implemented:** generated documents and the Qt Shop Board card's document
    list (decisions 6 and 8). The frozen Tk screens keep their own packet dialog.
-4. **In progress:** the rest, one area at a time. Done: material certificates
+4. **Implemented:** material certificates
    (registering, New Material Line, Open PDF and Material Label go through the API; labels are
    filed in a `Labels` folder beside the certificate, which Material Library may write).
    Quality Builder step 1 is built: the API opens, prepares and saves job workbooks, including
    traveler sync, certificate attachments, production counts and Material Recall links.
-   Step 2 is built on the work branch: reusable plans, filling waiting jobs, drawings and images.
-   Step 3 is tested on the same branch: full and summary inspection reports and asset lists.
-   Shop Board drawing lookup and PO supporting files are tested on that branch too. The Qt
+   Step 2 covers reusable plans, filling waiting jobs, drawings and images.
+   Step 3 covers full and summary inspection reports and asset lists.
+   Shop Board drawing lookup and PO supporting files use the API too. The Qt
    line actions upload through the PO's existing file routes before recording the change.
-   Finance files and Document Inbox (decisions 9 and 10) are tested on the work branch.
-   Areas left: Part Builder's Save As drawing copy, Folder Cleanup, Crystal Ball reports
-   and folder moves after renames.
+   Finance files and Document Inbox use the file service (decisions 9 and 10).
+   Part Builder's Save As checks drawing versions before saving and copies the selected
+   versions on the host after the new build is saved. No drawing bytes pass through the PC.
+   For Folder Cleanup and Crystal Ball reports, the API host scans,
+   deletes and flags folders (Admin only, audited), files each pricing analysis as a new
+   PDF/JSON pair, and returns stock labels without filing them.
+   Metrology opens a downloaded copy of each calibration PDF. After a contact, part, PO
+   or traveler save, the host can offer a folder move. Only a confirmed, still-current
+   offer may move the folder. The host checks permissions across the tree and updates
+   nested record links, Material Recall workbook paths and the audit together. Declining
+   leaves the existing folder linked; a failed move does not undo the record save.
 5. Copy the Drive tree to the server, check every file's hash, and retire the Drive copy.
 
 ## Consequences
@@ -106,10 +120,10 @@ Files are limited to 500 MB. An added file never replaces another: a taken name 
 - Editing is "open a copy, send it back". An unsent copy exists only on that PC; closing a
   workspace with unsent changes asks first.
 - A server workspace's folder can't be browsed in File Explorer from a PC.
-- Server documents need their own backup; the nightly timer covers the database only.
+- The default nightly timer covers the database only. Use the [paired backup](../linux-server-install.md#optional-local-restic-backup)
+  or arrange coordinated protection for the database and document folder.
 - Job details, counts and recovered results use version checks. Routine measurement saves
   replace the whole job without a version check: use one measuring station per job at a time.
-- Until phase 4 is complete, actions not yet moved still use the PC's folder. Opening a
-  waiting job also checks for a matching plan on the API host. **Load Job**, **Load Plan**
+- Opening a waiting job also checks for a matching plan on the API host. **Load Job**, **Load Plan**
   and Material Recall's **Rebuild Index** see only the workspace's folder; they do not import
   workbooks from a PC.

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
 import sqlite3
 import stat
+from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -17,7 +20,7 @@ from qms_common.database import open_connection, begin_write, table_columns, tab
 from qms_common.document_cleanup import ensure_schema
 from qms_common.document_store import (
     CUSTOMERS_FOLDER, FOLDER_TAG_NAME, ROOT_MARKER_NAME, DocumentStoreError, FolderTag,
-    current_document_root, read_folder_tag, read_root_marker, resolve_link,
+    current_document_root, file_sha256, is_system_file, read_folder_tag, read_root_marker, resolve_link,
     sanitize_component, to_relative, write_folder_tag,
 )
 from qms_common.record_folders import PART_BUILD, ensure_schema as ensure_folder_schema
@@ -37,6 +40,9 @@ class CleanupCandidate:
     eligible: bool = False
     reason: str = ""
     deleted_at: str = ""
+    version: str = ""
+    contents: tuple[str, ...] = ()
+    size: int = 0
 
     @property
     def status(self) -> str:
@@ -91,6 +97,40 @@ def _safe_folder(root: Path, folder: Path) -> None:
 
 def _raise_walk_error(error: OSError) -> None:
     raise error
+
+
+def _review(root: Path, candidate: CleanupCandidate) -> CleanupCandidate:
+    """Bind the review to this revision and the whole tree, not just the displayed files."""
+    folder = candidate.path
+    digest = hashlib.sha256(json.dumps([
+        candidate.root_id, folder.relative_to(root).as_posix(), candidate.part_id, candidate.deleted_at,
+    ]).encode())
+    contents: list[str] = []
+    size = 0
+    for directory, subfolders, files in os.walk(folder, onerror=_raise_walk_error):
+        parent = Path(directory)
+        subfolders.sort()
+        for name in (*subfolders, *sorted(files)):
+            path = parent / name
+            _check_node(path)
+            relative = path.relative_to(folder)
+            info = path.stat()
+            if stat.S_ISDIR(info.st_mode):
+                version = "directory"
+            elif stat.S_ISREG(info.st_mode):
+                version = file_sha256(path)
+                if not any(is_system_file(part) for part in relative.parts):
+                    contents.append(relative.as_posix())
+                    size += info.st_size
+            else:
+                raise DocumentStoreError(f"Cleanup cannot review this file:\n{path}")
+            digest.update(json.dumps([relative.as_posix(), version]).encode())
+    return replace(candidate, version=digest.hexdigest(), contents=tuple(sorted(contents, key=str.casefold)), size=size)
+
+
+def _check_review(root: Path, candidate: CleanupCandidate) -> None:
+    if not candidate.version or _review(root, candidate).version != candidate.version:
+        raise DocumentStoreError("The folder changed since the scan. Refresh Folder Cleanup and review it again.")
 
 
 def _tag(folder: Path) -> FolderTag | None:
@@ -260,16 +300,31 @@ def _check_candidate(
             raise DocumentStoreError("Inspection workbooks now exist here; review this folder manually.")
 
 
+def _inventory(connection: sqlite3.Connection | None, root_id: str) -> dict:
+    if connection is None:
+        return desktop_api.current()._get("/v1/documents/cleanup", {"root_id": root_id})
+    return cleanup_inventory(connection, root_id)
+
+
+def _orphan_part_id(root: Path, folder: Path, tag: FolderTag | None, live_ids: set[str]) -> str | None:
+    """An orphan's ID, an empty ID for an untagged revision, or None outside the scan's scope."""
+    if tag is not None:
+        return tag.record_id if tag.record_type == PART_BUILD and tag.record_id not in live_ids else None
+    parts = folder.relative_to(root).parts
+    revision = folder.name.removeprefix(ORPHAN_PREFIX)
+    if (len(parts) == 5 and parts[0] == CUSTOMERS_FOLDER and parts[2] == "PARTS"
+            and (revision.startswith("REV ") or revision == "NO REV")):
+        return ""
+    return None
+
+
 def scan(root: Path) -> list[CleanupCandidate]:
     """No renames or file deletion: discover known deletions and standard-layout orphans."""
     root = root.resolve()
     root_id = root_identity(root)
     candidates: dict[Path, CleanupCandidate] = {}
     with _cleanup_session() as connection:
-        inventory = (
-            desktop_api.current()._get("/v1/documents/cleanup", {"root_id": root_id})
-            if connection is None else cleanup_inventory(connection, root_id)
-        )
+        inventory = _inventory(connection, root_id)
         live_ids = set(inventory["live_ids"])
         for row in inventory["deleted"]:
             folder = resolve_link(row["folder_path"], root)
@@ -281,6 +336,7 @@ def scan(root: Path) -> list[CleanupCandidate]:
             )
             try:
                 _check_candidate(connection, root, candidate, deleting=True)
+                candidate = _review(root, candidate)
             except (OSError, DocumentStoreError) as error:
                 candidate = CleanupCandidate(folder, root_id, candidate.part_id, False, str(error), candidate.deleted_at)
             candidates[folder] = candidate
@@ -295,35 +351,31 @@ def scan(root: Path) -> list[CleanupCandidate]:
             if folder in candidates:
                 continue
             tag = _tag(folder) if FOLDER_TAG_NAME in files else None
-            relative = folder.relative_to(root)
-            # Standard layout is customer/PARTS/part/revision below 100 CUSTOMERS.
-            standard_revision = (
-                len(relative.parts) == 5 and relative.parts[0] == CUSTOMERS_FOLDER
-                and relative.parts[2] == "PARTS"
-                and (folder.name.removeprefix(ORPHAN_PREFIX).startswith("REV ")
-                     or folder.name.removeprefix(ORPHAN_PREFIX) == "NO REV")
-            )
-            if tag is not None:
-                if tag.record_type != PART_BUILD or tag.record_id in live_ids:
-                    continue
-                part_id = tag.record_id
-            elif standard_revision:
-                part_id = ""
-            else:
+            part_id = _orphan_part_id(root, folder, tag, live_ids)
+            if part_id is None:
                 continue
             candidate = CleanupCandidate(folder, root_id, part_id, False, "No recorded deletion; manual review only")
             try:
                 _check_candidate(connection, root, candidate, deleting=False)
             except DocumentStoreError:
                 continue
-            candidates[folder] = candidate
+            candidates[folder] = _review(root, candidate)
     return sorted(candidates.values(), key=lambda candidate: str(candidate.path).casefold())
 
 
-def delete_folder(root: Path, candidate: CleanupCandidate) -> None:
-    """Revalidate a specific confirmed target; never remove parent folders."""
+def delete_folder(
+    root: Path, candidate: CleanupCandidate, *, record: Callable[[sqlite3.Connection], None] | None = None,
+) -> None:
+    """Revalidate a specific confirmed target; never remove parent folders.
+
+    ``record(connection)`` writes an audit entry in the same transaction, before anything is removed.
+    """
+    root = root.resolve()
     with _cleanup_session(write=True) as connection:
-        _check_candidate(connection, root.resolve(), candidate, deleting=True)
+        _check_candidate(connection, root, candidate, deleting=True)
+        if record is not None and connection is not None:
+            record(connection)
+        _check_review(root, candidate)
         shutil.rmtree(candidate.path)
         if connection is None:
             desktop_api.current()._put("/v1/documents/cleanup/deleted", {
@@ -341,13 +393,24 @@ def mark_cleaned(connection: sqlite3.Connection, root_id: str, part_id: str, del
     )
 
 
-def rename_orphan(root: Path, candidate: CleanupCandidate) -> Path:
-    """Prefix a reviewed orphan without overwriting or making it deletion-eligible."""
-    if candidate.eligible:
+def rename_orphan(
+    root: Path, candidate: CleanupCandidate, *, record: Callable[[sqlite3.Connection], None] | None = None,
+) -> Path:
+    """Prefix a reviewed orphan without overwriting or making it deletion-eligible; ``record`` as in
+    ``delete_folder``."""
+    if candidate.eligible or candidate.deleted_at:
         raise DocumentStoreError("Recorded deletions should be reviewed in the deletion list.")
+    root = root.resolve()
     with _cleanup_session(write=True) as connection:
-        _check_candidate(connection, root.resolve(), candidate, deleting=False)
+        _check_candidate(connection, root, candidate, deleting=False)
+        inventory = _inventory(connection, candidate.root_id)
+        part_id = _orphan_part_id(root, candidate.path, _tag(candidate.path), set(inventory["live_ids"]))
+        if part_id != candidate.part_id or any(
+            resolve_link(row["folder_path"], root) == candidate.path for row in inventory["deleted"]
+        ):
+            raise DocumentStoreError("This folder is not a current orphan candidate. Refresh Folder Cleanup.")
         if candidate.path.name.startswith(ORPHAN_PREFIX):
+            _check_review(root, candidate)
             return candidate.path
         destination = candidate.path.with_name(ORPHAN_PREFIX + candidate.path.name)
         if os.path.lexists(destination):
@@ -356,6 +419,9 @@ def rename_orphan(root: Path, candidate: CleanupCandidate) -> Path:
             "root_id": candidate.root_id, "part_id": candidate.part_id,
             "old_link": to_relative(root, candidate.path), "link": to_relative(root, destination),
         }
+        if record is not None and connection is not None:
+            record(connection)
+        _check_review(root, candidate)
         candidate.path.rename(destination)
         if connection is None:
             desktop_api.current()._put("/v1/documents/cleanup/renamed", request)
