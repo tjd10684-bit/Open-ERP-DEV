@@ -5,7 +5,7 @@ title = "Orientation"
 section = "Getting Started"
 prepare = "part"
 intro = """
-Open ERP 0.4.8 opens in the Qt desktop client. The sidebar groups the workflow screens, and the
+Open ERP 0.4.9 opens in the Qt desktop client. The sidebar groups the workflow screens, and the
 ribbon holds workspace, appearance, module and help commands. Follow a part build from quoting
 and ordering through traveler review, inspection and invoicing. Pages that still show the
 earlier interface are marked Legacy Tk.

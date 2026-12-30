@@ -559,7 +559,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   passed the API tests; `tests/test_linux_server_kit.py` keeps the kit in step with the code.
   The first real install, with a training copy, followed it on 2026-12-25. Use v0.4.5 or newer for the kit.
   The guide's "Known limits" lists what it does not cover yet.
-- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.8)
+- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.9)
   to every tester; 0.3.0 (Tk) stays available for rollback. Tk stays frozen until removal.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
   publishing. The workspace chooser remains available, so select a training
@@ -596,7 +596,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The startup workspace chooser (owner-requested, 2026-12-23) lists workspaces by file name with
   Employee # first; **Open Existing...** carries Create Local and Example under its arrow, and
   right-click removes a list entry. It has no parent window, so it gets its own taskbar button.
-- **Latest validation:** The 0.4.8 release suite on 2026-12-28, on the owner's programming PC,
+- **Latest validation:** The 0.4.9 release suite on 2026-12-30, on the owner's programming PC
+  (Python 3.14.7 from the pins), passed **all 4,399 tests in 25 groups** with `--workers 2`,
+  none failed; 2 optional Restic/rclone tests skipped. The version bump and release notes came
+  after it and passed their targeted tests.
+  The 0.4.8 release suite on 2026-12-28, on the owner's programming PC,
   passed **all 4,240 tests in 25 groups** with the default 6 workers in 4 min 10 s, none
   skipped. This includes the connection-code route, per-server trust and the Qt code dialogs.
   The 0.4.7 release suite on 2026-12-27 passed **all 4,224 tests

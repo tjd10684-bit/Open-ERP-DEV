@@ -83,6 +83,36 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.4.9
+
+**Back up the database and document folder separately, save your work and close Open ERP
+before installing. Update the server first if you use one, then update all PCs sharing a
+workspace together.** Material Recall adds a table to the workspace, and 0.4.8 can't tell
+that a newer version upgraded it, so don't go back to 0.4.8 on a workspace 0.4.9 has
+opened. Use only one PC at a time for a shared SQLite file, and let Drive finish syncing
+before switching PCs.
+
+- **Material Recall.** In Material Planner, scan or choose a Material Library certificate to
+  list every job that used it: Quality Builder jobs, saw scans and planned material, one row
+  per job, with the job and the certificate PDF a click away. Quality Builder's **Save Job**
+  records each job's certificate; **Rebuild Index** reads older job workbooks once.
+- **Documents are filed for you.** Quotes, cut sheets, tool build sheets, invoices, packing
+  labels, travelers and document packets are made by Open ERP and saved in the document
+  folder. If that folder can't be used, you may save an unfiled copy on your PC instead.
+  Material labels are filed in a Labels folder beside their certificate.
+- **Another customer's part.** Quote Builder and PO Builder explain why a part build from
+  another customer can't be used, and offer to switch the record's customer while it has no
+  lines.
+- **Private server pilot, not for production.** Signed in to a server, the PC no longer needs
+  the shop's document folder for Quality Builder jobs, certificates, inspection plans and
+  reports, Shop Board documents, PO and Finance files, the Document Inbox, Part Builder's
+  **Save As** drawing copies, Folder Cleanup, Crystal Ball reports, calibration PDFs and Sales
+  documents. The server and the PC also check each other's version at sign-in: an older PC is
+  offered the update, and a PC newer than its server offers to install the release that
+  matches it. Administrators see which newer versions tried to sign in. Read
+  [Updating Open ERP](../docs/linux-server-install.md#updating-open-erp) first.
+- The 0.4.6 precautions below still apply.
+
 ### Version 0.4.8
 
 **Back up the database and document folder separately, save your work and close Open ERP

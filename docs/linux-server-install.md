@@ -54,7 +54,7 @@ PostgreSQL 17: the open_erp database
   [first power-on checks](./shop-server-hardware.md#first-power-on-checks).
 - A USB stick of 4 GB or more for the Ubuntu installer, and a Windows PC on the shop network.
 - **The same Open ERP version as the desktops.** Install the same version on the server and
-  the PCs, and update them together, server first. Versions newer than 0.4.8 check each
+  the PCs, and update them together, server first. 0.4.9 and newer check each
   other's contract number: a PC the server can't serve is refused at sign-in with a message
   naming the side to update ([Updating Open ERP](#updating-open-erp)). 0.4.8 and older don't
   check, so a mismatch there can fail in confusing ways. Version 0.4.4 and older don't include
@@ -201,7 +201,7 @@ The repository is public, so no GitHub login is needed. The last command lists t
 versions, newest first. Switch to the desktops' version, for example:
 
 ```bash
-sudo git checkout v0.4.8
+sudo git checkout v0.4.9
 ls packaging/linux
 ```
 
@@ -214,7 +214,8 @@ here: the code belongs to the administrator, and git refuses to work on it other
 If a PC runs Open ERP from the source code rather than the installer, use its commit instead of
 a version name: `git log -1 --format=%h` in that PC's code folder shows it, for example
 `61e366f`, and `sudo git checkout 61e366f` switches the server to it. Version 0.4.6 is the
-first with the document service, and 0.4.8 the first with connection codes (step 9).
+first with the document service, 0.4.8 the first with connection codes (step 9) and 0.4.9 the
+first with the version check.
 
 Now create the server's own Python and install the server parts, still in `/opt/open-erp/code`:
 
@@ -448,9 +449,9 @@ trial (see below).
 > current source, Qt also uses the server for generated documents, material certificates,
 > Quality Builder, Shop Board PDFs, PO supporting files, Finance attachments, Document
 > Inbox, Part Builder's Save As drawing copy, Folder Cleanup, Crystal Ball reports, calibration
-> PDF viewing, confirmed record-folder moves and Sales documents (`sales-documents` in `/health`). Do not
-> assume the 0.4.8 installer includes those changes. Skip actions not yet moved in your
-> versions, including Folder Cleanup on 0.4.8:
+> PDF viewing, confirmed record-folder moves and Sales documents (`sales-documents` in `/health`). The
+> 0.4.9 installer includes those changes; 0.4.8 and older don't. With an older installer, skip
+> actions not yet moved in your versions, including Folder Cleanup on 0.4.8:
 > the PC can still find and change the shop's **real** folder even during a trial.
 
 ## 9. Make the HTTPS certificate
@@ -1181,7 +1182,7 @@ PC expects the newer server's features (its file lists say "... are unavailable:
 older server). The 0.4.5 desktop can sign in to a 0.4.6 server but still looks for job documents
 on the PC; the server's file lists need 0.4.6 or newer on the desktops too.
 
-From the version after 0.4.8, the server and the desktops check each other at sign-in:
+From 0.4.9, the server and the desktops check each other at sign-in:
 
 - **A desktop too old for the server** is refused and offered the update.
 - **A desktop newer than the server** holds its own updates. If it is already installed, the
@@ -1195,14 +1196,14 @@ From the version after 0.4.8, the server and the desktops check each other at si
   (History records who skipped it). A later version shows a new message, and updating the
   server clears it.
 
-Replace `v0.4.8` below with the desktops' version (or commit) before updating:
+Replace `v0.4.9` below with the desktops' version (or commit) before updating:
 
 ```bash
 sudo systemctl start open-erp-backup
 sudo systemctl stop open-erp-api
 cd /opt/open-erp/code
 sudo git fetch --tags
-sudo git checkout v0.4.8
+sudo git checkout v0.4.9
 sudo /opt/open-erp/venv/bin/pip install -c packaging/linux/server-constraints.txt setuptools
 sudo /opt/open-erp/venv/bin/pip install --no-build-isolation -r packaging/linux/server-requirements.txt
 sudo cp packaging/linux/open-erp-api.service packaging/linux/open-erp-backup.service packaging/linux/open-erp-backup.timer /etc/systemd/system/
@@ -1292,4 +1293,4 @@ not PostgreSQL's.
   make the old Drive tree read-only. Old builds do not understand the retirement markers.
 - **Nightly backups are database-only by default.** The optional paired job in step 14
   passed a small training rehearsal, but is local only and still needs a full recovery drill.
-- **The version check needs versions newer than 0.4.8 on both sides** (see [Updating Open ERP](#updating-open-erp)).
+- **The version check needs 0.4.9 or newer on both sides** (see [Updating Open ERP](#updating-open-erp)).
