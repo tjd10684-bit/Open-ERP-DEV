@@ -333,9 +333,8 @@ SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     ("POST", "/v1/documents/cleanup/check"): _on(ADMIN),
     ("PUT", "/v1/documents/cleanup/deleted"): _on(ADMIN),
     ("PUT", "/v1/documents/cleanup/renamed"): _on(ADMIN),
-    # Shop-wide settings: every role reads the idle timeout and the Schedule's users the To Do
-    # settings; only the Admin role changes them.
-    ("GET", "/v1/settings/timeout"): SERVER_MODULES,
+    # Setup registers the idle timeout read for business roles and IT-only accounts.
+    # Only the Admin role changes these settings.
     ("PUT", "/v1/settings/timeout"): _on(ADMIN),
     ("GET", "/v1/settings/todo"): _on(SCHEDULE),
     ("PUT", "/v1/settings/todo"): _on(ADMIN),
@@ -406,7 +405,6 @@ SHOP_FLOOR_VIEWS: dict[tuple[str, str], dict[str, object]] = {
         ("GET", "/v1/documents/folder"),
         ("PUT", "/v1/documents/folder"),
         ("PUT", "/v1/documents/move"),
-        ("GET", "/v1/settings/timeout"),
         ("GET", "/v1/settings/todo"),
     )},
 }

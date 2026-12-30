@@ -43,7 +43,8 @@ def test_shop_wide_settings_and_folder_cleanup_are_for_the_admin_role(auth_api_u
     for client in (shop, office, boss):
         assert client.timeout_minutes() == 60
         assert client.todo_settings() == boss.todo_settings()
-    for client in (shop, office):
+    # The setup-only account must lock after the same interval without getting business permissions.
+    for client in (shop, office, owner):
         for method, path, body in ADMIN_ONLY:
             assert raw_request(url, method, path, token=client._token, body=body)[0] == 403, (method, path)
 
@@ -52,6 +53,8 @@ def test_shop_wide_settings_and_folder_cleanup_are_for_the_admin_role(auth_api_u
     boss.save_todo_settings(replace(boss.todo_settings(), po_days=21))
     boss.save_margin_limits(MarginLimits(Decimal("0.12"), Decimal("0.35")))
     assert shop.timeout_minutes() == 30
+    assert owner.timeout_minutes() == 30
+    assert raw_request(url, "GET", "/v1/settings/todo", token=owner._token)[0] == 403
     assert shop.todo_settings().po_days == 21
     assert office.crystal_ball_margin_limits() == MarginLimits(Decimal("0.12"), Decimal("0.35"))
 

@@ -6,19 +6,20 @@ supplies the Material Design icons.
 """
 
 import json
-from collections.abc import Iterable
 
 from PySide6.QtCore import QRect, QRectF, QSettings, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QFrame, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 import qtawesome  # after PySide6, so QtAwesome's qtpy layer binds to the same Qt
 
-from master_front_end.module_registry import GROUPS, ModuleEntry
-
 from .widgets import SlideAnimation
 
 
+# A module label switches pages; a menu action opens its tool over the current page.
+NavigationItems = dict[str, str | QAction]
+ADMINISTRATION = "Administration"
+IT_SYSTEMS = "IT & Systems"
 EXPANDED_WIDTH = 260
 RAIL_WIDTH = 56
 MARGIN = 8
@@ -37,6 +38,8 @@ GROUP_ICONS = {
     "Planning & Reports": "mdi6.chart-timeline-variant",
     "Business Operations": "mdi6.briefcase-outline",
     "Quality & Tooling": "mdi6.check-decagram-outline",
+    ADMINISTRATION: "mdi6.account-cog-outline",
+    IT_SYSTEMS: "mdi6.server-network",
 }
 FALLBACK_ICON = "mdi6.application-outline"
 CHEVRON_ICON = "mdi6.chevron-down"
@@ -108,7 +111,8 @@ class NavigationButton(QAbstractButton):
             icon = self.sidebar.icon(self.icon_name, "select_bg" if self.active else "fg")
             icon.paint(painter, QRect(ICON_X, middle - ICON_SIZE // 2, ICON_SIZE, ICON_SIZE))
         painter.setFont(self.font())
-        painter.setPen(QColor(colors["select_fg" if selected else "fg"]))
+        text_role = "select_fg" if selected else "fg"
+        painter.setPen(QColor(colors[text_role if self.isEnabled() else "disabled_fg"]))
         text_width = painter.fontMetrics().horizontalAdvance(self.label)
         painter.drawText(QRect(TEXT_X, 0, text_width + 2, self.height()), Qt.AlignmentFlag.AlignVCenter, self.label)
         if is_group:
@@ -203,13 +207,24 @@ class GroupDrawer(QWidget):
 class NavigationGroup(QWidget):
     """A group header and the drawer of module links it slides open."""
 
-    def __init__(self, sidebar: "NavigationSidebar", name: str, entries: list[ModuleEntry]) -> None:
+    def __init__(self, sidebar: "NavigationSidebar", name: str, entries: NavigationItems) -> None:
         super().__init__()
         self.name = name
         self.expanded = False
         self.header = NavigationButton(sidebar, name, GROUP_HEIGHT, GROUP_ICONS.get(name, FALLBACK_ICON))
-        self.drawer = GroupDrawer([NavigationButton(sidebar, entry.label, MODULE_HEIGHT) for entry in entries])
-        self.buttons = {entry.module_id: button for entry, button in zip(entries, self.drawer.buttons)}
+        self.buttons: dict[str, NavigationButton] = {}
+        for key, item in entries.items():
+            label = item.iconText() if isinstance(item, QAction) else item
+            button = NavigationButton(sidebar, label, MODULE_HEIGHT)
+            if isinstance(item, QAction):
+                button.setEnabled(item.isEnabled())
+                button.setToolTip(item.toolTip())
+                item.enabledChanged.connect(button.setEnabled)
+                button.clicked.connect(item.trigger)
+            else:
+                button.clicked.connect(lambda _checked=False, module_id=key: sidebar.moduleSelected.emit(module_id))
+            self.buttons[key] = button
+        self.drawer = GroupDrawer(list(self.buttons.values()))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -259,7 +274,7 @@ class NavigationSidebar(QWidget):
     saveFailed = Signal()
 
     def __init__(
-        self, modules: Iterable[ModuleEntry], settings: QSettings, colors: dict[str, str],
+        self, groups: dict[str, NavigationItems], settings: QSettings, colors: dict[str, str],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -277,18 +292,14 @@ class NavigationSidebar(QWidget):
         menu_layout.setSpacing(SPACING)
         self.groups: dict[str, NavigationGroup] = {}
         self.buttons: dict[str, NavigationButton] = {}
-        entries = list(modules)
         always_open = self._saved_always_open()
-        for name in GROUPS:
-            members = [entry for entry in entries if entry.group == name]
+        for name, members in groups.items():
             if not members:
                 continue
             group = NavigationGroup(self, name, members)
             group.set_always_open(name in always_open)
             group.header.clicked.connect(lambda _checked=False, group=group: self._group_clicked(group))
             group.header.doubleClicked.connect(lambda group=group: self._group_double_clicked(group))
-            for module_id, button in group.buttons.items():
-                button.clicked.connect(lambda _checked=False, module_id=module_id: self.moduleSelected.emit(module_id))
             self.buttons.update(group.buttons)
             self.groups[name] = group
             menu_layout.addWidget(group)
@@ -313,7 +324,7 @@ class NavigationSidebar(QWidget):
         self.width_animation.set_expanded(self.expanded, animate=False)
         self._width_changed(self.width_animation.currentValue())
         if self.expanded:
-            self._open_group(None, animate=False)
+            self._open_group(self._current_group(), animate=False)
         self._describe_toggle()
 
     @property
@@ -370,6 +381,8 @@ class NavigationSidebar(QWidget):
             group.set_expanded(group is target or group.always_open, animate)
 
     def _current_group(self) -> NavigationGroup | None:
+        if self.current_module_id is None:
+            return next(iter(self.groups.values()), None)
         return next((group for group in self.groups.values() if self.current_module_id in group.buttons), None)
 
     def _group_clicked(self, group: NavigationGroup) -> None:

@@ -81,17 +81,19 @@ def main() -> int:
             except (ApiError, OSError, ValueError) as error:
                 logger.warning("Could not load the company profile for the window icon; using the default: %s", error)
             window = MasterQtShell(session.access, session=session)
-            from .quality_builder import start_measurement_helpers
+            if window.modules:
+                from .quality_builder import start_measurement_helpers
 
-            start_measurement_helpers()
-            measurements_started = True
+                start_measurement_helpers()
+                measurements_started = True
         window.show()
         if not args.layout:
             window.update_checker.schedule_startup()
-            window.cpi_startup.schedule_startup()
-            QTimer.singleShot(500, window.offer_drafts)
-            QTimer.singleShot(1000, lambda: window.show_todo(automatic=True))
-            window.start_cleanup_reminders()
+            if window.modules:
+                window.cpi_startup.schedule_startup()
+                QTimer.singleShot(500, window.offer_drafts)
+                QTimer.singleShot(1000, lambda: window.show_todo(automatic=True))
+                window.start_cleanup_reminders()
         return app.exec()
     except Exception as error:  # noqa: BLE001 - unexpected startup errors must be visible in windowed builds.
         log_exception("Unhandled error starting Open ERP", *sys.exc_info())

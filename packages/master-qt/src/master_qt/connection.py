@@ -241,11 +241,13 @@ def connect_private_server(
     session = connect_server(profiles, url, username, password)
     access = session.access
     if access is None:
-        session.client.logout()
-        raise ValueError(
-            "This account has no business role. Use the Tk server setup screen to assign one; "
-            "Qt setup/admin screens are not migrated yet."
-        )
+        if not session.is_admin:
+            session.client.logout()
+            raise ValueError(
+                "This account has no business role. Ask a server administrator to assign one in Server Accounts."
+            )
+        # Setup access is separate from every business permission, including the Admin role.
+        access = Access(session.username, frozenset())
     try:
         drafts = server_draft_folder(session.workspace_id, session.account_id)
     except ValueError:

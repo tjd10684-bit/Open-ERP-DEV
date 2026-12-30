@@ -43,9 +43,10 @@ def register_connection(app: FastAPI) -> None:
 
 
 def register_setup(app: FastAPI) -> None:
-    # Every screen prints the company name and logo, so any account with a role (or admin) may read them.
+    # Business and setup-only desktops both need the workspace icon and idle lock interval.
     readers = APIRouter(dependencies=[Depends(auth.require_role_or_admin)])
     settings.register_company_read(readers)
+    settings.register_timeout_read(readers)
     app.include_router(readers)
 
     router = APIRouter(dependencies=[Depends(auth.require_admin)])

@@ -40,6 +40,11 @@ now asks it for part drawings, PO customer documents, job documents and employee
 for new features and remains available for rollback until the cutover is complete
 ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)).
 
+**Qt development builds after 0.4.9** add two sidebar groups without removing the Database
+or Help menus. **Administration** follows the business Admin role. **IT & Systems** lets
+server setup administrators manage accounts and backups without a business role. Local
+administrators see both groups.
+
 ```
 Open_ERP/
 ├── packages/               # one folder per application module

@@ -1,9 +1,10 @@
 # Installing the Open ERP server on Linux
 
-> **Status: tried once, with a copy of the shop's workspace.** On 2026-12-25 all 15 steps ran on
+> **Status: training only.** On 2026-12-25 all 15 steps ran on
 > the [reference server](./shop-server-hardware.md) (Ubuntu 24.04.5) with a training copy of the
-> workspace and without copying the documents. This guide includes the corrections that install
-> found. The files in [`packaging/linux`](../packaging/linux) are also checked by automated tests
+> workspace and without copying the documents. On 2026-12-30 the training server switched
+> to a [separate profile](#trying-it-out-first) with a fresh database and current documents.
+> The files in [`packaging/linux`](../packaging/linux) are also checked by automated tests
 > on Windows and against a simulated Ubuntu 24.04 install. The shop hasn't switched over yet.
 > Try it first with a **copy** of the shop's workspace while the shop keeps working as usual
 > ([Trying it out first](#trying-it-out-first)), and read the [known limits](#known-limits)
@@ -353,6 +354,12 @@ sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.auth_admin --role ad
 
 Being a setup administrator *and* having the Admin role is what lets this account add everyone
 else from a PC in step 13.
+
+**IT-only accounts (Qt builds after 0.4.9):** in **Database > Server Accounts... > New Account...**,
+enable **Setup administrator** and leave **Role** at **No role** if shown. The technician
+can sign in to **IT & Systems** without opening business modules. Conversely, the business
+**Admin** role alone gives **Administration**, not server setup rights. The 0.4.9 desktop
+still requires a business role.
 
 Then link the account to your employee number. Without the link, records you enter show the
 username instead of your name, and Time Tracker can't open your time. The command asks for the
@@ -914,8 +921,8 @@ not a Google outage, the systemd retry schedule or notification delivery.
 
 ### Optional Backup Status and Retry
 
-**Development option, not installed on the training server.** Rehearse on a disposable
-workspace before using it in the shop. This requires an updated server and Qt client,
+**Available in 0.4.9.** Rehearse on a disposable workspace before using it in the shop.
+This requires an updated server and Qt client,
 the working [paired job](#optional-local-restic-backup) and its 02:30 server-time schedule.
 It sends no monitoring data outside the shop. It cannot warn you if the server is down
 and nobody can sign in.
@@ -987,6 +994,13 @@ grace (04:30 server time), look for a verified run started since 02:30 that day.
 then, yesterday's run is due. A copy started before the due local point was verified
 does not count as covering it. A job waiting for automatic retry is shown separately;
 manual Retry is blocked while a job is queued, running, retrying or cannot be checked.
+
+**Training result (2026-12-30, local only).** The first sign-in warned because there
+was no monitored history, not because the earlier backups failed. One desktop Retry
+started exactly one paired backup. The journal and desktop agreed on verification at
+12:34 EST, and Retry became unavailable as expected. Retention completed, the request
+cleared, the watcher returned to waiting and checked HTTPS passed. Check the next
+unattended 02:30 run separately. This did not simulate a failed or interrupted job.
 
 **To turn it off**, first disable and stop the installed `open-erp-retry@...path`
 watchers, resolve pending requests and wait for jobs to finish. Move the monitoring
@@ -1150,9 +1164,38 @@ Tailscale's own SSH feature; Open ERP doesn't use it, so leaving it out is fine.
 
 ## Trying it out first
 
-For a first try, use a copy of the workspace while the shop keeps working in the desktop copy as
-usual, and use the server for testing only. When you are ready to switch for real, or want to
-try again with fresher data, start over with the newest file:
+For a first try, take a matching copy of the closed database and document tree. Once
+the copy is verified, the shop can resume on the desktop. Use the server for testing
+only. The two copies do not sync. Treat a training copy as private shop data.
+
+**To keep the existing trial**, stage the next one in an empty database, a new private
+document folder and a separate profile for the migration commands. Each import keeps
+its source's workspace ID. Two databases can have the same document root ID but
+different workspace IDs. Do not change the running service's selected database or
+registered folder while staging. Its nightly job still backs up the original trial.
+At the switch, check `OPEN_ERP_BACKUP_CONNECTION` against the selected connection and
+`OPEN_ERP_MONITOR_WORKSPACE` (if enabled) against the selected database's workspace
+ID, not its document root ID. Verify a fresh paired backup before relying on it.
+
+**Training switch (2026-12-30).** The API and paired job now read `APPDATA` and
+the new backup connection from `api.env`, and the new workspace ID from
+`backup-status.env`. An interactive shell does **not** inherit these settings.
+Before account, migration or export work, set the shell variable `profile` to the
+exact `APPDATA` directory from the service's `api.env`. Check the selected database
+and use the same prefix for subsequent Open ERP commands:
+
+```bash
+sudo -u openerp -H env APPDATA="${profile:?Set profile to the active APPDATA directory}" /opt/open-erp/venv/bin/python -m erp_api.server_database show
+```
+
+Stop if it shows the first trial instead of the active database. The new paired
+backup verified before the API restarted. Restore drills must check the actual
+document path: for example, a root at `/srv/open-erp/training/documents` restores
+under `training/documents` alongside `backups`, not directly under `documents`.
+Keep the previous settings, database and documents together for rollback.
+
+**Only for a disposable trial**, after saving anything needed, the following commands
+replace the old database instead. Do not run them to stage a second copy:
 
 ```bash
 sudo systemctl stop open-erp-api
@@ -1222,13 +1265,14 @@ If using paired backups, compare the installed drop-in with `packaging/linux/wor
 and keep the selected repository path. Recheck step 14 after the upgrade. Do not switch to
 a release without the backup helper while the drop-in is installed.
 
-**Training server only:** the `c4182c8` checkout uses a backup-only compatibility folder
-at `/opt/open-erp/training-backup`. Once the new checkout has `packaging/linux/backup-api.sh`
-and the updated venv runs `python -m qms_common.workspace_backup --help` **without** that
-folder on `PYTHONPATH`, replace the installed `workspace-backup.conf` with the new kit's
-version (step 14, part 4). Preserve the repository path, credential and any site-specific
-protections. Reload systemd and confirm a new verified snapshot and API health before
-retiring the compatibility files. Do not repeat `restic init`.
+**Training server (2026-12-30):** the upgrade from `c4182c8` to `v0.4.9` verified a paired
+backup before and after the change. After checking that the updated venv ran
+`python -m qms_common.workspace_backup --help` without the temporary `PYTHONPATH`, the
+operator removed that setting from `workspace-backup.conf` and switched its helper commands
+to `packaging/linux/backup-api.sh`. The repository, credential and site protections stayed
+in place. The service no longer uses `/opt/open-erp/training-backup`. Checked HTTPS and
+the nightly timer passed; check the next scheduled run's journal as well. Do not repeat
+`restic init`.
 
 For Ubuntu and PostgreSQL updates, run `sudo apt update` and `sudo apt full-upgrade -y` about
 once a month, outside working hours. Ubuntu installs its own security updates by itself, but
@@ -1270,8 +1314,8 @@ not PostgreSQL's.
 
 ## Known limits
 
-- **Tried once, with a training copy.** The first install used a copy of the workspace and
-  didn't copy the documents; the shop hasn't switched over yet. See the top of this guide.
+- **Training only.** The second import verified current files, folder tags, Sales and
+  certificate hashes. It is active for testing only; the desktop remains authoritative.
 - **Connection codes are new.** On 2026-12-28 one PC outside the shop added the shop's server
   with a code over Tailscale and signed in, and the 0.4.8 release build passed the same four
   steps; no PC in the shop has used one yet. PCs need Open ERP 0.4.8 or newer for the button;

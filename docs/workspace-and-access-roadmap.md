@@ -77,6 +77,9 @@ of shipped features. Mark items complete after their acceptance checks pass.
 - [x] Grant server accounts the built-in Admin, Office, and Shop Floor roles from the trusted host,
   or from a PC by an owner-level administrator who confirms with their own password.
   The desktop builds its usual access from the role; setup administration stays separate.
+- [x] Give Qt setup administrators an **IT & Systems** sidebar group even without a
+  business role. **Administration** follows the business Admin role independently.
+  Both can read the idle timeout; changing it requires the Admin role.
 - [ ] Carry forward custom roles and individual overrides: one permission matrix (per role, with
   per-user toggles) that the server and the desktop both enforce. Accounts linked to an employee
   already follow the desktop's own-quotes and own-time rules on the server.
@@ -256,17 +259,19 @@ must be able to recover with the provider's own tools even when Open ERP cannot 
   7 yearly recovery points on independent storage, subject to the shop's contract and
   records requirements. No automatic off-site deletion in the local phase.
 - [ ] Show administrators the last verified point per destination, failed or missed runs,
-  space and drill results. **Partial (development only):** PostgreSQL setup administrators
-  get an in-app sign-in warning and [Backup Status and Retry](./linux-server-install.md#optional-backup-status-and-retry)
-  for local and separately enabled off-site jobs. Rehearse native systemd activation and
-  failure recovery before rollout. This cannot warn when the server is unreachable.
+  space and drill results. **Partial (training server, 2026-12-30):** the setup administrator's
+  sign-in warning and [local Backup Status and Retry](./linux-server-install.md#optional-backup-status-and-retry)
+  passed with the real systemd watcher and paired job. Check the first monitored night
+  and rehearse failure recovery before rollout. Off-site monitoring remains disabled.
+  This cannot warn when the server is unreachable.
   Space, drill results and the wider Server Status screen are still open.
   Agree acceptable work loss and downtime before adding daytime
   recovery points. Candidate targets, **not yet met or measured**: lose at most one hour
   of work (RPO), recover within two hours (RTO). Nightly backups alone cannot meet that RPO.
 - [ ] Rehearse full recovery away from the original server with a complete document copy.
-  The training restore matched all rows and files present but the training source lacked
-  most linked documents. Verify record links,
+  The first training restore matched all rows and files present but lacked most linked
+  documents. The refreshed training workspace passed local paired backup verification
+  on 2026-12-30, not a full server recovery. After an independent restore, recheck record links,
   certificate hashes, balances and board positions. Keep server configuration, credentials
   and certificate recovery instructions separately. Repeat drills after major changes.
 - [ ] Use [CMMC Level 2](https://www.law.cornell.edu/cfr/text/32/170.14) and NIST SP 800-171

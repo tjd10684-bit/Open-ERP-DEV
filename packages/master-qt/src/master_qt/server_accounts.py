@@ -31,8 +31,9 @@ TITLE = "Server Accounts"
 MIN_PASSWORD = 12
 ROLES: dict[str | None, str] = {None: "No role", "shop_floor": "Shop Floor", "office": "Office", "admin": "Admin"}
 ROLE_HELP = (
-    "Shop Floor: production screens, without prices, costs or contact details. Office: every screen except "
-    "shop-wide settings. Admin: everything. No role: can't open business screens."
+    "Shop Floor: production screens without prices, costs or contact details. Office: business screens "
+    "without Administration. Admin: all business screens and Administration. No role: only setup "
+    "administrators can sign in, for IT & Systems only."
 )
 OWNER_ONLY = "Only a setup administrator who also has the Admin role can do this."
 INTRO = (

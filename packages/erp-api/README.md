@@ -127,7 +127,8 @@ Follow the [owner export procedure](../../docs/postgresql-server.md#owner-export
 - Through the API, a signed-in setup administrator can list and create accounts, disable or
   re-enable them, and reset passwords for accounts without a business role. Use the `is_admin`
   flag at creation to provision a second administrator. In the Qt desktop this is
-  **Database > Server Accounts...** (setup administrators only), which also lists who is signed
+  **IT & Systems > Server Accounts** or **Database > Server Accounts...** (setup administrators
+  only, including those without a business role), which also lists who is signed
   in (with Sign Out Selected), the audit history and, under **Connection Code...**, the code
   new PCs use to add the server. `auth_admin` creates only the first
   administrator.
@@ -170,8 +171,9 @@ holder's password, set a fresh password on the host using the corresponding comm
 invalidates previous sessions. Desktop password resets of role holders need an owner-level
 administrator who confirms with their own password, so a setup-only administrator cannot take
 over a role holder's account. An owner-level administrator can also grant roles from
-**Database > Server Accounts...** (see above). To remove access, select `none`;
-the API checks the current role on each request. Reopen or sign back into the desktop pilot to
+**Database > Server Accounts...** (see above). Selecting `none` removes business access,
+not setup access. Turn off the account to block sign-in. The API checks the current role
+on each request. Reopen or sign back into the desktop pilot to
 refresh the link and preview.
 
 ### Link an account to an employee
@@ -223,8 +225,8 @@ menu's settings, document and backup commands follow the role too (see below).
   server time, the route (for example `PUT /v1/customers/{entity_id}`) and the record path
   (`/v1/customers/<id>`). If the audit entry cannot be written, nothing is saved (503). Reads are
   not audited, and record contents are not copied into the audit history.
-- **Company Profile** can be read by any account with a role, because printed quotes, invoices
-  and travelers need it; only setup administrators can change it.
+- **Company Profile** can be read by business roles and setup administrators; only setup
+  administrators can change it.
 - **Documents** live in the folder registered with `--document-folder`, and the PCs reach its
   files through the API ([Document files](#document-files)), including the Part Builder, PO
   Builder, Job Builder and Employee Registry file lists, Shop Board PDFs, Finance attachments
@@ -236,7 +238,8 @@ menu's settings, document and backup commands follow the role too (see below).
   Builder and Job Builder), so Shop Floor doesn't get it.
 - **Shop-wide settings need the Admin role:** Session Timeout, To Do Settings, Margin Colors,
   the CPI update (and its automatic quarterly check) and Folder Cleanup with its monthly
-  reminder. Other roles get 403. Every role reads the idle timeout (`GET /v1/settings/timeout`),
+  reminder. Other roles get 403. Business roles and setup-only administrators can read
+  the idle timeout (`GET /v1/settings/timeout`),
   which the desktop reads at sign-in to lock an idle session; Schedule users read the To Do
   settings, and Crystal Ball and Quote Builder read the CPI figures (`GET /v1/settings/cpi`).
   The CPI update records the signed-in person, not a name typed on the PC.
@@ -622,7 +625,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/workspace` | Returns the stable workspace UUID, backend, and API version. |
 | GET | `/v1/setup/documents` | Server pilot administrator only. Reports whether the host can find the shared folder, without returning its full path. |
 | POST | `/v1/workspace/prepare` | Runs workspace schema preparation on the API host. The local desktop supplies its host callback; standalone API hosts must configure one. |
-| GET, PUT | `/v1/settings/{company,todo,timeout,document-root,cpi}` | Shared settings; document root changes compare the previous ID and name. In server mode `GET /v1/settings/company` serves any business role or setup administrator and its `PUT` only setup administrators. Every role reads `timeout`, Schedule users read `todo`, the screens that use them read `document-root` and `cpi`, and only the Admin role changes `timeout`, `todo` and `cpi`. `PUT /v1/settings/document-root` is not served. |
+| GET, PUT | `/v1/settings/{company,todo,timeout,document-root,cpi}` | Shared settings; document root changes compare the previous ID and name. In server mode any business role or setup administrator can read `company` and `timeout`; only setup administrators can change `company`. Schedule users read `todo`, the screens that use them read `document-root` and `cpi`, and only the Admin role changes `timeout`, `todo` and `cpi`. `PUT /v1/settings/document-root` is not served. |
 | PUT | `/v1/settings/margin-limits` | Save quote margin thresholds. Admin role only in server mode. |
 | POST | `/v1/settings/cpi/check` | Claim a CPI check before fetching data. Admin role only in server mode. |
 | GET, PUT | `/v1/access` | Local API only. Desktop employee-number sign-in: roles, each employee's role and personal changes. Saves use the desktop's rules, including keeping one administrator while sign-in is on. Server accounts get their business role on the trusted host or from an owner-level administrator instead. |

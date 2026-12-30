@@ -98,8 +98,16 @@ def register_company_write(app: FastAPI | APIRouter) -> None:
             )
 
 
+def register_timeout_read(app: FastAPI | APIRouter) -> None:
+    @app.get("/v1/settings/timeout")
+    def timeout() -> Timeout:
+        with _operation():
+            return Timeout(minutes=session_core.get_timeout_minutes(strict=True))
+
+
 def register(app: FastAPI) -> None:
     register_company(app)
+    register_timeout_read(app)
 
     @app.get("/v1/settings/todo")
     def todo() -> todo_settings.TodoSettings:
@@ -110,11 +118,6 @@ def register(app: FastAPI) -> None:
     def save_todo(settings: todo_settings.TodoSettings) -> None:
         with _operation():
             todo_settings.save_settings(settings)
-
-    @app.get("/v1/settings/timeout")
-    def timeout() -> Timeout:
-        with _operation():
-            return Timeout(minutes=session_core.get_timeout_minutes(strict=True))
 
     @app.put("/v1/settings/timeout", status_code=204)
     def save_timeout(payload: Timeout) -> None:

@@ -18,8 +18,8 @@ from erp_api.access import ADMIN_PERMISSION, Access, FULL_ACCESS, INBOX_NEEDS_SC
 from erp_api.access_client import RemoteAccessStore
 from erp_api.client import ApiError, CleanupFolder
 from erp_api.maintenance_client import RemoteBackups
+from erp_api.module_catalog import MODULES
 from master_front_end.diagnostics import about_text, log_dir
-from master_front_end.module_registry import MODULES, set_api_client
 from master_front_end.todo_summary import skipped_today
 from qms_common.database import get_database_path
 from qms_common.document_store import DocumentRootUnavailable, current_document_root
@@ -46,12 +46,13 @@ from .opening import open_local_or_alert
 from .requests import Request, RequestOwner, api_context
 from .ribbon import MenuRibbon, unavailable_action
 from .server_accounts import ServerAccountsDialog
-from .sidebar import NavigationSidebar
+from .sidebar import ADMINISTRATION, IT_SYSTEMS, NavigationItems, NavigationSidebar
 from .todo import TodoSettingsDialog, TodoWindow
 from .troubleshooting import TroubleshootingDialog
 from .updates import QtModuleUpdates, UpdateChecker
 from .user_guide import open_guided_tour, show_user_guide
 from .users_permissions import UsersPermissionsDialog
+from .widgets import hint
 
 NEEDS_WORKSPACE = "Requires a connected workspace."
 # Why a command is greyed out on a server workspace.
@@ -191,6 +192,9 @@ class MasterQtShell(RequestOwner, QMainWindow):
             access = session.access
         self.access = access
         self.session = session
+        local = session is None or session.local_server is not None
+        remote = session.server_session if session is not None and not local else None
+        self.setup_admin = remote is not None and remote.is_admin
         self.last_activity = monotonic()
         # A server workspace's idle timeout, read from the server once it is open.
         self.server_timeout_minutes = DEFAULT_TIMEOUT_MINUTES
@@ -205,7 +209,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
                 if entry.module_id == "master_schedule":
                     # Qt splits the two destinations without changing Tk's registry or existing grants.
                     self.modules["shop_board"] = replace(entry, module_id="shop_board", label="Shop Board")
-        if not self.modules:
+        if not self.modules and not self.setup_admin:
             raise ValueError("The signed-in employee has no modules to open.")
         self.pages: dict[str, QWidget] = {}
         self.schedule_workspace = None
@@ -215,10 +219,9 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.forward_history: list[str] = []
         self.backup_window: BackupStatusDialog | None = None
         self.newer_desktops: NewerDesktopsNotice | None = None
-        if (session is not None and session.local_server is None and session.server_session is not None
-                and session.server_session.is_admin):
+        if remote is not None and remote.is_admin:
             self.newer_desktops = NewerDesktopsNotice(self, session.client)
-            if session.server_session.backend == "postgresql":
+            if remote.backend == "postgresql":
                 self.backup_window = BackupStatusDialog(self, RemoteBackups(session.client))
         self.setWindowTitle(
             f"Open ERP {__version__}" + (f" | {session.label}" if session is not None else "")
@@ -227,9 +230,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.setMinimumSize(1000, 600)
         self.settings = settings if settings is not None else app_settings()
         self._update_closing = False
-        server = session is not None and session.local_server is None and session.server_session is not None
         self.update_checker = UpdateChecker(self, self.confirm_close, self._close_for_update, QtModuleUpdates(),
-                                            server=session.client.compatibility if server else None)
+                                            server=session.client.compatibility if remote is not None else None)
         self.cpi_startup = CPIStartup(
             self, session.client if session else None, access.employee_name,
             allowed=bool(session and access.allows(ADMIN_PERMISSION)),
@@ -239,7 +241,18 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.theme_mode = saved_mode if saved_mode in PALETTES else DARK
         root = QWidget()
         self.content_root = root
-        self.navigation = NavigationSidebar(self.modules.values(), self.settings, PALETTES[self.theme_mode], root)
+        administration: NavigationItems = {}
+        systems: NavigationItems = {}
+        self.database_menu = self._build_database_menu(administration, systems)
+        self.help_menu = self._build_help_menu(systems)
+        groups: dict[str, NavigationItems] = {}
+        for entry in self.modules.values():
+            groups.setdefault(entry.group, {})[entry.module_id] = entry.label
+        if access.allows(ADMIN_PERMISSION):
+            groups[ADMINISTRATION] = administration
+        if self.setup_admin or (local and access.allows(ADMIN_PERMISSION)):
+            groups[IT_SYSTEMS] = systems
+        self.navigation = NavigationSidebar(groups, self.settings, PALETTES[self.theme_mode], root)
         self.navigation.moduleSelected.connect(self.open_module)
         self.navigation.saveFailed.connect(
             lambda: self.statusBar().showMessage("Sidebar preference changed, but the preference could not be saved.")
@@ -258,7 +271,6 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.forward_action.triggered.connect(self.go_forward)
         self.ribbon.addAction(self.forward_action)
         self.ribbon.addSeparator()
-        self.database_menu = self._build_database_menu()
         self.ribbon.add_menu(self.database_menu)
         self.view_menu = QMenu("View", self)
         self.dark_mode_action = self.view_menu.addAction("Dark Mode")
@@ -267,7 +279,6 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.dark_mode_action.triggered.connect(self._toggle_dark_mode)
         self.ribbon.add_menu(self.view_menu)
         self.ribbon.add_module_menu_slot()
-        self.help_menu = self._build_help_menu()
         self.ribbon.add_menu(self.help_menu)
         self.ribbon.add_stretch()
         if session is not None:
@@ -295,7 +306,10 @@ class MasterQtShell(RequestOwner, QMainWindow):
         root.installEventFilter(self)
         self.setCentralWidget(root)
         self.statusBar().showMessage("Ready")
-        self.open_module(next(iter(self.modules)))
+        if self.modules:
+            self.open_module(next(iter(self.modules)))
+        else:
+            self._show_it_home()
         self.session_timer = QTimer(self)
         if session is not None and session.server_session is not None:
             app = QApplication.instance()
@@ -310,6 +324,24 @@ class MasterQtShell(RequestOwner, QMainWindow):
                 self.newer_desktops.check()
         elif session is not None and session.local_server is not None:
             self.local_timeout = LocalTimeout(self)
+
+    def _show_it_home(self) -> None:
+        """An IT-only account has tools but no business page to open at sign-in."""
+        self.back_action.setEnabled(False)
+        self.forward_action.setEnabled(False)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+        title = QLabel(IT_SYSTEMS)
+        title.setObjectName("pageTitle")
+        layout.addWidget(title)
+        layout.addWidget(QLabel("Server setup administrator"))
+        layout.addWidget(hint(
+            "Choose a tool on the left. Open Server Accounts to manage sign-ins, share a connection "
+            "code or review account history. This account has no business role."
+        ))
+        layout.addStretch()
+        self.stack.addWidget(page)
 
     def eventFilter(self, watched, event) -> bool:
         if watched is self.content_root and event.type() == QEvent.Type.Resize:
@@ -339,6 +371,12 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.server_timeout_minutes = int(minutes)
 
     def _server_timeout_failed(self, error: Exception) -> None:
+        if not self.modules:
+            # Older servers only report this setting to business roles.
+            self.server_timeout_minutes = MIN_TIMEOUT_MINUTES
+            self.statusBar().showMessage(
+                f"Cannot read the server timeout. This session will lock after {MIN_TIMEOUT_MINUTES} idle minutes."
+            )
         logger.warning(
             "Could not read the server's idle timeout; using %s minutes: %s", self.server_timeout_minutes, error,
         )
@@ -427,6 +465,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
         if copies is not None and self.session is not None:
             copies.forget(self.session.client)
         if self.session and any(name in self.pages for name in ("job_traveler", "inspection_front_end", "master_schedule")):
+            from master_front_end.module_registry import set_api_client
+
             set_api_client(None)
         super().closeEvent(event)
 
@@ -458,58 +498,89 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.setStyleSheet(style)
         self.navigation.apply_theme(colors)
 
-    def _build_database_menu(self) -> QMenu:
+    def _build_database_menu(self, administration: NavigationItems, systems: NavigationItems) -> QMenu:
         menu = QMenu("Database", self)
-        menu.addAction("Current Database...").triggered.connect(self._show_database_location)
+        systems["current_database"] = menu.addAction("Current Database...", self._show_database_location)
         server = self.session is not None and self.session.local_server is None
         # The server's setup administrator (backups) and its Admin role (shop-wide settings) are separate.
-        setup_admin = bool(server and self.session.server_session is not None and self.session.server_session.is_admin)
         admin_role = self.access.allows(ADMIN_PERMISSION)
 
         def unless(allowed: bool, reason: str) -> str | None:
             return reason if server and not allowed else None
 
-        self._workspace_action(menu, "Create Recovery Snapshot Now", self.create_recovery_snapshot,
-                               unavailable=unless(setup_admin, SETUP_ADMIN_ONLY))
+        snapshot = self._workspace_action(
+            menu, "Create Recovery Snapshot Now", self.create_recovery_snapshot,
+            unavailable=unless(self.setup_admin, SETUP_ADMIN_ONLY),
+        )
+        snapshot.setIconText("Create Recovery Snapshot")
+        restore = None
         if self.session is not None:
-            self._workspace_action(menu, "Browse and Restore Host Snapshots...", self.show_host_snapshots,
-                                   unavailable=RESTORE_ON_SERVER if server else None)
+            restore = self._workspace_action(
+                menu, "Browse and Restore Host Snapshots...", self.show_host_snapshots,
+                unavailable=RESTORE_ON_SERVER if server else None,
+            )
         else:
             # The layout preview lists the commands Tk shows for a database opened without the API.
             for text in ("Restore Database from JSON Exports...", "Open Backup Folder"):
                 self._workspace_action(menu, text, lambda: None)
-        menu.addSeparator()
-        self._workspace_action(menu, "Document Folder...", self.show_document_folder)
-        self._workspace_action(menu, "Open Document Folder", self.open_document_folder)
-        self._workspace_action(
-            menu, "Document Inbox...", self.show_document_inbox,
-            unavailable=unless(all(self.access.module_allowed(screen) for screen in INBOX_SCREENS), INBOX_NEEDS_SCREENS),
-        )
-        self._workspace_action(menu, "Folder Cleanup...", self.show_folder_cleanup,
-                               unavailable=unless(admin_role, ADMIN_ROLE_ONLY))
+        if self.modules:
+            menu.addSeparator()
+            administration["document_folder"] = self._workspace_action(
+                menu, "Document Folder...", self.show_document_folder,
+            )
+            self._workspace_action(menu, "Open Document Folder", self.open_document_folder)
+            administration["document_inbox"] = self._workspace_action(
+                menu, "Document Inbox...", self.show_document_inbox,
+                unavailable=unless(all(self.access.module_allowed(screen) for screen in INBOX_SCREENS),
+                                   INBOX_NEEDS_SCREENS),
+            )
+            administration["folder_cleanup"] = self._workspace_action(
+                menu, "Folder Cleanup...", self.show_folder_cleanup, unavailable=unless(admin_role, ADMIN_ROLE_ONLY),
+            )
         menu.addSeparator()
         if self.access.module_allowed("master_schedule"):
             for text in ("Agent API...", "Start Assistant", "Assistant Program..."):
                 unavailable_action(menu, text)
             menu.addSeparator()
-        self._workspace_action(menu, "Company Profile...", self.show_company_profile)
-        self._workspace_action(menu, "Session Timeout...", self.change_session_timeout,
-                               unavailable=unless(admin_role, ADMIN_ROLE_ONLY))
-        self._workspace_action(menu, "Unsaved Drafts...", self.show_drafts)
-        if admin_role or setup_admin:
+        administration["company_profile"] = self._workspace_action(
+            menu, "Company Profile...", self.show_company_profile,
+        )
+        if self.modules:
+            administration["session_timeout"] = self._workspace_action(
+                menu, "Session Timeout...", self.change_session_timeout,
+                unavailable=unless(admin_role, ADMIN_ROLE_ONLY),
+            )
+            self._workspace_action(menu, "Unsaved Drafts...", self.show_drafts)
+        if admin_role or self.setup_admin:
             menu.addSeparator()
             if server:
-                self._workspace_action(menu, "Server Accounts...", self.show_server_accounts,
-                                       unavailable=unless(setup_admin, SETUP_ADMIN_ONLY))
+                systems["server_accounts"] = self._workspace_action(
+                    menu, "Server Accounts...", self.show_server_accounts,
+                    unavailable=unless(self.setup_admin, SETUP_ADMIN_ONLY),
+                )
                 if self.backup_window is not None:
-                    self._workspace_action(menu, "Backup Status...", self.backup_window.check)
+                    systems["backup_status"] = self._workspace_action(
+                        menu, "Backup Status...", self.backup_window.check,
+                    )
             elif admin_role:
-                self._workspace_action(menu, "Users & Permissions...", self.show_permissions)
-            self._workspace_action(menu, "Backup Settings...", self.show_backup_settings,
-                                   unavailable=unless(setup_admin, SETUP_ADMIN_ONLY))
+                administration["users_permissions"] = self._workspace_action(
+                    menu, "Users & Permissions...", self.show_permissions,
+                )
+            systems["backup_settings"] = self._workspace_action(
+                menu, "Backup Settings...", self.show_backup_settings,
+                unavailable=unless(self.setup_admin, SETUP_ADMIN_ONLY),
+            )
+            systems["create_snapshot"] = snapshot
+            if restore is not None and not server:
+                restore.setIconText("Restore Host Snapshots")
+                systems["restore_snapshots"] = restore
             if admin_role:
-                self._workspace_action(menu, "To Do Settings...", self.show_todo_settings)
-                self._workspace_action(menu, "Margin Colors...", self.show_margin_colors)
+                administration["todo_settings"] = self._workspace_action(
+                    menu, "To Do Settings...", self.show_todo_settings,
+                )
+                administration["margin_colors"] = self._workspace_action(
+                    menu, "Margin Colors...", self.show_margin_colors,
+                )
         return menu
 
     def _workspace_action(self, menu: QMenu, text: str, slot, *, unavailable: str | None = None) -> QAction:
@@ -844,14 +915,16 @@ class MasterQtShell(RequestOwner, QMainWindow):
             return False
         return True
 
-    def _build_help_menu(self) -> QMenu:
+    def _build_help_menu(self, systems: NavigationItems) -> QMenu:
         menu = QMenu("Help", self)
         menu.addAction("User Guide...").triggered.connect(lambda: show_user_guide(self))
         menu.addAction("Guided Tour...").triggered.connect(lambda: open_guided_tour(self))
-        menu.addAction("Check for Updates...").triggered.connect(lambda: self.update_checker.check(manual=True))
-        menu.addAction("Troubleshoot...").triggered.connect(self._troubleshoot)
+        systems["check_updates"] = menu.addAction(
+            "Check for Updates...", lambda: self.update_checker.check(manual=True),
+        )
+        systems["troubleshoot"] = menu.addAction("Troubleshoot...", self._troubleshoot)
         menu.addAction("About Open ERP...").triggered.connect(self._show_about)
-        menu.addAction("Open Error Log Folder").triggered.connect(self._open_log_folder)
+        systems["error_logs"] = menu.addAction("Open Error Log Folder", self._open_log_folder)
         return menu
 
     def _troubleshoot(self) -> None:

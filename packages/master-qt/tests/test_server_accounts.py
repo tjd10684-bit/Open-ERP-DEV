@@ -14,8 +14,11 @@ from erp_api import accounts
 from erp_api.app import create_app
 from erp_api.client import ApiClient
 from erp_api.connection_code import ConnectionCode
+from master_front_end.workspace_connection import ServerProfiles
 from master_qt import server_accounts
+from master_qt.connection import connect_private_server
 from master_qt.server_accounts import OWNER_ONLY, ServerAccountsDialog
+from master_qt.shell import MasterQtShell
 from qms_common import database
 
 from erp_api_testkit import NEW_PASSWORD, OPERATOR_PASSWORD, OWNER_PASSWORD, serving
@@ -146,6 +149,42 @@ def test_owner_creates_an_account_with_a_role_and_employee_then_changes_it(app, 
         assert dialog.history_list.topLevelItem(0).text(3) == "operator"
     finally:
         dialog.close()
+
+
+def test_it_only_sign_in_opens_server_accounts_without_business_modules(app, server, tmp_path, monkeypatch):
+    url, owner, _owner_id, _worker = server
+    owner.create_user_account("technician", OPERATOR_PASSWORD, is_admin=True)
+    owner.save_timeout_minutes(17)
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(ApiClient, "for_server", lambda *args, **kwargs: ApiClient(url))
+    session = connect_private_server(
+        ServerProfiles(tmp_path / "servers.json"), "https://shop.example", "technician", OPERATOR_PASSWORD,
+    )
+    window = MasterQtShell(session=session)
+    opened = []
+
+    def show(dialog):
+        wait_idle(app, dialog)
+        opened.append((dialog.owner, set(rows(dialog))))
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(ServerAccountsDialog, "exec", show)
+    try:
+        window.show()
+        wait_idle(app, window)
+        wait_idle(app, window.newer_desktops)
+        assert window.server_timeout_minutes == 17
+        assert list(window.navigation.groups) == ["IT & Systems"]
+        assert window.navigation.groups["IT & Systems"].expanded
+        assert window.stack.currentWidget() is not None and not window.modules
+        assert not window.open_module("finance") and not window.open_module("employee_registry")
+        assert not window.back_action.isEnabled() and window.todo_action is None
+        assert "backup_status" not in window.navigation.buttons  # SQLite server
+        window.navigation.buttons["server_accounts"].click()
+        assert opened == [(False, {"owner", "technician (you)"})]
+    finally:
+        window.close()
+        session.close()
 
 
 def test_setup_only_administrator_manages_sign_ins_but_cannot_hand_out_access(app, server, monkeypatch):

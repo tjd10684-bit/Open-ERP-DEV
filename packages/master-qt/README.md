@@ -45,12 +45,24 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   it); double-click again to release it. On the rail, clicking a group icon unfolds the sidebar
   to that group. The folded state and always-open groups are saved separately from Tk. Icons
   come from QtAwesome's Material Design Icons.
+- **Administration** and **IT & Systems** at the bottom of the sidebar open the same commands
+  as Database and Help without replacing the current page or adding to Back/Forward history.
+  - **Administration** (Admin business role): document folder, inbox and cleanup, Company
+    Profile, Session Timeout, To Do Settings and Margin Colors. Local administrators also get
+    Users & Permissions. On a server, saving Company Profile still requires setup access.
+  - **IT & Systems** (server setup administrator): Current Database, Server Accounts (including
+    sessions, connection codes and history), Backup Settings, recovery snapshots, Backup Status
+    on PostgreSQL, update checks, troubleshooting and the error log folder. A setup administrator
+    with **No role** signs in here without business modules. An older server may refuse to
+    report the idle timeout to this account; Qt warns and locks after five idle minutes.
+  - An account with both grants sees both groups. Local administrators see both, with local
+    snapshot restore instead of server-only tools. Regular users keep their existing menus.
 - **Menu ribbon:** replicates Tk's top ribbon as a stopgap: Back/Forward, Database, View, the
   active module's menu (Part Builder, Quote Builder, PO Builder, Job Builder, Invoice Builder, Master Schedule,
   Shop Board, Material Planner, Crystal Ball or Quality Builder) and Help, with To Do at the
   right for Master Schedule users. Items follow Tk's permission rules. The Help menu and the
   Database menu work except the Agent API commands; on a server workspace some Database
-  commands need the Admin role or a setup administrator and two stay on the server PC (see the
+  commands need the Admin role or a setup administrator and restores stay on the server PC (see the
   [cutover checklist](#cutover-checklist)).
   Other commands are listed but disabled until migrated, and the layout preview disables every
   workspace command. The connected workspace appears in the window title.
@@ -547,12 +559,13 @@ the API's file routes. Inspection workbooks and reusable plans stay on the API h
 the workspace document folder separately from its database.
 
 Out-of-date or possibly already-open local copies require explicit confirmation before opening.
-Opening an out-of-date copy anyway can overwrite newer work. Server setup/admin screens remain
-in the Tk client. Closing Qt stops its measurement modules; running Tk and Qt at the same time
+Opening an out-of-date copy anyway can overwrite newer work.
+Closing Qt stops its measurement modules; running Tk and Qt at the same time
 starts them from both clients.
 
 Server sign-in uses the existing HTTPS checks, workspace identity validation, and server-issued
-role. Passwords are cleared from the dialog on submission and are not saved in profiles.
+business role and setup administrator flag. Passwords are cleared from the dialog on submission
+and are not saved in profiles.
 Server sessions are checked periodically and close on inactivity, access changes, or a failed
 session check. Sign Out closes the client and revokes the remote session.
 
@@ -561,8 +574,8 @@ A private server serves the screens in
 offers only the screens the server reports in `modules` for the account's role; every screen is
 served now. The Database menu follows the role: Session Timeout, To Do Settings, Margin Colors,
 Folder Cleanup and the CPI update need the Admin role; Create Recovery Snapshot Now and Backup
-Settings need a server setup administrator; Browse and Restore Host Snapshots and Users &
-Permissions stay greyed out because those are done on the server PC. Each greyed-out command's
+Settings need a server setup administrator; Browse and Restore Host Snapshots stays greyed
+out and Server Accounts replaces local Users & Permissions. Each greyed-out command's
 tooltip says why. Document Folder only finds the folder the server PC set up. The record file
 lists, PO supporting files, Shop Board PDFs, Finance attachments, Document Inbox, Folder Cleanup
 and Crystal Ball pricing reports use the server's own folder ([Document files](../erp-api/README.md#document-files)).
@@ -740,6 +753,8 @@ The Master Schedule menu opens Machine Capacity and Shop-floor Display through t
     - [x] **Recover Database...** from the chooser, and returning there when preparation fails.
     - [x] Out-of-date and open-elsewhere copy warnings, with explicit confirmation and rechecks.
     - [ ] PostgreSQL workspaces in the local chooser.
+    - [x] Separate Administration and IT & Systems shortcuts and allow a setup administrator
+      to sign in without a business role.
     - [x] Private-server account administration: **Database > Server Accounts...**
       (`server_accounts.py`, setup administrators) lists accounts with role, employee and
       status; creates accounts, turns them on or off and resets passwords; lists signed-in

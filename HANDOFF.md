@@ -26,6 +26,39 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Training refresh activated (2026-12-30, 0.4.9).** Google Drive SQLite remains
+  the only source of shop work. The training API and local backup now use a matching
+  copy of the database and current documents, excluding old automatic backups.
+  No changes sync back to the shop.
+  **Server commands:** [use the service's `APPDATA` profile](./docs/linux-server-install.md#trying-it-out-first)
+  and check `erp_api.server_database show` before account, migration or export work.
+  Without that override the CLI still selects the first trial. The two trials share
+  a document root ID but **not** a workspace ID. Keep both database/document pairs
+  and the previous service settings intact for rollback.
+  Paired backups verified before the switch and again before the API restarted.
+  Checked HTTPS, timer, local Retry, desktop sign-in and Backup Status passed.
+  This PC had remembered the first trial at the same URL. After confirming both
+  workspace IDs, the operator backed up the mapping and updated only this server's
+  expected ID, keeping certificate trust intact. Never accept an unexplained change.
+
+- **Qt Administration and IT & Systems (development only, after 0.4.9):** two sidebar
+  groups reuse Database and Help commands. The server's business Admin role and setup
+  administrator flag are independent. Setup-only accounts can sign in without a business
+  module. The API now lets them read the idle timeout, not change it; against 0.4.9 Qt
+  warns and locks these accounts after five idle minutes. No new roles or schema changes.
+
+- **0.4.9 published and installed on the training server (2026-12-30):** the server
+  moved from `c4182c8` to `v0.4.9` (`ad1de2e`). Database and document backups verified
+  before and after the upgrade. Checked HTTPS returned the expected 401 without login;
+  `/v1/compatibility` returned API version `1`, contract 1, oldest accepted contract 1.
+  The owner updated one desktop to 0.4.9 and signed in to the training server.
+  The operator reported that Material Recall worked for existing and newly saved
+  training jobs. **Next:** check the first monitored nightly run (2026-12-31 02:30 EST)
+  in the journal and **Database > Backup Status**.
+  No production move or automatic Drive upload.
+  Back up the shared workspace and update its PCs together. Do not reopen an upgraded
+  workspace with 0.4.8.
+
 - **erp-api tests on PostgreSQL (2026-12-30, development only):** setting
   `OPEN_ERP_TEST_POSTGRESQL_BIN` to a PostgreSQL bin folder runs the erp-api tests on a
   throwaway local server with a fresh database per test
@@ -49,8 +82,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   (`--workers 2`, about 8 min), none failed; the same 2 optional Restic/rclone tests skipped.
   The dev PC still has to check its `.venv` against the pins.
 
-- **Server/desktop version check (2026-12-30, development only):** Open work item 11 phases
-  1-3 are built; no release, training-server or production change. The server and the
+- **Server/desktop version check (2026-12-30):** Open work item 11 phases
+  1-3 shipped in 0.4.9. The server and the
   desktop share a contract number (`erp_api.compatibility.CONTRACT`, 1) and refuse a mismatch
   with 426, naming the side to update. A desktop newer than its server holds its updates and
   offers the matching release (label file `OpenERP-contract-<n>.txt` on each release), and
@@ -133,13 +166,15 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   from Drive, matched the snapshot reference, checked all data and restored the exact
   80-byte file using the independently held off-site password, without the server.
   That password is not installed on Linux. No ERP uploads or scheduled transfers.
-- **Backup Status and Retry built in development only (2026-12-29).** Qt PostgreSQL
-  setup administrators get a sign-in warning for problems and **Database > Backup
-  Status...**. The API audits requests before signalling the paired job (confirm the
-  pause) or separately enabled copy job. No external monitor, installed changes or
-  automatic transfer. [Operator setup and checks](./docs/linux-server-install.md#optional-backup-status-and-retry).
-  The systemd hooks and watchers have only been simulated. Get approval before a
-  training-server rehearsal of failures, missed runs, Retry, cleanup and API return.
+- **Local Backup Status and Retry enabled on training (0.4.9, 2026-12-30).**
+  The setup administrator saw the initial sign-in warning (no monitored history).
+  One desktop Retry ran the paired job once, verified the snapshot and applied
+  14-day retention. The desktop matched the journal, Retry disabled,
+  the request cleared, the watcher returned to waiting and checked HTTPS passed.
+  The nightly timer is unchanged. No off-site monitoring, uploads or external alerts.
+  [Operator setup and checks](./docs/linux-server-install.md#optional-backup-status-and-retry).
+  A failed start, interrupted monitored run and genuinely missed night still need
+  a separately approved drill on a disposable setup.
 - **Nightly job activated after the rehearsal (2026-12-29).** The existing enabled
   `open-erp-backup.timer` now runs the paired job. First manual service run verified
   snapshot `9291f980`, 14 daily points configured, API responding over checked HTTPS.
@@ -147,10 +182,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   fired at 02:30, verified snapshot `b4fb3455`, applied 14-day retention and exited 0; the
   API stayed active. Check later runs in
   `sudo journalctl -u open-erp-backup -n 50 --no-pager`: a new verified ID, applied
-  retention and successful exit. The ERP checkout remains `c4182c8`. The service's
-  `workspace-backup.conf` uses `/opt/open-erp/training-backup` for the helper and three
-  backup modules only. [Replace that override](./docs/linux-server-install.md#updating-open-erp)
-  when upgrading to a release containing the paired job. Do **not** reinitialize
+  retention and successful exit. The [0.4.9 upgrade](./docs/linux-server-install.md#updating-open-erp)
+  verified a paired backup with the temporary helper and another with the release helper.
+  Both applied 14 daily recovery points and exited 0. The old compatibility folder was
+  left in place but is no longer used by the service. Do **not** reinitialize
   `/srv/open-erp/restic` or replace its password.
 - **Previous step (2026-12-29, ADR 0029 phase 4):**
   Quality Builder, Shop Board documents, PO supporting files, Finance files and Document
@@ -689,7 +724,15 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Certificate saves and new POs now get strictly increasing timestamps
   (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
   sorting correct. The live dashboard retries while the open page is reading its snapshot.
-- Latest tester release: **[0.4.8](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.8)**,
+- Latest tester release: **[0.4.9](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.9)**,
+  published as the standard Latest on 2026-12-30 from `ad1de2e`, tagged `v0.4.9` here.
+  Built on the programming PC with pinned Python 3.14.7 and libraries (1,052 program files).
+  The packaged self-test opened 18 modules. With a private profile, Qt opened the workspace
+  chooser and logged version 0.4.9. The Latest endpoint returned `v0.4.9`. GitHub's SHA-256
+  digests for Setup, the source zip, `OpenERP-contract-1.txt` and `SHA256SUMS.txt` matched
+  the local files; the downloaded installer also matched. The owner confirmed sign-in
+  from an updated desktop. A mismatched client and server have not yet been tried.
+- Previous tester release: **[0.4.8](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.8)**,
   published as the standard Latest on 2026-12-28 (local time) from `c6438d8`, tagged `v0.4.8`
   here. It adds connection codes. Built on the owner's programming PC with Python 3.12.10, so
   the program folder has 1,976 files instead of 0.4.7's 1,052, mostly `_internal\_tcl_data` and
@@ -909,14 +952,30 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   only; still need full recovery away from the server and independent copies (cutover step 7);
   (3) [Owner Export](./docs/postgresql-server.md#owner-export) back to SQLite and ordinary
   files built; verify the complete tree and business totals during rehearsal; (4) the version
-  check (item 11 below); (5) release (build tools pinned 2026-12-30; the installed PCs run 0.4.8, which
-  lacks phase 3 and Material Recall); (6) a rehearsal on the training server with a fresh setup
-  (the move tool needs an empty database); (7) cutover day. The documents are 3,127 files,
-  1.82 GB.
-- [ ] **Material Recall on the training server (2026-12-28).** Updated to `201dd93`; the owner
-  opened Material Recall from a PC and it worked. Still to try: run Rebuild Index there (it reads
-  only the server's document folder until the documents move), and save a job in Quality
-  Builder from a PC to see it listed. Not built (owner: not for now): export.
+  check (item 11 below); (5) 0.4.9 published and training server updated 2026-12-30;
+  one updated desktop signed in successfully; (6) fresh training import **activated**:
+  trial rolled back, then the retained import verified every copied value. Source
+  file hashes and directories, legacy Sales files, record folder tags and certificate
+  hashes matched with no link warnings. Desktop sign-in and Backup Status passed.
+  The Trial Balance matched the single-user save. Separately, **P&L Overview** using
+  **Invoice Date** and the receivables totals matched to the cent. The Master Schedule
+  summary matched too. Compare the same report on both systems: Master Schedule
+  includes future-dated unpaid invoices that Finance excludes at the report date.
+  Shop Board column counts and visible in-process card locations matched. Not every
+  finished card was visible. **Open Traveler** opened the expected saved PDF.
+  Other document workflows, Owner Export and recovery remain open;
+  (7) cutover day requires a new snapshot of the then-current single-user workspace.
+- [x] **Material Recall rebuild on the training server (2026-12-30).** The first trial
+  had only the document root marker and read no job workbooks. After the refresh,
+  **Rebuild Index** on the 0.4.9 desktop matched the pre-switch workbook and
+  certificate counts with no shared-PDF, unmatched-PDF or unreadable warnings.
+- [x] **Material Recall for an existing training job (2026-12-30).** The operator
+  opened the certificate PDF, found a familiar job and confirmed that **Open in
+  Quality Builder** showed the expected workbook and recorded measurements.
+- [x] **Material Recall for a new training job (2026-12-30).** The operator followed
+  the newly attached certificate back to the inspection in Quality Builder before
+  rebuilding and reported the follow-up check passed. No second rebuild counts
+  were recorded. Export is out of scope for now.
 - [x] **Pin the build tools (owner decision, 2026-12-28).** Setup bundles the Python and
   libraries of the PC that builds it. 0.4.1 to 0.4.7 were built on the dev PC with Python 3.14.7
   and 0.4.8 on the programming PC with 3.12.10, and no library versions were pinned.
@@ -926,12 +985,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   README setup installs with them; `packaging\build.ps1` stops on any difference
   (`packaging\check_build_pins.py`) and `tests\test_build_pins.py` fails on one. The
   programming PC now has Python 3.14.7 from python.org (installed for the user, PATH and the
-  `py` launcher unchanged) and a new `.venv` built from the pins. Its old 3.12.10 `.venv` is
-  kept outside the checkout as `Open-ERP-DEV-venv-py3.12.10-backup`. **Still to do:** on the
+  `py` launcher unchanged) and a new `.venv` built from the pins. The old 3.12.10 environment
+  backup was removed after the suite passed. **Still to do:** on the
   dev PC, pull and run `.\.venv\Scripts\python.exe packaging\check_build_pins.py`; its Python
   is already 3.14.7, so `pip install -r constraints.txt` (and uninstalling anything not
-  pinned) should be all it needs. Delete the programming PC's backup once its full suite has
-  passed on the new `.venv`.
+  pinned) should be all it needs.
 - [x] **Trust the shop server's certificate on the other PCs (step 9C, 2026-12-25).**
   **Done (2026-12-26):** the second PC also trusts the shop certificate authority and connects
   to the server from the **Private Server** tab; no Open ERP or API changes were needed. Its
@@ -1208,7 +1266,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
       and have the PC name the side to update. Keep changes additive and update the server first,
       so older PCs (and a phone app updated on its own schedule) keep working. Then drop the
       install guide's "No version check" known limit and its "always match versions" rule.
-      **Built 2026-12-30 (development only, not released)** from the owner's agreed plan
+      **Released in 0.4.9 (2026-12-30)** from the owner's agreed plan
       (2026-12-29):
       - [x] Phase 1, the check: `erp_api/compatibility.py` (`CONTRACT`, `OLDEST_CLIENT_CONTRACT`,
         the `X-Open-ERP-Contract` header), open `GET /v1/compatibility`, 426 on every other
@@ -1225,7 +1283,8 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
         administrators see **Newer Open ERP Desktops** after the backup check
         (`master_qt/newer_desktops.py`). The owner chose: Plan Update only closes it until the
         next sign-in; Skip This Version is an audit event and hides older versions too.
-      - [ ] Publish the label file with the next release, then try a real older and newer
+      - [x] Published `OpenERP-contract-1.txt` with 0.4.9; training server confirmed contract 1.
+      - [ ] Try a real older and newer
         installed build against a server (including an older desktop opening the newer one's
         settings). 0.4.8 and older lack the schema guard: after going back to one, don't open
         local workspaces.

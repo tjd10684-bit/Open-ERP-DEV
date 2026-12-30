@@ -116,6 +116,31 @@ def test_session_timeout_changes_the_shared_idle_limit(app, workspace, tmp_path,
     assert shown == ["The idle timeout is now 15 minutes for every computer using this workspace."]
 
 
+def test_local_tool_shortcuts_reuse_menu_commands_without_leaving_the_page(app, workspace, tmp_path, monkeypatch):
+    server, client = workspace
+    opened = []
+    monkeypatch.setattr(MasterQtShell, "show_permissions", lambda self: opened.append("permissions"))
+    monkeypatch.setattr(MasterQtShell, "_troubleshoot", lambda self: opened.append("troubleshoot"))
+    window = shell(tmp_path, client, server)
+    try:
+        page = window.stack.currentWidget()
+        groups = window.navigation.groups
+        admin = groups["Administration"].buttons
+        systems = groups["IT & Systems"].buttons
+        assert admin["users_permissions"].label == "Users & Permissions"
+        assert "restore_snapshots" in systems and "server_accounts" not in systems
+        assert "backup_status" not in systems
+        admin["users_permissions"].click()
+        action(window, "Users & Permissions...").trigger()
+        systems["troubleshoot"].click()
+        assert opened == ["permissions", "permissions", "troubleshoot"]
+        assert window.stack.currentWidget() is page and not window.back_history
+        assert window.navigation.buttons[window.active_module_id].active
+        assert not window.open_module("users_permissions")
+    finally:
+        close_when_idle(app, window)
+
+
 def test_local_idle_warning_resets_on_activity(app, workspace, tmp_path, monkeypatch):
     server, client = workspace
     clock = [1000.0]
@@ -393,6 +418,17 @@ def test_server_database_menu_follows_the_role_and_the_setup_administrator(app, 
             assert window.local_timeout is None
             assert server_commands(window) == commands, role
             assert window.todo_action.isEnabled()
+            groups = window.navigation.groups
+            assert ("Administration" in groups) == (role == ADMIN_ROLE)
+            assert ("IT & Systems" in groups) == is_admin
+            if is_admin:
+                tools = groups["IT & Systems"].buttons
+                assert {"server_accounts", "backup_status", "backup_settings", "create_snapshot"} <= tools.keys()
+                assert "restore_snapshots" not in tools
+            if role == ADMIN_ROLE:
+                tools = groups["Administration"].buttons
+                assert {"folder_cleanup", "company_profile", "session_timeout", "margin_colors"} <= tools.keys()
+                assert "users_permissions" not in tools
         finally:
             close_when_idle(app, window)
 
@@ -444,6 +480,8 @@ def test_backup_check_at_sign_in_only_warns_setup_admins_and_confirms_local_paus
         assert "Running" in dialog.messages["local"].text() and not dialog.retries["local"].isEnabled()
         dialog.close()
         assert not dialog.timer.isActive()
+        window.navigation.buttons["backup_status"].click()
+        wait_for(app, lambda: dialog.isVisible() and not dialog.busy)
     finally:
         close_when_idle(app, window)
 
@@ -521,6 +559,7 @@ def test_healthy_login_is_quiet_and_offsite_retry_does_not_request_a_local_backu
     monkeypatch.setattr(RemoteBackups, "retry", fail)
     window = server_shell(tmp_path, client, ADMIN_ROLE, is_admin=True)
     try:
+        assert {"Administration", "IT & Systems"} <= window.navigation.groups.keys()
         dialog = window.backup_window
         wait_for(app, lambda: dialog.status is status)
         assert not dialog.isVisible()
@@ -534,6 +573,26 @@ def test_healthy_login_is_quiet_and_offsite_retry_does_not_request_a_local_backu
         assert attempts == [("offsite", False)]
         assert "already retried" in dialog.summary.text()
         assert not dialog.retries["offsite"].isEnabled()
+    finally:
+        close_when_idle(app, window)
+
+
+def test_it_only_session_uses_shortest_lock_when_older_server_denies_timeout(app, workspace, tmp_path, monkeypatch):
+    _, client = workspace
+
+    def denied():
+        raise ApiError("No business role.", status=403)
+
+    monkeypatch.setattr(client, "timeout_minutes", denied)
+    remote = ServerSession(client, "test", "sqlite", "user1", "technician", True)
+    window = MasterQtShell(
+        session=WorkspaceSession(client, Access("technician", frozenset()), "Server", server_session=remote),
+        settings=QSettings(str(tmp_path / "technician.ini"), QSettings.Format.IniFormat),
+    )
+    try:
+        wait_for(app, lambda: not window.busy)
+        assert window.server_timeout_minutes == shell_module.MIN_TIMEOUT_MINUTES
+        assert "Cannot read the server timeout" in window.statusBar().currentMessage()
     finally:
         close_when_idle(app, window)
 

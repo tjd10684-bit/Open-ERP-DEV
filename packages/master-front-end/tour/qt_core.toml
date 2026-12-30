@@ -5,8 +5,8 @@ title = "Orientation"
 section = "Getting Started"
 prepare = "part"
 intro = """
-Open ERP 0.4.9 opens in the Qt desktop client. The sidebar groups the workflow screens, and the
-ribbon holds workspace, appearance, module and help commands. Follow a part build from quoting
+The Qt sidebar groups your workflow screens and any administration tools you can use. The
+ribbon still holds workspace, appearance, module and help commands. Follow a part build from quoting
 and ordering through traveler review, inspection and invoicing. Pages that still show the
 earlier interface are marked Legacy Tk.
 Use a disposable example workspace for practice, not production records.
@@ -16,6 +16,16 @@ kind = "nav"
 target = "Part Builder"
 label = "Job Pipeline navigation"
 what = "The sidebar switches between Qt modules. Job Pipeline screens follow the path from saved part builds to travelers."
+[[page.hotspots]]
+kind = "nav"
+target = "Administration"
+label = "Administration"
+what = "Open document tools and shop settings without leaving the current page. On a server this group needs the Admin business role. Local administrators see both shortcut groups."
+[[page.hotspots]]
+kind = "nav"
+target = "IT & Systems"
+label = "IT & Systems"
+what = "Find backup tools, updates and troubleshooting here. On a server, setup administrators also manage Server Accounts. They can sign in without a business role and see just this group."
 [[page.hotspots]]
 kind = "button"
 target = "Database"

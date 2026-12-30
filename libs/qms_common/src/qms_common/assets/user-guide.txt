@@ -106,6 +106,23 @@ Session Timeout; other PCs use a new value from their next sign-in) and checks
 the server session periodically. Use Lock / Switch User to sign out sooner or change
 users; an expired, revoked or role-changed session closes the open screens.
 
+Administration and IT & Systems
+-------------------------------
+In Qt, the shortcuts at the bottom of the sidebar open the same tools as the
+Database and Help menus. Close the tool to return to the page you were using.
+Local administrators see both groups. On a private server:
+
+  * Administration is for the Admin business role. Use it for document tools,
+    Session Timeout, To Do Settings and Margin Colors. Changing Company Profile
+    still requires setup administrator access.
+  * IT & Systems is for setup administrators. Use it for Server Accounts,
+    backups, updates and troubleshooting. A setup administrator with No role
+    can sign in here without opening any business screens. If an older server
+    cannot report the idle timeout, the desktop warns you and locks this
+    IT-only session after five idle minutes.
+  * An account with both kinds of access sees both groups. Removing a business
+    role does not remove setup access. Use Turn Off to disable the account.
+
 Server Accounts (Database menu, server setup administrators) lists everyone who
 can sign in, with their role, linked employee and whether the account is on.
 New Account... creates a sign-in; give the person the password yourself. Turn
