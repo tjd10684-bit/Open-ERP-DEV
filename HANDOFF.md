@@ -26,6 +26,29 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **erp-api tests on PostgreSQL (2026-12-30, development only):** setting
+  `OPEN_ERP_TEST_POSTGRESQL_BIN` to a PostgreSQL bin folder runs the erp-api tests on a
+  throwaway local server with a fresh database per test
+  ([Testing on PostgreSQL](./packages/erp-api/README.md#testing-on-postgresql)). The phase 4
+  checks that were still pending all **passed on PostgreSQL 17.12** (12 tests: Save As drawing
+  copies, Folder Cleanup with its real `pg_dump` snapshot, Crystal Ball reports, record-folder
+  moves, calibration PDF viewing and Sales). New test: Metrology files calibration PDFs under
+  `400 QUALITY/CALIBRATION CERTIFICATES/<tool>` and Office and the Shop Floor view them through
+  the file API. The whole erp-api folder on PostgreSQL: 247 passed, 4 skipped (two tests lost
+  their loopback connection once while another test run shared the PC, then passed alone). The
+  first run's 6 failures were tests reading the SQLite file. Two now check both backends
+  (recovery output, Owner Export from PostgreSQL). Four that check the SQLite backup folder
+  are marked `sqlite_only` and skipped on PostgreSQL. **Full suite** (SQLite, `--workers 2`):
+  4,399 passed in 25 groups, none failed; the same 2 optional Restic/rclone tests skipped.
+
+- **Build tools pinned (2026-12-30, development only):** every PC and release build now uses
+  Python 3.14.7 (`.python-version`) and the exact library versions in `constraints.txt`;
+  `packaging\build.ps1` stops and `tests\test_build_pins.py` fails on any difference (Open work:
+  "Pin the build tools"). The programming PC moved from Python 3.12.10 to 3.14.7 with the same
+  library versions; on its new `.venv` the **full suite passed 4,398 tests in 26 groups**
+  (`--workers 2`, about 8 min), none failed; the same 2 optional Restic/rclone tests skipped.
+  The dev PC still has to check its `.venv` against the pins.
+
 - **Server/desktop version check (2026-12-30, development only):** Open work item 11 phases
   1-3 are built; no release, training-server or production change. The server and the
   desktop share a contract number (`erp_api.compatibility.CONTRACT`, 1) and refuse a mismatch
@@ -153,13 +176,13 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
     saved to Downloads. Stock labels come back as a PNG and PDF and are not filed.
   - Checks on SQLite: 84 focused workflow tests passed, then 56 overlapping cleanup,
     guide and toolkit checks passed after the final recheck change. Includes a file
-    added after review, an edit beyond the preview and an unlisted folder. PostgreSQL
-    verification still pending.
+    added after review, an edit beyond the preview and an unlisted folder. Passed on
+    PostgreSQL 17.12 on 2026-12-30, including the pre-delete `pg_dump` snapshot.
   - **Part Builder > Save As** (`part-drawings` in `/health`) checks the original
     drawings and proposed revision before creating a build. The API copies each checked
     version on the host. A partial failure leaves the new build open with a warning.
     13 targeted tests passed on SQLite, including authenticated file routes and Qt
-    without a shared drive. PostgreSQL verification still pending for this step.
+    without a shared drive. The API tests passed on PostgreSQL 17.12 on 2026-12-30.
 - **Previous step (Finance files and Document Inbox):**
   - Qt uploads receipts, supplier credit memos, bank evidence and invoice payment documents
     through the [file API](./packages/erp-api/README.md#document-files). Records keep the
@@ -875,14 +898,14 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 - [ ] **Move the real data to the server (owner plan, 2026-12-28).** The shop uses all nine
   ADR 0029 phase 4 areas most weeks, so all of phase 4 comes before the move; the guard rails
-  stay (version check, "not on the server yet" messages). Order: (1) phase 4 **implemented**;
-  finish PostgreSQL checks for Save As drawing copies, Folder Cleanup,
-  Crystal Ball reports, record-folder moves, calibration PDF viewing and Sales;
+  stay (version check, "not on the server yet" messages). Order: (1) phase 4 **done**:
+  Save As drawing copies, Folder Cleanup, Crystal Ball reports, record-folder moves,
+  calibration PDF viewing and Sales passed their API tests on PostgreSQL (2026-12-30);
   (2) desktop retirement, Sales transfer and paired local backups built and tested on copies
   only; still need full recovery away from the server and independent copies (cutover step 7);
   (3) [Owner Export](./docs/postgresql-server.md#owner-export) back to SQLite and ordinary
   files built; verify the complete tree and business totals during rehearsal; (4) the version
-  check (item 11 below); (5) pin the build tools and release (the installed PCs run 0.4.8, which
+  check (item 11 below); (5) release (build tools pinned 2026-12-30; the installed PCs run 0.4.8, which
   lacks phase 3 and Material Recall); (6) a rehearsal on the training server with a fresh setup
   (the move tool needs an empty database); (7) cutover day. The documents are 3,127 files,
   1.82 GB.
@@ -890,15 +913,21 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   opened Material Recall from a PC and it worked. Still to try: run Rebuild Index there (it reads
   only the server's document folder until the documents move), and save a job in Quality
   Builder from a PC to see it listed. Not built (owner: not for now): export.
-- [ ] **Pin the build tools (owner decision, 2026-12-28; do it next time on the dev PC).**
-  Setup bundles the Python and libraries of the PC that builds it. 0.4.1 to 0.4.7 were built on
-  the dev PC with Python 3.14.7 and 0.4.8 on the programming PC with 3.12.10. No library versions
-  are pinned: the README setup installs whatever is newest that day. On the dev PC, save its
-  exact Python version and library versions in the repo (for example a `.python-version` file
-  and a pip constraints file from `pip freeze`, leaving out the editable local packages). Then
-  make the README setup and `packaging\build.ps1` use them; the build could warn on a different
-  Python. Then rebuild the programming PC's `.venv` from them, with Python 3.14.7 from
-  python.org, and keep its old `.venv` until the full suite passes.
+- [x] **Pin the build tools (owner decision, 2026-12-28).** Setup bundles the Python and
+  libraries of the PC that builds it. 0.4.1 to 0.4.7 were built on the dev PC with Python 3.14.7
+  and 0.4.8 on the programming PC with 3.12.10, and no library versions were pinned.
+  **Done (2026-12-30, development only):** [.python-version](./.python-version) pins Python
+  3.14.7 and [constraints.txt](./constraints.txt) the exact version of each of the 54 libraries
+  installed from PyPI (the programming PC's versions, less an unused `pyserial`). The root
+  README setup installs with them; `packaging\build.ps1` stops on any difference
+  (`packaging\check_build_pins.py`) and `tests\test_build_pins.py` fails on one. The
+  programming PC now has Python 3.14.7 from python.org (installed for the user, PATH and the
+  `py` launcher unchanged) and a new `.venv` built from the pins. Its old 3.12.10 `.venv` is
+  kept outside the checkout as `Open-ERP-DEV-venv-py3.12.10-backup`. **Still to do:** on the
+  dev PC, pull and run `.\.venv\Scripts\python.exe packaging\check_build_pins.py`; its Python
+  is already 3.14.7, so `pip install -r constraints.txt` (and uninstalling anything not
+  pinned) should be all it needs. Delete the programming PC's backup once its full suite has
+  passed on the new `.venv`.
 - [x] **Trust the shop server's certificate on the other PCs (step 9C, 2026-12-25).**
   **Done (2026-12-26):** the second PC also trusts the shop certificate authority and connects
   to the server from the **Private Server** tab; no Open ERP or API changes were needed. Its
@@ -1230,7 +1259,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   5. Redesign testing: a parallel test set with a log of run times and failures.
   The assistant hooks (item 15), PostgreSQL chooser and server administration don't block it.
 - [ ] **API / PostgreSQL:** verify API workflows and pre-delete snapshots on PostgreSQL, and
-  continue schema-migration and read/write parity work. The phone certificate-at-saw link
+  continue schema-migration and read/write parity work. The erp-api tests can now run on
+  PostgreSQL (`OPEN_ERP_TEST_POSTGRESQL_BIN`); 247 pass there, including Part Build deletion's
+  real pre-delete `pg_dump` snapshot. The phone certificate-at-saw link
   (`job_material_certificates`, schema v6) passed its tests on a disposable PostgreSQL cluster
   but has not run in a live PostgreSQL workflow. Invoicing historical Quote/Part pricing
   and Part Builder deletion are now API-backed; employee profile editing and local PDF/document

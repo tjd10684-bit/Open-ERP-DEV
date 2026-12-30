@@ -24,6 +24,7 @@ from qms_common.database_targets import PostgreSQLTarget
 from erp_api_testkit import OPERATOR_PASSWORD, OWNER_PASSWORD, shop_and_office
 
 
+@pytest.mark.sqlite_only
 def test_server_pilot_only_exposes_administrator_setup_and_identity(auth_api_url, tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path / "host-config"))
     owner_account = accounts.create_first_admin("owner", OWNER_PASSWORD)
@@ -252,6 +253,7 @@ def test_cannot_signal_backup_job_when_admin_audit_fails(monitored, monkeypatch)
     assert not list(requests.iterdir())
 
 
+@pytest.mark.sqlite_only
 def test_setup_audit_failure_rolls_back_settings_and_prevents_snapshot_publication(
     auth_database, auth_api_url, monkeypatch,
 ):
@@ -287,6 +289,7 @@ def test_setup_audit_failure_rolls_back_settings_and_prevents_snapshot_publicati
     assert owner.auth_audit_history() == history
 
 
+@pytest.mark.sqlite_only
 @pytest.mark.parametrize("failure", ["commit", "revoked"])
 def test_snapshot_is_withdrawn_if_audit_cannot_commit(auth_database, auth_api_url, monkeypatch, failure):
     accounts.create_first_admin("owner", OWNER_PASSWORD)

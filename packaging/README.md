@@ -17,13 +17,21 @@ The shop server is installed differently, from this source tree with the kit in
 ## One-time setup on the build PC
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install pyinstaller
+.\.venv\Scripts\python.exe -m pip install -c constraints.txt pyinstaller
 winget install --id JRSoftware.InnoSetup -e
 ```
 
 Install the suite's runtime dependencies in `.venv` (see the root README), including PySide6,
 QtAwesome and `tessdata.fast-eng==1.0.0`. The installer includes the English OCR model for
 Quality Builder. The build adds this checkout's package and library sources to `PYTHONPATH`.
+
+Setup bundles the Python and libraries of the PC that builds it, so they are pinned: `.venv`
+must use the exact Python in `.python-version` (the 64-bit Windows installer from python.org)
+and the exact library versions in `constraints.txt`, PyInstaller included. `build.ps1` runs
+`check_build_pins.py` first and stops, listing each difference, if this PC doesn't match;
+`tests\test_build_pins.py` fails on the same differences. To upgrade a library on purpose,
+change its line in `constraints.txt` (and in `linux\server-constraints.txt` if the server uses
+it), run `.\.venv\Scripts\python.exe -m pip install -r constraints.txt`, then the full suite.
 
 For the Qt pilot, use a training workspace and document copy; the chooser does not enforce that
 selection. Validate each packaged build separately.

@@ -12,6 +12,7 @@ from erp_api.client import ApiClient, ApiError
 from erp_api.local import LocalApiServer
 from qms_common import database
 from qms_common.database import open_connection
+from qms_common.database_targets import PostgreSQLTarget
 
 from erp_api_testkit import NEW_PASSWORD, OPERATOR_PASSWORD, OWNER_PASSWORD, raw_request
 
@@ -323,7 +324,10 @@ def test_trusted_recovery_resets_only_an_existing_admin(auth_database, monkeypat
     auth_admin.main()
 
     output = capsys.readouterr().out
-    assert str(auth_database) in output and NEW_PASSWORD not in output
+    location = str(auth_database)
+    if isinstance(auth_database, PostgreSQLTarget):
+        location = f"{auth_database.database} on {auth_database.host}:{auth_database.port}"
+    assert f"Workspace database: {location}" in output and NEW_PASSWORD not in output
     assert accounts.resolve_session(token) is None
     assert accounts.sign_in("owner", OWNER_PASSWORD, peer="office") is None
     assert accounts.sign_in("owner", NEW_PASSWORD, peer="office") is not None

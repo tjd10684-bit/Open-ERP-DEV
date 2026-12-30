@@ -951,6 +951,35 @@ The preview loads its rows over the loopback API, starts with closed lines visib
 open a SQLite database. It does not expose edit actions or the other Master Schedule tabs.
 Closing it stops its API, not PostgreSQL. The normal desktop launcher still uses SQLite.
 
+## Testing on PostgreSQL
+
+The tests in `packages/erp-api/tests` normally give each test a new SQLite file. To run the same
+tests on PostgreSQL, set `OPEN_ERP_TEST_POSTGRESQL_BIN` to a PostgreSQL bin folder that holds
+`initdb`, `pg_ctl`, `pg_dump` and `pg_restore`. The portable Windows zip works; no service,
+installer or administrator rights are needed. For example, with the local pilot's copy:
+
+```powershell
+$env:OPEN_ERP_TEST_POSTGRESQL_BIN = "$env:LOCALAPPDATA\Open ERP Dev\postgres-pilot\postgresql-17.12\pgsql\bin"
+.\.venv\Scripts\python.exe -m pytest packages\erp-api\tests -q
+Remove-Item Env:\OPEN_ERP_TEST_POSTGRESQL_BIN
+```
+
+What the switch does:
+
+- Starts one throwaway server for the run in pytest's temporary folder. It listens only on
+  127.0.0.1 on a free port and trusts local logins, so never point it at real data.
+- Builds a template database once with the server schema steps
+  (`erp_api.server_migration.schema_steps()`), then gives every test its own fresh copy and drops
+  it afterwards.
+- Points `OPEN_ERP_POSTGRES_BACKUP_DIR` and `OPEN_ERP_PG_DUMP` at the test's temporary folder, so
+  deletes that first take a `pg_dump` snapshot work as they do on the server.
+- Stops the server and deletes its files when the run ends.
+
+Tests marked `sqlite_only` check SQLite-file behaviour, such as the backup folder beside the
+database, and are skipped with the switch on. On PostgreSQL the host manages backups (see
+[Check the backups](../../docs/linux-server-install.md#14-check-the-backups)). Expect a run to take about four times
+as long as on SQLite.
+
 ## Install
 
 The desktop installs this package with the rest of Open ERP (see the root

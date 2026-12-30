@@ -5,6 +5,7 @@ another. pytest.ini puts this folder on the import path instead. The fixtures th
 helpers (auth_database and auth_api_url) are in ../conftest.py.
 """
 
+import itertools
 import json
 import os
 import shutil
@@ -23,11 +24,99 @@ import uvicorn
 
 from erp_api import accounts
 from erp_api.client import ApiClient
+from qms_common.database_adapter import connect_postgresql
+from qms_common.database_targets import PostgreSQLTarget
 
 
 OWNER_PASSWORD = "correct horse battery staple"
 OPERATOR_PASSWORD = "a different secure password"
 NEW_PASSWORD = "the replacement password"
+
+# Set to PostgreSQL's bin folder to run the server tests on PostgreSQL instead of SQLite.
+POSTGRESQL_SWITCH = "OPEN_ERP_TEST_POSTGRESQL_BIN"
+# The throwaway server trusts every sign-in from this PC, so it ignores this password.
+TRUSTED_PASSWORD = "throwaway-test-server"
+
+
+@contextmanager
+def throwaway_postgresql(bin_folder, folder):
+    """Run a private PostgreSQL server in `folder`; stop it and delete the folder afterwards.
+
+    It listens only on 127.0.0.1 and lets anyone on this PC sign in without a password, so it must
+    never hold real data. Yields `fresh_database`: a context manager giving the PostgreSQLTarget of
+    a new database with all of Open ERP's tables, deleted again when the test ends. Its `pg_dump`
+    is this server's backup tool, which the API uses for snapshots before deleting anything.
+    """
+    import psycopg
+    from erp_api.server_migration import schema_steps
+
+    suffix = ".exe" if os.name == "nt" else ""
+    initdb, pg_ctl, pg_dump, pg_restore = (
+        Path(bin_folder) / f"{name}{suffix}" for name in ("initdb", "pg_ctl", "pg_dump", "pg_restore")
+    )
+    if not all(tool.is_file() for tool in (initdb, pg_ctl, pg_dump, pg_restore)):
+        pytest.fail(f"{POSTGRESQL_SWITCH} must be PostgreSQL's bin folder (with initdb, pg_ctl, pg_dump and "
+                    f"pg_restore): {bin_folder}", pytrace=False)
+    data, log = folder / "data", folder / "server.log"
+    made = subprocess.run(
+        [str(initdb), "-D", str(data), "-U", "postgres", "-A", "trust", "-E", "UTF8", "--no-locale"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180,
+    )
+    if made.returncode:
+        pytest.fail(f"Could not create the throwaway PostgreSQL server:\n{made.stderr}", pytrace=False)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    # Speed over crash safety: everything is deleted at the end anyway.
+    with (data / "postgresql.conf").open("a", encoding="utf-8") as settings:
+        settings.write(
+            f"\nport = {port}\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = ''\n"
+            "fsync = off\nsynchronous_commit = off\nfull_page_writes = off\n"
+        )
+    # The server keeps running after pg_ctl exits, so it must not inherit pipes that would make
+    # subprocess.run wait for it; its messages go to the log file instead.
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    started = subprocess.run([str(pg_ctl), "start", "-D", str(data), "-l", str(log), "-w", "-t", "60"],
+                             timeout=120, **quiet)
+    try:
+        if started.returncode:
+            pytest.fail("The throwaway PostgreSQL server did not start:\n"
+                        + (log.read_text(errors="replace") if log.exists() else ""), pytrace=False)
+
+        def target(name):
+            return PostgreSQLTarget("127.0.0.1", name, "postgres", port=port, sslmode="disable")
+
+        def run_as_postgres(statement):
+            with psycopg.connect(host="127.0.0.1", port=port, user="postgres", dbname="postgres",
+                                 autocommit=True) as connection:
+                connection.execute(statement)
+
+        # Built once, then copied for each test: much faster than creating every table each time.
+        run_as_postgres("CREATE DATABASE open_erp_template")
+        connection = connect_postgresql(target("open_erp_template"), TRUSTED_PASSWORD)
+        try:
+            for step in schema_steps():
+                step(connection)
+            connection.commit()
+        finally:
+            connection.close()
+        numbers = itertools.count(1)
+
+        @contextmanager
+        def fresh_database():
+            name = f"open_erp_test_{next(numbers)}"
+            run_as_postgres(f"CREATE DATABASE {name} TEMPLATE open_erp_template")
+            try:
+                yield target(name)
+            finally:
+                run_as_postgres(f"DROP DATABASE {name} WITH (FORCE)")
+
+        fresh_database.pg_dump = pg_dump
+        yield fresh_database
+    finally:
+        subprocess.run([str(pg_ctl), "stop", "-D", str(data), "-m", "immediate", "-w", "-t", "60"],
+                       timeout=120, **quiet)
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 @contextmanager

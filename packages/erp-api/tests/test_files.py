@@ -6,6 +6,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -17,9 +18,10 @@ from customer_registry.persistence import CustomerStore
 from customer_registry.sales_documents import NOTES_NAME, SALES_CUSTOMER, ensure_sales_folder
 from employee_registry.persistence import Employee, EmployeeStore
 from erp_api import accounts, files, owner_export, server_migration
-from erp_api.client import ApiClient, ApiError, FileChangedError
+from erp_api.client import ApiClient, ApiError, FileChangedError, RemoteMetrologyStore
 from erp_api.local import LocalApiServer
 from erp_api.server_migration import copy_sales
+from inspection_tools.certificates import CALIBRATION_CERTIFICATES_FOLDER
 from job_traveler.job_model import Job
 from job_traveler.persistence import JobStore
 from material_certificates.inspection_links import InspectionCertificateLink, InspectionLinkStore
@@ -263,10 +265,13 @@ def test_owner_export_finds_documents_by_part_after_disconnect_and_relocation(
     (server_root / "previous_backups").mkdir()
     (server_root / "previous_backups/suite.json").write_bytes(b"old records")
     destination = tmp_path / "Export"
-    before = auth_database.read_bytes()
+    # A SQLite source file must come through the export byte-for-byte unchanged.
+    before = auth_database.read_bytes() if isinstance(auth_database, Path) else None
     with database.open_connection() as connection:
         result = owner_export.export_workspace(connection, destination)
-    assert not result.gaps and auth_database.read_bytes() == before
+    assert not result.gaps
+    if before is not None:
+        assert auth_database.read_bytes() == before
     assert drawing.read_bytes() == b"current drawing"
 
     server_root.rename(tmp_path / "offline")
@@ -593,6 +598,40 @@ def test_server_sales_files_follow_customer_identity_and_export_without_overwrit
     duplicate.mkdir()
     document_store.write_folder_tag(duplicate, SALES_CUSTOMER, key)
     _refused(lambda: office.sales_notes_copy(key, tmp_path / "duplicate.docx"), 409, "document")
+
+
+def test_server_calibration_pdfs_are_filed_by_metrology_and_viewed_through_the_file_api(
+    auth_api_url, server_root, tmp_path,
+):
+    import fitz
+
+    _owner, shop, office = shop_and_office(auth_api_url)
+    store = RemoteMetrologyStore(office)
+    tool = store.add_tool({
+        "name": "Caliper", "category": "Caliper", "manufacturer": "Acme", "model": "C-1",
+        "serial_number": "C-001", "asset_tag": None, "description": None,
+        "calibration_interval_days": 365, "last_calibrated_on": None, "next_calibration_due_on": None,
+        "status": "serviceable", "range_min": 0.0, "range_max": 150.0, "range_unit": "mm",
+    })
+    pdf = tmp_path / "certificate.pdf"
+    with fitz.open() as document:
+        document.new_page().insert_text((40, 40), "Calibration certificate")
+        document.save(pdf)
+    performed = {"performed_on": date(2026, 12, 1), "next_due_on": date(2027, 12, 1), "performed_by": "Lab",
+                 "certificate_number": "CAL-1", "offset_notes": None, "notes": None}
+    filed = store.record_calibration_event(tool.id, performed, pdf)
+    later = store.record_calibration_event(tool.id, {**performed, "certificate_number": "CAL-2"})
+    attached = store.attach_calibration_certificate(later.id, pdf)
+
+    links = sorted(event.certificate_path for event in store.list_calibration_events(tool.id))
+    assert links == sorted([filed.certificate_path, attached.certificate_path])
+    assert all(link.startswith(f"{CALIBRATION_CERTIFICATES_FOLDER}/{tool.id}/") for link in links)
+    # Metrology's View PDF downloads the event's link through the file API; Shop Floor reads it through Quality.
+    for name, client in (("office", office), ("shop", shop)):
+        copy = tmp_path / f"{name}.pdf"
+        client.download_file(attached.certificate_path, copy)
+        assert copy.read_bytes() == pdf.read_bytes()
+    _refused(lambda: office.add_file(f"{CALIBRATION_CERTIFICATES_FOLDER}/{tool.id}/extra.pdf", pdf), 403, "forbidden")
 
 
 def test_sales_requires_transferring_legacy_tagged_files_before_starting_another_folder(local_client, local_root, tmp_path):

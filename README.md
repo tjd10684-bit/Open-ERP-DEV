@@ -185,34 +185,38 @@ included; this is hour tracking, not payroll or job costing.
 
 ## Getting started
 
+Every PC uses the exact Python in [.python-version](./.python-version) (3.14.7; install the 64-bit
+Windows installer from python.org) and the exact library versions in
+[constraints.txt](./constraints.txt), so the tests and every release run the same software
+(`tests\test_build_pins.py` fails on any difference; see packaging/README.md to upgrade one).
 Each module is installed independently. From this folder, in this order (each package's local
 dependencies come before it, so pip never looks for them on PyPI):
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\pip install -e .\libs\qms_common
-.\.venv\Scripts\pip install -e .\packages\customer-registry
-.\.venv\Scripts\pip install -e .\packages\employee-registry
-.\.venv\Scripts\pip install -e .\packages\time-tracker
-.\.venv\Scripts\pip install -e .\packages\metrology-library
-.\.venv\Scripts\pip install -e .\packages\material-certificates
-.\.venv\Scripts\pip install -e .\packages\tooling-library
-.\.venv\Scripts\pip install -e .\packages\part-builder
-.\.venv\Scripts\pip install -e .\packages\quote-builder
-.\.venv\Scripts\pip install -e .\packages\po-builder
-.\.venv\Scripts\pip install -e .\packages\job-traveler
-.\.venv\Scripts\pip install -e .\packages\material-planner
-.\.venv\Scripts\pip install -e .\packages\inspection-front-end
-.\.venv\Scripts\pip install -e .\packages\invoicing
-.\.venv\Scripts\pip install -e .\packages\crystal-ball
-.\.venv\Scripts\pip install -e .\packages\master-schedule
-.\.venv\Scripts\pip install -e .\packages\expense-tracker
-.\.venv\Scripts\pip install -e .\packages\ledger
-.\.venv\Scripts\pip install -e .\packages\finance
-.\.venv\Scripts\pip install -e .\packages\erp-api
-.\.venv\Scripts\pip install -e .\packages\master-front-end
-.\.venv\Scripts\pip install -e .\packages\master-qt
-.\.venv\Scripts\python.exe -m pip install pytest zxing-cpp
+py -3.14 -m venv .venv
+.\.venv\Scripts\pip install -c constraints.txt -e .\libs\qms_common
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\customer-registry
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\employee-registry
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\time-tracker
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\metrology-library
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\material-certificates
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\tooling-library
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\part-builder
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\quote-builder
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\po-builder
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\job-traveler
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\material-planner
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\inspection-front-end
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\invoicing
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\crystal-ball
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\master-schedule
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\expense-tracker
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\ledger
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\finance
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\erp-api
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\master-front-end
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\master-qt
+.\.venv\Scripts\python.exe -m pip install -c constraints.txt pytest zxing-cpp
 ```
 
 Launch the Qt desktop with `open-erp-qt` (installing `master-qt` also installs the English
@@ -451,6 +455,10 @@ $env:OPEN_ERP_TEST_DURABLE_SQLITE = "1"
 Remove-Item Env:\OPEN_ERP_TEST_DURABLE_SQLITE
 ```
 
+The erp-api server tests normally use SQLite. To run them on PostgreSQL instead, set
+`OPEN_ERP_TEST_POSTGRESQL_BIN` to a PostgreSQL bin folder; see
+[Testing on PostgreSQL](./packages/erp-api/README.md#testing-on-postgresql).
+
 Tk tests must destroy the windows they create. After teardown, the test harness cancels timers
 on destroyed roots, clears any destroyed default root and collects Tk cycles on the test thread
 so a later background worker does not finalize them.
@@ -482,7 +490,9 @@ history; the shared SQLite database stays on Google Drive and is never committed
 - **Never commit** the database, its `_backups` folder, `.venv/` or other generated folders.
   [.gitignore](./.gitignore) blocks them.
 - **Each machine has its own `.venv`.** Create it with the install list in "Getting started". It
-  embeds absolute Python paths, so it can't be shared.
+  embeds absolute Python paths, so it can't be shared. Every machine uses the same pinned Python
+  and libraries; after a pull that changes `.python-version` or `constraints.txt`, update `.venv`
+  to match (the test suite says what differs).
 - **Database:** close Open ERP and let Google Drive finish syncing before opening the database at
   the other location. Never have the same database open on two computers at once.
 - `docs/adr/` still records *why* significant decisions were made. Commit messages record *what*

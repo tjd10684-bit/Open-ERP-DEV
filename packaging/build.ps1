@@ -9,6 +9,8 @@
              packaging\installer\OpenERP-contract-<n>.txt   (publish this beside it; server contract label)
     The app folder also gets LICENSE and THIRD-PARTY-NOTICES.txt (generate_notices.py).
     The version comes from packages\master-front-end\src\master_front_end\__init__.py.
+    Stops unless .venv has the Python in .python-version and the libraries in constraints.txt
+    (check_build_pins.py), so every release bundles the software the tests checked.
     Commit everything before building: the source zip is made from the last commit.
 #>
 param(
@@ -34,8 +36,11 @@ function Invoke-Native {
     & $Program @Arguments 2>&1 | ForEach-Object { "$_" }
 }
 
+Invoke-Native $python @((Join-Path $packaging "check_build_pins.py")) | Write-Host
+if ($LASTEXITCODE -ne 0) { throw "This PC does not match the pinned Python and libraries (see above)." }
+
 $null = Invoke-Native $python @("-m", "PyInstaller", "--version")
-if ($LASTEXITCODE -ne 0) { throw "PyInstaller is missing. Install it with: $python -m pip install pyinstaller" }
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller is missing. Install it with: $python -m pip install -c constraints.txt pyinstaller" }
 
 $version = (& $python -c "import master_front_end; print(master_front_end.__version__)").Trim()
 if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') { throw "Could not read the Open ERP version ($version)." }
