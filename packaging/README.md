@@ -83,6 +83,23 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.4.10
+
+**Back up the database and document folder, save your work and close Open ERP before
+installing.** Try the changes on a training copy. Update shared workspaces together,
+server first. The database schema and API contract (1) are unchanged from 0.4.9.
+
+- **Administration** puts document tools and shop settings in the sidebar for the
+  Admin business role. **IT & Systems** gives setup administrators shortcuts to
+  server accounts, backups, updates and troubleshooting. Local administrators and
+  server accounts with both grants see both groups. The Database and Help menus
+  still work. Opening a shortcut keeps your current page and navigation history.
+- **IT-only sign-in.** A server setup administrator with **No role** can sign in
+  without access to business screens. The 0.4.10 server lets that account read
+  the shop's idle timeout, not change it. On a 0.4.9 server the desktop warns and
+  locks an IT-only session after five idle minutes.
+- The 0.4.9 precautions below still apply when updating from an earlier version.
+
 ### Version 0.4.9
 
 **Back up the database and document folder separately, save your work and close Open ERP

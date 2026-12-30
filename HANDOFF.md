@@ -41,11 +41,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   workspace IDs, the operator backed up the mapping and updated only this server's
   expected ID, keeping certificate trust intact. Never accept an unexplained change.
 
-- **Qt Administration and IT & Systems (development only, after 0.4.9):** two sidebar
+- **Qt Administration and IT & Systems (0.4.10 tester build):** two sidebar
   groups reuse Database and Help commands. The server's business Admin role and setup
   administrator flag are independent. Setup-only accounts can sign in without a business
-  module. The API now lets them read the idle timeout, not change it; against 0.4.9 Qt
-  warns and locks these accounts after five idle minutes. No new roles or schema changes.
+  module. The API now lets them read the idle timeout, not change it. The training
+  server remains on 0.4.9: both use contract 1, but Qt warns and locks IT-only
+  sessions after five idle minutes on that server. No new roles or schema changes.
 
 - **0.4.9 published and installed on the training server (2026-12-30):** the server
   moved from `c4182c8` to `v0.4.9` (`ad1de2e`). Database and document backups verified
@@ -594,7 +595,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   passed the API tests; `tests/test_linux_server_kit.py` keeps the kit in step with the code.
   The first real install, with a training copy, followed it on 2026-12-25. Use v0.4.5 or newer for the kit.
   The guide's "Known limits" lists what it does not cover yet.
-- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.9)
+- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.4.10)
   to every tester; 0.3.0 (Tk) stays available for rollback. Tk stays frozen until removal.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
   publishing. The workspace chooser remains available, so select a training
@@ -631,7 +632,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The startup workspace chooser (owner-requested, 2026-12-23) lists workspaces by file name with
   Employee # first; **Open Existing...** carries Create Local and Example under its arrow, and
   right-click removes a list entry. It has no parent window, so it gets its own taskbar button.
-- **Latest validation:** The 0.4.9 release suite on 2026-12-30, on the owner's programming PC
+- **Latest validation:** The 0.4.10 release suite on 2026-12-30, after the version
+  bump and tour refresh, passed **4,402 tests in 25 groups** (`--workers 2`, 10 min
+  55 s), none failed, two optional tests skipped. The setup-only permission check
+  also passed on disposable PostgreSQL during development.
+  The 0.4.9 release suite on 2026-12-30, on the owner's programming PC
   (Python 3.14.7 from the pins), passed **all 4,399 tests in 25 groups** with `--workers 2`,
   none failed; 2 optional Restic/rclone tests skipped. The version bump and release notes came
   after it and passed their targeted tests.
@@ -724,7 +729,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Certificate saves and new POs now get strictly increasing timestamps
   (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
   sorting correct. The live dashboard retries while the open page is reading its snapshot.
-- Latest tester release: **[0.4.9](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.9)**,
+- Latest tester release: **[0.4.10](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.10)**,
+  with separate Administration and IT & Systems groups and IT-only sign-in.
+  [Release notes and precautions](./packaging/README.md#version-0410). Publishing
+  the Windows installer does not update the training server.
+- Previous tester release: **[0.4.9](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.9)**,
   published as the standard Latest on 2026-12-30 from `ad1de2e`, tagged `v0.4.9` here.
   Built on the programming PC with pinned Python 3.14.7 and libraries (1,052 program files).
   The packaged self-test opened 18 modules. With a private profile, Qt opened the workspace

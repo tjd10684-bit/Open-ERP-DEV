@@ -202,7 +202,7 @@ The repository is public, so no GitHub login is needed. The last command lists t
 versions, newest first. Switch to the desktops' version, for example:
 
 ```bash
-sudo git checkout v0.4.9
+sudo git checkout v0.4.10
 ls packaging/linux
 ```
 
@@ -355,7 +355,7 @@ sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.auth_admin --role ad
 Being a setup administrator *and* having the Admin role is what lets this account add everyone
 else from a PC in step 13.
 
-**IT-only accounts (Qt builds after 0.4.9):** in **Database > Server Accounts... > New Account...**,
+**IT-only accounts (Qt 0.4.10 and newer):** in **Database > Server Accounts... > New Account...**,
 enable **Setup administrator** and leave **Role** at **No role** if shown. The technician
 can sign in to **IT & Systems** without opening business modules. Conversely, the business
 **Admin** role alone gives **Administration**, not server setup rights. The 0.4.9 desktop
@@ -1225,11 +1225,14 @@ PC expects the newer server's features (its file lists say "... are unavailable:
 older server). The 0.4.5 desktop can sign in to a 0.4.6 server but still looks for job documents
 on the PC; the server's file lists need 0.4.6 or newer on the desktops too.
 
-From 0.4.9, the server and the desktops check each other at sign-in:
+From 0.4.9, the server and the desktops check compatibility at sign-in by API contract
+number. For example, 0.4.9 and 0.4.10 both use contract 1.
+Update the server first so IT-only sign-ins can read the shop's idle timeout. On a
+0.4.9 server the 0.4.10 desktop warns and locks those sessions after five idle minutes.
 
-- **A desktop too old for the server** is refused and offered the update.
-- **A desktop newer than the server** holds its own updates. If it is already installed, the
-  server refuses it and it offers to install the newest release that matches the server
+- **A desktop with a contract too old for the server** is refused and offered the update.
+- **An update with a contract too new for the server** is held. If it is already installed,
+  the server refuses sign-in and the desktop offers the newest release that matches the server
   (Setup replaces the program files; settings, saved servers and drafts stay). Save or finish
   work first, and don't open local workspaces that the newer version already upgraded.
 - **Setup administrators** see a **Newer Open ERP Desktops** message at sign-in, after the
@@ -1239,14 +1242,14 @@ From 0.4.9, the server and the desktops check each other at sign-in:
   (History records who skipped it). A later version shows a new message, and updating the
   server clears it.
 
-Replace `v0.4.9` below with the desktops' version (or commit) before updating:
+Replace `v0.4.10` below with the desktops' version (or commit) before updating:
 
 ```bash
 sudo systemctl start open-erp-backup
 sudo systemctl stop open-erp-api
 cd /opt/open-erp/code
 sudo git fetch --tags
-sudo git checkout v0.4.9
+sudo git checkout v0.4.10
 sudo /opt/open-erp/venv/bin/pip install -c packaging/linux/server-constraints.txt setuptools
 sudo /opt/open-erp/venv/bin/pip install --no-build-isolation -r packaging/linux/server-requirements.txt
 sudo cp packaging/linux/open-erp-api.service packaging/linux/open-erp-backup.service packaging/linux/open-erp-backup.timer /etc/systemd/system/
