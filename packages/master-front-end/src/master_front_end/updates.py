@@ -2,11 +2,16 @@
 
 Nothing here draws a window: each client asks and shows progress its own way (Tk:
 ``update_dialogs``; Qt: ``master_qt.updates``).
+
+Each release also carries an ``OpenERP-contract-<n>.txt`` asset (written by ``packaging\\build.ps1``)
+naming the server contract (``erp_api.compatibility.CONTRACT``) that build was made for, so a desktop
+signed in to a server can pick the releases that server accepts from the release list alone. Releases
+published without it (0.4.8 and earlier) use contract 1.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
@@ -19,16 +24,21 @@ from threading import Event
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from erp_api.compatibility import SERVER_TOO_OLD, ServerContract, mismatch
+
 from . import __version__
 from .diagnostics import logger
 
 
 REPOSITORY_URL = "https://github.com/tjd10684-bit/Open-ERP-Downloads"
 LATEST_API_URL = "https://api.github.com/repos/tjd10684-bit/Open-ERP-Downloads/releases/latest"
+RELEASES_API_URL = "https://api.github.com/repos/tjd10684-bit/Open-ERP-Downloads/releases?per_page=100"
 MAX_RESPONSE_BYTES = 256 * 1024
+MAX_RELEASE_LIST_BYTES = 4 * 1024 * 1024
 MAX_CHECKSUM_BYTES = 64 * 1024
 MAX_INSTALLER_BYTES = 1024 * 1024 * 1024
 CHECKSUMS_NAME = "SHA256SUMS.txt"
+CONTRACT_LABEL = re.compile(r"OpenERP-contract-([1-9][0-9]{0,8})\.txt")
 _CHUNK_BYTES = 256 * 1024
 
 
@@ -39,6 +49,7 @@ class Release:
     installer_url: str = ""
     installer_size: int = 0
     checksums_url: str = ""
+    contract: int = 1
 
     @property
     def installer_name(self) -> str:
@@ -69,8 +80,8 @@ def version_key(value: str) -> tuple[int, int, int]:
     return int(major), int(minor), int(patch)
 
 
-def fetch_release_payload(api_url: str) -> dict | None:
-    """GET a GitHub "latest release" document; None when the repository has no stable release."""
+def _github_get(api_url: str, limit: int) -> bytes | None:
+    """GET a GitHub API document of at most `limit` bytes; None for 404."""
     request = Request(api_url, headers={
         "Accept": "application/vnd.github+json",
         "User-Agent": f"Open-ERP/{__version__}",
@@ -78,14 +89,22 @@ def fetch_release_payload(api_url: str) -> dict | None:
     })
     try:
         with urlopen(request, timeout=10) as response:
-            content = response.read(MAX_RESPONSE_BYTES + 1)
+            content = response.read(limit + 1)
     except HTTPError as error:
         if error.code == 404:
             error.close()
             return None
         raise
-    if len(content) > MAX_RESPONSE_BYTES:
+    if len(content) > limit:
         raise ValueError("GitHub's release response exceeded the size limit.")
+    return content
+
+
+def fetch_release_payload(api_url: str) -> dict | None:
+    """GET a GitHub "latest release" document; None when the repository has no stable release."""
+    content = _github_get(api_url, MAX_RESPONSE_BYTES)
+    if content is None:
+        return None
     payload = json.loads(content)
     if not isinstance(payload, dict):
         raise ValueError("GitHub returned an invalid release response.")
@@ -98,6 +117,50 @@ def fetch_latest_release() -> Release | None:
         return None
     if payload.get("draft") is not False or payload.get("prerelease") is not False:
         raise ValueError("The latest release is not a published stable release.")
+    return _release(payload)
+
+
+def fetch_releases() -> list[Release]:
+    """The published stable releases (GitHub lists the newest 100); drafts, prereleases and invalid ones are skipped."""
+    content = _github_get(RELEASES_API_URL, MAX_RELEASE_LIST_BYTES)
+    if content is None:
+        return []
+    payload = json.loads(content)
+    if not isinstance(payload, list):
+        raise ValueError("GitHub returned an invalid release list.")
+    found = []
+    for item in payload:
+        if not isinstance(item, dict) or item.get("draft") is not False or item.get("prerelease") is not False:
+            continue
+        try:
+            found.append(_release(item))
+        except ValueError as error:
+            logger.info("Skipping release %r: %s", item.get("tag_name"), error)
+    return found
+
+
+def newest_for_server(releases: Iterable[Release], server: ServerContract) -> Release | None:
+    """The newest release whose contract the server accepts."""
+    accepted = [release for release in releases if mismatch(release.contract, server) is None]
+    return max(accepted, key=lambda release: version_key(release.version), default=None)
+
+
+def release_for_server(
+    releases: Iterable[Release], server: ServerContract, installed: str, problem: str,
+) -> Release | None:
+    """The release to install so this desktop works with `server`, after the server refused it for `problem`.
+
+    Only releases on the server's side of `installed` count (older ones when this desktop is too new,
+    newer ones when it is too old), so a mislabeled release can never be offered again and again."""
+    current = version_key(installed)
+    if problem == SERVER_TOO_OLD:
+        candidates = [release for release in releases if version_key(release.version) < current]
+    else:
+        candidates = [release for release in releases if version_key(release.version) > current]
+    return newest_for_server(candidates, server)
+
+
+def _release(payload: dict) -> Release:
     tag = payload.get("tag_name")
     if not isinstance(tag, str):
         raise ValueError("GitHub's release is missing its version tag.")
@@ -126,10 +189,18 @@ def fetch_latest_release() -> Release | None:
         if isinstance(asset, dict) and asset.get("name") == CHECKSUMS_NAME and asset.get("state") == "uploaded"
         and asset.get("browser_download_url") == download_base + CHECKSUMS_NAME
     ), None)
+    contracts = {
+        int(label.group(1)) for asset in assets
+        if isinstance(asset, dict) and asset.get("state") == "uploaded" and isinstance(asset.get("name"), str)
+        and (label := CONTRACT_LABEL.fullmatch(asset["name"])) is not None
+    }
+    if len(contracts) > 1:
+        raise ValueError("The published release names more than one server contract.")
     return Release(
         version, url, installer_url=installer_url or "",
         installer_size=installer["size"] if installer_url else 0,
         checksums_url=checksums["browser_download_url"] if checksums else "",
+        contract=contracts.pop() if contracts else 1,
     )
 
 

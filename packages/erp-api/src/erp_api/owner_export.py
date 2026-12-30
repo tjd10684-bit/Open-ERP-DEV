@@ -40,7 +40,7 @@ from .recovery import restore_database_from_exports
 # SQLite rebuilds its own migration records. Server sign-ins and their history stay on the server.
 _SERVER_ONLY = {
     "schema_migrations", "erp_user_accounts", "erp_user_sessions", "erp_login_attempts",
-    "erp_account_roles", "erp_schedule_access", "erp_auth_audit",
+    "erp_account_roles", "erp_schedule_access", "erp_auth_audit", "erp_newer_clients",
 }
 
 

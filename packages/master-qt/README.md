@@ -578,6 +578,18 @@ the server briefly disconnects users; off-site **Retry** copies missing verified
 without interrupting the API. A queued request is not a verified result. Older servers
 without the feature do not trigger sign-in warnings.
 
+**Version check at sign-in** ([how it works](../erp-api/README.md#version-compatibility)).
+Before sending the password, the chooser asks the server which versions it accepts. A copy
+too old for the server is offered the update; a copy newer than the server is offered the
+newest release that matches it, from the release list (Yes downloads and verifies it, starts
+Setup and closes). While signed in to a server, **Check for Updates...** only offers releases
+that server accepts and explains when a newer one is held back. A newer copy still sends the
+password once so the server can note it. Setup administrators of any server then see
+**Newer Open ERP Desktops** after the backup check, only when there is something to show:
+**Plan Update** closes it until the next sign-in, **Skip This Version** hides that version and
+older ones for every administrator. Servers without the list (`newer-clients` in `/health`)
+stay quiet.
+
 **Folder moves after saving** a contact, part, PO or traveler use the API. Review both
 paths before choosing **Yes**. **No** keeps the old folder linked. A failed move does not
 undo the save. A successful move updates child folders and Material Recall workbook links.

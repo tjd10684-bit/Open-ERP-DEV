@@ -650,10 +650,19 @@ def _has_sql(text: str) -> bool:
 
 
 def record_schema_version(connection: Connection, module: str, version: int) -> None:
-    """Record a module's schema version, writing only when it actually changes."""
+    """Record a module's schema version, writing only when it actually changes.
+
+    Never lowers it: an older Open ERP stops with a clear message instead of using tables that a newer
+    version has already upgraded."""
     row = connection.execute("SELECT version FROM schema_migrations WHERE module = ?", (module,)).fetchone()
     if row is not None and row[0] == version:
         return
+    if row is not None and row[0] > version:
+        raise DatabaseError(
+            f"This database was upgraded by a newer version of Open ERP ({module} version {row[0]}; this "
+            f"version supports {version}). Update Open ERP on this PC, or restore the backup taken before the "
+            "upgrade."
+        )
     connection.execute(
         """
         INSERT INTO schema_migrations (module, version, applied_at) VALUES (?, ?, ?)

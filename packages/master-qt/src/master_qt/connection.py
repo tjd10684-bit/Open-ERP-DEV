@@ -13,13 +13,16 @@ from PySide6.QtWidgets import (
 )
 
 from erp_api.access import Access, AccessDenied, FULL_ACCESS, sign_in
-from erp_api.client import ApiClient
+from erp_api.client import ApiClient, IncompatibleServerError
+from erp_api.compatibility import ServerContract
 from erp_api.local import LocalApiServer
 from erp_api.recovery import (
     missing_known_module_exports, restore_database_from_exports, restore_database_from_sqlite,
 )
+from master_front_end import __version__
 from master_front_end.example_setup import create_example_database, example_database_path
 from master_front_end.sync_guard_dialog import in_use_message, stale_message
+from master_front_end.updates import Release, fetch_releases, release_for_server
 from master_front_end.workspace_connection import ServerProfiles, ServerSession, connect_server
 from master_front_end.workspace_startup import LocalApiStartupError, start_local_api
 from qms_common import sync_guard
@@ -32,6 +35,7 @@ from qms_common.session_core import server_draft_folder, use_draft_folder
 from .connection_code_dialog import ConnectionCodeDialog
 from .requests import RequestOwner
 from .troubleshooting import OpeningCancelled, OpeningProgress, TroubleshootingDialog
+from .updates import UpdateChecker
 from .widgets import forget_customer_filters
 
 logger = logging.getLogger("open_erp.connection")
@@ -627,7 +631,36 @@ class WorkspaceDialog(RequestOwner, QDialog):
             action = lambda: connect_private_server(self.profiles, url, username, password)
         self.status.setText("Connecting and checking workspace access...")
         self._set_busy(True)
-        self.launch(action, self.connected, self.failed)
+        self.launch(action, self.connected, self._server_failed)
+
+    def _server_failed(self, error: Exception) -> None:
+        self.failed(error)
+        if isinstance(error, IncompatibleServerError):
+            self._find_release_for_server(error)
+
+    def _find_release_for_server(self, refusal: IncompatibleServerError) -> None:
+        """Look up the published version that works with the server that refused this copy, then offer it."""
+        server: ServerContract = refusal.server
+        self.status.setText(f"{refusal}\n\nLooking for the Open ERP version that works with this server...")
+        self._set_busy(True)
+        self.launch(
+            lambda: release_for_server(fetch_releases(), server, __version__, refusal.problem),
+            lambda release: self._offer_release_for_server(refusal, release),
+            lambda error: self.failed(ValueError(f"{refusal}\n\nCould not look for a matching version: {error}")),
+        )
+
+    def _offer_release_for_server(self, refusal: IncompatibleServerError, release: Release | None) -> None:
+        self.failed(refusal)
+        if release is None:
+            QMessageBox.information(
+                self, "Open ERP Version for This Server",
+                f"{refusal}\n\nNo published Open ERP version works with this server. "
+                "Ask your administrator to update the server.",
+            )
+            return
+        # Nobody is signed in yet, so there is no unsaved work; closing the chooser ends Open ERP for Setup.
+        self.release_installer = UpdateChecker(self, lambda: True, self.reject)
+        self.release_installer.offer_for_server(release, refusal.problem)
 
     def _connect_local(self, path: Path, employee: str, *, stale=None, marker=None) -> None:
         self.status.setText(

@@ -20,6 +20,7 @@ from qms_common.database import (
 from qms_common.database_adapter import HybridRow
 
 from .access import ADMIN_PERMISSION, SCHEDULE_FULL_PERMISSION, SHOP_FLOOR_PERMISSIONS
+from .compatibility import release_key
 
 PASSWORD_ITERATIONS = 600_000
 SESSION_HOURS = 8
@@ -31,6 +32,7 @@ _DUMMY_SALT = bytes.fromhex("31d6cfe0d16ae931b73c59d7e0c089c0")
 _DUMMY_DIGEST = hashlib.pbkdf2_hmac("sha256", b"not-a-real-password", _DUMMY_SALT, PASSWORD_ITERATIONS)
 _DUMMY_PASSWORD_HASH = f"{_HASH_NAME}${PASSWORD_ITERATIONS}${_DUMMY_SALT.hex()}${_DUMMY_DIGEST.hex()}"
 _ACCOUNT_COLUMNS = "id, username, employee_id, is_admin, active"
+SKIP_RELEASE_ACTION = "setup.newer_client.skip"
 
 
 class AccountConflict(ValueError):
@@ -129,6 +131,17 @@ class AccountDetails:
     role: AccessRole | None
     employee_name: str | None
     employee_number: str | None
+
+
+@dataclass(frozen=True)
+class NewerClient:
+    """Someone signed in with a release this server is too old for, so it refused them."""
+
+    release: str
+    contract: int
+    username: str
+    attempts: int
+    last_seen: str
 
 
 def _record_audit(
@@ -234,6 +247,14 @@ def ensure_auth_schema(connection: Connection) -> None:
     )
     connection.execute(
         "CREATE INDEX IF NOT EXISTS erp_auth_audit_time_idx ON erp_auth_audit (occurred_at)"
+    )
+    # Added without a new erp_auth version: older servers ignore it, so they can still open this database.
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS erp_newer_clients ("
+        "client_release TEXT NOT NULL, "
+        "account_id TEXT NOT NULL REFERENCES erp_user_accounts(id) ON DELETE CASCADE, "
+        "contract INTEGER NOT NULL, attempts INTEGER NOT NULL, last_seen TEXT NOT NULL, "
+        "PRIMARY KEY (client_release, account_id))"
     )
     if (auth_version is None or auth_version[0] < 4) and table_exists(connection, "erp_schedule_access"):
         previous_roles = connection.execute(
@@ -693,7 +714,8 @@ def _reserve_login_attempt(connection: Connection, username: str, peer: str) -> 
     )
 
 
-def sign_in(username: str, password: str, *, peer: str) -> tuple[UserSession, str] | None:
+def _checked_account(username: str, password: str, peer: str) -> tuple[Row | HybridRow, str] | None:
+    """The active account and its password hash when ``password`` is right; every try counts toward the limit."""
     try:
         normalized = _normalize_username(username)
     except ValueError:
@@ -708,6 +730,14 @@ def sign_in(username: str, password: str, *, peer: str) -> tuple[UserSession, st
     password_hash = row["password_hash"] if row is not None else _DUMMY_PASSWORD_HASH
     if not _verify_password(password, password_hash) or row is None:
         return None
+    return row, password_hash
+
+
+def sign_in(username: str, password: str, *, peer: str) -> tuple[UserSession, str] | None:
+    checked = _checked_account(username, password, peer)
+    if checked is None:
+        return None
+    row, password_hash = checked
     account = _account(row)
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
@@ -726,6 +756,56 @@ def sign_in(username: str, password: str, *, peer: str) -> tuple[UserSession, st
             ),
         ).rowcount
     return (UserSession(session_id, account), token) if inserted else None
+
+
+def note_newer_client(username: str, password: str, *, peer: str, release: str | None, contract: int) -> bool:
+    """Check the password of a client newer than this server as sign_in does, without signing it in.
+
+    With the right password, a client that named its release (compatibility.RELEASE_HEADER) is noted
+    for the administrators' sign-in message. Returns False when the password is wrong."""
+    checked = _checked_account(username, password, peer)
+    if checked is None:
+        return False
+    if release_key(release) is not None:
+        with open_connection() as connection:
+            begin_write(connection)
+            connection.execute(
+                "INSERT INTO erp_newer_clients (client_release, account_id, contract, attempts, last_seen) "
+                "VALUES (?, ?, ?, 1, ?) ON CONFLICT(client_release, account_id) DO UPDATE SET "
+                "contract=excluded.contract, attempts=erp_newer_clients.attempts+1, last_seen=excluded.last_seen",
+                (release, checked[0]["id"], contract, datetime.now(timezone.utc).isoformat()),
+            )
+    return True
+
+
+def newer_clients(session_id: str, server_contract: int) -> list[NewerClient]:
+    """Releases newer than this server that people signed in with, newest first.
+
+    Leaves out releases up to the newest one an administrator skipped. Once the server accepts a
+    release's contract number, its attempts drop out by themselves."""
+    with _admin_connection(session_id) as connection:
+        skipped = [release_key(row[0]) for row in connection.execute(
+            "SELECT target_id FROM erp_auth_audit WHERE action=?", (SKIP_RELEASE_ACTION,),
+        )]
+        rows = connection.execute(
+            "SELECT n.client_release, n.contract, a.username, n.attempts, n.last_seen FROM erp_newer_clients n "
+            "JOIN erp_user_accounts a ON a.id=n.account_id WHERE n.contract>?",
+            (server_contract,),
+        ).fetchall()
+    newest_skipped = max((key for key in skipped if key is not None), default=())
+    found = [
+        NewerClient(row["client_release"], row["contract"], row["username"], row["attempts"], row["last_seen"])
+        for row in rows if (release_key(row["client_release"]) or ()) > newest_skipped
+    ]
+    return sorted(found, key=lambda item: (release_key(item.release), item.last_seen), reverse=True)
+
+
+def skip_newer_release(session_id: str, release: str) -> None:
+    """Stop showing ``release`` and older ones in the administrators' message; it is kept in the audit history."""
+    if release_key(release) is None:
+        raise ValueError("Enter a release number such as 0.5.0.")
+    with _admin_connection(session_id, write=True) as connection:
+        _record_audit(connection, session_id, SKIP_RELEASE_ACTION, release)
 
 
 def resolve_session(token: str) -> UserSession | None:

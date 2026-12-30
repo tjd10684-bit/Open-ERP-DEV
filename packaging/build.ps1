@@ -6,6 +6,7 @@
     Output:  packaging\dist\OpenERP\OpenERP.exe   (the app folder)
              packaging\installer\OpenERP-Setup-<version>.exe   (share this with testers)
              packaging\installer\OpenERP-<version>-source.zip   (publish this beside it; AGPL source)
+             packaging\installer\OpenERP-contract-<n>.txt   (publish this beside it; server contract label)
     The app folder also gets LICENSE and THIRD-PARTY-NOTICES.txt (generate_notices.py).
     The version comes from packages\master-front-end\src\master_front_end\__init__.py.
     Commit everything before building: the source zip is made from the last commit.
@@ -38,7 +39,9 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller is missing. Install it with: $pyth
 
 $version = (& $python -c "import master_front_end; print(master_front_end.__version__)").Trim()
 if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') { throw "Could not read the Open ERP version ($version)." }
-Write-Host "Building Open ERP $version"
+$contract = (& $python -c "from erp_api.compatibility import CONTRACT; print(CONTRACT)").Trim()
+if ($LASTEXITCODE -ne 0 -or $contract -notmatch '^[1-9]\d{0,8}$') { throw "Could not read the server contract ($contract)." }
+Write-Host "Building Open ERP $version (server contract $contract)"
 
 $buildDir = Join-Path $packaging "build"
 $distDir = Join-Path $packaging "dist"
@@ -95,6 +98,13 @@ if (-not $iscc) { throw "Inno Setup 6 not found. Install it with: winget install
 Invoke-Native $iscc @("/DAppVersion=$version", (Join-Path $packaging "OpenERP.iss")) | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed." }
 Write-Host "Installer: $(Join-Path $packaging "installer\OpenERP-Setup-$version.exe")"
+
+# Desktops signed in to a server read this file's name in the release to tell which builds that server accepts.
+$installerDir = Join-Path $packaging "installer"
+Get-ChildItem $installerDir -Filter "OpenERP-contract-*.txt" | Remove-Item
+$label = Join-Path $installerDir "OpenERP-contract-$contract.txt"
+[IO.File]::WriteAllText($label, "Open ERP $version uses server contract $contract.`n", (New-Object Text.UTF8Encoding $false))
+Write-Host "Contract label: $label (attach it to the release)"
 
 # Open ERP is AGPL-3.0-or-later: the exact source of this installer is published beside it.
 & (Join-Path $packaging "make_source_zip.ps1") -Version $version

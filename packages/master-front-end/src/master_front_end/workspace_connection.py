@@ -10,9 +10,12 @@ from tempfile import NamedTemporaryFile
 from uuid import UUID
 
 from erp_api.access import ADMIN_PERMISSION, BUILT_IN_ROLE_IDS, SCHEDULE_FULL_PERMISSION, Access, built_in_role_access
-from erp_api.client import ApiClient, ApiError, server_origin
+from erp_api.client import ApiClient, ApiError, IncompatibleServerError, server_origin
+from erp_api.compatibility import SERVER_TOO_OLD
 from erp_api.connection_code import single_certificate
 from qms_common.database import DatabaseError, get_config_dir
+
+from . import __version__
 
 logger = logging.getLogger(__name__)
 API_VERSION = "1"
@@ -134,11 +137,39 @@ class ServerSession:
         return Access(access.employee_name, permissions, self.employee_id or "")
 
 
+def _report_newer_desktop(client: ApiClient, username: str, password: str) -> None:
+    """Sign in to a server too old for this desktop, so it can tell its administrators which version tried.
+
+    The server checks the password, then refuses without a session. A wrong password or too many tries is
+    reported instead of the version problem; after any other failure the version problem is reported."""
+    try:
+        client.login(username, password)
+    except IncompatibleServerError:
+        return
+    except ApiError as error:
+        if error.status in (401, 429):
+            raise
+        logger.warning("Could not tell the server which newer version tried to sign in: %s", error)
+        return
+    # A server from before the version check signed this desktop in instead; leave no session behind.
+    try:
+        client.logout()
+    except (DatabaseError, OSError, ValueError):
+        logger.warning("Could not sign out of a server too old for this desktop", exc_info=True)
+
+
 def connect_server(profiles: ServerProfiles, url: str, username: str, password: str) -> ServerSession:
     origin = server_origin(url)
-    client = ApiClient.for_server(origin, authority=profiles.authority(origin))
+    client = ApiClient.for_server(origin, authority=profiles.authority(origin), release=__version__)
     if not username.strip() or not password:
         raise ValueError("Enter your username and password.")
+    # Before signing in, so a mismatch names the side to update instead of failing later.
+    try:
+        client.check_compatibility()
+    except IncompatibleServerError as refusal:
+        if refusal.problem == SERVER_TOO_OLD:
+            _report_newer_desktop(client, username, password)
+        raise
     client.login(username, password)
     try:
         health = client.health()

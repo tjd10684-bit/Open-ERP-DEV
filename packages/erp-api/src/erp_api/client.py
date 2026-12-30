@@ -95,6 +95,10 @@ from tooling_library.model import (
 )
 from qms_common.machines import Machine as SharedMachine
 from qms_common.session_core import jsonable
+from .compatibility import (
+    CLIENT_TOO_OLD, COMPATIBILITY_PATH, CONTRACT, CONTRACT_HEADER, FIRST_CONTRACT, RELEASE_HEADER, SERVER_TOO_OLD,
+    ServerContract, mismatch,
+)
 from .money import decimal_text as _decimal_text, quote_amounts as _quote_amounts
 
 # A child of the desktop's "open_erp" logger, so failures land in open-erp.log.
@@ -111,6 +115,27 @@ class ApiError(DatabaseError):
         self.status = status
         self.detail = detail
 
+
+_INCOMPATIBLE = {
+    CLIENT_TOO_OLD: "This version of Open ERP is too old for the server. Update Open ERP on this PC "
+                    "(Help > Check for Updates), then sign in again.",
+    SERVER_TOO_OLD: "This version of Open ERP is newer than the server. Ask your administrator to update the "
+                    "server, or install the Open ERP version that matches it.",
+}
+
+
+class IncompatibleServerError(ApiError):
+    """This desktop and the server do not accept each other's contract number (erp_api.compatibility).
+
+    ``problem`` is CLIENT_TOO_OLD (update this desktop) or SERVER_TOO_OLD (update the server, or
+    install the desktop version that matches it); ``server`` holds the server's numbers."""
+
+    def __init__(
+        self, problem: str, server: ServerContract, *, status: int | None = None, detail: Any = None,
+    ) -> None:
+        super().__init__(_INCOMPATIBLE[problem], status=status, detail=detail)
+        self.problem = problem
+        self.server = server
 
 def server_origin(value: str) -> str:
     """Validate a server profile's HTTPS origin before sending any credentials."""
@@ -205,6 +230,27 @@ class AuthAuditEntry:
             raise ApiError("The Open ERP API returned an invalid audit entry.")
         return cls(data["id"], data["occurred_at"], data.get("actor_id"), data["actor_name"],
                    data["action"], data["target_id"])
+
+
+@dataclass(frozen=True)
+class NewerClientAttempt:
+    """Someone signed in with an app release this server is too old for, so it refused them."""
+
+    release: str
+    contract: int
+    username: str
+    attempts: int
+    last_seen: str
+
+    @classmethod
+    def from_response(cls, data: object) -> NewerClientAttempt:
+        if (
+            not isinstance(data, dict)
+            or any(not isinstance(data.get(key), str) for key in ("release", "username", "last_seen"))
+            or any(type(data.get(key)) is not int for key in ("contract", "attempts"))
+        ):
+            raise ApiError("The Open ERP API returned an invalid newer-desktop entry.")
+        return cls(data["release"], data["contract"], data["username"], data["attempts"], data["last_seen"])
 
 
 @dataclass(frozen=True)
@@ -619,21 +665,25 @@ def _saved_file(data: object, *, changed_key: str) -> SavedFile:
 
 
 class ApiClient:
-    def __init__(self, base_url: str, token: str = "", *, timeout: float = 10.0) -> None:
+    def __init__(self, base_url: str, token: str = "", *, timeout: float = 10.0, release: str | None = None) -> None:
         self.base_url = base_url.rstrip("/")
         self._token = token
         self.timeout = timeout
+        # The app's release number, sent so a server too old for it can tell its administrators.
+        self.release = release
         self._opener: OpenerDirector | None = None
         self._features: frozenset[str] | None = None
 
     @classmethod
-    def for_server(cls, url: str, *, timeout: float = 10.0, authority: str | None = None) -> ApiClient:
+    def for_server(
+        cls, url: str, *, timeout: float = 10.0, authority: str | None = None, release: str | None = None,
+    ) -> ApiClient:
         """A client for a shop server.
 
         ``authority`` is the certificate saved from a connection code (connection_code.py): when
         given, it is the only certificate authority this client trusts, instead of the computer's.
         """
-        client = cls(server_origin(url), timeout=timeout)
+        client = cls(server_origin(url), timeout=timeout, release=release)
         # A redirect must never forward a username, password, or bearer token elsewhere.
         handlers: list[Any] = [_NoRedirect()]
         if authority is not None:
@@ -658,7 +708,9 @@ class ApiClient:
         url = self.base_url + path
         if params:
             url += "?" + urlencode(params)
-        request_headers = {"Accept": "application/json"}
+        request_headers = {"Accept": "application/json", CONTRACT_HEADER: str(CONTRACT)}
+        if self.release:
+            request_headers[RELEASE_HEADER] = self.release
         if self._token:
             request_headers["Authorization"] = f"Bearer {self._token}"
         data: bytes | BinaryIO | None = None
@@ -693,6 +745,9 @@ class ApiClient:
                 detail = json.loads(error.read().decode("utf-8")).get("detail")
             except (OSError, IncompleteRead, ValueError, AttributeError):
                 detail = None
+            server = _server_contract(detail) if error.code == 426 else None
+            if server is not None and detail["error"] in _INCOMPATIBLE:
+                raise IncompatibleServerError(detail["error"], server, status=426, detail=detail) from error
             raise ApiError(
                 f"The Open ERP API returned an error ({error.code}).", status=error.code, detail=detail,
             ) from error
@@ -737,6 +792,29 @@ class ApiClient:
         if self._features is None:
             self.health()
         return self._features is not None and feature in self._features
+
+    def compatibility(self) -> ServerContract:
+        """The server's contract numbers (erp_api.compatibility); works before sign-in.
+
+        Servers from before the check have no such route and accept contract 1 only."""
+        try:
+            data = self._get(COMPATIBILITY_PATH)
+        except ApiError as error:
+            if error.status == 404:
+                return FIRST_CONTRACT
+            raise
+        server = _server_contract(data)
+        if server is None or data.get("api_version") != "1":
+            raise ApiError("The server returned invalid version numbers.")
+        return server
+
+    def check_compatibility(self) -> ServerContract:
+        """The server's numbers; raises IncompatibleServerError when this desktop cannot work with it."""
+        server = self.compatibility()
+        problem = mismatch(CONTRACT, server)
+        if problem is not None:
+            raise IncompatibleServerError(problem, server)
+        return server
 
     # -- Document folder files -------------------------------------------------------------------
 
@@ -1361,6 +1439,20 @@ class ApiClient:
         if not isinstance(data, list):
             raise ApiError("The Open ERP API returned an invalid audit history.")
         return [AuthAuditEntry.from_response(item) for item in data]
+
+    def newer_clients(self) -> list[NewerClientAttempt]:
+        """Newer app releases this server refused at sign-in, newest first; empty from servers without the list."""
+        if not self._supports("newer-clients"):
+            return []
+        data = self._request("GET", "/v1/auth/newer-clients")
+        if not isinstance(data, list):
+            raise ApiError("The Open ERP API returned an invalid newer-desktop list.")
+        return [NewerClientAttempt.from_response(item) for item in data]
+
+    def skip_newer_release(self, release: str) -> None:
+        """Stop telling administrators about ``release`` and older ones."""
+        if self._request("POST", "/v1/auth/newer-clients/skip", payload={"release": release}) is not None:
+            raise ApiError("The Open ERP API returned an unexpected response.")
 
     def revoke_user_session(self, session_id: str) -> None:
         if self._request("DELETE", f"/v1/auth/sessions/{quote(session_id, safe='')}") is not None:
@@ -4692,6 +4784,16 @@ def _error_kind(error: ApiError) -> str:
 
 def _error_message(error: ApiError) -> str:
     return error.detail.get("message", str(error)) if isinstance(error.detail, dict) else str(error)
+
+
+def _server_contract(data: object) -> ServerContract | None:
+    """The contract numbers in a compatibility answer or refusal, or None when they are missing or invalid."""
+    if not isinstance(data, dict):
+        return None
+    contract, oldest = data.get("contract"), data.get("oldest_client_contract")
+    if type(contract) is not int or type(oldest) is not int or not 1 <= oldest <= contract:
+        return None
+    return ServerContract(contract, oldest)
 
 
 def _certificate_error(error: ApiError) -> Exception:

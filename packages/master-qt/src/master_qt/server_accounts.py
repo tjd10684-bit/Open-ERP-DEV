@@ -48,6 +48,7 @@ ACTIONS = {
     "account.employee.link": "Linked to employee", "account.employee.unlink": "Removed employee link",
     "session.revoke": "Signed out a session",
     "setup.backup_retry.request": "Requested a backup retry",
+    "setup.newer_client.skip": "Skipped newer desktop version",
 }
 
 

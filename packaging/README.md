@@ -41,8 +41,10 @@ selection. Validate each packaged build separately.
    powershell -ExecutionPolicy Bypass -File packaging\build.ps1
    ```
 
-   Output: `packaging\dist\OpenERP\` (the program folder) and
-   `packaging\installer\OpenERP-Setup-<version>.exe` (the file you share). Add
+   Output: `packaging\dist\OpenERP\` (the program folder),
+   `packaging\installer\OpenERP-Setup-<version>.exe` (the file you share) and
+   `packaging\installer\OpenERP-contract-<n>.txt`, a small label naming the server contract
+   this build uses (`erp_api.compatibility.CONTRACT`). Add
    `-SkipInstaller` to build only the program folder. These folders are git-ignored.
 
    Open ERP is licensed AGPL-3.0-or-later and bundles other open-source software, so the build
@@ -1096,12 +1098,15 @@ receives an installer is entitled to the matching source, so each release publis
 
 2. Build from that commit (`packaging\build.ps1` makes the source zip; to make one by itself run
    `packaging\make_source_zip.ps1 -Version <version> [-Commit v<version>]`).
-3. Attach `OpenERP-<version>-source.zip` to the release together with Setup and
-   `SHA256SUMS.txt`. The checksums file may list the source zip as well as Setup (one
-   `<hash>  <file name>` line each, LF-terminated); the updater only reads Setup's line.
+3. Attach `OpenERP-<version>-source.zip` to the release together with Setup,
+   `SHA256SUMS.txt` and the contract label `OpenERP-contract-<n>.txt`. The checksums file may
+   list the source zip as well as Setup (one `<hash>  <file name>` line each, LF-terminated);
+   the updater only reads Setup's line. Desktops signed in to a server read the label's file
+   name to find the release that matches the server; a release without one counts as
+   contract 1, and one with two labels is skipped.
 
    ```powershell
-   gh release create v<version> "installer\OpenERP-Setup-<version>.exe" "installer\OpenERP-<version>-source.zip" SHA256SUMS.txt `
+   gh release create v<version> "installer\OpenERP-Setup-<version>.exe" "installer\OpenERP-<version>-source.zip" "installer\OpenERP-contract-<n>.txt" SHA256SUMS.txt `
      -R tjd10684-bit/Open-ERP-Downloads --title "Open ERP <version>" --notes-file <notes.md> --latest
    ```
 
@@ -1152,6 +1157,16 @@ The checker uses the public repository's `/releases/latest` API, excludes prerel
 compares numeric versions, and requires the matching uploaded Setup asset. Checksums and
 release notes should accompany it. Existing 0.1.8 installers do not contain the checker;
 users must install a new verified build once before subsequent update notifications work.
+
+**Signed in to a server**, versions newer than 0.4.8 read the release list (up to 100
+releases, skipping drafts and prereleases) and each release's contract label instead. They
+offer only releases the server accepts; a newer release the server would refuse is held, and
+a manual check says to ask the administrator to update the server. When the server refuses
+the installed copy at sign-in, the chooser offers the release that matches it: the same
+verified download and Setup, which can install an older version over a newer one (Setup
+replaces the program files; settings, saved servers and drafts stay). The next launch confirms
+that version. 0.4.8 and older don't refuse to open a local workspace a newer version
+upgraded, so don't open local workspaces after going back to one of them.
 
 ### Measurement module updates
 

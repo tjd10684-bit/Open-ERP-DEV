@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 from contextlib import closing
+from dataclasses import replace
 from unittest.mock import ANY, Mock
 
 import pytest
@@ -14,18 +15,22 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
 
-from erp_api.client import ApiError
+from erp_api.client import ApiError, IncompatibleServerError
 from erp_api.access import Access, FULL_ACCESS
+from erp_api.compatibility import CLIENT_TOO_OLD, FIRST_CONTRACT, SERVER_TOO_OLD
 from erp_api.connection_code import (
     MISMATCH, NOT_A_CODE, ConnectionCheckFailed, ConnectionCode, authority_fingerprint, single_certificate,
 )
+from master_front_end.updates import Release
 from master_front_end.workspace_connection import ServerProfiles
+from master_qt.app_settings import app_settings
 from master_qt.connection import (
     StaleCopyDialog, WorkspaceDialog, WorkspaceSession, connect_local, connect_private_server,
 )
 from master_qt.connection_code_dialog import ConnectionCodeDialog
 from master_qt.shell import MasterQtShell
 from master_qt.troubleshooting import OpeningProgress, TroubleshootingDialog
+from master_qt.updates import InstallState
 from master_qt import __main__ as qt_main, quality_builder
 from qms_common import database, sync_guard
 from qms_common.database import DatabaseRegistry, create_database_file
@@ -111,6 +116,37 @@ def test_private_connection_reuses_verified_profiles_and_business_access(tmp_pat
     with pytest.raises(ValueError, match="no business role"):
         connect_private_server(profiles, client.base_url, "operator", "test-password")
     client.logout.assert_called_once()
+
+
+def test_private_connection_checks_compatibility_and_reports_a_newer_desktop_only_with_the_password(
+        tmp_path, monkeypatch):
+    client = Mock(base_url="https://shop.example")
+    monkeypatch.setattr("erp_api.client.ApiClient.for_server", lambda url, **_: client)
+    profiles = ServerProfiles(tmp_path / "servers.json")
+    client.check_compatibility.side_effect = IncompatibleServerError(CLIENT_TOO_OLD, FIRST_CONTRACT)
+    with pytest.raises(IncompatibleServerError, match="too old for the server"):
+        connect_private_server(profiles, client.base_url, "operator", "test-password")
+    client.login.assert_not_called()
+
+    # Too new: the server checks the password, notes the version for its administrators and refuses.
+    refusal = IncompatibleServerError(SERVER_TOO_OLD, FIRST_CONTRACT)
+    client.check_compatibility.side_effect = refusal
+    client.login.side_effect = IncompatibleServerError(SERVER_TOO_OLD, FIRST_CONTRACT)
+    with pytest.raises(IncompatibleServerError, match="newer than the server") as raised:
+        connect_private_server(profiles, client.base_url, "operator", "test-password")
+    assert raised.value is refusal
+    client.login.assert_called_once_with("operator", "test-password")
+    client.logout.assert_not_called()
+    # A server from before the check signs in instead; the session is closed at once.
+    client.login.side_effect = None
+    with pytest.raises(IncompatibleServerError, match="newer than the server"):
+        connect_private_server(profiles, client.base_url, "operator", "test-password")
+    client.logout.assert_called_once()
+    client.login.side_effect = ApiError("The Open ERP API rejected this credential or token.", status=401)
+    with pytest.raises(ApiError, match="rejected this credential"):
+        connect_private_server(profiles, client.base_url, "operator", "wrong-password")
+    client.workspace.assert_not_called()
+    assert profiles.servers() == []
 
 
 def test_local_connection_checks_access_and_uses_existing_startup(tmp_path, monkeypatch):
@@ -369,6 +405,43 @@ def test_chooser_failed_sign_in_clears_password_and_keeps_dialog_open(app, monke
     finally:
         dialog.close()
         parent.close()
+
+
+def test_chooser_installs_the_version_that_works_with_a_server_that_refused_this_copy(
+        app, monkeypatch, chooser_settings, tmp_path):
+    chooser_settings[0].remember(tmp_path / "existing.sqlite3")
+    monkeypatch.setattr("master_qt.connection.connect_private_server",
+                        Mock(side_effect=IncompatibleServerError(SERVER_TOO_OLD, FIRST_CONTRACT)))
+    url = "https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.0.1"
+    matching = Release("0.0.1", url, installer_url=f"{url}/setup.exe", installer_size=10, checksums_url=f"{url}/sums")
+    monkeypatch.setattr("master_qt.connection.fetch_releases", lambda: [replace(matching, version="99.0.0"), matching])
+    installer = tmp_path / "OpenERP-Setup-0.0.1.exe"
+    monkeypatch.setattr("master_qt.updates.download_installer", lambda release, _progress, _cancel: installer)
+    process = Mock()
+    process.startDetached.return_value = True
+    monkeypatch.setattr("master_qt.updates.QProcess", lambda: process)
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda _parent, title, text, *_args: asked.append((title, text))
+                        or QMessageBox.StandardButton.Yes)
+    dialog = WorkspaceDialog(None)
+    dialog.show()
+    try:
+        dialog.tabs.setCurrentIndex(1)
+        dialog.connect()
+        wait_for_request(app, dialog)
+        assert asked[0][0] == "Install the Open ERP Version That Matches the Server"
+        assert "Open ERP 0.0.1 is the newest version that works with it." in asked[0][1]
+        deadline = time.monotonic() + 10
+        while not process.startDetached.called:
+            app.processEvents()
+            assert time.monotonic() < deadline, "Setup was not started"
+            time.sleep(0.01)
+        process.setProgram.assert_called_once_with(str(installer))
+        assert not dialog.isVisible() and dialog.session is None
+        assert app_settings().value("updates/target") == "0.0.1"
+        assert app_settings().value("updates/outcome") == InstallState.STARTED.value
+    finally:
+        dialog.close()
 
 
 @pytest.fixture(scope="module")

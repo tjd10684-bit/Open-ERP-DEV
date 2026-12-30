@@ -13,7 +13,7 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 
 from erp_api.backup_status import BackupJob, BackupStatus
-from erp_api.client import ApiClient, ApiError
+from erp_api.client import ApiClient, ApiError, NewerClientAttempt
 from erp_api.local import LocalApiServer
 from erp_api.maintenance_client import RemoteBackups
 from erp_api.access import ADMIN_ROLE, FULL_ACCESS, OFFICE_ROLE, SHOP_FLOOR_ROLE, Access
@@ -444,6 +444,47 @@ def test_backup_check_at_sign_in_only_warns_setup_admins_and_confirms_local_paus
         assert "Running" in dialog.messages["local"].text() and not dialog.retries["local"].isEnabled()
         dialog.close()
         assert not dialog.timer.isActive()
+    finally:
+        close_when_idle(app, window)
+
+
+def test_admins_hear_at_sign_in_about_newer_desktops_the_server_turned_away(app, workspace, tmp_path, monkeypatch):
+    client = workspace[1]
+    attempts = [NewerClientAttempt("9.1.0", 2, "operator", 3, "2026-12-30T14:05:00+00:00"),
+                NewerClientAttempt("9.0.2", 2, "helper", 1, "2026-12-29T09:00:00+00:00")]
+    checks, skipped = [], []
+
+    def listed(_self):
+        checks.append(True)
+        return attempts
+
+    monkeypatch.setattr(ApiClient, "newer_clients", listed)
+    monkeypatch.setattr(ApiClient, "skip_newer_release", lambda _self, release: skipped.append(release))
+    server = workspace[0]
+    for window in (shell(tmp_path, client, server), server_shell(tmp_path, client, ADMIN_ROLE)):
+        assert window.newer_desktops is None
+        close_when_idle(app, window)
+    assert not checks, "Only setup administrators of a server are told."
+    window = server_shell(tmp_path, client, OFFICE_ROLE, is_admin=True)
+    try:
+        notice = window.newer_desktops
+        wait_for(app, notice.isVisible)
+        assert "Open ERP 9.1.0 needs a newer server" in notice.summary.text()
+        rows = [notice.attempt_list.topLevelItem(row) for row in range(notice.attempt_list.topLevelItemCount())]
+        assert [(row.text(0), row.text(1), row.text(2)) for row in rows] == [
+            ("9.1.0", "operator", "3"), ("9.0.2", "helper", "1"),
+        ]
+        notice.plan_button.click()
+        assert not notice.isVisible() and not skipped, "Plan Update only closes the message until next sign-in."
+        notice.check()
+        wait_for(app, notice.isVisible)
+        notice.skip_button.click()
+        wait_for(app, lambda: not notice.isVisible())
+        assert skipped == ["9.1.0"], "Skipping the newest version covers the older ones too."
+        attempts = []
+        notice.check()
+        wait_for(app, lambda: len(checks) == 3 and not any(request.running for request in notice.findChildren(Request)))
+        assert not notice.isVisible(), "Nothing to tell: the sign-in stays quiet."
     finally:
         close_when_idle(app, window)
 

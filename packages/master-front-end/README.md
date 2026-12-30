@@ -164,6 +164,11 @@ stop polling when the app closes or times out. Self-tests do not schedule networ
 The first public release containing this feature is **0.1.9**. Older installed builds
 need that installer once before they can notify users about later releases.
 
+Signed in to a private server, versions newer than 0.4.8 offer only releases that server
+accepts, and a sign-in the server refuses offers the matching release, even an older one
+([Updates](../../packaging/README.md#updates)). `updates.release_for_server` picks it from
+each release's `OpenERP-contract-<n>.txt` label.
+
 ## Smaller screens and display scaling
 
 Every module in the main Open ERP window has a scrollable content area. When the window

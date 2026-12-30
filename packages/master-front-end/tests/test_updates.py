@@ -6,6 +6,7 @@ from urllib.error import HTTPError, URLError
 
 import pytest
 
+from erp_api.compatibility import CLIENT_TOO_OLD, SERVER_TOO_OLD, ServerContract
 from master_front_end import update_dialogs, updates
 
 
@@ -15,6 +16,46 @@ def release_payload(version="0.1.9"):
         "html_url": f"{updates.REPOSITORY_URL}/releases/tag/v{version}",
         "assets": [{"name": f"OpenERP-Setup-{version}.exe", "state": "uploaded", "size": 1000}],
     }
+
+
+def listed(version, *contracts, **changes):
+    payload = release_payload(version) | changes
+    payload["assets"] = payload["assets"] + [
+        {"name": f"OpenERP-contract-{contract}.txt", "state": "uploaded", "size": 40} for contract in contracts
+    ]
+    return payload
+
+
+def test_release_list_reads_contract_labels_and_skips_unusable_releases(monkeypatch):
+    listing = [
+        listed("0.6.0", 2), listed("0.5.9", 1, draft=True), listed("0.5.8", 3, prerelease=True),
+        listed("0.5.1", 1, 2), listed("0.5.0", html_url="https://example.com/fake"), listed("0.4.9", 1),
+        listed("0.4.8"),
+    ]
+    requested = []
+
+    def open_url(request, *, timeout):
+        requested.append(request.full_url)
+        return BytesIO(json.dumps(listing).encode())
+
+    monkeypatch.setattr(updates, "urlopen", open_url)
+    found = updates.fetch_releases()
+    assert [(release.version, release.contract) for release in found] == [("0.6.0", 2), ("0.4.9", 1), ("0.4.8", 1)]
+    assert requested == [updates.RELEASES_API_URL]
+    monkeypatch.setattr(updates, "urlopen", lambda *_a, **_kw: BytesIO(json.dumps(listed("0.6.0")).encode()))
+    with pytest.raises(ValueError, match="invalid release list"):
+        updates.fetch_releases()
+
+
+def test_release_for_server_only_moves_toward_the_server():
+    published = [updates.Release(version, "unused", contract=contract)
+                 for version, contract in (("0.6.1", 1), ("0.6.0", 2), ("0.5.3", 1), ("0.5.2", 1))]
+    first = ServerContract(1, 1)
+    # 0.6.1 was published without its label, so it looks like contract 1.
+    assert updates.newest_for_server(published, first).version == "0.6.1"
+    assert updates.release_for_server(published, first, "0.6.0", SERVER_TOO_OLD).version == "0.5.3"
+    assert updates.release_for_server(published, ServerContract(2, 2), "0.5.2", CLIENT_TOO_OLD).version == "0.6.0"
+    assert updates.release_for_server(published, ServerContract(3, 3), "0.6.0", CLIENT_TOO_OLD) is None
 
 
 def test_fetch_release_uses_public_api_without_credentials(monkeypatch):

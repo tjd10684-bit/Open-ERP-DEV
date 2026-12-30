@@ -58,8 +58,8 @@ def serving(app, *, certificate=None):
         listener.close()
 
 
-def raw_request(url, method, path, *, token=None, body=None):
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+def raw_request(url, method, path, *, token=None, body=None, headers=None):
+    headers = {**({"Authorization": f"Bearer {token}"} if token else {}), **(headers or {})}
     if body is not None:
         headers["Content-Type"] = "application/json"
     request = Request(url + path, json.dumps(body).encode() if body is not None else None, headers, method=method)

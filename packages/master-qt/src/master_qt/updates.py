@@ -24,12 +24,14 @@ from PySide6.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
 
+from erp_api.client import ApiError
+from erp_api.compatibility import CLIENT_TOO_OLD, ServerContract, mismatch
 from master_front_end import __version__
 from master_front_end.diagnostics import is_packaged
 from master_front_end.module_updates import ModuleUpdate, ModuleUpdates, download_package
 from master_front_end.updates import (
-    REPOSITORY_URL, DownloadCancelled, IncompleteDownload, Release, download_installer, fetch_latest_release, last_attempt,
-    save_attempt, version_key,
+    REPOSITORY_URL, DownloadCancelled, IncompleteDownload, Release, download_installer, fetch_latest_release,
+    fetch_releases, last_attempt, newest_for_server, save_attempt, version_key,
 )
 from qms_common.database import get_config_dir
 from qms_common.measurement_modules import current_manager
@@ -59,6 +61,7 @@ def _record_install(version: str, outcome: InstallState) -> None:
     logger.info("Open ERP %s: %s", version, outcome.value)
     settings = app_settings()
     settings.setValue("updates/target", version)
+    settings.setValue("updates/from", __version__)
     settings.setValue("updates/outcome", outcome.value)
     settings.setValue("updates/time", datetime.now(timezone.utc).isoformat(timespec="seconds"))
     settings.sync()
@@ -75,10 +78,16 @@ def check_previous_install(parent: QWidget) -> None:
         return
     target = settings.value("updates/target", "", type=str)
     try:
-        installed = version_key(__version__) >= version_key(target)
+        running, wanted = version_key(__version__), version_key(target)
     except ValueError as error:
         logger.warning("Cannot verify previous update: %s", error)
         return
+    try:
+        # Setup may have been the older version that matches the server; only that exact version confirms it.
+        downgrade = version_key(settings.value("updates/from", "", type=str)) > wanted
+    except ValueError:
+        downgrade = False  # Recorded before downgrades were offered.
+    installed = running == wanted or (running > wanted and not downgrade)
     if installed:
         _record_install(target, InstallState.CONFIRMED)
         return
@@ -297,12 +306,14 @@ class UpdateChecker(QObject):
     """At most one automatic check a day (shared with Tk); Help > Check for Updates always checks.
 
     `confirm_close` asks about unsaved work without closing; `finish_close` closes the window after
-    Setup starts. Without them an update only offers the download page.
+    Setup starts. Without them an update only offers the download page. `server` (signed in to a
+    server) returns the server's contract numbers; only releases that server accepts are offered.
     """
 
     def __init__(
         self, window: QWidget, confirm_close: Callable[[], bool] | None = None,
         finish_close: Callable[[], bool | None] | None = None, module_updates: ModuleUpdates | None = None,
+        server: Callable[[], ServerContract] | None = None,
     ) -> None:
         # No QObject parent: the window refuses to close while its own requests run, but a check must not.
         super().__init__()
@@ -310,7 +321,9 @@ class UpdateChecker(QObject):
         self._confirm_close = confirm_close
         self._finish_close = finish_close
         self._modules = module_updates
+        self._server = server
         self._module_scan = None
+        self._held: Release | None = None
         self._results: Queue[Release | Exception | None] = Queue()
         self.running = False
         self._manual = False
@@ -357,8 +370,10 @@ class UpdateChecker(QObject):
 
     def _fetch(self) -> None:
         try:
-            outcome: Release | Exception | None = fetch_latest_release()
-        except _NETWORK_ERRORS as error:
+            outcome: Release | Exception | None = (
+                fetch_latest_release() if self._server is None else self._fetch_for_server(self._server())
+            )
+        except (*_NETWORK_ERRORS, ApiError) as error:
             outcome = error
         if self._modules is not None:
             try:
@@ -366,6 +381,14 @@ class UpdateChecker(QObject):
             except Exception:  # noqa: BLE001 - a daemon thread must not die and leave checks stuck.
                 logger.exception("Measurement module update check failed")
         self._results.put(outcome)
+
+    def _fetch_for_server(self, server: ServerContract) -> Release | None:
+        """The newest release the server accepts; a newer one it would refuse is kept in `_held`."""
+        published = fetch_releases()
+        newest = max(published, key=lambda release: version_key(release.version), default=None)
+        if newest is not None and mismatch(newest.contract, server) is not None:
+            self._held = newest
+        return newest_for_server(published, server)
 
     def _poll(self) -> None:
         if self._stopped:
@@ -380,6 +403,7 @@ class UpdateChecker(QObject):
             return
         self.running = False
         scan, self._module_scan = self._module_scan, None
+        held, self._held = self._held, None
         pending = scan.updates if scan is not None else ()
         modules_note = scan.note if scan is not None else ""
         if isinstance(result, Exception):
@@ -390,14 +414,23 @@ class UpdateChecker(QObject):
                     "Check your internet connection and try again later. You can also visit:\n"
                     f"{REPOSITORY_URL}/releases",
                 )
+        elif result is not None and version_key(result.version) > version_key(__version__):
+            logger.info("New release %s available; verified download supported: %s", result.version, result.can_install)
+            self._offer_update(result)
+        elif held is not None and version_key(held.version) > version_key(__version__):
+            logger.info("Open ERP %s is published but held back: the server does not accept it yet", held.version)
+            if self._manual and not pending:
+                QMessageBox.information(
+                    self.window, "Check for Updates",
+                    f"Open ERP {held.version} has been released, but this server does not work with it yet.\n"
+                    f"Installed: {__version__}\n\nAsk your administrator to update the server first. "
+                    "Open ERP will offer the update after that." + modules_note,
+                )
         elif result is None:
             logger.info("No published Open ERP release is available in the downloads repository.")
             if self._manual and not pending:
                 QMessageBox.information(self.window, "Check for Updates",
                                         "No installer release has been published yet." + modules_note)
-        elif version_key(result.version) > version_key(__version__):
-            logger.info("New release %s available; verified download supported: %s", result.version, result.can_install)
-            self._offer_update(result)
         else:
             logger.info("Open ERP up to date; published version %s", result.version)
             if self._manual and not pending:
@@ -409,25 +442,46 @@ class UpdateChecker(QObject):
         if pending and isinstance(self._modules, QtModuleUpdates) and not self.installing:
             self._modules.offer(self.window, pending)
 
-    def _offer_update(self, release: Release) -> None:
+    def offer_for_server(self, release: Release, problem: str) -> None:
+        """At sign-in, offer `release`, which works with the server that refused this copy for `problem`."""
+        self._offer_update(release, problem=problem)
+
+    def _offer_update(self, release: Release, *, problem: str | None = None) -> None:
+        """Offer `release`: a newer version, or (with `problem`) the one that matches the server that refused this one."""
         if self.installing:
             return
-        heading = f"Open ERP {release.version} has been released.\nYou are running {__version__}.\n\n"
+        title = "Open ERP Update Available"
+        kept = "Your database, documents and settings are kept."
+        if problem is None:
+            heading = f"Open ERP {release.version} has been released.\nYou are running {__version__}.\n\n"
+        elif problem == CLIENT_TOO_OLD:
+            title = "Update Open ERP for This Server"
+            heading = (f"This copy of Open ERP ({__version__}) is too old for the server.\n"
+                       f"Open ERP {release.version} works with it.\n\n")
+            kept = "Your settings and saved servers are kept."
+        else:
+            title = "Install the Open ERP Version That Matches the Server"
+            heading = (f"This copy of Open ERP ({__version__}) is newer than the server.\n"
+                       f"Open ERP {release.version} is the newest version that works with it.\n\n")
+            kept = ("Setup replaces this version's program files. Your settings and saved servers are kept. "
+                    "Install the newer version again after the server is updated.\n\n"
+                    "Choose No to cancel and ask your administrator to update the server instead.")
         automatic = release.can_install and self._confirm_close is not None and self._finish_close is not None
         if not automatic:
             if _ask(
-                self.window, "Open ERP Update Available",
+                self.window, title,
                 heading + "Open the download page now?\n\n"
                 "Download and run the Setup installer when you are ready. "
-                "Save your work before installing. Your database, documents and settings are kept.",
+                "Save your work before installing. " + kept,
             ):
                 self._open_download_page(release)
             return
         if _ask(
-            self.window, "Open ERP Update Available",
-            heading + "Update now?\n\n"
-            "Open ERP will download and verify the installer, ask about unsaved work, then start Setup "
-            "and close. Follow the Setup wizard. Your database, documents and settings are kept.",
+            self.window, title,
+            heading + ("Update now?" if problem is None else f"Install Open ERP {release.version} now?") + "\n\n"
+            "Open ERP will download and verify the installer, "
+            + ("ask about unsaved work, then start Setup " if problem is None else "then start Setup ")
+            + "and close. Follow the Setup wizard. " + kept,
         ):
             self.installing = True
             _record_install(release.version, InstallState.DOWNLOADING)

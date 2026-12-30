@@ -96,14 +96,52 @@ from tooling_library.fusion import FusionTool, apply_import as apply_tooling_imp
 from tooling_library.model import SupplierPrice, ToolItem, assembly_from_dict
 from tooling_library.persistence import ToolingStore
 from qms_common.machines import MachineStore
+from . import compatibility
 from .money import decimal_text as _decimal_text, quote_amounts as _quote_amounts
 
 API_VERSION = "1"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
-# The only server routes that answer before sign-in: signing in, and the shop's public certificate
-# authority, which a new PC checks against its connection code (server_pilot.register_connection).
-OPEN_ROUTES = frozenset({("POST", "/v1/auth/login"), ("GET", "/v1/connection/certificate-authority")})
+# The only server routes that answer before sign-in: signing in, the contract numbers a client checks
+# first, and the shop's public certificate authority, which a new PC checks against its connection
+# code (server_pilot.register_connection).
+OPEN_ROUTES = frozenset({
+    ("POST", "/v1/auth/login"), ("GET", compatibility.COMPATIBILITY_PATH),
+    ("GET", "/v1/connection/certificate-authority"),
+})
+SERVER_CONTRACT = compatibility.ServerContract(compatibility.CONTRACT, compatibility.OLDEST_CLIENT_CONTRACT)
+_CONTRACT_REFUSALS = {
+    compatibility.CLIENT_TOO_OLD: "This app is too old for this Open ERP server. Update the app, then try again.",
+    compatibility.SERVER_TOO_OLD: (
+        "This app is newer than this Open ERP server. Ask the server's administrator to update the server, "
+        "or use the app version that matches it."
+    ),
+}
 logger = logging.getLogger(__name__)
+
+
+def _check_contract(request: Request) -> None:
+    """Refuse a client whose contract number this server does not accept, before anything else runs.
+
+    A newer client's sign-in goes on to the password check first: the sign-in route refuses it
+    afterwards, and with the right password notes which release tried, for the administrators."""
+    if request.url.path == compatibility.COMPATIBILITY_PATH:
+        return
+    try:
+        client = compatibility.parse_contract(request.headers.get(compatibility.CONTRACT_HEADER))
+    except ValueError as error:
+        raise HTTPException(400, {"error": "invalid", "message": str(error)}) from error
+    problem = compatibility.mismatch(client, SERVER_CONTRACT)
+    if problem is None:
+        return
+    refusal = HTTPException(426, {
+        "error": problem, "message": _CONTRACT_REFUSALS[problem], "contract": SERVER_CONTRACT.contract,
+        "oldest_client_contract": SERVER_CONTRACT.oldest_client_contract,
+    })
+    if problem == compatibility.SERVER_TOO_OLD and (request.method, request.url.path) == ("POST", "/v1/auth/login"):
+        request.state.contract_refusal = refusal
+        request.state.client_contract = client
+        return
+    raise refusal
 
 
 class InvoiceStatusOut(BaseModel):
@@ -1534,10 +1572,18 @@ def create_app(
 
     app = FastAPI(
         title="Open ERP API", version=API_VERSION, docs_url=None, redoc_url=None, openapi_url=None,
-        dependencies=[Depends(require_token)] + ([Depends(server_routes.gate)] if token is None else []),
+        dependencies=[Depends(_check_contract), Depends(require_token)]
+        + ([Depends(server_routes.gate)] if token is None else []),
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     from . import auth
+
+    @app.get(compatibility.COMPATIBILITY_PATH)
+    def compatibility_numbers() -> dict[str, object]:
+        return {
+            "api_version": API_VERSION, "contract": SERVER_CONTRACT.contract,
+            "oldest_client_contract": SERVER_CONTRACT.oldest_client_contract,
+        }
 
     @app.get("/health")
     def health() -> dict[str, object]:
@@ -1547,7 +1593,7 @@ def create_app(
                          "material-recall", "material-labels", "inspection-jobs", "inspection-plans",
                          "inspection-reports", "shop-board-documents", "document-inbox", "part-drawings",
                          "folder-cleanup", "crystal-ball-reports", "record-folder-moves", "sales-documents",
-                         *(["backup-status"] if token is None else [])],
+                         *(["backup-status", "newer-clients"] if token is None else [])],
         }
 
     @app.get("/v1/workspace")

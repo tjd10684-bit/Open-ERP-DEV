@@ -288,6 +288,15 @@ def test_record_schema_version_writes_only_when_the_version_changes(tmp_path):
         assert connection.execute("SELECT version FROM schema_migrations WHERE module='widgets'").fetchone()[0] == 2
 
 
+def test_record_schema_version_refuses_to_lower_a_newer_version(tmp_path):
+    path = create_database_file(tmp_path / "open_erp.sqlite3")
+    with open_connection(path) as connection:
+        record_schema_version(connection, "widgets", 3)
+        with pytest.raises(DatabaseError, match="upgraded by a newer version of Open ERP"):
+            record_schema_version(connection, "widgets", 2)
+        assert connection.execute("SELECT version FROM schema_migrations WHERE module='widgets'").fetchone()[0] == 3
+
+
 @pytest.mark.parametrize("name", ["plain.sqlite3", "with space #1.sqlite3", "100% done.sqlite3"])
 def test_connect_existing_opens_awkward_paths_but_never_creates_a_file(tmp_path, name):
     path = create_database_file(tmp_path / name)

@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-29
+Last updated: 2026-12-30
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -26,6 +26,20 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Server/desktop version check (2026-12-30, development only):** Open work item 11 phases
+  1-3 are built; no release, training-server or production change. The server and the
+  desktop share a contract number (`erp_api.compatibility.CONTRACT`, 1) and refuse a mismatch
+  with 426, naming the side to update. A desktop newer than its server holds its updates and
+  offers the matching release (label file `OpenERP-contract-<n>.txt` on each release), and
+  setup administrators see which newer versions tried, after the right password.
+  [How it works](./packages/erp-api/README.md#version-compatibility),
+  [update order](./docs/linux-server-install.md#updating-open-erp). Nothing tested against a
+  real older or newer installed build yet. **Full suite:** 4,392 passed in 26 groups
+  (`--workers 2`); 2 optional Restic/rclone tests skipped (not set up on this PC). The one
+  failure was real: Owner Export refused the new `erp_newer_clients` table; it is now
+  server-only like the other sign-in tables, and all 250 erp-api tests passed after the fix.
+  **First unattended backup checked:** the
+  2026-12-30 02:30 EST run succeeded (verified snapshot, 14-day retention, API active).
 - **Owner Export (2026-12-29, development only):** [Offline procedure](./docs/postgresql-server.md#owner-export).
   The server command exports ordinary current files, a part-number finder, SQLite and
   readable JSON. Keep available files and report missing/changed links (exit 3). The
@@ -106,7 +120,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - **Nightly job activated after the rehearsal (2026-12-29).** The existing enabled
   `open-erp-backup.timer` now runs the paired job. First manual service run verified
   snapshot `9291f980`, 14 daily points configured, API responding over checked HTTPS.
-  Next due 2026-12-30 02:30 EST. **Check the first unattended run** in
+  Next due 2026-12-30 02:30 EST. **First unattended run checked (2026-12-30):** the timer
+  fired at 02:30, verified snapshot `b4fb3455`, applied 14-day retention and exited 0; the
+  API stayed active. Check later runs in
   `sudo journalctl -u open-erp-backup -n 50 --no-pager`: a new verified ID, applied
   retention and successful exit. The ERP checkout remains `c4182c8`. The service's
   `workspace-backup.conf` uses `/opt/open-erp/training-backup` for the helper and three
@@ -1094,7 +1110,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
      setting `OPEN_ERP_TEST_RESTIC` to a verified executable for `test_workspace_backup.py`.
      [Training results](./docs/linux-server-install.md#optional-local-restic-backup) cover
      the local job, not disaster recovery. Documents and backups currently share a disk.
-     Still needed: confirm unattended runs, provision separate local storage and
+     Still needed: more unattended runs (the first, 2026-12-30, passed), provision separate local storage and
      independent off-site and offline/immutable protection. Google Drive is a candidate for
      commercial files, not the live sync tree. The independent Windows restore covered
      synthetic data only. In the local outage drill (2026-12-29), a manual worker rerun
@@ -1159,7 +1175,30 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
       and have the PC name the side to update. Keep changes additive and update the server first,
       so older PCs (and a phone app updated on its own schedule) keep working. Then drop the
       install guide's "No version check" known limit and its "always match versions" rule.
-      **Agreed plan (owner, 2026-12-29), not built yet:**
+      **Built 2026-12-30 (development only, not released)** from the owner's agreed plan
+      (2026-12-29):
+      - [x] Phase 1, the check: `erp_api/compatibility.py` (`CONTRACT`, `OLDEST_CLIENT_CONTRACT`,
+        the `X-Open-ERP-Contract` header), open `GET /v1/compatibility`, 426 on every other
+        route, and `tests/test_api_contract.py` with its recorded route list
+        (`api_contract.json`). The desktop checks before sending a password. An older app can
+        no longer lower a recorded schema version (`qms_common.database.record_schema_version`).
+      - [x] Phase 2, the matching install: each release carries `OpenERP-contract-<n>.txt`
+        (`packaging/build.ps1`); a desktop signed in to a server holds updates the server
+        would refuse, and a refused sign-in offers the newest matching release
+        (`master_front_end/updates.py`, `master_qt/updates.py`, `master_qt/connection.py`).
+        The owner chose Setup only, no separate uninstall step.
+      - [x] Phase 3, the administrators' message: the server notes newer releases after the
+        right password (`erp_newer_clients`, `accounts.note_newer_client`); setup
+        administrators see **Newer Open ERP Desktops** after the backup check
+        (`master_qt/newer_desktops.py`). The owner chose: Plan Update only closes it until the
+        next sign-in; Skip This Version is an audit event and hides older versions too.
+      - [ ] Publish the label file with the next release, then try a real older and newer
+        installed build against a server (including an older desktop opening the newer one's
+        settings). 0.4.8 and older lack the schema guard: after going back to one, don't open
+        local workspaces.
+      - [ ] Not built: the server shelf (matching installers kept on the server) for when
+        GitHub can't be reached.
+      **The agreed plan (owner, 2026-12-29):**
       - The contract number works like a drawing revision: it goes up only when requests,
         fields or rules change, not for screen-only changes, desktop-only math or server fixes.
       - Before sign-in, the PC asks the server for its contract and the oldest contract it still

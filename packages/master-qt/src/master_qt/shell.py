@@ -32,6 +32,7 @@ from qms_common.session_core import (
 from .company_profile import CompanyProfileDialog
 from .app_settings import app_settings
 from .backups import BackupSettingsDialog, BackupStatusDialog, HostSnapshotsDialog, restored_message
+from .newer_desktops import NewerDesktopsNotice
 from .connection import WorkspaceSession
 from .cpi import CPIStartup
 from . import folder_cleanup, opened_files
@@ -213,9 +214,12 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.back_history: list[str] = []
         self.forward_history: list[str] = []
         self.backup_window: BackupStatusDialog | None = None
+        self.newer_desktops: NewerDesktopsNotice | None = None
         if (session is not None and session.local_server is None and session.server_session is not None
-                and session.server_session.is_admin and session.server_session.backend == "postgresql"):
-            self.backup_window = BackupStatusDialog(self, RemoteBackups(session.client))
+                and session.server_session.is_admin):
+            self.newer_desktops = NewerDesktopsNotice(self, session.client)
+            if session.server_session.backend == "postgresql":
+                self.backup_window = BackupStatusDialog(self, RemoteBackups(session.client))
         self.setWindowTitle(
             f"Open ERP {__version__}" + (f" | {session.label}" if session is not None else "")
         )
@@ -223,7 +227,9 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.setMinimumSize(1000, 600)
         self.settings = settings if settings is not None else app_settings()
         self._update_closing = False
-        self.update_checker = UpdateChecker(self, self.confirm_close, self._close_for_update, QtModuleUpdates())
+        server = session is not None and session.local_server is None and session.server_session is not None
+        self.update_checker = UpdateChecker(self, self.confirm_close, self._close_for_update, QtModuleUpdates(),
+                                            server=session.client.compatibility if server else None)
         self.cpi_startup = CPIStartup(
             self, session.client if session else None, access.employee_name,
             allowed=bool(session and access.allows(ADMIN_PERMISSION)),
@@ -300,6 +306,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
                         queue=True)
             if self.backup_window is not None:
                 self.backup_window.check(automatic=True)
+            if self.newer_desktops is not None:
+                self.newer_desktops.check()
         elif session is not None and session.local_server is not None:
             self.local_timeout = LocalTimeout(self)
 
@@ -410,6 +418,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
             self.todo_window.close()
         if self.backup_window is not None:
             self.backup_window.close()
+        if self.newer_desktops is not None:
+            self.newer_desktops.close()
         app = QApplication.instance()
         app.removeEventFilter(self)
         stop_measurement_modules()

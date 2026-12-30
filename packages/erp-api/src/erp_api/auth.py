@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, SecretStr, StrictBool
 
 from qms_common.database import DatabaseError
 
-from . import accounts
+from . import accounts, compatibility
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,10 @@ class RoleRequest(ConfirmRequest):
 
 class EmployeeLinkRequest(ConfirmRequest):
     employee_id: str | None = Field(min_length=1, max_length=128)
+
+
+class SkipReleaseRequest(BaseModel):
+    release: str = Field(min_length=1, max_length=32)
 
 
 def _secret(value: SecretStr | None) -> str | None:
@@ -136,6 +140,18 @@ def register(app: FastAPI) -> None:
 
     @app.post("/v1/auth/login")
     def login(payload: LoginRequest, request: Request, response: Response) -> dict[str, object]:
+        # Set by app._check_contract for a client newer than this server: refuse it after the password check.
+        refusal = getattr(request.state, "contract_refusal", None)
+        if refusal is not None:
+            with account_errors():
+                accepted = accounts.note_newer_client(
+                    payload.username, payload.password.get_secret_value(), peer=_peer(request),
+                    release=request.headers.get(compatibility.RELEASE_HEADER),
+                    contract=request.state.client_contract,
+                )
+            if not accepted:
+                raise HTTPException(401, "Invalid username or password.", {"WWW-Authenticate": "Bearer"})
+            raise refusal
         with account_errors():
             signed_in = accounts.sign_in(
                 payload.username, payload.password.get_secret_value(),
@@ -219,6 +235,27 @@ def register(app: FastAPI) -> None:
             }
             for item in events
         ]
+
+    @app.get("/v1/auth/newer-clients")
+    def newer_clients(request: Request) -> list[dict[str, object]]:
+        """Newer desktops this server refused after a right password, for the administrators' sign-in message."""
+        from .app import SERVER_CONTRACT
+
+        session = _session(request, admin=True)
+        with account_errors():
+            found = accounts.newer_clients(session.session_id, SERVER_CONTRACT.contract)
+        return [
+            {"release": item.release, "contract": item.contract, "username": item.username,
+             "attempts": item.attempts, "last_seen": item.last_seen}
+            for item in found
+        ]
+
+    @app.post("/v1/auth/newer-clients/skip", status_code=204)
+    def skip_newer_release(payload: SkipReleaseRequest, request: Request) -> Response:
+        session = _session(request, admin=True)
+        with account_errors():
+            accounts.skip_newer_release(session.session_id, payload.release)
+        return Response(status_code=204)
 
     @app.delete("/v1/auth/sessions/{session_id}", status_code=204)
     def revoke_session(session_id: UUID, request: Request) -> Response:

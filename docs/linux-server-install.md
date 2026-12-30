@@ -54,9 +54,12 @@ PostgreSQL 17: the open_erp database
   [first power-on checks](./shop-server-hardware.md#first-power-on-checks).
 - A USB stick of 4 GB or more for the Ubuntu installer, and a Windows PC on the shop network.
 - **The same Open ERP version as the desktops.** Install the same version on the server and
-  the PCs, and update them together: they don't check each other's version yet, so a mismatch
-  can fail in confusing ways. Version 0.4.4 and older don't include the server files. A PC
-  that runs Open ERP from the source code needs the server on the same commit instead (step 4).
+  the PCs, and update them together, server first. Versions newer than 0.4.8 check each
+  other's contract number: a PC the server can't serve is refused at sign-in with a message
+  naming the side to update ([Updating Open ERP](#updating-open-erp)). 0.4.8 and older don't
+  check, so a mismatch there can fail in confusing ways. Version 0.4.4 and older don't include
+  the server files. A PC that runs Open ERP from the source code needs the server on the same
+  commit instead (step 4).
 - About two hours.
 
 **Reading the commands.** Type or paste each command on its own line. Replace:
@@ -1176,8 +1179,23 @@ certificates, the settings and the services stay as they are.
 Update the server and the desktops together, to the same version, server first: an updated
 PC expects the newer server's features (its file lists say "... are unavailable: Not Found" on an
 older server). The 0.4.5 desktop can sign in to a 0.4.6 server but still looks for job documents
-on the PC; the server's file lists need 0.4.6 or newer on the desktops too. Replace `v0.4.8`
-below with the desktops' version (or commit) before updating:
+on the PC; the server's file lists need 0.4.6 or newer on the desktops too.
+
+From the version after 0.4.8, the server and the desktops check each other at sign-in:
+
+- **A desktop too old for the server** is refused and offered the update.
+- **A desktop newer than the server** holds its own updates. If it is already installed, the
+  server refuses it and it offers to install the newest release that matches the server
+  (Setup replaces the program files; settings, saved servers and drafts stay). Save or finish
+  work first, and don't open local workspaces that the newer version already upgraded.
+- **Setup administrators** see a **Newer Open ERP Desktops** message at sign-in, after the
+  backup check: which newer versions were turned away, who tried and when. The server notes a
+  try only after the right password. **Plan Update** closes the message until the next
+  sign-in; **Skip This Version** hides that version and older ones for every administrator
+  (History records who skipped it). A later version shows a new message, and updating the
+  server clears it.
+
+Replace `v0.4.8` below with the desktops' version (or commit) before updating:
 
 ```bash
 sudo systemctl start open-erp-backup
@@ -1274,4 +1292,4 @@ not PostgreSQL's.
   make the old Drive tree read-only. Old builds do not understand the retirement markers.
 - **Nightly backups are database-only by default.** The optional paired job in step 14
   passed a small training rehearsal, but is local only and still needs a full recovery drill.
-- **No version check between the server and the desktops** (see [Before you start](#before-you-start)).
+- **The version check needs versions newer than 0.4.8 on both sides** (see [Updating Open ERP](#updating-open-erp)).

@@ -10,6 +10,7 @@ from erp_api.accounts import AccessRole
 from erp_api.client import ApiClient, ApiError, AuthAuditEntry, UserSessionSummary, server_origin
 from erp_api.access import all_permissions, built_in_role_access
 from erp_api_testkit import make_certificates
+from master_front_end import __version__
 from master_front_end.server_workspace_dialog import ServerAccountsDialog, ServerSessionsDialog, ServerWorkspaceDialog
 from master_front_end.workspace_connection import ServerProfiles, connect_server
 from master_schedule.schedule_model import ScheduleRow
@@ -65,7 +66,7 @@ def test_profile_trusts_a_connection_code_certificate_for_its_server_only(tmp_pa
     assert profiles.authority("https://other.example") is None
     assert profiles.servers() == [URL], "Listed before the first sign-in."
     connect_server(profiles, URL, "operator", "an in-memory password")
-    ApiClient.for_server.assert_called_once_with(URL, authority=profiles.authority(URL))
+    ApiClient.for_server.assert_called_once_with(URL, authority=profiles.authority(URL), release=__version__)
     # Older versions read this file and expect addresses and workspaces only.
     assert json.loads(profiles.path.read_text()) == {URL: WORKSPACE_ID}
     profiles.forget(URL)

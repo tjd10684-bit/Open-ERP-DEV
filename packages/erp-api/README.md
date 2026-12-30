@@ -556,16 +556,41 @@ For a packet, the server gathers the documents again as it combines, and takes o
 files whose `sha256` hasn't changed (`400` otherwise). On a server, files the role can't read
 are left out of the list, with a warning.
 
+### Version compatibility
+
+Clients and the server share a **contract number** (`erp_api.compatibility.CONTRACT`, now 1),
+like a drawing revision. Raise it only when requests, fields or rules change in a way the
+other side can't handle; screen-only changes, math done in the client and server-only fixes
+keep it. Prefer additions that clients look for in `/health` `features`: those keep the
+number. `OLDEST_CLIENT_CONTRACT` is the oldest client contract the server still serves.
+
+- `GET /v1/compatibility` is open before sign-in and returns `api_version`, `contract` and
+  `oldest_client_contract`. Servers without it (0.4.8 and older) count as contract 1.
+- Every request carries `X-Open-ERP-Contract: <n>` (missing means 1). Any other route answers
+  a mismatch with `426` and `detail` `{"error": "client-too-old" or "server-too-old",
+  "message", "contract", "oldest_client_contract"}`, naming the side to update; a header that
+  isn't a number gets `400`. Clients should call `/v1/compatibility` before sending a password.
+- A client **newer** than the server may still sign in with `X-Open-ERP-Release: <app version>`
+  (one to four dotted numbers). The server checks the password first (a wrong one gets `401`
+  and counts toward the sign-in limit), notes the release and account for setup
+  administrators, then answers `426` without a session. Without a valid release header the
+  sign-in is refused but not noted; a too-old client is refused before the password check.
+- `tests/test_api_contract.py` records every route's fields in `tests/api_contract.json`. When
+  it fails, decide whether the change needs a new contract number (or a `/health` feature),
+  then record it again by running the test with `OPEN_ERP_UPDATE_CONTRACT_SNAPSHOT=1`.
+
 ## Endpoints (version 1, pilot)
 
 Business requests need `Authorization: Bearer <token>`; in server mode, login and the
-certificate-authority download are the only endpoints open before sign-in. Requests with any
+certificate-authority download are the only endpoints open before sign-in (with
+`/v1/compatibility`; see [Version compatibility](#version-compatibility)). Requests with any
 `Host` other than `127.0.0.1` or `localhost` are
 refused by default. Money is sent as decimal strings, for example `"168.00"`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | `/v1/auth/login` | In server mode, exchanges a username/password for an eight-hour bearer session. |
+| GET | `/v1/compatibility` | Open before sign-in and exempt from the contract check. Returns `api_version`, `contract` and `oldest_client_contract`. |
+| POST | `/v1/auth/login` | In server mode, exchanges a username/password for an eight-hour bearer session. A newer client gets `426` after the password check; see [Version compatibility](#version-compatibility). |
 | GET | `/v1/connection/certificate-authority` | Server mode, open before sign-in. Returns `certificate_authority`: the shop's public certificate authority (PEM, the certificate only), read on each request from `OPEN_ERP_CA_CERTIFICATE` (default `/etc/open-erp/tls/shop-ca.crt`); `503` if it can't be read. A connection code carries its SHA-256 fingerprint. |
 | GET | `/v1/auth/me` | Returns the account and session identity, including `role` (`shop_floor`, `office`, `admin`, or `null`), the linked `employee_id` and `employee_name` (or `null`), and the screens served for the role in `modules`. |
 | GET | `/v1/pilot/schedule` | Returns `show_prices` and `rows`; only registered in server mode. A host-granted role is required. Shop Floor responses omit `quoted_price` and `po_unit_price` entirely. |
@@ -591,6 +616,8 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/auth/sessions` | Administrator only. Lists active sessions with account, start, expiry, and current-session details; never returns bearer tokens. |
 | DELETE | `/v1/auth/sessions/{id}` | Administrator only. Revokes another active session; revoking the current administrator session returns 409. |
 | GET | `/v1/auth/audit` | Administrator only. Returns the latest 100 account, company-profile, backup-policy, backup-snapshot, session, Master Schedule, Shop Board and shared business-route changes with server-recorded UTC times and actor identity. Passwords, bearer tokens, company-profile contents, comment contents and other record contents are never recorded; shared business-route entries name the route and the record path. Trusted-host operations have a `trusted_host` actor rather than a user identity. |
+| GET | `/v1/auth/newer-clients` | Setup administrator only; servers list `newer-clients` in `/health` `features`. Newer app releases the server refused after a right password, newest first: `release`, `contract`, `username`, `attempts`, `last_seen`. Leaves out contracts the server now accepts and releases at or below the newest skipped one. |
+| POST | `/v1/auth/newer-clients/skip` | Setup administrator only. `{"release": "0.5.0"}` hides that release and older ones for every administrator (`400` if it isn't one to four dotted numbers); a later release is listed again. Recorded in the audit history as `setup.newer_client.skip`. |
 | GET | `/health` | Confirms the API is running and reports `api_version` and `features`. Older v1 servers omit `features`: the desktop uses single-line invoice checks and requires a server update for batch previews and version-checked Finance saves. |
 | GET | `/v1/workspace` | Returns the stable workspace UUID, backend, and API version. |
 | GET | `/v1/setup/documents` | Server pilot administrator only. Reports whether the host can find the shared folder, without returning its full path. |

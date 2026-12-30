@@ -4,6 +4,7 @@ import os
 import time
 from concurrent.futures import Future
 from contextlib import closing
+from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
@@ -14,6 +15,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
+from erp_api.compatibility import FIRST_CONTRACT
 from master_front_end import __version__
 from master_front_end import updates as releases
 from master_front_end.diagnostics import logger as application_log
@@ -170,6 +172,36 @@ def test_update_closes_real_shell_once_and_confirms_only_the_installed_version(
     updates.check_previous_install(window)
     assert len(messages) == 1 and "still" in messages[0][2]
     monkeypatch.setattr(updates, "__version__", NEWER)
+    updates.check_previous_install(window)
+    assert updates.app_settings().value("updates/outcome") == InstallState.CONFIRMED.value
+
+
+def test_signed_in_check_offers_only_releases_the_server_accepts(app, window, messages, monkeypatch):
+    latest = Mock(return_value=None)
+    published = [replace(release(NEWER), contract=2), release(__version__)]
+    monkeypatch.setattr(updates, "fetch_latest_release", latest)
+    monkeypatch.setattr(updates, "fetch_releases", lambda: published)
+    asked = answer(monkeypatch, False)
+    checker = UpdateChecker(window, lambda: True, lambda: True, server=lambda: FIRST_CONTRACT)
+    checker.check(manual=True)
+    wait_for(app, lambda: not checker.running)
+    assert asked == []
+    assert f"Open ERP {NEWER} has been released, but this server does not work with it yet." in messages[-1][2]
+
+    published.append(release("98.0.0"))
+    checker.check(manual=True)
+    wait_for(app, lambda: not checker.running)
+    assert len(asked) == 1 and "Open ERP 98.0.0 has been released." in asked[0]
+    latest.assert_not_called()
+    checker.stop()
+
+
+def test_setup_for_an_older_version_is_confirmed_only_by_that_version(window, messages, monkeypatch):
+    monkeypatch.setattr(updates, "is_packaged", lambda: True)
+    updates._record_install("0.0.1", InstallState.STARTED)
+    updates.check_previous_install(window)
+    assert messages[-1][2].startswith(f"Setup for 0.0.1 started, but this copy is still {__version__}.")
+    monkeypatch.setattr(updates, "__version__", "0.0.1")
     updates.check_previous_install(window)
     assert updates.app_settings().value("updates/outcome") == InstallState.CONFIRMED.value
 
