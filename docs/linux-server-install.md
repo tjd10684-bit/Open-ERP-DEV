@@ -203,7 +203,7 @@ The repository is public, so no GitHub login is needed. The last command lists t
 versions, newest first. Switch to the desktops' version, for example:
 
 ```bash
-sudo git checkout v0.4.10
+sudo git checkout v0.5.0
 ls packaging/linux
 ```
 
@@ -1013,7 +1013,7 @@ Removing monitoring does not stop an independently scheduled off-site job.
 
 ## Server Health and Prometheus
 
-**Needs a server and Qt client newer than 0.4.10.** Setup administrators open
+**Needs Open ERP 0.5.0 or newer on the server and the desktop.** Setup administrators open
 **IT & Systems > Server Health...** to see eight checks: the Open ERP service, database,
 backups, load, alerts, disk space, certificates and connected devices. The window never
 opens by itself; a coloured dot on the sidebar item says when something needs a look.
@@ -1297,7 +1297,8 @@ older server). The 0.4.5 desktop can sign in to a 0.4.6 server but still looks f
 on the PC; the server's file lists need 0.4.6 or newer on the desktops too.
 
 From 0.4.9, the server and the desktops check compatibility at sign-in by API contract
-number. For example, 0.4.9 and 0.4.10 both use contract 1.
+number. For example, 0.4.9 and 0.4.10 both use contract 1; 0.5.0 uses contract 2, so a
+0.5.0 server refuses 0.4.x desktops and a 0.5.0 desktop asks a 0.4.x server to be updated.
 Update the server first so IT-only sign-ins can read the shop's idle timeout. On a
 0.4.9 server the 0.4.10 desktop warns and locks those sessions after five idle minutes.
 
@@ -1313,14 +1314,14 @@ Update the server first so IT-only sign-ins can read the shop's idle timeout. On
   (History records who skipped it). A later version shows a new message, and updating the
   server clears it.
 
-Replace `v0.4.10` below with the desktops' version (or commit) before updating:
+Replace `v0.5.0` below with the desktops' version (or commit) before updating:
 
 ```bash
 sudo systemctl start open-erp-backup
 sudo systemctl stop open-erp-api
 cd /opt/open-erp/code
 sudo git fetch --tags
-sudo git checkout v0.4.10
+sudo git checkout v0.5.0
 sudo /opt/open-erp/venv/bin/pip install -c packaging/linux/server-constraints.txt setuptools
 sudo /opt/open-erp/venv/bin/pip install --no-build-isolation -r packaging/linux/server-requirements.txt
 sudo cp packaging/linux/open-erp-api.service packaging/linux/open-erp-backup.service packaging/linux/open-erp-backup.timer /etc/systemd/system/

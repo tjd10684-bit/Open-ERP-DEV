@@ -83,6 +83,35 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.5.0
+
+**Back up the database and document folder separately, save your work and close Open ERP
+before installing. Update the server first if you use one, then update every PC sharing a
+workspace together.** The API contract is now 2: a 0.5.0 server refuses 0.4.x desktops and
+offers them the update, and a 0.5.0 desktop asks for a server update on a 0.4.x server.
+Desktops signed in to a 0.4.x server are not offered 0.5.0 until the server is updated.
+0.5.0 upgrades desktop sign-in roles (access schema 2) and server accounts (`erp_auth`
+schema 5) the first time it opens them. After that, 0.4.10 stops with "This database was
+upgraded by a newer version of Open ERP", so don't go back without restoring the backup
+taken before the upgrade. Try the changes on a training copy first.
+
+- **Standard, editable roles.** Eleven starting roles in one list shared by desktop
+  sign-in and server accounts. Change them or add your own in **Users & Permissions >
+  Roles** on a PC, or **Server Accounts > Edit Roles...** on a server. A person may hold
+  several roles. New permissions: **Prices**, **Make changes** (without it a role is
+  view-only) and **Everyone's time**. Everyone keeps their current role; every role gets
+  Make changes, roles with the full Master Schedule get Prices, and roles with Users &
+  Permissions get Everyone's time. Changing a role signs its people out of the server so
+  their new access applies at once. See
+  [ADR 0030](../docs/adr/0030-standard-editable-roles.md).
+- **Server Health.** Setup administrators get **IT & Systems > Server Health...**: eight
+  checks (service, database, backups, load, alerts, disk space, certificates, connected
+  devices) and a **Connected Devices** tab that can sign a PC out. Load and alerts need
+  the optional Prometheus install in
+  [the server guide](../docs/linux-server-install.md#server-health-and-prometheus); the
+  other checks work without it. Alerts show only in Open ERP.
+- The 0.4.10 and 0.4.9 precautions below still apply when updating from an earlier version.
+
 ### Version 0.4.10
 
 **Back up the database and document folder, save your work and close Open ERP before
