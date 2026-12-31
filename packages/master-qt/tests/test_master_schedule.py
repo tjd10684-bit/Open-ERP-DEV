@@ -474,6 +474,108 @@ def test_schedule_comment_and_quote_follow_up_are_saved(app, shop, monkeypatch):
             window.close()
 
 
+@pytest.fixture
+def quote_schedule(app, shop):
+    for day in (8, 9):
+        key = QuoteStore.save(Quote(
+            customer="Example", quote_number=f"Q-{day}", line_items=[QuoteLineItem(part_number="PLATE", quantity=1)],
+        ), as_new=True)
+        FollowUpStore.mark_sent(key, date(2000, 1, day))
+    with LocalApiServer() as server:
+        page = MasterSchedulePage(ApiClient(server.base_url, server.token),
+                                  open_quote=lambda *_: pytest.fail("Should not open Quote Builder"))
+        page.resize(1200, 800)
+        page.show()
+        try:
+            wait_for(app, lambda: not page.busy and page.snapshot is not None)
+            page.tabs.setCurrentIndex(2)
+            app.processEvents()
+            yield page
+        finally:
+            page.close()
+
+
+def test_clear_selected_follow_ups_keeps_each_sent_date_and_updates_calendar(app, quote_schedule, monkeypatch):
+    page = quote_schedule
+    view = page.quote_tree
+    clear = page.actions["Clear Follow-ups..."]
+    assert not clear.isEnabled()
+    view.setCurrentItem(view.topLevelItem(0))
+    assert page.actions["Follow-up..."].isEnabled()
+    pos = view.visualItemRect(view.topLevelItem(2)).intersected(view.viewport().rect()).center()
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier, pos)
+    assert not any(page.actions[name].isEnabled() for name in ("Follow-up...", "Open in Quote Builder..."))
+
+    def choose(_parent, _title, prompt, choices, _index, editable):
+        assert "2 selected quotes" in prompt
+        assert tuple(choices) == ("Won", "Lost", "No response") and not editable
+        return "No response", True
+
+    monkeypatch.setattr(QInputDialog, "getItem", choose)
+    clear.click()
+    wait_for(app, lambda: not page.busy)
+    assert {r["quote_number"]: (r["sent_date"], r["follow_up_date"], r["status"])
+            for r in page.client.sent_quote_follow_ups()} == {
+        "Q-7": ("2000-01-01", "", "No response"),
+        "Q-8": ("2000-01-08", "2000-01-22", "Open"),
+        "Q-9": ("2000-01-09", "", "No response"),
+    }
+    assert page.tabs.tabText(2) == "Quotes (1 due)" and page.quote_summary.text() == "1 of 3 quotes"
+    assert view.topLevelItem(0).text(0) == "Q-8" and not clear.isEnabled()
+    page.quote_status.setCurrentText("No response")
+    view.selectAll()
+    assert len(view.selectedItems()) == 2 and not clear.isEnabled()
+    page.tabs.setCurrentIndex(3)
+    page.calendar_group.button(2).click()
+    assert len(page.calendar_entries()) == 1
+
+
+def test_clear_one_follow_up_can_be_cancelled(app, quote_schedule, monkeypatch):
+    page = quote_schedule
+    page.quote_tree.setCurrentItem(page.quote_tree.topLevelItem(0))
+    key = page.snapshot.quotes[0]["quote_id"]
+    before = page.client.quote_follow_up(key)
+    answers = iter([("Won", False), ("Won", True)])
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *_: next(answers))
+    page.actions["Clear Follow-ups..."].click()
+    assert not page.busy and page.client.quote_follow_up(key) == before
+    page.actions["Clear Follow-ups..."].click()
+    wait_for(app, lambda: not page.busy)
+    assert page.client.quote_follow_up(key).status == "Won"
+    assert page.tabs.tabText(2) == "Quotes (2 due)"
+
+
+def test_clear_follow_ups_checks_for_changes_before_writing_and_reports_partial_saves(app, quote_schedule, monkeypatch):
+    page = quote_schedule
+    errors = []
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *_: ("Lost", True))
+    monkeypatch.setattr(QMessageBox, "critical", lambda _parent, _title, text: errors.append(text))
+    page.quote_tree.selectAll()
+    changed = page.snapshot.quotes[-1]["quote_id"]
+    page.client.save_quote_follow_up(changed, sent_date="2000-01-09", follow_up_date="", status="Won")
+    page.actions["Clear Follow-ups..."].click()
+    wait_for(app, lambda: not page.busy)
+    assert "Q-9 changed" in errors.pop()
+    assert len(page.quote_tree.selectedItems()) == 2
+
+    save = page.client.save_quote_follow_up
+    blocked = page.snapshot.quotes[1]["quote_id"]
+
+    def fail_second(key, **values):
+        if key == blocked:
+            raise OSError("Connection lost")
+        return save(key, **values)
+
+    monkeypatch.setattr(page.client, "save_quote_follow_up", fail_second)
+    page.actions["Clear Follow-ups..."].click()
+    wait_for(app, lambda: not page.busy)
+    assert "Q-8: Connection lost" in errors[0] and "1 of 2" in errors[0]
+    assert {r["quote_number"]: r["status"] for r in page.snapshot.quotes} == {
+        "Q-7": "Lost", "Q-8": "Open", "Q-9": "Won",
+    }
+    assert page.quote_tree.topLevelItemCount() == 1
+
+
 def test_master_schedule_shows_every_tab_through_api(app, shop):
     with LocalApiServer() as server:
         page = MasterSchedulePage(ApiClient(server.base_url, server.token))

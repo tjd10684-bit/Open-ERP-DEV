@@ -33,6 +33,7 @@ from master_schedule.schedule_model import (
     manual_status_choices, sort_key, summarize, summarize_blankets,
 )
 from qms_common.part_stock import StockCounts
+from quote_builder.followup import CLOSED_STATUSES, OPEN
 
 from .flow_layout import flow_row, labelled
 from .blanket_dialogs import BlanketCloseoutDialog, BlanketTravelerDialog
@@ -89,7 +90,7 @@ QUOTE_COLUMNS: tuple[tuple[str, str, int], ...] = (
 
 SCHEDULE_ACTIONS = ("Open...", "Set Status...", "Edit Comment...", "Record Payment...", "Close Line", "Reopen Line")
 BLANKET_ACTIONS = ("Show on Schedule", "Temporary Traveler...", "Close Blanket...")
-QUOTE_ACTIONS = ("Follow-up...", "Open in Quote Builder...")
+QUOTE_ACTIONS = ("Follow-up...", "Clear Follow-ups...", "Open in Quote Builder...")
 
 
 @dataclass
@@ -667,6 +668,7 @@ class MasterSchedulePage(_PlanningPage):
         for combo in (self.quote_status, self.salesperson, self.quote_customer):
             combo.currentTextChanged.connect(self._populate_quotes)
         self.quote_tree = tree(QUOTE_COLUMNS)
+        self.quote_tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.quote_tree.sortByColumn(
             [column for column, *_ in QUOTE_COLUMNS].index("due"), Qt.SortOrder.AscendingOrder,
         )
@@ -676,8 +678,12 @@ class MasterSchedulePage(_PlanningPage):
         layout.addWidget(self._action_row(
             QUOTE_ACTIONS, "Red = reminder is late   Amber = due within 3 days   Gray = closed",
         ))
+        clear = self.actions["Clear Follow-ups..."]
+        clear.setToolTip("Select open quotes with Ctrl or Shift, then choose Won, Lost or No response.")
+        clear.clicked.connect(self.clear_follow_ups)
+        self.quote_tree.itemSelectionChanged.connect(lambda: clear.setEnabled(bool(self._selected_open_quotes())))
         if self.open_quote:
-            for name in QUOTE_ACTIONS:
+            for name in ("Follow-up...", "Open in Quote Builder..."):
                 control = self.actions[name]
                 control.setToolTip("")
                 self.quote_tree.itemSelectionChanged.connect(
@@ -1350,11 +1356,62 @@ class MasterSchedulePage(_PlanningPage):
             item = SortItem(view, columns, values, sort_values)
             item.setData(0, Qt.ItemDataRole.UserRole, record["quote_id"])
             if record["quote_id"] in selected:
-                view.setCurrentItem(item)
+                item.setSelected(True)
             self._color(item, QUOTE_COLOR_ROLES.get(quote_tag(record, today)), len(columns))
         view.setSortingEnabled(True)
         total = len(self.snapshot.quotes) if self.snapshot is not None else 0
         self.quote_summary.setText(f"{len(shown)} of {total} quotes")
+
+    def _selected_open_quotes(self) -> list[dict[str, str]]:
+        if self.client is None or self.limited or self.snapshot is None:
+            return []
+        selected = {item.data(0, Qt.ItemDataRole.UserRole) for item in self.quote_tree.selectedItems()}
+        records = [record for record in self.snapshot.quotes if record["quote_id"] in selected]
+        return records if all(record["status"] == OPEN for record in records) else []
+
+    def clear_follow_ups(self) -> None:
+        records = self._selected_open_quotes()
+        if not records:
+            return
+        if reason := self.board.write_block():
+            self.notice.setText(reason)
+            return
+        title = "Clear Follow-ups"
+        target = (f"{records[0]['quote_number']} ({records[0]['customer']})" if len(records) == 1
+                  else f"all {len(records)} selected quotes")
+        status, ok = QInputDialog.getItem(
+            self, title, f"Stop reminders for {target} and keep the sent dates.\nOutcome:",
+            CLOSED_STATUSES, 0, False,
+        )
+        if not ok:
+            return
+        client = self.client
+
+        def save():
+            # The API saves one quote at a time. Check the whole selection before the first write.
+            current = {row["quote_id"]: row for row in client.sent_quote_follow_ups()}
+            for record in records:
+                if current.get(record["quote_id"]) != record:
+                    raise ValueError(f"Quote {record['quote_number']} changed. No follow-ups were cleared.")
+            for saved, record in enumerate(records):
+                try:
+                    client.save_quote_follow_up(
+                        record["quote_id"], sent_date=record["sent_date"], follow_up_date="", status=status,
+                    )
+                except (RuntimeError, OSError, ValueError) as error:
+                    raise RuntimeError(
+                        f"Stopped at quote {record['quote_number']}: {error}\n\n"
+                        f"{saved} of {len(records)} changes confirmed. Check the refreshed list before retrying."
+                    ) from error
+
+        def failed(error: Exception) -> None:
+            self.refresh()
+            QMessageBox.critical(self, title, str(error))
+
+        if self.board.launch(save, lambda _: self.refresh(), failed):
+            self.notice.setText(f"Clearing follow-ups for {target}...")
+        else:
+            self.notice.setText("The schedule is still loading. Try again in a moment.")
 
     # -- Calendar -----------------------------------------------------------------------
 

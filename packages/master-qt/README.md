@@ -284,8 +284,11 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   With Part Builder access, right-click a line, component or blanket part for **Open in Part
   Builder...**. A whole PO heading does not identify one part.
   Blankets: per blanket PO + part balances with Crystal Ball stock. Quotes: sent quotes needing
-  follow-up with Show/Salesperson/Customer filters. Calendar: month grid for PO Due, Invoice Due
-  or Quotes. On a server workspace, Office and Admin get the same tabs as on the desktop
+  follow-up with Show/Salesperson/Customer filters. Select one or more open quotes (Ctrl or Shift
+  for several) and choose **Clear Follow-ups...** to mark them **Won**, **Lost** or **No response**.
+  This stops reminders and keeps each sent date. Use **Show > All** to find closed quotes.
+  Calendar: month grid for PO Due, Invoice Due or Quotes. On a server workspace, Office and Admin
+  get the same tabs as on the desktop
   (Tk's server window hides Blankets and Quotes); shop-floor (schedule-limited) users see only
   Calendar here and can open Shop Board separately. Status shows the board column; Set Status
   uses the board move rules. Edit comments, close eligible lines or reopen them. With access,
