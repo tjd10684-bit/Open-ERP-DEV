@@ -1593,7 +1593,7 @@ def create_app(
                          "material-recall", "material-labels", "inspection-jobs", "inspection-plans",
                          "inspection-reports", "shop-board-documents", "document-inbox", "part-drawings",
                          "folder-cleanup", "crystal-ball-reports", "record-folder-moves", "sales-documents",
-                         *(["backup-status", "newer-clients"] if token is None else [])],
+                         *(["backup-status", "newer-clients", "server-monitoring"] if token is None else [])],
         }
 
     @app.get("/v1/workspace")

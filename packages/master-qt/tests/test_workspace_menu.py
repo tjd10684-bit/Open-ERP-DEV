@@ -1,6 +1,6 @@
 import os
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from threading import Event
 
@@ -13,9 +13,10 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 
 from erp_api.backup_status import BackupJob, BackupStatus
-from erp_api.client import ApiClient, ApiError, NewerClientAttempt
+from erp_api.client import ApiClient, ApiError, NewerClientAttempt, UserSessionSummary
 from erp_api.local import LocalApiServer
 from erp_api.maintenance_client import RemoteBackups
+from erp_api.monitoring import HealthTile, MonitorAlert, ServerHealth
 from erp_api.access import ADMIN_ROLE, FULL_ACCESS, OFFICE_ROLE, SHOP_FLOOR_ROLE, Access, role_template
 from master_front_end.workspace_connection import ServerSession
 from master_qt import shell as shell_module, todo
@@ -574,6 +575,85 @@ def test_healthy_login_is_quiet_and_offsite_retry_does_not_request_a_local_backu
         assert attempts == [("offsite", False)]
         assert "already retried" in dialog.summary.text()
         assert not dialog.retries["offsite"].isEnabled()
+    finally:
+        close_when_idle(app, window)
+
+
+def test_server_health_dot_at_sign_in_then_window_signs_out_another_pc(app, workspace, tmp_path, monkeypatch):
+    _, client = workspace
+    now = datetime.now(timezone.utc)
+    health = ServerHealth(checked_at=now, source="Prometheus on this server", alerts=[
+        MonitorAlert(name="DiskAlmostFull", severity="critical", summary="Disk nearly full.", since=now),
+    ], tiles=[
+        HealthTile(key="service", title="Open ERP Service", status="ok", summary="Running."),
+        HealthTile(key="disk", title="Disk Space", status="problem", summary="2.0 GB free of 100.0 GB (2%)."),
+    ])
+    sessions = [
+        UserSessionSummary(session_id="s1", account_id="a1", username="owner", created_at=now.isoformat(),
+                           expires_at=now.isoformat(), is_current=True, device="OFFICE-PC",
+                           address="192.168.1.20", release="0.5.0", last_seen_at=now.isoformat()),
+        UserSessionSummary(session_id="s2", account_id="a2", username="operator", created_at=now.isoformat(),
+                           expires_at=now.isoformat(), is_current=False, device="SHOP-PC",
+                           address="192.168.1.21", release="0.5.0",
+                           last_seen_at=(now - timedelta(minutes=10)).isoformat()),
+    ]
+    signed_out = []
+
+    def server_health(_self):
+        if isinstance(health, Exception):
+            raise health
+        return health
+
+    def revoke(_self, session_id):
+        signed_out.append(session_id)
+        sessions.pop()
+
+    monkeypatch.setattr(ApiClient, "server_health", server_health)
+    monkeypatch.setattr(ApiClient, "user_sessions", lambda _self: list(sessions))
+    monkeypatch.setattr(ApiClient, "revoke_user_session", revoke)
+    monkeypatch.setattr(QMessageBox, "question", lambda *_arguments: QMessageBox.StandardButton.Yes)
+    window = server_shell(tmp_path, client, ADMIN_ROLE)
+    try:
+        assert window.health_window is None and "Server Health..." not in [
+            item.text() for item in window.database_menu.actions()]
+    finally:
+        close_when_idle(app, window)
+
+    window = server_shell(tmp_path, client, OFFICE_ROLE, is_admin=True)
+    try:
+        dialog, item = window.health_window, window.navigation.buttons["server_health"]
+        header = window.navigation.groups["IT & Systems"].header
+        wait_for(app, lambda: item.badge == "warning")
+        assert header.badge == "warning" and not dialog.isVisible()
+        assert item.accessibleDescription() == "Server Health: a problem needs fixing."
+
+        action(window, "Server Health...").trigger()
+        wait_for(app, lambda: dialog.devices.topLevelItemCount() == 2 and not dialog.busy)
+        assert dialog.summary.text() == "✕ The server has a problem. 1 check needs a look."
+        assert dialog.tiles["disk"].state.text() == "✕ Problem" and dialog.alerts.topLevelItemCount() == 1
+        rows = {row.text(1): row for row in map(dialog.devices.topLevelItem, range(2))}
+        current, silent = rows["owner"], rows["operator"]
+        assert current.text(0) == "OFFICE-PC (this window)" and silent.text(3).endswith(" - not responding")
+        current.setSelected(True)
+        assert not dialog.sign_out.isEnabled()
+        current.setSelected(False)
+        silent.setSelected(True)
+        dialog.sign_out.click()
+        wait_for(app, lambda: dialog.devices.topLevelItemCount() == 1 and not dialog.busy)
+        assert signed_out == ["s2"]
+
+        health = ServerHealth(checked_at=now, source="Open ERP's own checks", alerts=[], tiles=health.tiles[:1])
+        dialog.refresh.click()
+        wait_for(app, lambda: item.badge == "success" and not dialog.busy)
+        assert header.badge is None and dialog.no_alerts.text() == "No alerts firing."
+        health = None
+        dialog.refresh.click()
+        wait_for(app, lambda: item.badge is None and not dialog.busy)
+        assert dialog.summary.text() == "Update the Open ERP server to see Server Health."
+        health = ApiError("Cannot reach the server.")
+        dialog.refresh.click()
+        wait_for(app, lambda: item.badge == "purchase_stock" and not dialog.busy)
+        assert dialog.summary.text().startswith("Could not check the server.") and header.badge == "purchase_stock"
     finally:
         close_when_idle(app, window)
 

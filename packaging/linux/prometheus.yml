@@ -1,0 +1,15 @@
+# Prometheus for one Open ERP server: it reads this server's node exporter every 30 seconds and
+# checks the alert rules in open-erp-alerts.yml. Copy this file to /etc/prometheus/prometheus.yml.
+# /etc/default/prometheus keeps Prometheus on 127.0.0.1:9090 (docs/linux-server-install.md), so
+# only Open ERP on this server reads it. Open ERP shows the readings and alerts in Server Health.
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+
+rule_files:
+  - /etc/prometheus/open-erp-alerts.yml
+
+scrape_configs:
+  - job_name: node
+    static_configs:
+      - targets: ["127.0.0.1:9100"]

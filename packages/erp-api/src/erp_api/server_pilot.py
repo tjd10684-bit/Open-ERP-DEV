@@ -16,7 +16,7 @@ from qms_common.document_store import (
     current_document_root, load_root_setting, locate_root_manually, setup_document_root,
 )
 
-from . import accounts, auth, maintenance, settings
+from . import accounts, auth, maintenance, monitoring, settings
 from .connection_code import single_certificate
 
 # Where packaging/linux/make-certificates.sh puts the shop's public certificate authority.
@@ -53,6 +53,7 @@ def register_setup(app: FastAPI) -> None:
     settings.register_company_write(router)
     maintenance.register_backup_setup(router)
     maintenance.register_server_jobs(router)
+    monitoring.register(router)
 
     @router.get("/v1/setup/documents")
     def documents() -> dict[str, str]:

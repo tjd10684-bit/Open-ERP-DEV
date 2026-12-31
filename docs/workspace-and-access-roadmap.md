@@ -202,9 +202,12 @@ behavior is unchanged.
   failing midway. Keep contract changes additive and update the server first.
 - [ ] Add a server status window for administrators (decided 2026-12-26): API and database,
   last nightly backup, free disk space, certificate expiry, who is signed in, failed sign-ins and
-  recent errors, refreshed while open. It lives in Open ERP (Database > Server Status...), not a
-  web page; Cockpit covers the machine itself (CPU, memory, services, updates). Plan in the
-  HANDOFF's Open work.
+  recent errors, refreshed while open. It lives in Open ERP, not a web page; Cockpit covers the
+  machine itself (CPU, memory, services, updates). Plan in the HANDOFF's Open work.
+  **Partial (2026-12-31):** IT & Systems > Server Health shows the service, database, backups,
+  disk, certificates and connected devices (with sign-out), plus load and alerts from a
+  replaceable provider ([ADR 0031](./adr/0031-replaceable-monitoring-provider.md), Prometheus
+  first). Failed sign-ins and recent errors are still open.
 
 ## 7. Backup and recovery (decision, 2026-12-29)
 
@@ -268,7 +271,8 @@ must be able to recover with the provider's own tools even when Open ERP cannot 
   passed with the real systemd watcher and paired job. Check the first monitored night
   and rehearse failure recovery before rollout. Off-site monitoring remains disabled.
   This cannot warn when the server is unreachable.
-  Space, drill results and the wider Server Status screen are still open.
+  Space and drill results are still open; disk space and backup results also show in
+  [Server Health](./linux-server-install.md#server-health-and-prometheus).
   Agree acceptable work loss and downtime before adding daytime
   recovery points. Candidate targets, **not yet met or measured**: lose at most one hour
   of work (RPO), recover within two hours (RTO). Nightly backups alone cannot meet that RPO.

@@ -1,0 +1,41 @@
+# Alert rules Open ERP shows in IT & Systems > Server Health. Copy this file to
+# /etc/prometheus/open-erp-alerts.yml. A "critical" alert shows as a problem, any other as attention.
+# Open ERP shows each alert's summary, so keep it short and plain.
+groups:
+  - name: open-erp-server
+    rules:
+      - alert: NodeExporterDown
+        expr: up{job="node"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: The node exporter stopped answering, so CPU, memory and disk readings are missing.
+      - alert: HighCpu
+        expr: 100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) > 90
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: CPU use has been above 90% for 15 minutes.
+      - alert: LowMemory
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Less than 10% of memory has been free for 10 minutes.
+      - alert: LowDiskSpace
+        expr: node_filesystem_avail_bytes{fstype!~"tmpfs|ramfs|squashfs|overlay"} / node_filesystem_size_bytes{fstype!~"tmpfs|ramfs|squashfs|overlay"} < 0.10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: A disk on the server has less than 10% free space.
+      - alert: DiskAlmostFull
+        expr: node_filesystem_avail_bytes{fstype!~"tmpfs|ramfs|squashfs|overlay"} / node_filesystem_size_bytes{fstype!~"tmpfs|ramfs|squashfs|overlay"} < 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: A disk on the server has less than 5% free space. Free space before it fills.

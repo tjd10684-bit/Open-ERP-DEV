@@ -322,6 +322,22 @@ commits `setup.backup_retry.request` before signalling the fixed job, since that
 stop the API. The audit records **a request**, even if signalling fails. HTTP 202
 `{"destination":"local","state":"queued"}` does not mean success; check status again.
 
+### Server Health
+
+**Server Health** (`server-monitoring` in the server's `/health` features;
+[monitoring.py](./src/erp_api/monitoring.py), [ADR 0031](../../docs/adr/0031-replaceable-monitoring-provider.md))
+is a setup-administrator route. `GET /v1/monitoring/health` returns `checked_at`, `source`,
+`tiles` (each `key`, `title`, `status`, `summary`, `detail`, `time_label`, `time`) and `alerts`
+(`name`, `severity`, `summary`, `since`). Tile keys, in order: `service`, `database`, `backups`,
+`load`, `alerts`, `disk`, `certificates`, `devices`. A status is `ok`, `attention`, `problem`,
+`not_set_up`, `unavailable` or `info`; one check that fails becomes `unavailable` and the
+others still answer. It returns no paths, logs or credentials. Load and alerts come from the
+provider named by `OPEN_ERP_MONITORING` (`none` by default, `prometheus`, or a package under the
+`open_erp.monitoring_providers` entry-point group); see the
+[install guide](../../docs/linux-server-install.md#server-health-and-prometheus).
+Sessions record `last_seen_at` at most once a minute while in use; one silent for 5 minutes
+counts as not responding.
+
 ### Phone certificate at the saw
 
 A Shop Floor, Office or Admin account on a phone can attach a material certificate to a job
@@ -633,7 +649,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/v1/compatibility` | Open before sign-in and exempt from the contract check. Returns `api_version`, `contract` and `oldest_client_contract`. |
-| POST | `/v1/auth/login` | In server mode, exchanges a username/password for an eight-hour bearer session. A newer client gets `426` after the password check; see [Version compatibility](#version-compatibility). |
+| POST | `/v1/auth/login` | In server mode, exchanges a username/password for an eight-hour bearer session. An optional `device` (the PC name, up to 64 characters) is shown in Connected Devices. A newer client gets `426` after the password check; see [Version compatibility](#version-compatibility). |
 | GET | `/v1/connection/certificate-authority` | Server mode, open before sign-in. Returns `certificate_authority`: the shop's public certificate authority (PEM, the certificate only), read on each request from `OPEN_ERP_CA_CERTIFICATE` (default `/etc/open-erp/tls/shop-ca.crt`); `503` if it can't be read. A connection code carries its SHA-256 fingerprint. |
 | GET | `/v1/auth/me` | Returns the account and session identity, including `roles` (`role_id` and `name`, in name order; empty without a business role), their combined `permissions`, the linked `employee_id` and `employee_name` (or `null`), and the screens served for the roles in `modules`. |
 | GET | `/v1/pilot/schedule` | Returns `show_prices` and `rows`; only registered in server mode. A host-granted role is required. Shop Floor responses omit `quoted_price` and `po_unit_price` entirely. |
@@ -658,7 +674,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/auth/roles` | Administrator only. The shared roles: `role_id`, `name` and `permissions`. |
 | PUT | `/v1/auth/roles` | Owner-level administrator only, with `confirm_password`. Replaces the role list (`roles`). 409 if it drops a role someone holds or leaves you without Users & Permissions; 400 for blank or repeated names. Signs out the holders of each changed role. |
 | PUT | `/v1/auth/accounts/{id}/employee` | Owner-level administrator only, with `confirm_password`. Links the account to an active employee (`employee_id`, or null to unlink) and signs out its other sessions. Returns the employee's name. |
-| GET | `/v1/auth/sessions` | Administrator only. Lists active sessions with account, start, expiry, and current-session details; never returns bearer tokens. |
+| GET | `/v1/auth/sessions` | Administrator only. Lists active sessions with account, start, expiry, current-session details, and (when recorded) `device`, `address`, `release` and `last_seen_at`; never returns bearer tokens. |
 | DELETE | `/v1/auth/sessions/{id}` | Administrator only. Revokes another active session; revoking the current administrator session returns 409. |
 | GET | `/v1/auth/audit` | Administrator only. Returns the latest 100 account, company-profile, backup-policy, backup-snapshot, session, Master Schedule, Shop Board and shared business-route changes with server-recorded UTC times and actor identity. Passwords, bearer tokens, company-profile contents, comment contents and other record contents are never recorded; shared business-route entries name the route and the record path. Trusted-host operations have a `trusted_host` actor rather than a user identity. |
 | GET | `/v1/auth/newer-clients` | Setup administrator only; servers list `newer-clients` in `/health` `features`. Newer app releases the server refused after a right password, newest first: `release`, `contract`, `username`, `attempts`, `last_seen`. Leaves out contracts the server now accepts and releases at or below the newest skipped one. |
@@ -681,6 +697,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET, POST | `/v1/generated/*` | Make and file quotes, cut sheets, tool build sheets, invoices, packing labels, travelers, inspection reports, asset lists and document packets; see [Generated documents](#generated-documents). Servers that have them list `generated-documents` in `/health` `features`. |
 | GET, PUT | `/v1/backups/policy` | Host backup settings and retention. Setup administrator only in server mode. |
 | GET | `/v1/backups/status` | Scheduled paired backup and off-site copy results. Server setup administrators only. |
+| GET | `/v1/monitoring/health` | Server Health: eight status tiles and firing alerts. Server setup administrators only; see [Server Health](#server-health). |
 | POST | `/v1/backups/retry` | Request a retry of a failed or missed job (202). Server setup administrators only. |
 | GET, POST | `/v1/backups/snapshots` | List or create host snapshots. In server mode setup administrators can create one; listing is not served. |
 | POST | `/v1/backups/restore` | Restore a host JSON export to a new database. Rejects unsupported manifest modules, unknown tables, malformed records and incomplete required table groups. Not served in server mode; restore on the server PC. |

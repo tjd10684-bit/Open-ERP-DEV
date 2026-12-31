@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from sqlite3 import Row
+from sqlite3 import Error as SQLiteError, Row
 from time import time
 from uuid import uuid4
 
 from qms_common.database import (
-    Connection, begin_write, initialize_database, open_connection, record_schema_version, schema_setup,
-    table_columns, table_exists,
+    Connection, DatabaseError, begin_write, initialize_database, open_connection, record_schema_version,
+    schema_setup, table_columns, table_exists,
 )
 from qms_common.database_adapter import HybridRow
 
@@ -24,8 +25,10 @@ from .access import (
 )
 from .compatibility import release_key
 
+logger = logging.getLogger(__name__)
 PASSWORD_ITERATIONS = 600_000
 SESSION_HOURS = 8
+SEEN_INTERVAL_SECONDS = 60  # How often a session's last contact is written
 LOGIN_WINDOW_SECONDS = 60
 LOGIN_ACCOUNT_LIMIT = 5
 LOGIN_CLIENT_LIMIT = 30
@@ -141,6 +144,10 @@ class ActiveUserSession:
     created_at: str
     expires_at: str
     is_current: bool
+    device: str | None = None  # The computer name the desktop gave at sign-in
+    address: str | None = None
+    release: str | None = None
+    last_seen_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -263,6 +270,11 @@ def ensure_auth_schema(connection: Connection) -> None:
     connection.execute(
         "CREATE INDEX IF NOT EXISTS erp_user_sessions_account_idx ON erp_user_sessions (account_id)"
     )
+    # Added without a new erp_auth version: older servers ignore them, so they can still open this database.
+    session_columns = table_columns(connection, "erp_user_sessions")
+    for column in ("device_name", "client_address", "client_release", "last_seen_at"):
+        if column not in session_columns:
+            connection.execute(f"ALTER TABLE erp_user_sessions ADD COLUMN {column} TEXT")
     connection.execute(
         "CREATE TABLE IF NOT EXISTS erp_login_attempts ("
         "bucket TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires_at BIGINT NOT NULL)"
@@ -440,16 +452,31 @@ def list_accounts(session_id: str) -> list[AccountDetails]:
 def list_active_sessions(session_id: str) -> list[ActiveUserSession]:
     with _admin_connection(session_id) as connection:
         rows = connection.execute(
-            "SELECT s.id, a.id AS account_id, a.username, s.created_at, s.expires_at "
+            "SELECT s.id, a.id AS account_id, a.username, s.created_at, s.expires_at, s.device_name, "
+            "s.client_address, s.client_release, s.last_seen_at "
             "FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id=s.account_id "
             "WHERE s.expires_at>? AND a.active=1 ORDER BY a.username, s.created_at",
             (datetime.now(timezone.utc).isoformat(),),
         )
         return [
             ActiveUserSession(row["id"], row["account_id"], row["username"], row["created_at"],
-                              row["expires_at"], row["id"] == session_id)
+                              row["expires_at"], row["id"] == session_id, row["device_name"],
+                              row["client_address"], row["client_release"], row["last_seen_at"])
             for row in rows
         ]
+
+
+def session_activity(now: datetime, since: datetime) -> tuple[int, int]:
+    """Signed-in sessions heard from since ``since``, and those silent longer."""
+    with open_connection() as connection:
+        ensure_auth_schema(connection)
+        row = connection.execute(
+            "SELECT COALESCE(SUM(CASE WHEN s.last_seen_at>=? THEN 1 ELSE 0 END), 0), COUNT(*) "
+            "FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id=s.account_id "
+            "WHERE s.expires_at>? AND a.active=1",
+            (since.isoformat(), now.isoformat()),
+        ).fetchone()
+    return int(row[0]), int(row[1]) - int(row[0])
 
 
 def list_audit_events(session_id: str, *, limit: int = 100) -> list[AuditEvent]:
@@ -910,7 +937,15 @@ def _checked_account(username: str, password: str, peer: str) -> tuple[Row | Hyb
     return row, password_hash
 
 
-def sign_in(username: str, password: str, *, peer: str) -> tuple[UserSession, str] | None:
+def _device_name(value: str | None) -> str | None:
+    cleaned = "".join(character for character in value or "" if character.isprintable()).strip()[:64]
+    return cleaned or None
+
+
+def sign_in(
+    username: str, password: str, *, peer: str, device: str | None = None, release: str | None = None,
+) -> tuple[UserSession, str] | None:
+    """``device`` is the desktop's computer name and ``release`` its release, for Connected Devices."""
     checked = _checked_account(username, password, peer)
     if checked is None:
         return None
@@ -924,11 +959,14 @@ def sign_in(username: str, password: str, *, peer: str) -> tuple[UserSession, st
         created = datetime.now(timezone.utc)
         # A reset may have committed while the password was being verified.
         inserted = connection.execute(
-            "INSERT INTO erp_user_sessions (id, account_id, token_hash, created_at, expires_at) "
-            "SELECT ?, id, ?, ?, ? FROM erp_user_accounts WHERE id=? AND active=1 AND password_hash=?",
+            "INSERT INTO erp_user_sessions (id, account_id, token_hash, created_at, expires_at, device_name, "
+            "client_address, client_release, last_seen_at) "
+            "SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM erp_user_accounts WHERE id=? AND active=1 AND password_hash=?",
             (
                 session_id, token_hash, created.isoformat(),
                 (created + timedelta(hours=SESSION_HOURS)).isoformat(),
+                _device_name(device), None if peer == "unknown" else peer,
+                release if release_key(release) is not None else None, created.isoformat(),
                 account.account_id, password_hash,
             ),
         ).rowcount
@@ -987,11 +1025,12 @@ def skip_newer_release(session_id: str, release: str) -> None:
 
 def resolve_session(token: str) -> UserSession | None:
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    now = datetime.now(timezone.utc).isoformat()
+    moment = datetime.now(timezone.utc)
+    now = moment.isoformat()
     with open_connection() as connection:
         ensure_auth_schema(connection)
         row = connection.execute(
-            "SELECT s.id AS session_id, a.id, a.username, a.employee_id, a.is_admin, a.active "
+            "SELECT s.id AS session_id, s.last_seen_at, a.id, a.username, a.employee_id, a.is_admin, a.active "
             "FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id=s.account_id "
             "WHERE s.token_hash=? AND s.expires_at>? AND a.active=1",
             (token_hash, now),
@@ -999,7 +1038,20 @@ def resolve_session(token: str) -> UserSession | None:
         role = _account_roles(connection, row["id"]).get(row["id"]) if row is not None else None
     if row is None:
         return None
+    seen = (moment - timedelta(seconds=SEEN_INTERVAL_SECONDS)).isoformat()
+    if row["last_seen_at"] is None or row["last_seen_at"] < seen:
+        _note_activity(row["session_id"], now)
     return UserSession(row["session_id"], _account(row), role)
+
+
+def _note_activity(session_id: str, now: str) -> None:
+    """Record when a session was last used, at most once a minute; never fails the request."""
+    try:
+        with open_connection() as connection:
+            begin_write(connection)
+            connection.execute("UPDATE erp_user_sessions SET last_seen_at=? WHERE id=?", (now, session_id))
+    except (DatabaseError, SQLiteError):
+        logger.warning("Could not record when session %s was last used", session_id, exc_info=True)
 
 
 def revoke_session(session_id: str) -> None:

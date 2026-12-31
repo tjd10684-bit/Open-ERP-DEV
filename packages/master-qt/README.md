@@ -52,7 +52,7 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
     Users & Permissions. On a server, saving Company Profile still requires setup access.
   - **IT & Systems** (server setup administrator): Current Database, Server Accounts (including
     sessions, connection codes and history), Backup Settings, recovery snapshots, Backup Status
-    on PostgreSQL, update checks, troubleshooting and the error log folder. A setup administrator
+    on PostgreSQL, Server Health, update checks, troubleshooting and the error log folder. A setup administrator
     with no roles signs in here without business modules. An older server may refuse to
     report the idle timeout to this account; Qt warns and locks after five idle minutes.
   - An account with both grants sees both groups. Local administrators see both, with local
@@ -595,6 +595,17 @@ it open for 30-second updates. Local **Retry** asks everyone to stop work first 
 the server briefly disconnects users; off-site **Retry** copies missing verified points
 without interrupting the API. A queued request is not a verified result. Older servers
 without the feature do not trigger sign-in warnings.
+
+**IT & Systems > Server Health...** ([monitoring.py](./src/master_qt/monitoring.py),
+[ADR 0031](../../docs/adr/0031-replaceable-monitoring-provider.md)) is for server setup
+administrators. The **Health** tab shows eight tiles (service, database, backups, load,
+alerts, disk space, certificates, connected devices), each with a word and symbol as well
+as a colour, plus the firing alerts. **Connected Devices** lists signed-in PCs with their
+last contact; **Sign Out Selected...** ends another PC's session after a confirmation. The
+window checks quietly every 5 minutes and never opens by itself: the sidebar item and the
+IT & Systems header show a dot (`NavigationSidebar.set_badge`) when something needs a look.
+Load and alerts need a [monitoring provider](../../docs/linux-server-install.md#server-health-and-prometheus)
+on the server; older servers leave the window asking for a server update.
 
 **Version check at sign-in** ([how it works](../erp-api/README.md#version-compatibility)).
 Before sending the password, the chooser asks the server which versions it accepts. A copy

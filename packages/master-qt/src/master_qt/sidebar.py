@@ -7,7 +7,7 @@ supplies the Material Design icons.
 
 import json
 
-from PySide6.QtCore import QRect, QRectF, QSettings, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRect, QRectF, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QFrame, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
@@ -31,6 +31,7 @@ ICON_SIZE = 20
 ICON_X = (RAIL_WIDTH - 2 * MARGIN - ICON_SIZE) // 2
 TEXT_X = ICON_X + ICON_SIZE + 14
 RADIUS = 6
+BADGE_RADIUS = 4
 BRAND = "Open ERP"
 
 GROUP_ICONS = {
@@ -76,6 +77,7 @@ class NavigationButton(QAbstractButton):
         self.active = False
         self.always_open = False
         self.chevron_angle = 0.0
+        self.badge: str | None = None  # A theme colour role for a status dot, such as "warning"
         self.setAccessibleName(label)
         self.setFixedHeight(height)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -117,6 +119,13 @@ class NavigationButton(QAbstractButton):
         painter.drawText(QRect(TEXT_X, 0, text_width + 2, self.height()), Qt.AlignmentFlag.AlignVCenter, self.label)
         if is_group:
             self._paint_markers(painter, TEXT_X + text_width, middle)
+        if self.badge is not None:
+            # On a group it marks the icon's corner, so it still shows on the rail.
+            centre = (QPointF(ICON_X + ICON_SIZE, middle - ICON_SIZE / 2 + 2) if is_group
+                      else QPointF(TEXT_X + text_width + 10, middle))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(colors[self.badge]))
+            painter.drawEllipse(centre, BADGE_RADIUS, BADGE_RADIUS)
 
     def _paint_markers(self, painter: QPainter, text_end: int, middle: int) -> None:
         chevron, pin, gap = 16, 14, 4
@@ -344,6 +353,23 @@ class NavigationSidebar(QWidget):
 
     def toggle(self) -> None:
         self.set_expanded(not self.expanded)
+
+    def set_badge(self, key: str, role: str | None, description: str = "") -> None:
+        """Mark an item with a status dot in a theme colour role (None removes it), described for screen readers.
+
+        Its group header shows the most urgent attention ("warning", then "purchase_stock") among its items."""
+        button = self.buttons.get(key)
+        if button is None:
+            return
+        button.badge = role
+        button.setAccessibleDescription(description)
+        button.setToolTip(description)
+        button.update()
+        for group in self.groups.values():
+            if key in group.buttons:
+                badges = {item.badge for item in group.buttons.values()}
+                group.header.badge = next((urgent for urgent in ("warning", "purchase_stock") if urgent in badges), None)
+                group.header.update()
 
     def set_expanded(self, expanded: bool, open_group: NavigationGroup | None = None) -> None:
         animate = self.isVisible()

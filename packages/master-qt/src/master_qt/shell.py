@@ -43,6 +43,7 @@ from .drafts import DraftsDialog, RestoreResult
 from .folder_cleanup import FolderCleanupDialog
 from .local_timeout import LocalTimeout
 from .margin_colors import MarginColorsDialog
+from .monitoring import STATUS_COLORS, ServerHealthDialog
 from .opening import open_local_or_alert
 from .requests import Request, RequestOwner, api_context
 from .ribbon import MenuRibbon, unavailable_action
@@ -219,9 +220,11 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.back_history: list[str] = []
         self.forward_history: list[str] = []
         self.backup_window: BackupStatusDialog | None = None
+        self.health_window: ServerHealthDialog | None = None
         self.newer_desktops: NewerDesktopsNotice | None = None
         if remote is not None and remote.is_admin:
             self.newer_desktops = NewerDesktopsNotice(self, session.client)
+            self.health_window = ServerHealthDialog(self, session.client)
             if remote.backend == "postgresql":
                 self.backup_window = BackupStatusDialog(self, RemoteBackups(session.client))
         self.setWindowTitle(
@@ -258,6 +261,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.navigation.saveFailed.connect(
             lambda: self.statusBar().showMessage("Sidebar preference changed, but the preference could not be saved.")
         )
+        if self.health_window is not None:
+            self.health_window.statusChanged.connect(self._show_server_health)
         self.apply_theme(self.theme_mode)
 
         # Same order as the Tk ribbon: history, Database, View, active module menu, Help; To Do on the right.
@@ -321,10 +326,20 @@ class MasterQtShell(RequestOwner, QMainWindow):
                         queue=True)
             if self.backup_window is not None:
                 self.backup_window.check(automatic=True)
+            if self.health_window is not None:
+                self.health_window.check(automatic=True)
             if self.newer_desktops is not None:
                 self.newer_desktops.check()
         elif session is not None and session.local_server is not None:
             self.local_timeout = LocalTimeout(self)
+
+    def _show_server_health(self, status: str) -> None:
+        """The sidebar dot beside Server Health; the window itself never opens by itself."""
+        descriptions = {
+            "ok": "Server Health: all checks OK.", "attention": "Server Health: needs attention.",
+            "problem": "Server Health: a problem needs fixing.", "unavailable": "Server Health: could not check.",
+        }
+        self.navigation.set_badge("server_health", STATUS_COLORS.get(status), descriptions.get(status, ""))
 
     def _show_it_home(self) -> None:
         """An IT-only account has tools but no business page to open at sign-in."""
@@ -461,6 +476,9 @@ class MasterQtShell(RequestOwner, QMainWindow):
             self.todo_window.close()
         if self.backup_window is not None:
             self.backup_window.close()
+        if self.health_window is not None:
+            self.health_window.stop()
+            self.health_window.close()
         if self.newer_desktops is not None:
             self.newer_desktops.close()
         app = QApplication.instance()
@@ -566,6 +584,10 @@ class MasterQtShell(RequestOwner, QMainWindow):
                 if self.backup_window is not None:
                     systems["backup_status"] = self._workspace_action(
                         menu, "Backup Status...", self.backup_window.check,
+                    )
+                if self.health_window is not None:
+                    systems["server_health"] = self._workspace_action(
+                        menu, "Server Health...", self.health_window.check,
                     )
             elif admin_role:
                 administration["users_permissions"] = self._workspace_action(

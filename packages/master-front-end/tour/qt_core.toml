@@ -25,7 +25,7 @@ what = "Open document tools and shop settings without leaving the current page. 
 kind = "nav"
 target = "IT & Systems"
 label = "IT & Systems"
-what = "Find backup tools, updates and troubleshooting here. On a server, setup administrators also manage Server Accounts. They can sign in without a business role and see just this group."
+what = "Find backup tools, updates and troubleshooting here. On a server, setup administrators also manage Server Accounts and open Server Health, where a dot shows when something needs a look. They can sign in without a business role and see just this group."
 [[page.hotspots]]
 kind = "button"
 target = "Database"

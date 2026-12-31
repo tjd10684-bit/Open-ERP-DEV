@@ -26,6 +26,16 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Server Health (unreleased, 2026-12-31; [ADR 0031](./docs/adr/0031-replaceable-monitoring-provider.md)).**
+  Setup administrators get **IT & Systems > Server Health...**: eight tiles from
+  `GET /v1/monitoring/health` ([monitoring.py](./packages/erp-api/src/erp_api/monitoring.py)),
+  firing alerts, and Connected Devices with sign-out. Load and alerts come from a replaceable
+  provider (`OPEN_ERP_MONITORING`): Prometheus on `127.0.0.1` first
+  ([install](./docs/linux-server-install.md#server-health-and-prometheus)); alerts show only in
+  Open ERP. Sessions now record PC name, address, release and last contact (new nullable
+  `erp_user_sessions` columns, no schema bump). Not yet installed on the training server.
+  Deferred: trends and a GPU/local AI tile.
+
 - **Standard, editable roles (unreleased, 2026-12-31; [ADR 0030](./docs/adr/0030-standard-editable-roles.md)).**
   11 role templates in one role list shared by desktop sign-in and server accounts; shops change
   them or add their own (Qt Users & Permissions **Roles** tab, Server Accounts **Edit Roles...**).
@@ -1117,7 +1127,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
     protect) and not a Cockpit add-on (JavaScript, and a Linux login instead of an Open ERP one).
 
   **Partial:** backup results and Retry have their own setup-administrator-only window.
-  The broader Server Status window below is still planned.
+  **Phase 1 built (2026-12-31):** **IT & Systems > Server Health...** (not Database > Server
+  Status) with service, database, backups, Prometheus load and alerts, disk space, certificates
+  (checked over HTTPS as a desktop does, so `api.env` needs no certificate path) and Connected
+  Devices with sign-out ([ADR 0031](./docs/adr/0031-replaceable-monitoring-provider.md)).
+  Still open: database size, standalone dump list, failed sign-ins and recent errors (phase 2),
+  trends (phase 3), Cockpit, and a training-server rehearsal of the Prometheus steps.
 
   **What it shows:** API running and its version (`/health`); database type (`/v1/workspace`) and
   size; the last verified nightly job per destination, including failures and missed runs

@@ -30,6 +30,10 @@ class LoginRequest(PasswordRequest):
     username: str = Field(min_length=1, max_length=128)
 
 
+class SignInRequest(LoginRequest):
+    device: str | None = Field(default=None, max_length=64)  # The desktop's computer name, for Connected Devices
+
+
 class CreateAccountRequest(LoginRequest):
     employee_id: str | None = Field(default=None, min_length=1, max_length=128)
     is_admin: StrictBool = False
@@ -170,7 +174,7 @@ def register(app: FastAPI) -> None:
         return await request_validation_exception_handler(request, error)
 
     @app.post("/v1/auth/login")
-    def login(payload: LoginRequest, request: Request, response: Response) -> dict[str, object]:
+    def login(payload: SignInRequest, request: Request, response: Response) -> dict[str, object]:
         # Set by app._check_contract for a client newer than this server: refuse it after the password check.
         refusal = getattr(request.state, "contract_refusal", None)
         if refusal is not None:
@@ -187,6 +191,7 @@ def register(app: FastAPI) -> None:
             signed_in = accounts.sign_in(
                 payload.username, payload.password.get_secret_value(),
                 peer=request.client.host if request.client else "unknown",
+                device=payload.device, release=request.headers.get(compatibility.RELEASE_HEADER),
             )
         if signed_in is None:
             raise HTTPException(401, "Invalid username or password.", {"WWW-Authenticate": "Bearer"})
@@ -248,6 +253,10 @@ def register(app: FastAPI) -> None:
                 "created_at": item.created_at,
                 "expires_at": item.expires_at,
                 "is_current": item.is_current,
+                "device": item.device,
+                "address": item.address,
+                "release": item.release,
+                "last_seen_at": item.last_seen_at,
             }
             for item in active_sessions
         ]

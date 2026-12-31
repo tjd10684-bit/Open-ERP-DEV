@@ -48,6 +48,7 @@ PostgreSQL 17: the open_erp database
 | Document folder | `/srv/open-erp/documents` |
 | Database backups | `/srv/open-erp/backups` |
 | Optional local Restic repository (step 14) | `/srv/open-erp/restic` |
+| Optional Prometheus settings and alert rules ([Server Health](#server-health-and-prometheus)) | `/etc/prometheus` |
 
 ## Before you start
 
@@ -1009,6 +1010,74 @@ watchers, resolve pending requests and wait for jobs to finish. Move the monitor
 drop-ins out of the service directories **before** removing `backup-status.env` (the
 hooks require that file). Reload systemd, restart the API and recheck the nightly job.
 Removing monitoring does not stop an independently scheduled off-site job.
+
+## Server Health and Prometheus
+
+**Needs a server and Qt client newer than 0.4.10.** Setup administrators open
+**IT & Systems > Server Health...** to see eight checks: the Open ERP service, database,
+backups, load, alerts, disk space, certificates and connected devices. The window never
+opens by itself; a coloured dot on the sidebar item says when something needs a look.
+**Connected Devices** lists each signed-in PC (name, account, last contact, address, app
+version) and can sign one out. Alerts show only in Open ERP: nothing is emailed or sent
+outside the shop.
+
+Open ERP runs six of the checks itself. **Load** (CPU and memory) and **Alerts** come
+from a replaceable monitoring provider, chosen by `OPEN_ERP_MONITORING` in `api.env`
+([ADR 0031](./adr/0031-replaceable-monitoring-provider.md)). Without one, those two
+tiles say "Not set up". The first provider is [Prometheus](https://prometheus.io/), free
+and self-hosted, with its node exporter. Both listen on `127.0.0.1` only, so no firewall
+port opens and only programs on the server can read them.
+
+1. Install them from Ubuntu and keep both on the server's own loopback address. In
+   `/etc/default/prometheus`, set
+   `ARGS="--web.listen-address=127.0.0.1:9090 --storage.tsdb.retention.time=30d"`.
+   In `/etc/default/prometheus-node-exporter`, set `ARGS="--web.listen-address=127.0.0.1:9100"`.
+
+   ```bash
+   sudo apt install prometheus prometheus-node-exporter
+   sudo nano /etc/default/prometheus
+   sudo nano /etc/default/prometheus-node-exporter
+   ```
+
+2. Copy Open ERP's [Prometheus settings](../packaging/linux/prometheus.yml) and
+   [alert rules](../packaging/linux/open-erp-alerts.yml), check them and restart:
+
+   ```bash
+   cd /opt/open-erp/code
+   sudo install -m 644 packaging/linux/prometheus.yml /etc/prometheus/prometheus.yml
+   sudo install -m 644 packaging/linux/open-erp-alerts.yml /etc/prometheus/open-erp-alerts.yml
+   promtool check config /etc/prometheus/prometheus.yml
+   sudo systemctl restart prometheus-node-exporter prometheus
+   sudo ss -ltnp | grep -E ':(9090|9100)'
+   ```
+
+   `promtool` should report `SUCCESS` for both files. `ss` should list only
+   `127.0.0.1:9090` and `127.0.0.1:9100`, never `0.0.0.0` or `*`.
+
+3. Add `OPEN_ERP_MONITORING=prometheus` to `/etc/open-erp/api.env` (see
+   [api.env.example](../packaging/linux/api.env.example)) and run
+   `sudo systemctl restart open-erp-api`. Sign in as a setup administrator and open
+   **Server Health**: Load should show CPU and memory, and Alerts "None firing."
+
+**Settings.** `OPEN_ERP_PROMETHEUS_URL` (default `http://127.0.0.1:9090`) points at
+Prometheus elsewhere. If [Cockpit](https://cockpit-project.org/) is installed, it already
+uses port 9090: put Prometheus on `127.0.0.1:9091` and set this to `http://127.0.0.1:9091`.
+A larger shop with one monitoring server watching several machines also sets
+`OPEN_ERP_PROMETHEUS_INSTANCE` to this server's node exporter target (such as
+`192.168.1.50:9100`) so only its readings and alerts show. A shop can install its own
+provider instead: a Python package registered under the `open_erp.monitoring_providers`
+entry-point group, named in `OPEN_ERP_MONITORING`.
+
+**What each check means.** Disk space warns below 10% free and is a problem below 5%,
+for the document and backup folders (and the database folder on SQLite). Certificates are checked the way a
+desktop checks them and warn 60 days before either the server certificate or the shop
+authority expires. Load needs a look at 90% CPU or memory. A device counts as not
+responding after 5 minutes without contact: the PC may be off or disconnected, and its
+session stays until it expires or is signed out. If the provider cannot be reached, its
+two tiles say "Unavailable" and the other six still work.
+
+**To turn it off**, set `OPEN_ERP_MONITORING=none` (or remove the line) and restart the
+API, then `sudo systemctl disable --now prometheus prometheus-node-exporter`.
 
 ## 15. Restart test
 

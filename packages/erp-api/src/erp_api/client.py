@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import shutil
+import socket
 import tempfile
 import zipfile
 from collections.abc import Callable, Sequence
@@ -29,7 +30,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, OpenerDirector, Request, build_opener, urlopen
 from uuid import UUID, uuid4
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from crystal_ball.pricing import CostRow, PricingAnalysis, PricingOrder, PricingYear
 from crystal_ball.projection_model import HistoryEntry, OrderRecord, PartRecord
@@ -100,6 +101,7 @@ from .compatibility import (
     ServerContract, mismatch,
 )
 from .money import decimal_text as _decimal_text, quote_amounts as _quote_amounts
+from .monitoring import ServerHealth
 
 # A child of the desktop's "open_erp" logger, so failures land in open-erp.log.
 logger = logging.getLogger("open_erp.api")
@@ -232,17 +234,23 @@ class UserSessionSummary:
     created_at: str
     expires_at: str
     is_current: bool
+    device: str | None = None  # Left out by servers without Connected Devices
+    address: str | None = None
+    release: str | None = None
+    last_seen_at: str | None = None
 
     @classmethod
     def from_response(cls, data: object) -> UserSessionSummary:
+        optional = ("device", "address", "release", "last_seen_at")
         if (
             not isinstance(data, dict)
             or any(not isinstance(data.get(key), str) for key in ("id", "account_id", "username", "created_at", "expires_at"))
             or not isinstance(data.get("is_current"), bool)
+            or any(not isinstance(data.get(key), (str, type(None))) for key in optional)
         ):
             raise ApiError("The Open ERP API returned an invalid session.")
         return cls(data["id"], data["account_id"], data["username"], data["created_at"],
-                   data["expires_at"], data["is_current"])
+                   data["expires_at"], data["is_current"], *(data.get(key) for key in optional))
 
 
 @dataclass(frozen=True)
@@ -1416,7 +1424,13 @@ class ApiClient:
             archive.unlink(missing_ok=True)
 
     def login(self, username: str, password: str) -> dict[str, Any]:
-        data = self._request("POST", "/v1/auth/login", payload={"username": username, "password": password})
+        payload = {"username": username, "password": password}
+        try:
+            # Named in the administrators' Connected Devices list; older servers ignore it.
+            payload["device"] = socket.gethostname()[:64]
+        except OSError:
+            pass
+        data = self._request("POST", "/v1/auth/login", payload=payload)
         if not isinstance(data, dict) or not isinstance(data.get("access_token"), str):
             raise ApiError("The Open ERP API returned an invalid sign-in response.")
         account = data.get("account")
@@ -1482,6 +1496,16 @@ class ApiClient:
         if not isinstance(data, list):
             raise ApiError("The Open ERP API returned an invalid newer-desktop list.")
         return [NewerClientAttempt.from_response(item) for item in data]
+
+    def server_health(self) -> ServerHealth | None:
+        """The setup administrators' Server Health board; None from servers without it."""
+        if not self._supports("server-monitoring"):
+            return None
+        data = self._request("GET", "/v1/monitoring/health", timeout=30)
+        try:
+            return ServerHealth.model_validate(data)
+        except ValidationError as error:
+            raise ApiError("The server returned an invalid Server Health reading.") from error
 
     def skip_newer_release(self, release: str) -> None:
         """Stop telling administrators about ``release`` and older ones."""

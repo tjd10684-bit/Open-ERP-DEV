@@ -262,6 +262,9 @@ On PostgreSQL, manual recovery snapshots contain only the database. The optional
 [paired Linux backup](./docs/linux-server-install.md#optional-local-restic-backup) captures
 the documents too. With [monitoring enabled](./docs/linux-server-install.md#optional-backup-status-and-retry),
 setup administrators see problems at sign-in and can check **Database > Backup Status...**.
+**IT & Systems > Server Health...** shows the server's service, database, backups, disk,
+certificates and connected PCs, plus load and alerts from optional self-hosted
+[Prometheus](./docs/linux-server-install.md#server-health-and-prometheus).
 
 Qt files receipts, credit memos, bank evidence and invoice payment documents through the
 workspace API. Interactive reconciliation reports include verified copies in the export
