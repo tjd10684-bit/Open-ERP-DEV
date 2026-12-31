@@ -1,4 +1,4 @@
-# Open ERP v0.5.0
+# Open ERP v0.5.1
 
 Umbrella workspace for TD Manufacturing's in-house QMS/ERP applications. Each module is an independently
 installable Python package under [packages/](./packages), so modules can be developed, tested, and
@@ -31,7 +31,7 @@ particular purpose. See [LICENSE](./LICENSE) for the full text.
 
 ## Layout
 
-The [Qt desktop client](./packages/master-qt/README.md) is the 0.5.0 release client.
+The [Qt desktop client](./packages/master-qt/README.md) is the 0.5.1 release client.
 Its folding sidebar opens API-backed editors, the shop board, inspection, planning, finance
 and registry screens. **Saves change the connected workspace.** Back up the database and
 document folder before updating, and update all PCs sharing workbooks together. For the
@@ -39,6 +39,9 @@ document folder before updating, and update all PCs sharing workbooks together. 
 now asks it for part drawings, PO customer documents, job documents and employee files. Tk is frozen
 for new features and remains available for rollback until the cutover is complete
 ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)).
+
+**Open ERP 0.5.1** adds CPU temperature, network traffic and errors, and server uptime to
+Server Health, with Alerts and Connected devices as drawers. API contract 2 is unchanged.
 
 **Open ERP 0.5.0** adds standard, editable roles (a person may hold several;
 [ADR 0030](./docs/adr/0030-standard-editable-roles.md)) and **IT & Systems > Server Health...**
@@ -268,7 +271,7 @@ On PostgreSQL, manual recovery snapshots contain only the database. The optional
 the documents too. With [monitoring enabled](./docs/linux-server-install.md#optional-backup-status-and-retry),
 setup administrators see problems at sign-in and can check **Database > Backup Status...**.
 **IT & Systems > Server Health...** shows the server's service, database, backups, disk,
-certificates and connected PCs, plus load and alerts from optional self-hosted
+certificates and connected PCs, plus load, CPU temperature, network and alerts from optional self-hosted
 [Prometheus](./docs/linux-server-install.md#server-health-and-prometheus).
 
 Qt files receipts, credit memos, bank evidence and invoice payment documents through the

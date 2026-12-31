@@ -83,6 +83,25 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.5.1
+
+**Back up the database and document folder separately and close Open ERP before
+installing. Update the server first if you use one.** API contract 2 is unchanged, so 0.5.0
+and 0.5.1 servers and desktops work together, and nothing in the database changes.
+
+- **More in Server Health.** Server load adds the CPU temperature (needs a look at 85 °C,
+  a problem at 95 °C) and how long the server has been up. A new **Network** tile shows
+  traffic in and out and any network errors in the last hour. Three new alert rules warn
+  about a hot CPU and repeated network errors. These come from the server: update it and
+  re-copy its Prometheus alert rules
+  ([Updating Open ERP](../docs/linux-server-install.md#updating-open-erp)); 0.5.0 desktops
+  then show them too.
+- **Server Health layout.** Seven tiles in two rows. **Alerts** and **Connected devices**
+  are drawers below them with scrolling lists; a blinking symbol on the closed Alerts drawer
+  means an alert is firing. The Connected Devices tab is gone: **Sign Out Selected...** is in
+  its drawer.
+- The 0.5.0 precautions below still apply when updating from 0.4.x.
+
 ### Version 0.5.0
 
 **Back up the database and document folder separately, save your work and close Open ERP

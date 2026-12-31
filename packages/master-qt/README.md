@@ -1,6 +1,6 @@
 # Open ERP Qt desktop client
 
-PySide6/Qt Widgets desktop client for Open ERP 0.5.0. Keep the database and document folder
+PySide6/Qt Widgets desktop client for Open ERP 0.5.1. Keep the database and document folder
 backed up before installing updates, and upgrade all PCs that share inspection workbooks
 together. The remaining Qt cutover and recovery work is tracked in the checklist below;
 Tk is frozen for new features ([ADR 0027](../../docs/adr/0027-qt-only-desktop-client.md)).
@@ -598,13 +598,16 @@ without the feature do not trigger sign-in warnings.
 
 **IT & Systems > Server Health...** ([monitoring.py](./src/master_qt/monitoring.py),
 [ADR 0031](../../docs/adr/0031-replaceable-monitoring-provider.md)) is for server setup
-administrators. The **Health** tab shows eight tiles (service, database, backups, load,
-alerts, disk space, certificates, connected devices), each with a word and symbol as well
-as a colour, plus the firing alerts. **Connected Devices** lists signed-in PCs with their
-last contact; **Sign Out Selected...** ends another PC's session after a confirmation. The
+administrators. Seven tiles (service, database, backups, load, network, disk space,
+certificates) sit in a four-column grid, each with a word and symbol as well as a colour;
+the eighth spot is free for a later GPU/AI tile. Below them, **Alerts** and **Connected
+devices** are `DrawerBox` drawers (closed by default, remembered under
+`drawers/server_health/...`) with five-row scrolling lists, and the page scrolls on short
+screens. A firing alert blinks the closed Alerts drawer's symbol. **Connected devices** lists
+signed-in PCs with their last contact; **Sign Out Selected...** ends another PC's session after a confirmation. The
 window checks quietly every 5 minutes and never opens by itself: the sidebar item and the
 IT & Systems header show a dot (`NavigationSidebar.set_badge`) when something needs a look.
-Load and alerts need a [monitoring provider](../../docs/linux-server-install.md#server-health-and-prometheus)
+Load, network and alerts need a [monitoring provider](../../docs/linux-server-install.md#server-health-and-prometheus)
 on the server; older servers leave the window asking for a server update.
 
 **Version check at sign-in** ([how it works](../erp-api/README.md#version-compatibility)).

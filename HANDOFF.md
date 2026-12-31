@@ -26,15 +26,19 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
-- **Server Health (0.5.0 tester build, 2026-12-31; [ADR 0031](./docs/adr/0031-replaceable-monitoring-provider.md)).**
-  Setup administrators get **IT & Systems > Server Health...**: eight tiles from
+- **Server Health (0.5.0 tester build, 2026-12-31; extended in 0.5.1; [ADR 0031](./docs/adr/0031-replaceable-monitoring-provider.md)).**
+  Setup administrators get **IT & Systems > Server Health...**: nine tiles from
   `GET /v1/monitoring/health` ([monitoring.py](./packages/erp-api/src/erp_api/monitoring.py)),
-  firing alerts, and Connected Devices with sign-out. Load and alerts come from a replaceable
+  firing alerts, and Connected Devices with sign-out. Load (CPU, memory, CPU temperature,
+  uptime), network (traffic, errors) and alerts come from a replaceable
   provider (`OPEN_ERP_MONITORING`): Prometheus on `127.0.0.1` first
   ([install](./docs/linux-server-install.md#server-health-and-prometheus)); alerts show only in
   Open ERP. Sessions now record PC name, address, release and last contact (new nullable
-  `erp_user_sessions` columns, no schema bump). Not yet installed on the training server.
-  Deferred: trends and a GPU/local AI tile.
+  `erp_user_sessions` columns, no schema bump). The 0.5.1 desktop shows seven tiles in two rows
+  with Alerts and Connected devices as drawers below (a blinking symbol while an alert fires);
+  0.5.0 desktops show all nine as tiles. Prometheus has been on the training server since
+  2026-12-31 (127.0.0.1 only; its AMD CPU reports `Tctl`).
+  Deferred: trends and a GPU/local AI tile (the empty eighth tile spot).
 
 - **Standard, editable roles (0.5.0 tester build, 2026-12-31; [ADR 0030](./docs/adr/0030-standard-editable-roles.md)).**
   11 role templates in one role list shared by desktop sign-in and server accounts; shops change
@@ -615,7 +619,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   passed the API tests; `tests/test_linux_server_kit.py` keeps the kit in step with the code.
   The first real install, with a training copy, followed it on 2026-12-25. Use v0.4.5 or newer for the kit.
   The guide's "Known limits" lists what it does not cover yet.
-- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.5.0)
+- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.5.1)
   to every tester; 0.3.0 (Tk) stays available for rollback. Tk stays frozen until removal.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
   publishing. The workspace chooser remains available, so select a training
@@ -652,7 +656,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The startup workspace chooser (owner-requested, 2026-12-23) lists workspaces by file name with
   Employee # first; **Open Existing...** carries Create Local and Example under its arrow, and
   right-click removes a list entry. It has no parent window, so it gets its own taskbar button.
-- **Latest validation:** The 0.5.0 release suite on 2026-12-31, after the version bump,
+- **Latest validation:** The 0.5.1 release suite on 2026-12-31, after the version bump and
+  tour refresh, passed **4,418 tests in 29 groups** (default workers, about 8 min), none
+  failed, two optional tests skipped.
+  The 0.5.0 release suite on 2026-12-31, after the version bump,
   tour refresh and resetting `.venv` to the pins, passed **4,418 tests in 30 groups**
   (default workers, about 6 min), none failed, two optional tests skipped.
   The 0.4.10 release suite on 2026-12-30, after the version
@@ -752,11 +759,13 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Certificate saves and new POs now get strictly increasing timestamps
   (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
   sorting correct. The live dashboard retries while the open page is reading its snapshot.
-- Latest tester release: **[0.5.0](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.5.0)**,
-  with standard, editable roles and Server Health. API contract 2: the training server
-  (0.4.9, contract 1) must be updated before its desktops are offered 0.5.0.
-  [Release notes and precautions](./packaging/README.md#version-050). Publishing
+- Latest tester release: **[0.5.1](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.5.1)**,
+  with CPU temperature, network and uptime in Server Health and its Alerts and Connected
+  devices drawers. API contract 2 is unchanged, so it works with 0.5.0 servers and desktops.
+  [Release notes and precautions](./packaging/README.md#version-051). Publishing
   the Windows installer does not update the training server.
+- Previous tester release: **[0.5.0](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.5.0)**,
+  from `d037795` (2026-12-31), with standard, editable roles and Server Health (API contract 2).
 - Previous tester release: **[0.4.10](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.4.10)**,
   from `344913b` (2026-12-30), tagged `v0.4.10` here, with separate Administration and
   IT & Systems groups and IT-only sign-in.
