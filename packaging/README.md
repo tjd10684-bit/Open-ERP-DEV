@@ -83,6 +83,16 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.5.2
+
+A bug fix for servers using Prometheus. The training server's Prometheus (Ubuntu's package)
+refused 0.5.1's network errors query, and one refused query turns Load, Network and Alerts
+"Unavailable" in Server Health. 0.5.2 asks for it in a form Prometheus accepts, and a
+refused temperature, network or uptime reading now just leaves that reading out. The
+NetworkErrors alert rule had the same problem: after updating the server, re-copy the alert
+rules ([Updating Open ERP](../docs/linux-server-install.md#updating-open-erp)). Nothing else
+changes; the 0.5.1 notes below still apply.
+
 ### Version 0.5.1
 
 **Back up the database and document folder separately and close Open ERP before

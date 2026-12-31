@@ -203,7 +203,7 @@ The repository is public, so no GitHub login is needed. The last command lists t
 versions, newest first. Switch to the desktops' version, for example:
 
 ```bash
-sudo git checkout v0.5.1
+sudo git checkout v0.5.2
 ls packaging/linux
 ```
 
@@ -1323,14 +1323,14 @@ Update the server first so IT-only sign-ins can read the shop's idle timeout. On
   (History records who skipped it). A later version shows a new message, and updating the
   server clears it.
 
-Replace `v0.5.1` below with the desktops' version (or commit) before updating:
+Replace `v0.5.2` below with the desktops' version (or commit) before updating:
 
 ```bash
 sudo systemctl start open-erp-backup
 sudo systemctl stop open-erp-api
 cd /opt/open-erp/code
 sudo git fetch --tags
-sudo git checkout v0.5.1
+sudo git checkout v0.5.2
 sudo /opt/open-erp/venv/bin/pip install -c packaging/linux/server-constraints.txt setuptools
 sudo /opt/open-erp/venv/bin/pip install --no-build-isolation -r packaging/linux/server-requirements.txt
 sudo cp packaging/linux/open-erp-api.service packaging/linux/open-erp-backup.service packaging/linux/open-erp-backup.timer /etc/systemd/system/
@@ -1346,7 +1346,8 @@ three changed values are expected; add anything else to your `api.env` and resta
 (`sudo systemctl restart open-erp-api`).
 
 If you installed [Prometheus](#server-health-and-prometheus), copy the new version's alert
-rules too, check them and reload (0.5.1 added CPU temperature and network error alerts):
+rules too, check them and reload (0.5.1 added CPU temperature and network error alerts, and
+0.5.2 fixed the network error rule):
 
 ```bash
 sudo install -m 644 packaging/linux/open-erp-alerts.yml /etc/prometheus/open-erp-alerts.yml

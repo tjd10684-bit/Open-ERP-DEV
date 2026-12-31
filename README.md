@@ -1,4 +1,4 @@
-# Open ERP v0.5.1
+# Open ERP v0.5.2
 
 Umbrella workspace for TD Manufacturing's in-house QMS/ERP applications. Each module is an independently
 installable Python package under [packages/](./packages), so modules can be developed, tested, and
@@ -31,7 +31,7 @@ particular purpose. See [LICENSE](./LICENSE) for the full text.
 
 ## Layout
 
-The [Qt desktop client](./packages/master-qt/README.md) is the 0.5.1 release client.
+The [Qt desktop client](./packages/master-qt/README.md) is the 0.5.2 release client.
 Its folding sidebar opens API-backed editors, the shop board, inspection, planning, finance
 and registry screens. **Saves change the connected workspace.** Back up the database and
 document folder before updating, and update all PCs sharing workbooks together. For the
@@ -39,6 +39,9 @@ document folder before updating, and update all PCs sharing workbooks together. 
 now asks it for part drawings, PO customer documents, job documents and employee files. Tk is frozen
 for new features and remains available for rollback until the cutover is complete
 ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)).
+
+**Open ERP 0.5.2** fixes Server Health on servers whose Prometheus refused 0.5.1's network
+errors query.
 
 **Open ERP 0.5.1** adds CPU temperature, network traffic and errors, and server uptime to
 Server Health, with Alerts and Connected devices as drawers. API contract 2 is unchanged.
