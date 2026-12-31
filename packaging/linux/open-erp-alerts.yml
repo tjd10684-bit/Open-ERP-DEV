@@ -61,7 +61,8 @@ groups:
       # Physical network cards only, as in Server Health.
       - alert: NetworkErrors
         expr: >-
-          sum by (instance) (increase({__name__=~"node_network_(receive|transmit)_errs_total",device!~"lo|tailscale.*|docker.*|veth.*|br-.*|virbr.*|wg.*|tun.*|tap.*"}[15m])) > 0
+          sum by (instance) (increase(node_network_receive_errs_total{device!~"lo|tailscale.*|docker.*|veth.*|br-.*|virbr.*|wg.*|tun.*|tap.*"}[15m]))
+          + sum by (instance) (increase(node_network_transmit_errs_total{device!~"lo|tailscale.*|docker.*|veth.*|br-.*|virbr.*|wg.*|tun.*|tap.*"}[15m])) > 0
         for: 15m
         labels:
           severity: warning

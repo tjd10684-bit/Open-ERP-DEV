@@ -202,6 +202,13 @@ class PrometheusProvider:
         value = self._number(expression)
         return None if value is None else min(max(value, 0.0), 100.0)
 
+    def _extra(self, expression: str) -> float | None:
+        """A reading beyond CPU and memory: if Prometheus refuses it, leave it out rather than hide the rest."""
+        try:
+            return self._number(expression)
+        except MonitoringUnavailable:
+            return None
+
     def _cpu_celsius(self) -> float | None:
         """Intel's "Package id" or AMD's Tdie; else AMD's Tctl, which some older Ryzens report with an offset."""
         temperature = self._selector("node_hwmon_temp_celsius")
@@ -210,7 +217,7 @@ class PrometheusProvider:
             sensor = self._selector("node_hwmon_sensor_label", f'label=~"{labels}"')
             return f"max({temperature} * on(instance, chip, sensor) {sensor})"
 
-        return self._number(f"{hottest('Package id [0-9]+|Tdie')} or {hottest('Tctl')}")
+        return self._extra(f"{hottest('Package id [0-9]+|Tdie')} or {hottest('Tctl')}")
 
     def read(self) -> Reading:
         idle = self._selector("node_cpu_seconds_total", 'mode="idle"')
@@ -219,11 +226,13 @@ class PrometheusProvider:
         total = self._selector("node_memory_MemTotal_bytes")
         memory = self._percent(f"100 * (1 - sum({available}) / sum({total}))")
         cards = f'device!~"{VIRTUAL_NETWORK}"'
-        received = self._number(f"sum(rate({self._selector('node_network_receive_bytes_total', cards)}[5m]))")
-        sent = self._number(f"sum(rate({self._selector('node_network_transmit_bytes_total', cards)}[5m]))")
-        failed = self._selector("", '__name__=~"node_network_(receive|transmit)_errs_total"', cards)
-        errors = self._number(f"sum(increase({failed}[1h]))")
-        booted = self._number(f"max({self._selector('node_boot_time_seconds')})")
+        received = self._extra(f"sum(rate({self._selector('node_network_receive_bytes_total', cards)}[5m]))")
+        sent = self._extra(f"sum(rate({self._selector('node_network_transmit_bytes_total', cards)}[5m]))")
+        # Added after summing: Prometheus 2 refuses increase() over both names at once (same labels).
+        errors = self._extra(" + ".join(
+            f"sum(increase({self._selector(f'node_network_{way}_errs_total', cards)}[1h]))"
+            for way in ("receive", "transmit")))
+        booted = self._extra(f"max({self._selector('node_boot_time_seconds')})")
         return Reading(cpu, memory, tuple(self._alerts()), cpu_celsius=self._cpu_celsius(), network_in=received,
                        network_out=sent, network_errors=errors,
                        booted_at=datetime.fromtimestamp(booted, timezone.utc) if booted and booted > 0 else None)

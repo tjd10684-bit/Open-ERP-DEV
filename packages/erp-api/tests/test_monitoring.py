@@ -143,12 +143,13 @@ def test_an_installed_monitoring_provider_feeds_load_and_alerts(monkeypatch, aut
 
 
 @contextmanager
-def prometheus(alerts):
+def prometheus(alerts, refused=()):
     queries = []
 
     class Prometheus(BaseHTTPRequestHandler):
         def do_GET(self):
             address = urlsplit(self.path)
+            code = 200
             if address.path == "/api/v1/query":
                 query = parse_qs(address.query)["query"][0]
                 queries.append(query)
@@ -158,8 +159,12 @@ def prometheus(alerts):
                 data = {"resultType": "vector", "result": [{"metric": {}, "value": [1767225600, value]}]}
             else:
                 data = {"alerts": alerts}
-            body = json.dumps({"status": "success", "data": data}).encode()
-            self.send_response(200)
+            answer = {"status": "success", "data": data}
+            if address.path == "/api/v1/query" and any(name in query for name in refused):
+                code, answer = 422, {"status": "error", "errorType": "execution",
+                                     "error": "vector cannot contain metrics with the same labelset"}
+            body = json.dumps(answer).encode()
+            self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -214,6 +219,20 @@ def test_prometheus_readings_and_firing_alerts_for_this_server(monkeypatch, auth
         "unavailable", f"Prometheus did not answer at {url}.")
     assert (health.tile("network").status, health.tile("alerts").status, statuses(health)["service"]) == (
         "unavailable", "unavailable", "ok")
+
+
+def test_a_refused_extra_reading_leaves_the_others(monkeypatch, auth_database):
+    monkeypatch.setenv("OPEN_ERP_MONITORING", "prometheus")
+    with prometheus([], refused=("node_hwmon", "errs_total")) as (url, queries):
+        monkeypatch.setenv("OPEN_ERP_PROMETHEUS_URL", url)
+        health = monitoring.current_health()
+
+    assert sum("errs_total" in query for query in queries) == 1
+    assert not any("__name__" in query for query in queries)
+    load, network = health.tile("load"), health.tile("network")
+    assert (load.status, load.summary, load.detail) == ("attention", "CPU 42%, memory 94%", "Server up 2 days 5 h.")
+    assert (network.status, network.summary, network.detail) == ("ok", "In 1.2 Mbit/s, out 400.0 kbit/s", "")
+    assert (health.tile("alerts").status, health.tile("alerts").summary) == ("ok", "None firing.")
 
 
 def test_disk_space_levels_and_a_failed_check(monkeypatch, auth_database):
