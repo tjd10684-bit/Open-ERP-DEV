@@ -10,9 +10,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton,
-    QTabWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QDialog, QDialogButtonBox, QFrame, QGraphicsOpacityEffect, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
+    QMessageBox, QPushButton, QScrollArea, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from erp_api.client import ApiClient, UserSessionSummary
@@ -20,10 +21,15 @@ from erp_api.monitoring import CONNECTED_MINUTES, HealthTile, MonitorAlert, Serv
 
 from .requests import RequestOwner
 from .server_accounts import message, when
-from .widgets import bold, colors_for, hint, tree
+from .widgets import DrawerBox, PageLayout, bold, colors_for, hint, tree
 
 TITLE = "Server Health"
 WATCH_MINUTES = 5
+TILE_COLUMNS = 4
+# Shown as the drawers below the tiles instead of as tiles.
+DRAWER_TILES = ("alerts", "devices")
+LIST_ROWS = 5  # A drawer's list scrolls past this many rows
+BLINK_MS = 700
 # A symbol beside each word, so the status never depends on colour alone. Text symbols only: emoji-capable
 # ones (such as ✔) can be drawn from a colour emoji font and lose the status colour.
 STATUS_TEXT = {
@@ -45,6 +51,14 @@ DEVICE_COLUMNS = (("device", "Device", 190), ("account", "Account", 120), ("sign
 def _color(label: QLabel, status: str) -> None:
     role = STATUS_COLORS.get(status, "hint")
     label.setStyleSheet(f"color: {colors_for(label)[role]};")
+
+
+def _list(columns: tuple[tuple[str, str, int], ...]) -> QTreeWidget:
+    """A list LIST_ROWS rows tall that scrolls, so an open drawer never stretches the window."""
+    widget = tree(columns)
+    row = widget.fontMetrics().height() + 4
+    widget.setFixedHeight(widget.header().sizeHint().height() + LIST_ROWS * row + 2 * widget.frameWidth())
+    return widget
 
 
 class HealthTileBox(QGroupBox):
@@ -83,42 +97,59 @@ class ServerHealthDialog(RequestOwner, QDialog):
         self.health: ServerHealth | None = None
         self.sessions: list[UserSessionSummary] = []
         self.setWindowTitle(TITLE)
-        self.resize(900, 560)
+        # Tall enough for both drawers open, but never taller than the screen; the page scrolls instead.
+        screen = parent.screen() if parent is not None else QGuiApplication.primaryScreen()
+        self.resize(900, min(720, screen.availableGeometry().height() - 60) if screen is not None else 600)
         layout = QVBoxLayout(self)
         self.summary = bold(hint("Checking the server..."), 12)
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.summary)
-        self.tabs = QTabWidget()
-        layout.addWidget(self.tabs, 1)
-
-        board = QWidget()
-        board_layout = QVBoxLayout(board)
+        body = QWidget()
+        page = PageLayout(body)
+        page.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(body)
+        layout.addWidget(scroll, 1)
         self.grid = QGridLayout()
-        board_layout.addLayout(self.grid)
+        for column in range(TILE_COLUMNS):
+            self.grid.setColumnStretch(column, 1)
+        page.addLayout(self.grid)
         self.tiles: dict[str, HealthTileBox] = {}
-        self.show_devices = QPushButton("Show Devices")
-        self.show_devices.setAutoDefault(False)
-        self.show_devices.clicked.connect(lambda: self.tabs.setCurrentIndex(1))
-        board_layout.addWidget(bold(QLabel("Alerts")))
-        self.alerts = tree(ALERT_COLUMNS)
+
+        alerts = QWidget()
+        alerts_layout = QVBoxLayout(alerts)
+        alerts_layout.setContentsMargins(0, 0, 0, 0)
+        self.alerts = _list(ALERT_COLUMNS)
         self.alerts.setAccessibleName("Firing alerts")
-        board_layout.addWidget(self.alerts, 1)
+        alerts_layout.addWidget(self.alerts)
         self.no_alerts = hint()
-        board_layout.addWidget(self.no_alerts)
-        self.source = hint()
-        board_layout.addWidget(self.source)
-        self.tabs.addTab(board, "Health")
+        alerts_layout.addWidget(self.no_alerts)
+        self.alert_drawer = DrawerBox("Alerts", alerts, key="server_health/alerts")
+        # A blinking symbol while an alert fires and the drawer is closed, so it is noticed without opening.
+        self.alert_icon = bold(QLabel())
+        self.alert_icon.setVisible(False)
+        self.alert_fade = QGraphicsOpacityEffect(self.alert_icon)
+        self.alert_icon.setGraphicsEffect(self.alert_fade)
+        self.alert_drawer.head.insertWidget(1, self.alert_icon)
+        self.alert_drawer.toggle.clicked.connect(self._blink_if_needed)
+        self.blink = QTimer(self)
+        self.blink.setInterval(BLINK_MS)
+        self.blink.timeout.connect(self._blink_step)
+        page.addWidget(self.alert_drawer)
 
         devices = QWidget()
         devices_layout = QVBoxLayout(devices)
+        devices_layout.setContentsMargins(0, 0, 0, 0)
         devices_layout.addWidget(hint(
             f"PCs signed in to this server. Not responding: no contact for {CONNECTED_MINUTES} minutes, "
             "so the PC may be off or disconnected. Sign one out to end its session; unsaved work there may be lost."
         ))
-        self.devices = tree(DEVICE_COLUMNS)
+        self.devices = _list(DEVICE_COLUMNS)
         self.devices.setAccessibleName("Connected devices")
         self.devices.itemSelectionChanged.connect(self._selection_changed)
-        devices_layout.addWidget(self.devices, 1)
+        devices_layout.addWidget(self.devices)
         row = QHBoxLayout()
         self.sign_out = QPushButton("Sign Out Selected...")
         self.sign_out.setAutoDefault(False)
@@ -127,7 +158,11 @@ class ServerHealthDialog(RequestOwner, QDialog):
         row.addWidget(self.sign_out)
         row.addStretch()
         devices_layout.addLayout(row)
-        self.tabs.addTab(devices, "Connected Devices")
+        self.device_drawer = DrawerBox("Connected devices", devices, key="server_health/devices")
+        page.addWidget(self.device_drawer)
+        page.addStretch(1)
+        self.source = hint()
+        layout.addWidget(self.source)
 
         layout.addWidget(hint("Times are shown on this PC's clock. Refreshes every 30 seconds while open."))
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -139,7 +174,7 @@ class ServerHealthDialog(RequestOwner, QDialog):
         self.timer = QTimer(self)
         self.timer.setInterval(30_000)
         self.timer.timeout.connect(lambda: self.check(automatic=True))
-        self.finished.connect(lambda: self.timer.stop())
+        self.finished.connect(lambda: (self.timer.stop(), self._blink_if_needed()))
         self.watch = QTimer(self)
         self.watch.setInterval(WATCH_MINUTES * 60_000)
         self.watch.timeout.connect(lambda: self.check(automatic=True))
@@ -199,22 +234,24 @@ class ServerHealthDialog(RequestOwner, QDialog):
         for box in list(self.tiles.values()):
             self.grid.removeWidget(box)
         shown = set()
-        for index, tile in enumerate(health.tiles):
+        for index, tile in enumerate(item for item in health.tiles if item.key not in DRAWER_TILES):
             box = self.tiles.get(tile.key)
             if box is None:
                 box = self.tiles[tile.key] = HealthTileBox(tile.title)
-                if tile.key == "devices":
-                    box.layout().addWidget(self.show_devices)
             box.show_tile(tile)
             box.show()
-            self.grid.addWidget(box, index // 4, index % 4)
+            self.grid.addWidget(box, index // TILE_COLUMNS, index % TILE_COLUMNS)
             shown.add(tile.key)
         for key, box in self.tiles.items():
             box.setVisible(key in shown)
-        self._show_alerts(health.alerts)
+        found = {tile.key: tile for tile in health.tiles}
+        self._show_alerts(health.alerts, found.get("alerts"))
+        devices = found.get("devices")
+        self.device_drawer.set_summary(devices.summary if devices else "")
+        _color(self.device_drawer.summary, devices.status if devices else "info")
         self.source.setText(f"Source: {health.source}. Checked {health.checked_at.astimezone():%H:%M:%S}.")
 
-    def _show_alerts(self, alerts: list[MonitorAlert]) -> None:
+    def _show_alerts(self, alerts: list[MonitorAlert], tile: HealthTile | None) -> None:
         self.alerts.clear()
         for alert in alerts:
             since = f"{alert.since.astimezone():%Y-%m-%d %H:%M}" if alert.since else ""
@@ -224,6 +261,30 @@ class ServerHealthDialog(RequestOwner, QDialog):
         self.alerts.setVisible(bool(alerts))
         self.no_alerts.setText("" if alerts else "No alerts firing.")
         self.no_alerts.setVisible(not alerts)
+        status = tile.status if tile is not None else "attention" if alerts else "ok"
+        if alerts:
+            names = ", ".join(alert.name for alert in alerts[:3]) + (", ..." if len(alerts) > 3 else "")
+            text = f"{len(alerts)} firing: {names}"
+        else:
+            text = tile.summary if tile is not None else "None firing."
+        self.alert_drawer.set_summary(text)
+        _color(self.alert_drawer.summary, status)
+        self.alert_icon.setText(STATUS_TEXT[status][0] if alerts else "")
+        self.alert_icon.setAccessibleName(f"{len(alerts)} alert{'s' * (len(alerts) != 1)} firing")
+        _color(self.alert_icon, status)
+        self.alert_icon.setVisible(bool(alerts))
+        self._blink_if_needed()
+
+    def _blink_if_needed(self) -> None:
+        if not self.alert_icon.isHidden() and not self.alert_drawer.expanded and self.isVisible():
+            if not self.blink.isActive():
+                self.blink.start()
+        else:
+            self.blink.stop()
+            self.alert_fade.setOpacity(1.0)
+
+    def _blink_step(self) -> None:
+        self.alert_fade.setOpacity(0.15 if self.alert_fade.opacity() > 0.5 else 1.0)
 
     def _show_devices(self, sessions: list[UserSessionSummary]) -> None:
         selected = self.selected_session()

@@ -16,23 +16,24 @@ wants as few outside services as possible, for future CMMC compliance.
 ## Decision
 
 1. **One admin-only snapshot.** `GET /v1/monitoring/health` (setup administrators, feature
-   `server-monitoring`) returns eight tiles: Open ERP service, database, backups, load, alerts,
-   disk space, certificates and connected devices, plus the firing alerts. Each tile says
+   `server-monitoring`) returns nine tiles: Open ERP service, database, backups, load, network,
+   alerts, disk space, certificates and connected devices, plus the firing alerts. Each tile says
    ok, attention, problem, not set up, unavailable or info, with plain-language text. One
    failed check becomes "unavailable" without stopping the others.
 2. **Open ERP's own checks** cover what the API can read itself: its version, the database,
    backup results (as in [Backup Status](../linux-server-install.md#optional-backup-status-and-retry)),
    disk space, the certificates as a desktop checks them, and signed-in PCs.
-3. **A replaceable provider for load and alerts.** `OPEN_ERP_MONITORING` names it: `none` (the
+3. **A replaceable provider for load, network and alerts.** `OPEN_ERP_MONITORING` names it: `none` (the
    default), `prometheus`, or a shop's own package under the `open_erp.monitoring_providers`
-   entry-point group. A provider returns CPU and memory percentages and firing alerts; it
+   entry-point group. A provider returns CPU and memory percentages and firing alerts, and
+   optionally (from 0.5.1) the CPU temperature, network traffic and errors, and boot time; it
    never receives business data. Prometheus is first: free, no subscription, and on the server
    on `127.0.0.1` only, with a remote Prometheus (`OPEN_ERP_PROMETHEUS_URL`,
    `OPEN_ERP_PROMETHEUS_INSTANCE`) for larger shops.
 4. **Alerts show only in Open ERP.** No email, chat or paging service.
 5. **Connected devices.** Sessions record the PC name, address, app release and last contact
    (at most once a minute). A PC silent for 5 minutes is "not responding". Setup administrators
-   can sign one out from **Connected Devices**, as in Server Accounts.
+   can sign one out from the **Connected devices** drawer (a tab in 0.5.0), as in Server Accounts.
 6. **A window, not a web page.** **IT & Systems > Server Health...** in the Qt client
    (`master_qt.monitoring.ServerHealthDialog`) checks quietly every 5 minutes for a sidebar dot
    and never opens by itself. A browser page would be another door to protect.

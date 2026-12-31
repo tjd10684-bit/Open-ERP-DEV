@@ -203,7 +203,7 @@ The repository is public, so no GitHub login is needed. The last command lists t
 versions, newest first. Switch to the desktops' version, for example:
 
 ```bash
-sudo git checkout v0.5.0
+sudo git checkout v0.5.1
 ls packaging/linux
 ```
 
@@ -1014,16 +1014,18 @@ Removing monitoring does not stop an independently scheduled off-site job.
 ## Server Health and Prometheus
 
 **Needs Open ERP 0.5.0 or newer on the server and the desktop.** Setup administrators open
-**IT & Systems > Server Health...** to see eight checks: the Open ERP service, database,
-backups, load, alerts, disk space, certificates and connected devices. The window never
+**IT & Systems > Server Health...** to see nine checks: the Open ERP service, database,
+backups, load, network, alerts, disk space, certificates and connected devices. The window never
 opens by itself; a coloured dot on the sidebar item says when something needs a look.
-**Connected Devices** lists each signed-in PC (name, account, last contact, address, app
+From 0.5.1 the desktop shows alerts and connected devices as drawers below the other tiles.
+**Connected devices** lists each signed-in PC (name, account, last contact, address, app
 version) and can sign one out. Alerts show only in Open ERP: nothing is emailed or sent
 outside the shop.
 
-Open ERP runs six of the checks itself. **Load** (CPU and memory) and **Alerts** come
+Open ERP runs six of the checks itself. **Load** (CPU, memory, CPU temperature and server
+uptime), **Network** (traffic and errors) and **Alerts** come
 from a replaceable monitoring provider, chosen by `OPEN_ERP_MONITORING` in `api.env`
-([ADR 0031](./adr/0031-replaceable-monitoring-provider.md)). Without one, those two
+([ADR 0031](./adr/0031-replaceable-monitoring-provider.md)). Without one, those three
 tiles say "Not set up". The first provider is [Prometheus](https://prometheus.io/), free
 and self-hosted, with its node exporter. Both listen on `127.0.0.1` only, so no firewall
 port opens and only programs on the server can read them.
@@ -1057,7 +1059,10 @@ port opens and only programs on the server can read them.
 3. Add `OPEN_ERP_MONITORING=prometheus` to `/etc/open-erp/api.env` (see
    [api.env.example](../packaging/linux/api.env.example)) and run
    `sudo systemctl restart open-erp-api`. Sign in as a setup administrator and open
-   **Server Health**: Load should show CPU and memory, and Alerts "None firing."
+   **Server Health**: Load should show CPU, memory and the CPU temperature, Network the
+   traffic in and out, and Alerts "None firing." The temperature needs a sensor the node
+   exporter can read (Intel's "Package id", AMD's "Tdie" or "Tctl"); a virtual machine
+   usually has none, so Load leaves the temperature out.
 
 **Settings.** `OPEN_ERP_PROMETHEUS_URL` (default `http://127.0.0.1:9090`) points at
 Prometheus elsewhere. If [Cockpit](https://cockpit-project.org/) is installed, it already
@@ -1071,10 +1076,14 @@ entry-point group, named in `OPEN_ERP_MONITORING`.
 **What each check means.** Disk space warns below 10% free and is a problem below 5%,
 for the document and backup folders (and the database folder on SQLite). Certificates are checked the way a
 desktop checks them and warn 60 days before either the server certificate or the shop
-authority expires. Load needs a look at 90% CPU or memory. A device counts as not
+authority expires. Load needs a look at 90% CPU or memory or a CPU temperature of 85 °C,
+and is a problem at 95 °C. CPU and network traffic are 5-minute averages. Network needs a
+look after any network errors in the last hour, often a loose cable or a failing switch
+port; virtual network cards (Tailscale, containers, VPNs) are left out so traffic is not
+counted twice. A device counts as not
 responding after 5 minutes without contact: the PC may be off or disconnected, and its
 session stays until it expires or is signed out. If the provider cannot be reached, its
-two tiles say "Unavailable" and the other six still work.
+three tiles say "Unavailable" and the other six still work.
 
 **To turn it off**, set `OPEN_ERP_MONITORING=none` (or remove the line) and restart the
 API, then `sudo systemctl disable --now prometheus prometheus-node-exporter`.
@@ -1314,14 +1323,14 @@ Update the server first so IT-only sign-ins can read the shop's idle timeout. On
   (History records who skipped it). A later version shows a new message, and updating the
   server clears it.
 
-Replace `v0.5.0` below with the desktops' version (or commit) before updating:
+Replace `v0.5.1` below with the desktops' version (or commit) before updating:
 
 ```bash
 sudo systemctl start open-erp-backup
 sudo systemctl stop open-erp-api
 cd /opt/open-erp/code
 sudo git fetch --tags
-sudo git checkout v0.5.0
+sudo git checkout v0.5.1
 sudo /opt/open-erp/venv/bin/pip install -c packaging/linux/server-constraints.txt setuptools
 sudo /opt/open-erp/venv/bin/pip install --no-build-isolation -r packaging/linux/server-requirements.txt
 sudo cp packaging/linux/open-erp-api.service packaging/linux/open-erp-backup.service packaging/linux/open-erp-backup.timer /etc/systemd/system/
@@ -1335,6 +1344,15 @@ whether the new version added settings:
 `sudo diff packaging/linux/api.env.example /etc/open-erp/api.env` shows the differences. Your
 three changed values are expected; add anything else to your `api.env` and restart the API
 (`sudo systemctl restart open-erp-api`).
+
+If you installed [Prometheus](#server-health-and-prometheus), copy the new version's alert
+rules too, check them and reload (0.5.1 added CPU temperature and network error alerts):
+
+```bash
+sudo install -m 644 packaging/linux/open-erp-alerts.yml /etc/prometheus/open-erp-alerts.yml
+promtool check config /etc/prometheus/prometheus.yml
+sudo systemctl reload prometheus
+```
 
 If using paired backups, compare the installed drop-in with `packaging/linux/workspace-backup.conf`
 and keep the selected repository path. Recheck step 14 after the upgrade. Do not switch to

@@ -587,6 +587,7 @@ def test_server_health_dot_at_sign_in_then_window_signs_out_another_pc(app, work
     ], tiles=[
         HealthTile(key="service", title="Open ERP Service", status="ok", summary="Running."),
         HealthTile(key="disk", title="Disk Space", status="problem", summary="2.0 GB free of 100.0 GB (2%)."),
+        HealthTile(key="devices", title="Connected devices", status="info", summary="2 connected."),
     ])
     sessions = [
         UserSessionSummary(session_id="s1", account_id="a1", username="owner", created_at=now.isoformat(),
@@ -631,6 +632,13 @@ def test_server_health_dot_at_sign_in_then_window_signs_out_another_pc(app, work
         wait_for(app, lambda: dialog.devices.topLevelItemCount() == 2 and not dialog.busy)
         assert dialog.summary.text() == "✕ The server has a problem. 1 check needs a look."
         assert dialog.tiles["disk"].state.text() == "✕ Problem" and dialog.alerts.topLevelItemCount() == 1
+        # Alerts and devices are drawers below the tiles; a firing alert blinks until its drawer opens.
+        assert "devices" not in dialog.tiles and dialog.device_drawer.summary.text() == "2 connected."
+        assert dialog.alert_drawer.summary.text() == "1 firing: DiskAlmostFull" and dialog.blink.isActive()
+        dialog.alert_drawer.toggle.click()
+        assert dialog.alert_drawer.expanded and not dialog.blink.isActive()
+        dialog.alert_drawer.toggle.click()
+        assert dialog.blink.isActive()
         rows = {row.text(1): row for row in map(dialog.devices.topLevelItem, range(2))}
         current, silent = rows["owner"], rows["operator"]
         assert current.text(0) == "OFFICE-PC (this window)" and silent.text(3).endswith(" - not responding")

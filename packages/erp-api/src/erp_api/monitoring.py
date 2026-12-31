@@ -1,7 +1,8 @@
 """Server Health for setup administrators: Open ERP's own checks plus an optional monitoring provider.
 
 Open ERP checks its service, database, backups, disk space, certificates and signed-in PCs itself.
-CPU, memory and alert rules come from the provider named by OPEN_ERP_MONITORING on the server:
+CPU, memory, CPU temperature, network traffic, server uptime and alert rules come from the provider named by
+OPEN_ERP_MONITORING on the server:
 
 * ``none`` (the default): those tiles say "Not set up".
 * ``prometheus``: Prometheus and its node exporter, on the server and listening on 127.0.0.1 only
@@ -53,6 +54,11 @@ PROVIDER_SETTING = "OPEN_ERP_MONITORING"
 PROVIDER_GROUP = "open_erp.monitoring_providers"
 PROMETHEUS_URL = "http://127.0.0.1:9090"
 LOAD_ATTENTION = 90.0
+TEMPERATURE_ATTENTION = 85.0
+TEMPERATURE_PROBLEM = 95.0
+# Physical network cards only: virtual ones (loopback, Tailscale, containers, bridges, VPNs) repeat traffic
+# that a card also carries.
+VIRTUAL_NETWORK = "lo|tailscale.*|docker.*|veth.*|br-.*|virbr.*|wg.*|tun.*|tap.*"
 DISK_ATTENTION = 0.10
 DISK_PROBLEM = 0.05
 CERTIFICATE_ATTENTION_DAYS = 60
@@ -119,11 +125,16 @@ class MonitoringUnavailable(Exception):
 
 @dataclass(frozen=True)
 class Reading:
-    """What a provider measured just now. None means it has no recent reading."""
+    """What a provider measured just now. None means it has no recent reading or does not measure it."""
 
     cpu_percent: float | None = None
     memory_percent: float | None = None
     alerts: tuple[MonitorAlert, ...] = ()
+    cpu_celsius: float | None = None  # The CPU package
+    network_in: float | None = None  # Bytes a second through the network cards
+    network_out: float | None = None
+    network_errors: float | None = None  # In the last hour
+    booted_at: datetime | None = None
 
 
 class MonitoringProvider(Protocol):
@@ -176,7 +187,7 @@ class PrometheusProvider:
             raise MonitoringUnavailable("Prometheus gave an answer Open ERP does not understand.")
         return body["data"]
 
-    def _percent(self, expression: str) -> float | None:
+    def _number(self, expression: str) -> float | None:
         data = self._get("/api/v1/query", {"query": expression})
         result = data.get("result")
         if data.get("resultType") != "vector" or not isinstance(result, list) or not result:
@@ -185,7 +196,21 @@ class PrometheusProvider:
             value = float(result[0]["value"][1])
         except (KeyError, IndexError, TypeError, ValueError) as error:
             raise MonitoringUnavailable("Prometheus gave a reading Open ERP does not understand.") from error
-        return min(max(value, 0.0), 100.0) if math.isfinite(value) else None
+        return value if math.isfinite(value) else None
+
+    def _percent(self, expression: str) -> float | None:
+        value = self._number(expression)
+        return None if value is None else min(max(value, 0.0), 100.0)
+
+    def _cpu_celsius(self) -> float | None:
+        """Intel's "Package id" or AMD's Tdie; else AMD's Tctl, which some older Ryzens report with an offset."""
+        temperature = self._selector("node_hwmon_temp_celsius")
+
+        def hottest(labels: str) -> str:
+            sensor = self._selector("node_hwmon_sensor_label", f'label=~"{labels}"')
+            return f"max({temperature} * on(instance, chip, sensor) {sensor})"
+
+        return self._number(f"{hottest('Package id [0-9]+|Tdie')} or {hottest('Tctl')}")
 
     def read(self) -> Reading:
         idle = self._selector("node_cpu_seconds_total", 'mode="idle"')
@@ -193,7 +218,15 @@ class PrometheusProvider:
         available = self._selector("node_memory_MemAvailable_bytes")
         total = self._selector("node_memory_MemTotal_bytes")
         memory = self._percent(f"100 * (1 - sum({available}) / sum({total}))")
-        return Reading(cpu, memory, tuple(self._alerts()))
+        cards = f'device!~"{VIRTUAL_NETWORK}"'
+        received = self._number(f"sum(rate({self._selector('node_network_receive_bytes_total', cards)}[5m]))")
+        sent = self._number(f"sum(rate({self._selector('node_network_transmit_bytes_total', cards)}[5m]))")
+        failed = self._selector("", '__name__=~"node_network_(receive|transmit)_errs_total"', cards)
+        errors = self._number(f"sum(increase({failed}[1h]))")
+        booted = self._number(f"max({self._selector('node_boot_time_seconds')})")
+        return Reading(cpu, memory, tuple(self._alerts()), cpu_celsius=self._cpu_celsius(), network_in=received,
+                       network_out=sent, network_errors=errors,
+                       booted_at=datetime.fromtimestamp(booted, timezone.utc) if booted and booted > 0 else None)
 
     def _alerts(self) -> list[MonitorAlert]:
         found = []
@@ -241,21 +274,24 @@ def _reason(error: Exception) -> str:
     return str(error) if isinstance(error, MonitoringUnavailable) else "See the Open ERP server log."
 
 
-def _provider_part() -> tuple[str, HealthTile, HealthTile, list[MonitorAlert]]:
-    """The source, the load and alert tiles, and the firing alerts."""
-    load, alert = {"key": "load", "title": "Server load"}, {"key": "alerts", "title": "Alerts"}
+def _provider_part(now: datetime) -> tuple[str, HealthTile, HealthTile, HealthTile, list[MonitorAlert]]:
+    """The source, the load, network and alert tiles, and the firing alerts."""
+    load, network = {"key": "load", "title": "Server load"}, {"key": "network", "title": "Network"}
+    alert = {"key": "alerts", "title": "Alerts"}
     try:
         provider = configured_provider()
     except Exception as error:  # A shop's own module may fail in any way; the other checks still answer.
         logger.exception("Server Health could not start the monitoring provider")
         detail = _reason(error)
         return ("Open ERP's own checks", HealthTile(**load, status="unavailable", summary="The monitoring provider "
-                "did not start.", detail=detail), HealthTile(**alert, status="unavailable", summary="Unknown.",
-                detail=detail), [])
+                "did not start.", detail=detail), HealthTile(**network, status="unavailable", summary="No reading.",
+                detail=detail), HealthTile(**alert, status="unavailable", summary="Unknown.", detail=detail), [])
     if provider is None:
         return ("Open ERP's own checks",
                 HealthTile(**load, status="not_set_up", summary="No monitoring provider.",
-                           detail="Set up Prometheus on the server to see CPU and memory."),
+                           detail="Set up Prometheus on the server to see CPU, memory and temperature."),
+                HealthTile(**network, status="not_set_up", summary="No monitoring provider.",
+                           detail="Set up Prometheus on the server to see network traffic and errors."),
                 HealthTile(**alert, status="not_set_up", summary="No alert rules.",
                            detail="Alert rules come with a monitoring provider."), [])
     source = _text(getattr(provider, "description", ""), 100) or "Monitoring provider"
@@ -267,23 +303,63 @@ def _provider_part() -> tuple[str, HealthTile, HealthTile, list[MonitorAlert]]:
         logger.exception("Server Health could not read %s", source)
         detail = _reason(error)
         return (source, HealthTile(**load, status="unavailable", summary="No reading.", detail=detail),
+                HealthTile(**network, status="unavailable", summary="No reading.", detail=detail),
                 HealthTile(**alert, status="unavailable", summary="Unknown.", detail=detail), [])
     alerts = list(reading.alerts[:MAX_ALERTS])
     if reading.cpu_percent is None or reading.memory_percent is None:
-        load_tile = HealthTile(**load, status="unavailable", summary="No recent CPU or memory reading.",
-                               detail=f"Check that {source} is collecting this server's readings.")
+        detail = f"Check that {source} is collecting this server's readings."
+        load_tile = HealthTile(**load, status="unavailable", summary="No recent CPU or memory reading.", detail=detail)
+        network_tile = HealthTile(**network, status="unavailable", summary="No reading.", detail=detail)
     else:
-        busy = max(reading.cpu_percent, reading.memory_percent) >= LOAD_ATTENTION
-        load_tile = HealthTile(**load, status="attention" if busy else "ok",
-                               summary=f"CPU {reading.cpu_percent:.0f}%, memory {reading.memory_percent:.0f}%",
-                               detail="CPU averaged over 5 minutes.")
+        load_tile = _load_tile(load, reading, now)
+        network_tile = _network_tile(network, reading, source)
     if alerts:
         worst = "problem" if any(item.status == "problem" for item in alerts) else "attention"
         alert_tile = HealthTile(**alert, status=worst, summary=f"{len(alerts)} firing.",
                                 detail=", ".join(item.name for item in alerts[:3]))
     else:
         alert_tile = HealthTile(**alert, status="ok", summary="None firing.")
-    return source, load_tile, alert_tile, alerts
+    return source, load_tile, network_tile, alert_tile, alerts
+
+
+def _load_tile(base: dict, reading: Reading, now: datetime) -> HealthTile:
+    """One line of detail, so the tile fits a 0.5.0 desktop's dialog: a heat warning, else the server's uptime."""
+    status: Status = "attention" if max(reading.cpu_percent, reading.memory_percent) >= LOAD_ATTENTION else "ok"
+    summary, detail = f"CPU {reading.cpu_percent:.0f}%, memory {reading.memory_percent:.0f}%", ""
+    booted = reading.booted_at
+    if isinstance(booted, datetime) and booted.tzinfo is not None and booted <= now:
+        detail = f"Server up {_duration(now - booted)}."
+    celsius = reading.cpu_celsius
+    if celsius is not None:
+        summary += f", CPU {celsius:.0f} °C"
+        if celsius >= TEMPERATURE_PROBLEM:
+            status, detail = "problem", "Overheating: check the fans now."
+        elif celsius >= TEMPERATURE_ATTENTION:
+            status, detail = "attention", "Running hot: check the fans."
+    return HealthTile(**base, status=status, summary=summary, detail=detail)
+
+
+def _network_tile(base: dict, reading: Reading, source: str) -> HealthTile:
+    if reading.network_in is None or reading.network_out is None:
+        return HealthTile(**base, status="not_set_up", summary="No network reading.",
+                          detail=f"{source} does not report this server's network traffic.")
+    summary = f"In {_bits(reading.network_in)}, out {_bits(reading.network_out)}"
+    if reading.network_errors is None:
+        return HealthTile(**base, status="ok", summary=summary)
+    errors = round(reading.network_errors)
+    if errors < 1:
+        return HealthTile(**base, status="ok", summary=summary, detail="No errors in the last hour.")
+    return HealthTile(**base, status="attention", summary=summary,
+                      detail=f"{errors} error{'s' * (errors != 1)} in the last hour.")
+
+
+def _bits(bytes_per_second: float) -> str:
+    count = max(bytes_per_second, 0.0) * 8
+    for unit in ("bit/s", "kbit/s", "Mbit/s"):
+        if count < 1000:
+            return f"{count:.0f} {unit}" if unit == "bit/s" else f"{count:.1f} {unit}"
+        count /= 1000
+    return f"{count:.1f} Gbit/s"
 
 
 def _duration(span: timedelta) -> str:
@@ -479,10 +555,10 @@ def _safely(key: str, title: str, check) -> HealthTile:
 
 def current_health() -> ServerHealth:
     now = datetime.now(timezone.utc)
-    source, load, alerts_tile, alerts = _provider_part()
+    source, load, network, alerts_tile, alerts = _provider_part(now)
     tiles = [
         _service_tile(now), _safely("database", "Database", _database_tile),
-        _safely("backups", "Backups", _backup_tile), load, alerts_tile,
+        _safely("backups", "Backups", _backup_tile), load, network, alerts_tile,
         _safely("disk", "Disk space", _disk_tile),
         _safely("certificates", "Certificates", lambda: _certificate_tile(now)),
         _safely("devices", "Connected devices", lambda: _devices_tile(now)),

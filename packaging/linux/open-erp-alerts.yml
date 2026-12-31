@@ -10,7 +10,7 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: The node exporter stopped answering, so CPU, memory and disk readings are missing.
+          summary: The node exporter stopped answering, so CPU, memory, temperature, network and disk readings are missing.
       - alert: HighCpu
         expr: 100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) > 90
         for: 15m
@@ -39,3 +39,31 @@ groups:
           severity: critical
         annotations:
           summary: A disk on the server has less than 5% free space. Free space before it fills.
+      # The CPU package temperature: Intel's "Package id" or AMD's Tdie, else AMD's Tctl. Matches Server Health.
+      - alert: CpuHot
+        expr: >-
+          (max by (instance) (node_hwmon_temp_celsius * on(instance, chip, sensor) node_hwmon_sensor_label{label=~"Package id [0-9]+|Tdie"})
+          or max by (instance) (node_hwmon_temp_celsius * on(instance, chip, sensor) node_hwmon_sensor_label{label="Tctl"})) > 85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: The server's CPU has been above 85 °C for 10 minutes. Check the fans and air vents.
+      - alert: CpuOverheating
+        expr: >-
+          (max by (instance) (node_hwmon_temp_celsius * on(instance, chip, sensor) node_hwmon_sensor_label{label=~"Package id [0-9]+|Tdie"})
+          or max by (instance) (node_hwmon_temp_celsius * on(instance, chip, sensor) node_hwmon_sensor_label{label="Tctl"})) > 95
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: The server's CPU is above 95 °C. Check the fans and air vents now.
+      # Physical network cards only, as in Server Health.
+      - alert: NetworkErrors
+        expr: >-
+          sum by (instance) (increase({__name__=~"node_network_(receive|transmit)_errs_total",device!~"lo|tailscale.*|docker.*|veth.*|br-.*|virbr.*|wg.*|tun.*|tap.*"}[15m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: A network card on the server has kept reporting errors for 15 minutes. Check the cable and switch port.

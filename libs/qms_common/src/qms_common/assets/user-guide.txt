@@ -426,16 +426,20 @@ need to sign in again. Off-site Retry copies missing verified backups without
 disconnecting users. Queued does not mean verified. Check the result again.
 Create Recovery Snapshot Now on this server backs up only the database.
 
-On a server, IT & Systems > Server Health... shows setup administrators eight
-checks: the Open ERP service, database, backups, server load, alerts, disk
-space, certificates and connected devices. Each says OK, Attention, Problem,
-Not set up or Unavailable in words as well as colour. The window never opens by
-itself; a dot beside Server Health in the sidebar shows when something needs a
-look. Server load and alerts need monitoring installed on the server. The
-Connected Devices tab lists the PCs signed in, when each last made contact and
-which are not responding. Select one and choose Sign Out Selected... to end its
-session; unsaved work on that PC may be lost. You cannot sign out your own
-window there.
+On a server, IT & Systems > Server Health... shows setup administrators nine
+checks: the Open ERP service, database, backups, server load, network, alerts,
+disk space, certificates and connected devices. Each says OK, Attention,
+Problem, Not set up or Unavailable in words as well as colour. The window never
+opens by itself; a dot beside Server Health in the sidebar shows when something
+needs a look. Server load (CPU, memory, CPU temperature and uptime), network
+(traffic and errors) and alerts need monitoring installed on the server.
+
+Alerts and Connected devices are drawers below the tiles. Click a drawer's
+arrow to open or close its list. A blinking symbol on the closed Alerts drawer
+means an alert is firing. The Connected devices drawer lists the PCs signed in,
+when each last made contact and which are not responding. Select one and choose
+Sign Out Selected... to end its session; unsaved work on that PC may be lost.
+You cannot sign out your own window there.
 
 On a desktop, Database > Create Recovery Snapshot Now creates a SQLite backup and readable JSON
 exports beside the selected database in <database-name>_backups. When automatic

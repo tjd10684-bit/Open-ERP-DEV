@@ -23,6 +23,12 @@ SERVER_SETTINGS = (
     "OPEN_ERP_BIND_ADDRESS", "OPEN_ERP_PORT", "OPEN_ERP_CA_CERTIFICATE",
 )
 THIS_SERVER = "192.168.1.50:9100"
+UP_FOR = timedelta(days=2, hours=5, minutes=1)
+# What the fake Prometheus answers, by a name in the query.
+PROMETHEUS_ANSWERS = {
+    "node_cpu_seconds_total": "42.4", "node_memory": "93.6", "node_hwmon": "54.2",
+    "receive_bytes": "150000", "transmit_bytes": "50000", "errs_total": "2.2",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -46,12 +52,13 @@ def test_admin_sees_server_health_and_which_pcs_are_signed_in(auth_api_url, auth
 
     health = admin.server_health()
     assert [tile.key for tile in health.tiles] == [
-        "service", "database", "backups", "load", "alerts", "disk", "certificates", "devices",
+        "service", "database", "backups", "load", "network", "alerts", "disk", "certificates", "devices",
     ]
     assert health.source == "Open ERP's own checks" and health.alerts == []
     found = statuses(health)
     assert (found["service"], found["database"], found["devices"]) == ("ok", "ok", "info")
-    assert found["load"] == found["alerts"] == found["certificates"] == found["backups"] == "not_set_up"
+    assert found["load"] == found["network"] == found["alerts"] == found["certificates"] == found["backups"] == (
+        "not_set_up")
     assert health.tile("devices").summary == "2 connected."
     with pytest.raises(ApiError) as error:
         operator.server_health()
@@ -98,6 +105,23 @@ def test_an_installed_monitoring_provider_feeds_load_and_alerts(monkeypatch, aut
     assert health.source == "Shop monitor"
     assert (health.tile("load").status, health.tile("load").summary) == ("ok", "CPU 12%, memory 30%")
     assert (health.tile("alerts").status, health.tile("alerts").summary) == ("ok", "None firing.")
+    # A provider that does not measure the network leaves the tile "not set up", not a warning.
+    assert (health.tile("network").status, health.tile("network").detail) == (
+        "not_set_up", "Shop monitor does not report this server's network traffic.")
+
+    booted = datetime.now(timezone.utc) - timedelta(days=12, hours=3, minutes=1)
+    for celsius, errors, expected in ((52.0, 0.2, ("ok", "Server up 12 days 3 h.", "ok", "No errors in the last hour.")),
+                                      (86.0, 3.0, ("attention", "Running hot: check the fans.", "attention",
+                                                   "3 errors in the last hour.")),
+                                      (96.0, None, ("problem", "Overheating: check the fans now.", "ok", ""))):
+        monkeypatch.setattr(ShopMonitor, "reading", monitoring.Reading(
+            12.4, 30.0, cpu_celsius=celsius, network_in=150_000, network_out=50_000, network_errors=errors,
+            booted_at=booted))
+        health = monitoring.current_health()
+        load, network = health.tile("load"), health.tile("network")
+        assert (load.status, load.detail, network.status, network.detail) == expected
+        assert load.summary == f"CPU 12%, memory 30%, CPU {celsius:.0f} °C"
+        assert network.summary == "In 1.2 Mbit/s, out 400.0 kbit/s"
 
     alert = monitoring.MonitorAlert(name="Overheating", severity="critical", summary="GPU at 95 C.")
     monkeypatch.setattr(ShopMonitor, "reading", monitoring.Reading(95.0, 30.0, (alert,)))
@@ -128,7 +152,9 @@ def prometheus(alerts):
             if address.path == "/api/v1/query":
                 query = parse_qs(address.query)["query"][0]
                 queries.append(query)
-                value = "42.4" if "node_cpu_seconds_total" in query else "93.6"
+                answers = {**PROMETHEUS_ANSWERS,
+                           "node_boot_time_seconds": str((datetime.now(timezone.utc) - UP_FOR).timestamp())}
+                value = next(answer for name, answer in answers.items() if name in query)
                 data = {"resultType": "vector", "result": [{"metric": {}, "value": [1767225600, value]}]}
             else:
                 data = {"alerts": alerts}
@@ -169,9 +195,12 @@ def test_prometheus_readings_and_firing_alerts_for_this_server(monkeypatch, auth
         health = monitoring.current_health()
 
     assert health.source == "Prometheus on this server"
-    assert len(queries) == 2 and all(f'instance="{THIS_SERVER}"' in query for query in queries)
-    load = health.tile("load")
-    assert (load.status, load.summary) == ("attention", "CPU 42%, memory 94%")
+    assert len(queries) == 7 and all(f'instance="{THIS_SERVER}"' in query for query in queries)
+    load, network = health.tile("load"), health.tile("network")
+    assert (load.status, load.summary, load.detail) == (
+        "attention", "CPU 42%, memory 94%, CPU 54 °C", "Server up 2 days 5 h.")
+    assert (network.status, network.summary, network.detail) == (
+        "attention", "In 1.2 Mbit/s, out 400.0 kbit/s", "2 errors in the last hour.")
     assert [(alert.name, alert.severity, alert.summary, alert.since) for alert in health.alerts] == [
         ("DiskAlmostFull", "critical", "Disk nearly full.", datetime(2026, 1, 2, 3, 4, 5, 123456, timezone.utc)),
         ("HighCpu", "warning", "HighCpu", None),
@@ -179,11 +208,12 @@ def test_prometheus_readings_and_firing_alerts_for_this_server(monkeypatch, auth
     assert (health.tile("alerts").status, health.tile("alerts").summary, health.overall) == (
         "problem", "2 firing.", "problem")
 
-    # Prometheus has stopped: the load and alert tiles say so, and Open ERP's own checks still answer.
+    # Prometheus has stopped: its tiles say so, and Open ERP's own checks still answer.
     health = monitoring.current_health()
     assert (health.tile("load").status, health.tile("load").detail) == (
         "unavailable", f"Prometheus did not answer at {url}.")
-    assert (health.tile("alerts").status, statuses(health)["service"]) == ("unavailable", "ok")
+    assert (health.tile("network").status, health.tile("alerts").status, statuses(health)["service"]) == (
+        "unavailable", "unavailable", "ok")
 
 
 def test_disk_space_levels_and_a_failed_check(monkeypatch, auth_database):

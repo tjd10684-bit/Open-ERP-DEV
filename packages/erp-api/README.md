@@ -329,12 +329,17 @@ stop the API. The audit records **a request**, even if signalling fails. HTTP 20
 is a setup-administrator route. `GET /v1/monitoring/health` returns `checked_at`, `source`,
 `tiles` (each `key`, `title`, `status`, `summary`, `detail`, `time_label`, `time`) and `alerts`
 (`name`, `severity`, `summary`, `since`). Tile keys, in order: `service`, `database`, `backups`,
-`load`, `alerts`, `disk`, `certificates`, `devices`. A status is `ok`, `attention`, `problem`,
+`load`, `network`, `alerts`, `disk`, `certificates`, `devices`. A status is `ok`, `attention`, `problem`,
 `not_set_up`, `unavailable` or `info`; one check that fails becomes `unavailable` and the
-others still answer. It returns no paths, logs or credentials. Load and alerts come from the
+others still answer. It returns no paths, logs or credentials. Load (CPU, memory, CPU
+temperature, uptime), network (5-minute traffic over physical cards, errors in the last hour)
+and alerts come from the
 provider named by `OPEN_ERP_MONITORING` (`none` by default, `prometheus`, or a package under the
 `open_erp.monitoring_providers` entry-point group); see the
-[install guide](../../docs/linux-server-install.md#server-health-and-prometheus).
+[install guide](../../docs/linux-server-install.md#server-health-and-prometheus). A provider's
+`Reading` needs only CPU and memory: without temperature or boot time the load tile leaves them
+out, and without network figures the network tile says not set up. The `network` tile is new in
+0.5.1; clients render whatever tiles arrive, so the API contract stays 2.
 Sessions record `last_seen_at` at most once a minute while in use; one silent for 5 minutes
 counts as not responding.
 
@@ -697,7 +702,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET, POST | `/v1/generated/*` | Make and file quotes, cut sheets, tool build sheets, invoices, packing labels, travelers, inspection reports, asset lists and document packets; see [Generated documents](#generated-documents). Servers that have them list `generated-documents` in `/health` `features`. |
 | GET, PUT | `/v1/backups/policy` | Host backup settings and retention. Setup administrator only in server mode. |
 | GET | `/v1/backups/status` | Scheduled paired backup and off-site copy results. Server setup administrators only. |
-| GET | `/v1/monitoring/health` | Server Health: eight status tiles and firing alerts. Server setup administrators only; see [Server Health](#server-health). |
+| GET | `/v1/monitoring/health` | Server Health: nine status tiles and firing alerts. Server setup administrators only; see [Server Health](#server-health). |
 | POST | `/v1/backups/retry` | Request a retry of a failed or missed job (202). Server setup administrators only. |
 | GET, POST | `/v1/backups/snapshots` | List or create host snapshots. In server mode setup administrators can create one; listing is not served. |
 | POST | `/v1/backups/restore` | Restore a host JSON export to a new database. Rejects unsupported manifest modules, unknown tables, malformed records and incomplete required table groups. Not served in server mode; restore on the server PC. |
