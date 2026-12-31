@@ -12,7 +12,7 @@ from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
 from erp_api import accounts, files, generated
 from erp_api.client import (
-    ApiClient, ApiError, DocumentExistsError, InspectionJobChangedError, RemoteBoardStore, is_folder_problem,
+    ApiClient, ApiError, DocumentExistsError, InspectionJobChangedError, RemoteBoardStore, ServerRole, is_folder_problem,
 )
 from erp_api.local import LocalApiServer
 from inspection_front_end.modules.excel_storage import (
@@ -41,7 +41,7 @@ from quote_builder.quote_model import Quote
 from tooling_library.model import Component, SupplierPrice, ToolAssembly, ToolItem
 from tooling_library.persistence import ToolingStore
 
-from erp_api_testkit import shop_and_office
+from erp_api_testkit import OWNER_PASSWORD, role_client, set_role_permissions, shop_and_office
 
 QUOTES = f"100 CUSTOMERS/EX - Example/QUOTES/{date.today().year}"
 QUOTE_PDF = f"{QUOTES}/QUOTE Q-1.pdf"
@@ -631,7 +631,7 @@ def test_server_inspection_reports_check_permissions_and_only_attach_calibration
     assert shop.inspection_report_pdfs(saved.path, saved.sha256, outside, brief) == made.warnings
     assert _pdf_text(outside) == text and _pdf_text(brief) == _pdf_text(root / summary.path)
     asset, = shop.generate_inspection_reports(saved.path, saved.sha256, asset_list_only=True).files
-    monkeypatch.setattr(accounts, "SHOP_FLOOR_PERMISSIONS", frozenset({"master_schedule"}))
+    set_role_permissions("shop_floor", {"master_schedule", "make_changes"})
     _refused(lambda: shop.generate_inspection_reports(saved.path, saved.sha256, replace=True), 403, "forbidden")
     _refused(lambda: shop.inspection_asset_pdf(saved.path, saved.sha256, tmp_path / "no.pdf"), 403, "forbidden")
     assert _file_audit(owner) == sorted(("file.generate", item.path) for item in (full, summary, asset))
@@ -683,6 +683,35 @@ def test_server_quote_pdfs_need_the_quote_screen_and_filing_is_audited(auth_api_
     assert _recycle_record(server_root, again.recycled)["by"] == "office"
     assert office.quote_pdf(quote, tmp_path / "outside.pdf").is_file()
     assert _file_audit(owner) == [("file.generate", QUOTE_PDF)] * 2
+
+
+def test_server_custom_role_needs_prices_for_filed_and_unfiled_documents(auth_api_url, server_root, tmp_path):
+    accounts.create_first_admin("owner", OWNER_PASSWORD)
+    accounts.set_account_roles("owner", ["admin"], password=OWNER_PASSWORD)
+    owner = ApiClient(auth_api_url)
+    owner.login("owner", OWNER_PASSWORD)
+    screens = ServerRole("dispatch", "Dispatch", frozenset({
+        "invoicing", "quote_builder", "tooling_library", "job_traveler", "make_changes",
+    }))
+    prices = ServerRole("pricing", "Pricing", frozenset({"see_prices"}))
+    owner.save_server_roles([*owner.server_roles(), screens, prices], confirm_password=OWNER_PASSWORD)
+    dispatch, _ = role_client(auth_api_url, owner, "dispatcher", "dispatch")
+    lead, _ = role_client(auth_api_url, owner, "lead", ["dispatch", "pricing"])
+    invoice, assembly = _invoice(), _assembly()
+    copy = tmp_path / "copy.pdf"
+
+    _refused(lambda: dispatch.generate_quote(_quote()), 403, "forbidden")
+    _refused(lambda: dispatch.invoice_pdf(invoice.entity_id, copy), 403, "forbidden")
+    _refused(lambda: dispatch.invoice_packets(invoice.entity_id), 403, "forbidden")
+    _refused(lambda: dispatch.tool_build_sheet_pdf([assembly], copy, include_cost=True), 403, "forbidden")
+    assert not copy.exists() and not list(server_root.rglob("*.pdf")) and not _file_audit(owner)
+
+    assert "EX260901" in _pdf_text(lead.invoice_pdf(invoice.entity_id, copy))
+    sheet, = lead.generate_tool_build_sheet([assembly], include_cost=True)
+    assert "$48.00" in _pdf_text(server_root / sheet.path)
+    # Job Builder also reads tool sheets, which can contain costs even when filed by someone else.
+    _refused(lambda: dispatch.download_file(sheet.path, tmp_path / "sheet.pdf"), 403, "forbidden")
+    assert lead.download_file(sheet.path, tmp_path / "lead.pdf") == sheet.sha256
 
 
 def test_server_production_documents_need_their_screens_and_filing_is_audited(auth_api_url, server_root, tmp_path):
@@ -823,6 +852,26 @@ def test_server_shop_floor_packets_leave_out_order_files_and_filing_is_audited(a
     assert _file_audit(owner) == sorted([("file.generate", traveler.path), ("file.generate", packet.path)])
 
 
+def test_server_no_price_packets_are_separate_from_saved_packets_with_order_attachments(
+    auth_api_url, server_root, tmp_path,
+):
+    _owner, shop, office = shop_and_office(auth_api_url)
+    set_role_permissions("shop_floor", {"job_traveler", "po_builder", "make_changes"})
+    order, job = _job()
+    _write_pdf(ensure_purchase_order_folder_by_id(server_root, order.entity_id) / "order.pdf", "Price $100")
+    traveler, = shop.generate_traveler(job.entity_id)
+    full, = office.generate_traveler_packet(job.entity_id, office.traveler_packet_sources(job.entity_id).documents)
+    assert "Price $100" in _pdf_text(server_root / full.path)
+    _refused(lambda: shop.download_file(full.path, tmp_path / "order.pdf"), 403, "forbidden")
+
+    sources = shop.traveler_packet_sources(job.entity_id)
+    assert [item.path for item in sources.documents] == [traveler.path]
+    safe, = shop.generate_traveler_packet(job.entity_id, sources.documents)
+    copy = tmp_path / "shop.pdf"
+    assert shop.download_file(safe.path, copy) == safe.sha256 and "Price $100" not in _pdf_text(copy)
+    assert document_store.file_sha256(server_root / full.path) == full.sha256
+
+
 def test_server_board_documents_check_the_saved_card_and_filter_files_and_warnings(
     auth_api_url, server_root, tmp_path, monkeypatch,
 ):
@@ -861,9 +910,9 @@ def test_server_board_documents_check_the_saved_card_and_filter_files_and_warnin
     _refused(lambda: shop.shop_board_documents(stale), 409, "changed")
     missing = replace(card, row=replace(card.row, line_id="missing"))
     _refused(lambda: shop.shop_board_documents(missing), 409, "changed")
-    with monkeypatch.context() as patch:
-        patch.setattr(accounts, "SHOP_FLOOR_PERMISSIONS", frozenset({"job_traveler"}))
-        _refused(lambda: shop.shop_board_documents(card), 403, "forbidden")
+    before = set_role_permissions("shop_floor", {"job_traveler", "make_changes"})
+    _refused(lambda: shop.shop_board_documents(card), 403, "forbidden")
+    set_role_permissions("shop_floor", before)
     PurchaseOrderStore.set_line_closed(card.row.line_id, True)
     _refused(lambda: shop.shop_board_documents(card), 409, "changed")
 

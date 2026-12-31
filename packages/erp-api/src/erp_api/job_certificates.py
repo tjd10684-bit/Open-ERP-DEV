@@ -231,7 +231,7 @@ def register_server(app: FastAPI) -> None:
             link, created = JobCertificateStore.attach(
                 job_id=job.entity_id, record_id=record_id, traveler_id=traveler.entity_id,
                 certificate_id=certificate_id, expected_version=payload.certificate_version,
-                actor_id=account.account_id, actor_name=account.username, actor_role=role.value,
+                actor_id=account.account_id, actor_name=account.username, actor_role=role.label,
                 checks_passed=(TRAVELER_CHECK,),
                 before_commit=audit.business_before_commit(
                     request, role, "job_certificate.attach", [job.entity_id],

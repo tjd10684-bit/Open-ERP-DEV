@@ -100,7 +100,7 @@ def test_office_screens_save_through_the_server_and_stay_closed_to_shop_floor(au
 def test_finance_on_the_server_takes_bank_uploads_and_records_who_closed_and_reopened(auth_api_url, tmp_path):
     url = auth_api_url
     owner, _shop, office = shop_and_office(url)
-    boss, _ = role_client(url, owner, "boss", accounts.AccessRole.ADMIN)
+    boss, _ = role_client(url, owner, "boss", "admin")
     EmployeeStore.save(Employee(name="Olive Office", employee_number="E20"))
     accounts.set_account_employee("office", "E20")
     office.login("office", NEW_PASSWORD)

@@ -7,12 +7,12 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 
 from employee_registry.persistence import Employee, EmployeeStore
 from erp_api import accounts
 from erp_api.app import create_app
-from erp_api.client import ApiClient
+from erp_api.client import ApiClient, ApiError
 from erp_api.connection_code import ConnectionCode
 from master_front_end.workspace_connection import ServerProfiles
 from master_qt import server_accounts
@@ -33,13 +33,17 @@ def app():
 def server(app, tmp_path, monkeypatch):
     monkeypatch.setattr(database, "_database_path", database.create_database_file(tmp_path / "server.sqlite3"))
     owner = accounts.create_first_admin("owner", OWNER_PASSWORD)
-    accounts.set_account_role("owner", accounts.AccessRole.ADMIN, password=OWNER_PASSWORD)
+    accounts.set_account_roles("owner", ["admin"], password=OWNER_PASSWORD)
     worker = Employee(name="Morgan Lee", employee_number="415")
     EmployeeStore.save(worker)
     with serving(create_app(None)) as url:
         client = ApiClient(url)
         client.login("owner", OWNER_PASSWORD)
         yield url, client, owner.account_id, worker
+
+
+def role_ids(client: ApiClient) -> list[str]:
+    return [role["role_id"] for role in client.current_user()["roles"]]
 
 
 def wait_idle(app, dialog) -> None:
@@ -97,7 +101,7 @@ def test_owner_creates_an_account_with_a_role_and_employee_then_changes_it(app, 
             new.username.setText("operator")
             new.password.setText(OPERATOR_PASSWORD)
             new.again.setText("something else entirely")
-            new.role.setCurrentIndex(new.role.findData("office"))
+            new.roles.set_checked(["office"])
 
         def fixed(new):
             refused.append(new.error.text())
@@ -110,34 +114,35 @@ def test_owner_creates_an_account_with_a_role_and_employee_then_changes_it(app, 
         wait_idle(app, dialog)
         assert refused == ["The two passwords don't match."]
         assert rows(dialog)["operator"] == ["", "Office", "Morgan Lee (#415)", "On"]
-        assert "Office role" in dialog.status.text()
+        assert dialog.status.text() == "Created operator with: Office."
         person = ApiClient(url)
         person.login("operator", OPERATOR_PASSWORD)
-        assert person.current_user()["role"] == "office" and person.current_user()["employee_name"] == "Morgan Lee"
+        assert role_ids(person) == ["office"] and person.current_user()["employee_name"] == "Morgan Lee"
 
         # A wrong own password changes nothing and says why.
         select(dialog, "operator")
         assert dialog.role_button.isEnabled() and dialog.reset_button.isEnabled()
 
         def demote(role_dialog, confirm):
-            role_dialog.role.setCurrentIndex(role_dialog.role.findData("shop_floor"))
+            role_dialog.roles.set_checked(["shop_floor", "quality"])
             role_dialog.password.setText(NEW_PASSWORD)
             role_dialog.again.setText(NEW_PASSWORD)
             role_dialog.confirm.setText(confirm)
 
-        answer(server_accounts.RoleDialog, monkeypatch, lambda d: demote(d, "not the owner's password"))
-        dialog.change_role()
+        answer(server_accounts.RolesDialog, monkeypatch, lambda d: demote(d, "not the owner's password"))
+        dialog.change_roles()
         wait_idle(app, dialog)
         assert "not your password" in dialog.status.text() and dialog.status.objectName() == "warning"
         assert rows(dialog)["operator"][1] == "Office"
         select(dialog, "operator")
-        answer(server_accounts.RoleDialog, monkeypatch, lambda d: demote(d, OWNER_PASSWORD))
-        dialog.change_role()
+        answer(server_accounts.RolesDialog, monkeypatch, lambda d: demote(d, OWNER_PASSWORD))
+        dialog.change_roles()
         wait_idle(app, dialog)
-        assert rows(dialog)["operator"][1] == "Shop Floor"
+        assert rows(dialog)["operator"][1] == "Quality, Shop Floor"
+        assert dialog.status.text() == "operator now has: Quality, Shop Floor. Give them their new password."
         replaced = ApiClient(url)
         replaced.login("operator", NEW_PASSWORD)
-        assert replaced.current_user()["role"] == "shop_floor"
+        assert role_ids(replaced) == ["quality", "shop_floor"]
 
         select(dialog, "operator")
         monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
@@ -145,8 +150,43 @@ def test_owner_creates_an_account_with_a_role_and_employee_then_changes_it(app, 
         wait_idle(app, dialog)
         assert rows(dialog)["operator"][3] == "Off"
         history = [dialog.history_list.topLevelItem(i).text(2) for i in range(dialog.history_list.topLevelItemCount())]
-        assert history[:4] == ["Turned account off", "Role: Shop Floor", "Role: Office", "Created account"]
+        assert history[:4] == ["Turned account off", "Roles: Quality, Shop Floor", "Roles: Office", "Created account"]
         assert dialog.history_list.topLevelItem(0).text(3) == "operator"
+    finally:
+        dialog.close()
+
+
+def test_owner_edits_what_roles_include_and_role_holders_sign_in_again(app, server, monkeypatch):
+    url, client, owner_id, _worker = server
+    client.create_user_account("inspector", OPERATOR_PASSWORD, is_admin=False)
+    accounts.set_account_roles("inspector", ["quality"], password=NEW_PASSWORD)
+    person = ApiClient(url)
+    person.login("inspector", NEW_PASSWORD)
+    dialog = ServerAccountsDialog(None, client, account_id=owner_id, owner=True)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: ("Night Inspection", True))
+
+    def edit(roles_dialog):
+        editor = roles_dialog.editor
+        editor.load_roles("quality")
+        editor.set_role_permissions(False, ["metrology_library"])
+        editor.add_role()
+        editor.set_role_permissions(True, ["inspection_front_end"])
+        roles_dialog.confirm.setText(OWNER_PASSWORD)
+
+    try:
+        wait_idle(app, dialog)
+        assert dialog.edit_roles_button.isEnabled()
+        answer(server_accounts.ServerRolesDialog, monkeypatch, edit)
+        dialog.edit_roles()
+        wait_idle(app, dialog)
+        assert dialog.status.text() == "Saved the roles. Anyone holding a changed role was signed out."
+        saved = {role.name: role for role in client.server_roles()}
+        assert saved["Night Inspection"].permissions == {"inspection_front_end"}
+        assert "metrology_library" not in saved["Quality"].permissions
+        with pytest.raises(ApiError):
+            person.current_user()
+        person.login("inspector", NEW_PASSWORD)
+        assert "metrology_library" not in person.current_user()["permissions"]
     finally:
         dialog.close()
 
@@ -191,7 +231,7 @@ def test_setup_only_administrator_manages_sign_ins_but_cannot_hand_out_access(ap
     url, owner_client, _owner_id, _worker = server
     helper = owner_client.create_user_account("helper", OPERATOR_PASSWORD, is_admin=True)
     owner_client.create_user_account("office", OPERATOR_PASSWORD, is_admin=False)
-    accounts.set_account_role("office", accounts.AccessRole.OFFICE, password=NEW_PASSWORD)
+    accounts.set_account_roles("office", ["office"], password=NEW_PASSWORD)
     client = ApiClient(url)
     client.login("helper", OPERATOR_PASSWORD)
     dialog = ServerAccountsDialog(None, client, account_id=helper.account_id, owner=False)
@@ -204,7 +244,7 @@ def test_setup_only_administrator_manages_sign_ins_but_cannot_hand_out_access(ap
         assert dialog.active_button.isEnabled()
 
         def plain(new):
-            assert not hasattr(new, "role")
+            assert not hasattr(new, "roles")
             new.username.setText("visitor")
             new.password.setText(OPERATOR_PASSWORD)
             new.again.setText(OPERATOR_PASSWORD)

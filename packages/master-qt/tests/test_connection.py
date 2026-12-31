@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
 
 from erp_api.client import ApiError, IncompatibleServerError
-from erp_api.access import Access, FULL_ACCESS
+from erp_api.access import Access, FULL_ACCESS, role_template
 from erp_api.compatibility import CLIENT_TOO_OLD, FIRST_CONTRACT, SERVER_TOO_OLD
 from erp_api.connection_code import (
     MISMATCH, NOT_A_CODE, ConnectionCheckFailed, ConnectionCode, authority_fingerprint, single_certificate,
@@ -97,7 +97,11 @@ def test_private_connection_reuses_verified_profiles_and_business_access(tmp_pat
     client.workspace.return_value = {
         "workspace_id": "c5525fbf-6977-43a8-8465-22dba79477da", "backend": "postgresql", "api_version": "1",
     }
-    client.current_user.return_value = {"id": "user1", "username": "operator", "is_admin": False, "role": "shop_floor"}
+    client.current_user.return_value = {
+        "id": "user1", "username": "operator", "is_admin": False,
+        "roles": [{"role_id": "shop_floor", "name": "Shop Floor"}],
+        "permissions": sorted(role_template("shop_floor").permissions),
+    }
     monkeypatch.setattr("erp_api.client.ApiClient.for_server", lambda url, **_: client)
     profiles = ServerProfiles(tmp_path / "servers.json")
     session = connect_private_server(profiles, client.base_url, "operator", "test-password")
@@ -112,7 +116,7 @@ def test_private_connection_reuses_verified_profiles_and_business_access(tmp_pat
     client.logout.assert_called_once()
     assert DraftStore().folder == tmp_path / "local" / "shop_drafts"
     client.logout.reset_mock()
-    client.current_user.return_value["role"] = None
+    client.current_user.return_value.update(roles=[], permissions=[])
     with pytest.raises(ValueError, match="no business role"):
         connect_private_server(profiles, client.base_url, "operator", "test-password")
     client.logout.assert_called_once()
@@ -834,7 +838,8 @@ def test_expired_server_session_closes_shell(app, monkeypatch):
     remote.account_id = "user1"
     remote.username = "operator"
     remote.is_admin = False
-    remote.role = "office"
+    remote.roles = (("office", "Office"),)
+    remote.permissions = role_template("office").permissions
     window = MasterQtShell(session=WorkspaceSession(client, FULL_ACCESS, "test", server_session=remote))
     window.show()
     monkeypatch.setattr("master_qt.shell.QMessageBox.warning", Mock())

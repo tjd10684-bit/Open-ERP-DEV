@@ -246,10 +246,10 @@ class _Staged:
 
 
 def _check_screen(role: accounts.AccessRole | None, screen: str) -> None:
-    if role is not None and not role.allows(screen):
-        raise HTTPException(403, files._detail(
-            "forbidden", "Your business role cannot make these documents on this server.",
-        ))
+    if role is not None and not server_routes.can_open_screen(role, screen):
+        message = (server_routes.NEEDS_PRICES if role.allows(screen)
+                   else "Your business role cannot make these documents on this server.")
+        raise HTTPException(403, files._detail("forbidden", message))
 
 
 @contextmanager
@@ -1022,7 +1022,10 @@ def register(app: FastAPI, *, server: bool) -> None:
 
         def folder(base: Path) -> Path:
             job_folder = ensure_job_folder_by_id(base, job.entity_id).resolve()
-            return ensure_folder(base, (job_folder.relative_to(base) / DOCUMENT_PACKETS_FOLDER).as_posix())
+            packets = job_folder.relative_to(base) / DOCUMENT_PACKETS_FOLDER
+            if role is not None and not role.sees_prices:
+                packets /= files.SHOP_FLOOR_PACKETS
+            return ensure_folder(base, packets.as_posix())
 
         document = Document(
             folder=folder, name=f"{sanitize_component(job.part_number)} TRAVELER PACKET.pdf",

@@ -20,7 +20,7 @@ what = "The sidebar switches between Qt modules. Job Pipeline screens follow the
 kind = "nav"
 target = "Administration"
 label = "Administration"
-what = "Open document tools and shop settings without leaving the current page. On a server this group needs the Admin business role. Local administrators see both shortcut groups."
+what = "Open document tools and shop settings without leaving the current page. On a server this group needs a business role with Users & Permissions, such as Admin. Local administrators see both shortcut groups."
 [[page.hotspots]]
 kind = "nav"
 target = "IT & Systems"

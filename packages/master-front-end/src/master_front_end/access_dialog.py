@@ -236,7 +236,8 @@ class AccessDialog:
         role = self._selected_role()
         if role is None:
             return
-        users = [employee.name for employee in self.employees if self.config.employee_roles.get(employee.entity_id) == role.role_id]
+        users = [employee.name for employee in self.employees
+                 if role.role_id in self.config.employee_roles.get(employee.entity_id, set())]
         if users:
             messagebox.showerror(
                 "Delete Role", f"{role.name} is still assigned to: {', '.join(users)}.\n\n"
@@ -255,14 +256,18 @@ class AccessDialog:
         selection = self.employee_tree.selection()
         return selection[0] if selection else None
 
+    def _role_names(self, employee_id: str) -> str:
+        held = self.config.employee_roles.get(employee_id, set())
+        return ", ".join(sorted((role.name for role in self.config.roles if role.role_id in held), key=str.casefold))
+
     def _load_employees(self) -> None:
         selected = self._selected_employee_id()
         self.employee_tree.delete(*self.employee_tree.get_children())
         for employee in self.employees:
-            role = self.config.role(self.config.employee_roles.get(employee.entity_id))
             changes = len(self.config.overrides.get(employee.entity_id, {}))
             self.employee_tree.insert("", tk.END, iid=employee.entity_id, values=(
-                employee.name, employee.employee_number or "(none)", role.name if role else "-", changes or "",
+                employee.name, employee.employee_number or "(none)", self._role_names(employee.entity_id) or "-",
+                changes or "",
             ))
         if selected and self.employee_tree.exists(selected):
             self.employee_tree.selection_set(selected)
@@ -277,8 +282,8 @@ class AccessDialog:
             for key, _label in self.permissions:
                 self.override_tree.item(key, values=(self.override_tree.set(key, "permission"), "", ""))
             return
-        role = self.config.role(self.config.employee_roles.get(employee_id))
-        self.employee_role_var.set(role.name if role else _NO_ROLE)
+        # Several roles show together; picking one here replaces them (the Qt screen gives several).
+        self.employee_role_var.set(self._role_names(employee_id) or _NO_ROLE)
         overrides = self.config.overrides.get(employee_id, {})
         effective = self.config.permissions_for(employee_id) or set()
         for key, _label in self.permissions:
@@ -292,10 +297,12 @@ class AccessDialog:
             return
         name = self.employee_role_var.get()
         role = next((role for role in self.config.roles if role.name == name), None)
+        if role is None and name != _NO_ROLE:
+            return
         if role is None:
             self.config.employee_roles.pop(employee_id, None)
         else:
-            self.config.employee_roles[employee_id] = role.role_id
+            self.config.employee_roles[employee_id] = {role.role_id}
         self._mark_dirty()
         self._load_employees()
 

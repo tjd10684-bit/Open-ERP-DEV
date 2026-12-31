@@ -3,12 +3,14 @@
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import pytest
 
 from employee_registry.persistence import Employee, EmployeeStore
 from erp_api import accounts, auth_admin
-from erp_api.client import ApiClient, ApiError
+from erp_api.access import ROLE_TEMPLATES
+from erp_api.client import ApiClient, ApiError, ServerRole
 from erp_api.local import LocalApiServer
 from qms_common import database
 from qms_common.database import open_connection
@@ -95,10 +97,10 @@ def test_admin_account_lifecycle_and_permissions(auth_api_url):
     status, listed, _ = raw_request(auth_api_url, "GET", users, token=admin_token)
     assert status == 200
     assert listed == [{
-        **operator, "active": False, "role": None, "employee_name": "Operator", "employee_number": "415",
+        **operator, "active": False, "roles": [], "employee_name": "Operator", "employee_number": "415",
     }, {
         "id": admin.account_id, "username": "owner", "active": True, "employee_id": None, "is_admin": True,
-        "role": None, "employee_name": None, "employee_number": None,
+        "roles": [], "employee_name": None, "employee_number": None,
     }]
     assert EmployeeStore.load(employee.entity_id).employee_number == "415"
     assert raw_request(auth_api_url, "PUT", f"{operator_url}/active", token=admin_token, body={"active": True})[0] == 204
@@ -108,7 +110,7 @@ def test_admin_account_lifecycle_and_permissions(auth_api_url):
 
 def test_owner_level_admin_grants_roles_links_employees_and_resets_role_holders_from_a_desktop(auth_api_url):
     accounts.create_first_admin("owner", OWNER_PASSWORD)
-    accounts.set_account_role("owner", accounts.AccessRole.ADMIN, password=OWNER_PASSWORD)
+    accounts.set_account_roles("owner", ["admin"], password=OWNER_PASSWORD)
     owner = ApiClient(auth_api_url)
     owner.login("owner", OWNER_PASSWORD)
     helper = owner.create_user_account("helper", OPERATOR_PASSWORD, is_admin=True)
@@ -126,29 +128,38 @@ def test_owner_level_admin_grants_roles_links_employees_and_resets_role_holders_
     # A setup administrator without the Admin role cannot hand out access, even with its own password.
     setup_only = ApiClient(auth_api_url)
     setup_only.login("helper", OPERATOR_PASSWORD)
-    refused(lambda: setup_only.set_user_role(operator.account_id, "admin", confirm_password=OPERATOR_PASSWORD,
-                                             password=NEW_PASSWORD), 403, "Admin role")
-    refused(lambda: owner.set_user_role(operator.account_id, "office", confirm_password="not my password at all",
-                                        password=NEW_PASSWORD), 403, "not your password")
-    refused(lambda: owner.set_user_role(operator.account_id, "office", confirm_password=OWNER_PASSWORD), 400,
+    refused(lambda: setup_only.set_user_roles(operator.account_id, ["admin"], confirm_password=OPERATOR_PASSWORD,
+                                              password=NEW_PASSWORD), 403, "Users & Permissions")
+    refused(lambda: owner.set_user_roles(operator.account_id, ["office"], confirm_password="not my password at all",
+                                         password=NEW_PASSWORD), 403, "not your password")
+    refused(lambda: owner.set_user_roles(operator.account_id, ["office"], confirm_password=OWNER_PASSWORD), 400,
             "new password")
-    refused(lambda: owner.set_user_role(owner.current_user()["id"], "office", confirm_password=OWNER_PASSWORD,
-                                        password=NEW_PASSWORD), 409, "server PC")
-    assert next(a for a in owner.user_accounts() if a.username == "operator").role is None
+    refused(lambda: owner.set_user_roles(owner.current_user()["id"], ["office"], confirm_password=OWNER_PASSWORD,
+                                         password=NEW_PASSWORD), 409, "server PC")
+    refused(lambda: owner.set_user_roles(operator.account_id, ["no_such_role"], confirm_password=OWNER_PASSWORD,
+                                         password=NEW_PASSWORD), 400, "no longer exists")
+    assert next(a for a in owner.user_accounts() if a.username == "operator").roles == ()
 
     old_session = ApiClient(auth_api_url)
     old_session.login("operator", OPERATOR_PASSWORD)
-    owner.set_user_role(operator.account_id, "office", confirm_password=OWNER_PASSWORD, password=NEW_PASSWORD)
+    owner.set_user_roles(operator.account_id, ["shop_floor", "hr"], confirm_password=OWNER_PASSWORD,
+                         password=NEW_PASSWORD)
     refused(old_session.current_user, 401, "")
     refused(lambda: ApiClient(auth_api_url).login("operator", OPERATOR_PASSWORD), 401, "")
     office = ApiClient(auth_api_url)
     office.login("operator", NEW_PASSWORD)
-    assert office.current_user()["role"] == "office"
+    me = office.current_user()
+    assert me["roles"] == [
+        {"role_id": "hr", "name": "Human Resources"}, {"role_id": "shop_floor", "name": "Shop Floor"},
+    ]
+    # Several roles allow everything any of them allows: Human Resources adds prices and Employee Registry.
+    shop_floor, hr = accounts.template_access("shop_floor").permissions, accounts.template_access("hr").permissions
+    assert {"see_prices", "employee_registry"} <= hr - shop_floor and set(me["permissions"]) == shop_floor | hr
 
     # A role holder's password: setup-only administrators are refused; the owner confirms with its own.
     refused(lambda: setup_only.reset_user_password(operator.account_id, OPERATOR_PASSWORD), 409, "business role")
     refused(lambda: setup_only.reset_user_password(operator.account_id, OPERATOR_PASSWORD,
-                                                   confirm_password=OPERATOR_PASSWORD), 403, "Admin role")
+                                                   confirm_password=OPERATOR_PASSWORD), 403, "Users & Permissions")
     owner.reset_user_password(operator.account_id, OPERATOR_PASSWORD, confirm_password=OWNER_PASSWORD)
     refused(office.current_user, 401, "")
 
@@ -159,17 +170,18 @@ def test_owner_level_admin_grants_roles_links_employees_and_resets_role_holders_
     assert owner.set_user_employee(owner.current_user()["id"], worker.entity_id,
                                    confirm_password=OWNER_PASSWORD) == "Operator"
     listed = {account.username: account for account in owner.user_accounts()}
-    assert (listed["operator"].role, listed["operator"].employee_name, listed["operator"].employee_number) == (
-        "office", "Operator", "415",
+    assert (listed["operator"].role_ids, listed["operator"].employee_name, listed["operator"].employee_number) == (
+        ("hr", "shop_floor"), "Operator", "415",
     )
-    assert listed["helper"].role is None and listed["helper"].is_admin
-    owner.set_user_role(operator.account_id, None, confirm_password=OWNER_PASSWORD)
-    assert next(a for a in owner.user_accounts() if a.username == "operator").role is None
+    assert listed["operator"].role_names == "Human Resources, Shop Floor"
+    assert listed["helper"].roles == () and listed["helper"].is_admin
+    owner.set_user_roles(operator.account_id, [], confirm_password=OWNER_PASSWORD)
+    assert next(a for a in owner.user_accounts() if a.username == "operator").roles == ()
 
     actions = [event.action for event in owner.auth_audit_history()]
     assert actions[:5] == [
-        "account.role.none", "account.employee.link", "account.employee.link", "account.reset_password",
-        "account.role.office",
+        "account.roles.none", "account.employee.link", "account.employee.link", "account.reset_password",
+        "account.roles.hr+shop_floor",
     ]
     assert all(event.actor_name == "owner" for event in owner.auth_audit_history()[:5])
     assert helper.account_id not in {event.target_id for event in owner.auth_audit_history()[:5]}
@@ -177,31 +189,31 @@ def test_owner_level_admin_grants_roles_links_employees_and_resets_role_holders_
 
 def test_wrong_confirmation_passwords_count_against_the_sign_in_limit(auth_api_url):
     accounts.create_first_admin("owner", OWNER_PASSWORD)
-    accounts.set_account_role("owner", accounts.AccessRole.ADMIN, password=OWNER_PASSWORD)
+    accounts.set_account_roles("owner", ["admin"], password=OWNER_PASSWORD)
     owner = ApiClient(auth_api_url)
     owner.login("owner", OWNER_PASSWORD)
     operator = owner.create_user_account("operator", OPERATOR_PASSWORD, is_admin=False)
     statuses = []
     for _ in range(accounts.LOGIN_ACCOUNT_LIMIT - 1):
         try:
-            owner.set_user_role(operator.account_id, None, confirm_password="a wrong guess, again")
+            owner.set_user_roles(operator.account_id, [], confirm_password="a wrong guess, again")
         except ApiError as error:
             statuses.append(error.status)
     # Signing in used one try and each wrong password one more: the right one is now throttled too.
     assert statuses == [403] * (accounts.LOGIN_ACCOUNT_LIMIT - 1)
     with pytest.raises(ApiError) as error:
-        owner.set_user_role(operator.account_id, None, confirm_password=OWNER_PASSWORD)
+        owner.set_user_roles(operator.account_id, [], confirm_password=OWNER_PASSWORD)
     assert error.value.status == 429
 
 
 def test_right_confirmation_passwords_do_not_use_up_the_sign_in_limit(auth_api_url):
     accounts.create_first_admin("owner", OWNER_PASSWORD)
-    accounts.set_account_role("owner", accounts.AccessRole.ADMIN, password=OWNER_PASSWORD)
+    accounts.set_account_roles("owner", ["admin"], password=OWNER_PASSWORD)
     owner = ApiClient(auth_api_url)
     owner.login("owner", OWNER_PASSWORD)
     operator = owner.create_user_account("operator", OPERATOR_PASSWORD, is_admin=False)
     for _ in range(accounts.LOGIN_ACCOUNT_LIMIT * 2):
-        owner.set_user_role(operator.account_id, None, confirm_password=OWNER_PASSWORD)
+        owner.set_user_roles(operator.account_id, [], confirm_password=OWNER_PASSWORD)
 
 
 def test_admin_lists_and_revokes_sessions_but_cannot_revoke_current_session(auth_api_url):
@@ -255,12 +267,12 @@ def test_server_audit_records_verified_actor_and_host_changes_without_secrets(au
     assert raw_request(auth_api_url, "GET", "/v1/auth/audit", token=other._token)[0] == 403
     owner.revoke_user_session(operator_session_id)
     owner.set_user_active(operator.account_id, False)
-    accounts.set_account_role("operator", accounts.AccessRole.OFFICE, password=NEW_PASSWORD)
+    accounts.set_account_roles("operator", ["office"], password=NEW_PASSWORD)
 
     status, events, headers = raw_request(auth_api_url, "GET", "/v1/auth/audit", token=owner._token)
     assert status == 200 and headers["Cache-Control"] == "no-store"
     assert [event["action"] for event in events] == [
-        "account.role.office", "account.disable", "session.revoke", "account.create",
+        "account.roles.office", "account.disable", "session.revoke", "account.create",
         "account.create_first_admin",
     ]
     assert all(event["actor_id"] == owner_account.account_id for event in events[1:4])
@@ -390,13 +402,112 @@ def test_existing_schedule_grants_migrate_to_account_roles(auth_database):
         connection.execute("UPDATE schema_migrations SET version=3 WHERE module='erp_auth'")
         accounts.ensure_auth_schema(connection)
         role = connection.execute(
-            "SELECT role FROM erp_account_roles WHERE account_id=?", (account.account_id,),
+            "SELECT role_id FROM erp_account_roles WHERE account_id=?", (account.account_id,),
         ).fetchone()[0]
     assert role == "shop_floor"
-    accounts.set_account_role("owner", None)
+    accounts.set_account_roles("owner", [])
     with database.open_connection() as connection:
         accounts.ensure_auth_schema(connection)
         role = connection.execute(
-            "SELECT role FROM erp_account_roles WHERE account_id=?", (account.account_id,),
+            "SELECT role_id FROM erp_account_roles WHERE account_id=?", (account.account_id,),
         ).fetchone()
     assert role is None
+
+
+def test_single_role_accounts_upgrade_to_shared_roles(auth_database):
+    owner = accounts.create_first_admin("owner", OWNER_PASSWORD)
+    with database.open_connection() as connection:
+        # Version 4: one built-in role per account, and no shared roles on this database yet.
+        connection.execute("DROP TABLE erp_account_roles")
+        connection.execute(
+            "CREATE TABLE erp_account_roles (account_id TEXT PRIMARY KEY REFERENCES erp_user_accounts(id) "
+            "ON DELETE CASCADE, role TEXT NOT NULL)"
+        )
+        connection.execute("INSERT INTO erp_account_roles (account_id, role) VALUES (?, 'office')", (owner.account_id,))
+        connection.execute("DELETE FROM access_role_permissions")
+        connection.execute("DELETE FROM access_roles")
+        connection.execute("INSERT INTO access_roles (id, name) VALUES ('mine', 'Office')")
+        connection.execute("UPDATE schema_migrations SET version=4 WHERE module='erp_auth'")
+        accounts.ensure_auth_schema(connection)
+        connection.commit()
+    role = accounts.resolve_session(accounts.sign_in("owner", OWNER_PASSWORD, peer="office")[1]).role
+    # The granted template comes back under a name that does not clash with the shop's own role.
+    assert role.roles == (("office", "Office (server)"),)
+    assert role.permissions == accounts.template_access("office").permissions
+    accounts.set_account_roles("owner", ["office", "Office"], password=NEW_PASSWORD)
+    assert accounts.resolve_session(accounts.sign_in("owner", NEW_PASSWORD, peer="office")[1]).role.role_ids == (
+        "mine", "office",
+    )
+
+
+def test_owner_edits_the_shared_roles_but_keeps_held_roles_and_its_own_access(auth_api_url):
+    accounts.create_first_admin("owner", OWNER_PASSWORD)
+    accounts.set_account_roles("owner", ["admin"], password=OWNER_PASSWORD)
+    owner = ApiClient(auth_api_url)
+    owner.login("owner", OWNER_PASSWORD)
+    owner.create_user_account("inspector", OPERATOR_PASSWORD, is_admin=False)
+    accounts.set_account_roles("inspector", ["quality"], password=NEW_PASSWORD)
+    inspector = ApiClient(auth_api_url)
+    inspector.login("inspector", NEW_PASSWORD)
+    roles = owner.server_roles()
+    assert {role.role_id for role in roles} == {template.role_id for template in ROLE_TEMPLATES}
+
+    def edited(role_id, permissions):
+        return [replace(role, permissions=permissions(role.permissions)) if role.role_id == role_id else role
+                for role in roles]
+
+    def refused(changed, status, text):
+        with pytest.raises(ApiError) as error:
+            owner.save_server_roles(changed, confirm_password=OWNER_PASSWORD)
+        assert error.value.status == status and text in str(error.value.detail), error.value.detail
+        assert owner.server_roles() == roles
+
+    refused([role for role in roles if role.role_id != "quality"], 409, "Still given to someone: Quality.")
+    refused(edited("admin", lambda held: held - {"access_admin"}), 409, "Keep Users & Permissions")
+    refused([*roles, ServerRole("night", " quality ", frozenset())], 400, "must be different")
+    with pytest.raises(ApiError) as error:
+        owner.save_server_roles(roles, confirm_password="not my password at all")
+    assert error.value.status == 403
+
+    # An unused role can go; holders of a changed role sign in again, everyone else stays signed in.
+    night = ServerRole("night", "Night Inspection", frozenset({"inspection_front_end"}))
+    changed = [role for role in edited("quality", lambda held: held - {"metrology_library"})
+               if role.role_id != "auditor"]
+    owner.save_server_roles([*changed, night], confirm_password=OWNER_PASSWORD)
+    saved = {role.role_id: role for role in owner.server_roles()}
+    assert "auditor" not in saved and saved["night"] == night
+    assert "metrology_library" not in saved["quality"].permissions
+    with pytest.raises(ApiError) as error:
+        inspector.current_user()
+    assert error.value.status == 401
+    assert owner.auth_audit_history()[0].action == "roles.save"
+    inspector.login("inspector", NEW_PASSWORD)
+    assert "metrology_library" not in inspector.current_user()["permissions"]
+
+
+def test_trusted_host_gives_roles_by_id_or_name_and_none_removes_them(auth_database, monkeypatch, capsys):
+    accounts.create_first_admin("owner", OWNER_PASSWORD)
+    session, _token = accounts.sign_in("owner", OWNER_PASSWORD, peer="office")
+    accounts.create_account(session.session_id, "operator", OPERATOR_PASSWORD)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "operator")
+    monkeypatch.setattr(auth_admin, "getpass", lambda _prompt: NEW_PASSWORD)
+
+    def run(*roles):
+        monkeypatch.setattr("sys.argv", ["auth_admin", *(part for role in roles for part in ("--role", role))])
+        auth_admin.main()
+        return capsys.readouterr().out
+
+    def roles():
+        signed_in = accounts.sign_in("operator", NEW_PASSWORD, peer="office")
+        role = accounts.resolve_session(signed_in[1]).role
+        return role.role_ids if role is not None else ()
+
+    assert "Set the business roles for 'operator' to quality, shop_floor." in run("Quality", " shop floor ")
+    assert roles() == ("quality", "shop_floor")
+    with pytest.raises(SystemExit, match="on its own"):
+        run("none", "office")
+    with pytest.raises(SystemExit, match="No role is called 'Welders'. Roles: accounting"):
+        run("Welders")
+    assert roles() == ("quality", "shop_floor")
+    assert "Set the business roles for 'operator' to none." in run("NONE")
+    assert roles() == ()

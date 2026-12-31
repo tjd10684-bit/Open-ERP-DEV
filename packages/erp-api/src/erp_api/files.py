@@ -65,8 +65,9 @@ from po_builder.persistence import PurchaseOrderStore
 from qms_common.database import Connection, DatabaseError, begin_write, get_database_target, open_connection
 from qms_common.document_records import INBOX_TYPES
 from qms_common.document_store import (
-    CUSTOMERS_FOLDER, DRAWINGS_FOLDER, FINANCE_FOLDER, INBOX_FOLDER, INSPECTION_PLAN_FOLDER, JOBS_FOLDER,
-    MATERIAL_CERTS_FOLDER, MAX_DOCUMENT_BYTES, PRODUCTION_FOLDER, PROGRAMS_FOLDER, RECYCLE_FOLDER_NAME, TEMPLATES_FOLDER,
+    CUSTOMERS_FOLDER, DOCUMENT_PACKETS_FOLDER, DRAWINGS_FOLDER, FINANCE_FOLDER, INBOX_FOLDER, INSPECTION_PLAN_FOLDER,
+    JOBS_FOLDER, MATERIAL_CERTS_FOLDER, MAX_DOCUMENT_BYTES, PRODUCTION_FOLDER, PROGRAMS_FOLDER, RECYCLE_FOLDER_NAME,
+    TEMPLATES_FOLDER,
     DocumentRootNotConfigured, DocumentRootUnavailable, DocumentStoreError, current_document_root, ensure_folder,
     FolderTag, file_sha256, is_document_root, is_system_file, list_documents, move_to_recycle, publish_staged, purge_recycle,
     read_folder_tag, read_root_marker, rename_no_overwrite, safe_file_name, sanitize_component, to_absolute,
@@ -88,6 +89,7 @@ logger = logging.getLogger(__name__)
 
 MAX_FILE_BYTES = MAX_DOCUMENT_BYTES
 EMPLOYEES_FOLDER = "500 EMPLOYEES"
+SHOP_FLOOR_PACKETS = "SHOP FLOOR"
 # Where a shop keeps its SQLite database, backups and drafts when they sit inside the document folder.
 DATABASE_FOLDER = "000 DATABASE"
 _DATABASE_SUFFIXES = tuple(
@@ -111,7 +113,8 @@ class Area:
     """Who may use one part of the document folder, by the screens (module ids) a role opens.
 
     ``read`` of None means every business role. Write is adding files, sending back changes and
-    making folders; manage is renaming, moving and deleting.
+    making folders; manage is renaming, moving and deleting. Files cannot be redacted, so both the
+    area and the screen granting access must be safe for a person without Prices.
     """
 
     name: str
@@ -119,10 +122,13 @@ class Area:
     write: frozenset[str] = frozenset()
     manage: frozenset[str] = frozenset()
     audit_downloads: bool = False
+    price_free: bool = False
 
     def allows(self, role: accounts.AccessRole, level: str) -> bool:
+        if not self.price_free and not role.sees_prices:
+            return False
         screens = {READ: self.read, WRITE: self.write, MANAGE: self.manage}[level]
-        return screens is None or any(role.allows(screen) for screen in screens)
+        return screens is None or any(server_routes.can_open_screen(role, screen) for screen in screens)
 
 
 def _on(*screens: str) -> frozenset[str]:
@@ -135,25 +141,26 @@ _FINANCE = _on(FINANCE, EXPENSES)
 
 OFFICE_FILES = Area("office files", _OFFICE, _OFFICE, _OFFICE)
 SALES_FILES = Area("Sales files", _on(SALES), _on(SALES), _on(SALES), audit_downloads=True)
-DRAWINGS = Area("drawings", _PART_READERS, _on(PART_BUILDER), _on(PART_BUILDER))
+DRAWINGS = Area("drawings", _PART_READERS, _on(PART_BUILDER), _on(PART_BUILDER), price_free=True)
 # Quality Builder saves plans, ballooned drawings and inspection records; machinists send back programs.
-PART_FILES = Area("part files", _PART_READERS, _on(PART_BUILDER, QUALITY, JOBS), _on(PART_BUILDER))
+PART_FILES = Area("part files", _PART_READERS, _on(PART_BUILDER, QUALITY, JOBS), _on(PART_BUILDER), price_free=True)
+TRAVELER_PACKETS = Area("traveler packets", PART_FILES.read, PART_FILES.write, PART_FILES.manage)
 PRICING = Area("pricing analyses", _on(CRYSTAL_BALL, QUOTES), _on(CRYSTAL_BALL), _on(CRYSTAL_BALL))
 QUOTE_FILES = Area("quotes", _on(QUOTES), _on(QUOTES), _on(QUOTES))
 ORDER_FILES = Area("orders", _on(ORDERS, INVOICES), _on(ORDERS), _on(ORDERS))
 INVOICE_FILES = Area("invoices", _on(INVOICES), _on(INVOICES), _on(INVOICES))
 # Certificates change only through their own screens, which check and record each file.
-MATERIAL_CERTS = Area("material certificates", _on(CERTS, QUALITY, JOBS, PLANNER))
+MATERIAL_CERTS = Area("material certificates", _on(CERTS, QUALITY, JOBS, PLANNER), price_free=True)
 # Material tags are made from a certificate (in a Labels folder beside it) and can be made again.
-MATERIAL_LABELS = Area("material labels", _on(CERTS, QUALITY, JOBS, PLANNER), _on(CERTS), _on(CERTS))
-CALIBRATION_CERTS = Area("calibration certificates", _on(METROLOGY, QUALITY))
-QUALITY_FILES = Area("quality files", _on(METROLOGY, QUALITY), _on(METROLOGY), _on(METROLOGY))
+MATERIAL_LABELS = Area("material labels", _on(CERTS, QUALITY, JOBS, PLANNER), _on(CERTS), _on(CERTS), price_free=True)
+CALIBRATION_CERTS = Area("calibration certificates", _on(METROLOGY, QUALITY), price_free=True)
+QUALITY_FILES = Area("quality files", _on(METROLOGY, QUALITY), _on(METROLOGY), _on(METROLOGY), price_free=True)
 FINANCE_FILES = Area("finance files", _FINANCE, _FINANCE, _FINANCE, audit_downloads=True)
 EMPLOYEE_FILES = Area("employee files", _on(EMPLOYEES), _on(EMPLOYEES), _on(EMPLOYEES), audit_downloads=True)
 MATERIAL_PLANS = Area("material plans", _on(PLANNER), _on(PLANNER), _on(PLANNER))
 TOOL_SHEETS = Area("tool build sheets", _on(TOOLING, JOBS), _on(TOOLING), _on(TOOLING))
 PRODUCTION_FILES = Area("production files", _on(PLANNER, TOOLING), _on(PLANNER, TOOLING), _on(PLANNER, TOOLING))
-TEMPLATES = Area("templates", None, _on(ADMIN), _on(ADMIN))
+TEMPLATES = Area("templates", None, _on(ADMIN), _on(ADMIN), price_free=True)
 
 
 def _key(name: str) -> str:
@@ -162,6 +169,7 @@ def _key(name: str) -> str:
 
 
 _PART_SECTIONS = {_key("PARTS"), _key(INSPECTION_PLAN_FOLDER)}
+_PACKETS = _key(DOCUMENT_PACKETS_FOLDER)
 _REVISION_FOLDERS = {_key(name) for name in (DRAWINGS_FOLDER, PROGRAMS_FOLDER, INSPECTION_PLAN_FOLDER, JOBS_FOLDER)}
 _CUSTOMER_SECTIONS = {_key("QUOTES"): QUOTE_FILES, _key("ORDERS"): ORDER_FILES, _key("INVOICES"): INVOICE_FILES}
 _PRODUCTION_SECTIONS = {_key("MATERIAL PLANS"): MATERIAL_PLANS, _key("TOOL BUILD SHEETS"): TOOL_SHEETS}
@@ -179,7 +187,14 @@ def area_for(parts: Sequence[str]) -> Area:
         customer_section = names[2] if len(names) > 2 else ""
         if customer_section in _PART_SECTIONS:
             first = next((name for name in names[3:] if name in _REVISION_FOLDERS), None)
-            return DRAWINGS if first == _key(DRAWINGS_FOLDER) else PART_FILES
+            if first == _key(DRAWINGS_FOLDER):
+                return DRAWINGS
+            # Existing packets can include quotes and orders. Only the separately filed shop
+            # copies were gathered with the price-free file rules.
+            for parent, child in zip(names[3:], names[4:]):
+                if parent == _PACKETS and child != _key(SHOP_FLOOR_PACKETS):
+                    return TRAVELER_PACKETS
+            return PART_FILES
         return _CUSTOMER_SECTIONS.get(customer_section, OFFICE_FILES)
     if top == _key(MATERIAL_CERTS_FOLDER):
         return MATERIAL_LABELS if _key(LABELS_FOLDER) in names[1:] else MATERIAL_CERTS
@@ -881,7 +896,7 @@ def register(app: FastAPI, *, server: bool) -> None:
 
     def inbox_role(request: Request) -> accounts.AccessRole | None:
         role = role_of(request)
-        if role is not None and not all(role.allows(screen) for screen in INBOX_SCREENS):
+        if role is not None and not all(server_routes.can_open_screen(role, screen) for screen in INBOX_SCREENS):
             raise HTTPException(403, _detail("forbidden", INBOX_NEEDS_SCREENS))
         return role
 

@@ -26,6 +26,16 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Standard, editable roles (unreleased, 2026-12-31; [ADR 0030](./docs/adr/0030-standard-editable-roles.md)).**
+  11 role templates in one role list shared by desktop sign-in and server accounts; shops change
+  them or add their own (Qt Users & Permissions **Roles** tab, Server Accounts **Edit Roles...**).
+  People may hold several roles. New permissions Prices, Make changes and Everyone's time are
+  enforced on the server, which refuses routes without a no-price view (`NEEDS_PRICES`).
+  **API contract 2:** update the server and every desktop together; this desktop asks for a server
+  update on the training server (contract 1), and the new server tells older desktops to update. The install guide's HTTPS
+  check now uses `/v1/compatibility`. Upgrades: access schema 2, `erp_auth` schema 5.
+  Open choices are listed in the ADR (Office keeps own-time only).
+
 - **Training refresh activated (2026-12-30, 0.4.9).** Google Drive SQLite remains
   the only source of shop work. The training API and local backup now use a matching
   copy of the database and current documents, excluding old automatic backups.
@@ -1266,6 +1276,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
       account list now includes role and employee (`erp_api.accounts.change_role`,
       `change_employee`, `reset_password`). Setup-only administrators still cannot hand out
       access. Tested on a disposable PostgreSQL 17 cluster, not the shop server.
+      (Since ADR 0030 accounts hold several shared roles: `PUT /v1/auth/accounts/{id}/roles`.)
   11. **Server/desktop version check (owner-requested 2026-12-23), after 0.4.5.** The
       handshake already compares `API_VERSION` (`erp_api/app.py`) with the desktop's
       (`master_front_end/workspace_connection.py`, `workspace_startup.py`), but it has been `"1"`

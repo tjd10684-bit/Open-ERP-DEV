@@ -504,12 +504,20 @@ module; `module_registry` jump helpers stop there, and Master Schedule receives 
 callbacks for permitted modules plus `limited=True` (Calendar and Board tabs only) unless the
 `master_schedule_full` permission is granted. Time Tracker opens as
 `TimeTrackerFrame(parent, employee_id=access.own_time_only)`: locked to the signed-in employee
-(employee box disabled, other people's drafts refused) unless they have `access_admin`.
+(employee box disabled, other people's drafts refused) unless one of their roles has
+`all_employees` (Everyone's time).
 
 Tables (`access_settings`, `access_roles`, `access_role_permissions`, `access_employee_roles`,
-`access_employee_overrides`; schema version `access` 1) live in each database and are in the
-recovery export as `access.json` (optional for older snapshots). Default roles Admin, Office and
-Shop Floor are seeded once. **Database > Users & Permissions...** ([access_dialog.py](./src/master_front_end/access_dialog.py))
+`access_employee_overrides`; schema version `access` 2) live in each database and are in the
+recovery export as `access.json` (optional for older snapshots). An employee can hold several
+roles and gets everything any of them allows. The 11 role templates (`access.ROLE_TEMPLATES`:
+Admin, Office, Shop Floor, Estimating & Sales, Production Supervisor, Quality, Accounting,
+Engineering / Programming, Shipping & Receiving, Human Resources, Auditor) are seeded once, and
+server accounts share the same roles ([ADR 0030](../../docs/adr/0030-standard-editable-roles.md)).
+Upgrading from version 1 keeps each person's role and adds Make changes to every role, Prices to
+roles with the full Master Schedule and Everyone's time to roles with `access_admin`, then adds
+any template whose name is still free. The frozen Tk dialog gives one role per employee and
+replaces the roles of anyone it changes. **Database > Users & Permissions...** ([access_dialog.py](./src/master_front_end/access_dialog.py))
 edits them; saving with sign-in on requires at least one active numbered employee with
 `access_admin`. Changes apply at the next sign-in. A new module is not added to existing roles
 automatically. This is a convenience guard, not security.

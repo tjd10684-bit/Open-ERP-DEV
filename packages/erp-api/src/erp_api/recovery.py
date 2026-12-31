@@ -55,7 +55,9 @@ from qms_common.record_folders import ensure_schema as ensure_record_folder_sche
 from qms_common.document_cleanup import ensure_schema as ensure_cleanup_schema
 from qms_common.company_profile import ensure_schema as ensure_company_profile_schema
 from qms_common.inflation import CPI_TABLES, ensure_schema as ensure_cpi_schema, validate_restored_cpi
-from .access import TABLES as ACCESS_TABLES, ensure_schema as ensure_access_schema
+from .access import (
+    TABLES as ACCESS_TABLES, ensure_schema as ensure_access_schema, upgrade_roles as upgrade_access_roles,
+)
 
 
 FINANCE_EXPORT_TABLES = (
@@ -570,6 +572,9 @@ def restore_database_from_exports(target: Path, export_folder: Path) -> Path:
             ensure_source_mappings(connection)
             # Older snapshots predate customer links; derive them from the restored names.
             backfill_customer_links(connection)
+            if "access" in exports:
+                # Snapshots taken before roles had the version 2 permissions get them now.
+                upgrade_access_roles(connection)
             foreign_key_errors = connection.execute("PRAGMA foreign_key_check").fetchall()
             if foreign_key_errors:
                 raise DatabaseError(

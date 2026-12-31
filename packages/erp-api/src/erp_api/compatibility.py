@@ -17,8 +17,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-CONTRACT = 1
-OLDEST_CLIENT_CONTRACT = 1
+CONTRACT = 2
+OLDEST_CLIENT_CONTRACT = 2
 CONTRACT_HEADER = "X-Open-ERP-Contract"
 RELEASE_HEADER = "X-Open-ERP-Release"
 COMPATIBILITY_PATH = "/v1/compatibility"

@@ -11,7 +11,6 @@ from time import monotonic
 from typing import TypeVar
 from weakref import WeakKeyDictionary, WeakSet
 
-from erp_api.access import BUILT_IN_ROLE_IDS
 from erp_api.client import AccountSummary, ApiError, UserSessionSummary, server_origin
 from erp_api.maintenance_client import RemoteBackups
 from qms_common.database import DatabaseError
@@ -20,7 +19,7 @@ from qms_common.session import get_timeout_minutes
 
 from .backup_dialog import BackupSettingsDialog
 from .company_profile_dialog import CompanyProfileDialog
-from .workspace_connection import ServerProfiles, ServerSession, connect_server
+from .workspace_connection import ServerProfiles, ServerSession, connect_server, identity_roles
 
 _ERRORS = (DatabaseError, OSError, ValueError)
 _Result = TypeVar("_Result")
@@ -162,18 +161,18 @@ class ServerWorkspaceDialog:
 
     def _apply_session_identity(self, identity: dict) -> None:
         session = self.session
-        role = identity.get("role")
         if (session is None or identity.get("id") != session.account_id
                 or not isinstance(identity.get("username"), str)
-                or not isinstance(identity.get("is_admin"), bool)
-                or (role is not None and role not in BUILT_IN_ROLE_IDS)):
+                or not isinstance(identity.get("is_admin"), bool)):
             raise ApiError("The server returned an invalid session identity.")
-        if (identity["username"], identity["is_admin"], role) == (
-            session.username, session.is_admin, session.role,
+        roles, permissions = identity_roles(identity)
+        if (identity["username"], identity["is_admin"], roles, permissions) == (
+            session.username, session.is_admin, session.roles, session.permissions,
         ):
             return
         self._close_schedule()
-        self.session = replace(session, username=identity["username"], is_admin=identity["is_admin"], role=role)
+        self.session = replace(session, username=identity["username"], is_admin=identity["is_admin"], roles=roles,
+                               permissions=permissions)
         self._show_setup(self.session)
 
     def _cancel_session_check(self) -> None:
@@ -267,7 +266,7 @@ class ServerWorkspaceDialog:
         can_view_schedule = access is not None and access.module_allowed("master_schedule")
         ttk.Label(
             self.frame, text=(
-                f"Your {session.role.replace('_', ' ').title()} role can open the server-authorized "
+                f"Your roles ({session.role_names}) can open the server-authorized "
                 "Schedule, Calendar, and Board."
                 if can_view_schedule else "This account does not have access to server business screens."
             ),

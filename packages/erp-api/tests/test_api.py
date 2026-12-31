@@ -42,6 +42,7 @@ from quote_builder.persistence import QuoteStore
 from quote_builder.quote_model import Quote, QuoteLineItem, QuantityTier
 
 from erp_api.app import create_app
+from erp_api.compatibility import CONTRACT, CONTRACT_HEADER
 from erp_api.client import (
     ApiClient, ApiError, RemoteBoardStore, RemoteCertificateStore, RemoteCrystalBallStore, RemoteCustomerStore,
     RemoteFinanceStore, RemoteReconciliationStore,
@@ -329,13 +330,13 @@ def test_shared_settings_and_document_identity_use_host_database(server, sample_
 
 def test_users_and_permissions_round_trip_through_the_local_api(server, tmp_path, monkeypatch):
     from erp_api.access_client import RemoteAccessStore
-    from erp_api.access import ADMIN_ROLE, OFFICE_ROLE, SHOP_FLOOR_ROLE, AccessStore, Role
+    from erp_api.access import ADMIN_ROLE, ROLE_TEMPLATES, AccessStore, Role
 
     monkeypatch.setattr(suite_database, "_database_path", create_database_file(tmp_path / "access.sqlite3"))
     admin = EmployeeStore.save(Employee(name="Avery Admin", employee_number="100"))
     store = RemoteAccessStore(ApiClient(server.base_url, server.token))
     config = store.load()
-    assert {role.role_id for role in config.roles} == {ADMIN_ROLE, OFFICE_ROLE, SHOP_FLOOR_ROLE}
+    assert {role.role_id for role in config.roles} == {template.role_id for template in ROLE_TEMPLATES}
 
     # Turning sign-in on without an administrator would lock everyone out, so the host refuses it.
     config.enabled = True
@@ -343,12 +344,12 @@ def test_users_and_permissions_round_trip_through_the_local_api(server, tmp_path
         store.save(config)
     assert not AccessStore.load().enabled
 
-    config.employee_roles[admin] = ADMIN_ROLE
+    config.employee_roles[admin] = {ADMIN_ROLE}
     config.overrides[admin] = {"finance": False}
     config.roles.append(Role("Inspectors", {"inspection_front_end"}))
     store.save(config)
     saved = AccessStore.load()
-    assert saved.enabled and saved.employee_roles == {admin: ADMIN_ROLE}
+    assert saved.enabled and saved.employee_roles == {admin: {ADMIN_ROLE}}
     assert "finance" not in saved.permissions_for(admin)
     assert store.load() == saved
     config.roles.append(Role("inspectors"))
@@ -812,6 +813,7 @@ def test_schedule_comment_api_rejects_missing_line(server, sample_invoice):
         server.base_url + "/v1/master-schedule/rows/missing-line/comment",
         data=b'{"comment":"test"}',
         headers={
+            CONTRACT_HEADER: str(CONTRACT),
             "Authorization": f"Bearer {server.token}",
             "Content-Type": "application/json",
         },
@@ -2370,7 +2372,7 @@ def test_wrong_token_is_rejected(server):
 def test_unexpected_host_header_is_rejected(server):
     request = Request(
         server.base_url + "/health",
-        headers={"Authorization": f"Bearer {server.token}", "Host": "attacker.example"},
+        headers={CONTRACT_HEADER: str(CONTRACT), "Authorization": f"Bearer {server.token}", "Host": "attacker.example"},
     )
     with pytest.raises(HTTPError) as error:
         urlopen(request, timeout=5)

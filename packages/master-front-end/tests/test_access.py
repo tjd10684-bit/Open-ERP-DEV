@@ -1,5 +1,6 @@
 """Employee-number sign-in, module permissions and the Shop Floor view."""
 
+import sqlite3
 import tkinter as tk
 from tkinter import messagebox
 
@@ -54,8 +55,8 @@ def _setup(enabled=True):
     }
     config = AccessStore.load()
     config.enabled = enabled
-    config.employee_roles = {ids["ann"]: ADMIN_ROLE, ids["sam"]: SHOP_FLOOR_ROLE, ids["olive"]: OFFICE_ROLE,
-                             ids["ida"]: ADMIN_ROLE}
+    config.employee_roles = {ids["ann"]: {ADMIN_ROLE}, ids["sam"]: {SHOP_FLOOR_ROLE}, ids["olive"]: {OFFICE_ROLE},
+                             ids["ida"]: {ADMIN_ROLE}}
     AccessStore.save(config)
     return ids
 
@@ -85,15 +86,64 @@ def test_database_without_sign_in_opens_fully(isolated_database):
 def test_default_roles_are_seeded_once():
     config = AccessStore.load()
     names = {role.role_id: role.name for role in config.roles}
-    assert names == {ADMIN_ROLE: "Admin", OFFICE_ROLE: "Office", SHOP_FLOOR_ROLE: "Shop Floor"}
+    assert names == {template.role_id: template.name for template in access_module.ROLE_TEMPLATES}
+    assert (names[ADMIN_ROLE], names[OFFICE_ROLE], names[SHOP_FLOOR_ROLE]) == ("Admin", "Office", "Shop Floor")
     office = config.role(OFFICE_ROLE)
     assert SCHEDULE_FULL_PERMISSION in office.permissions and ADMIN_PERMISSION not in office.permissions
     assert config.role(SHOP_FLOOR_ROLE).permissions == {
-        "master_schedule", "inspection_front_end", "job_traveler", "time_tracker",
+        "master_schedule", "inspection_front_end", "job_traveler", "time_tracker", "make_changes",
     }
     config.roles = [role for role in config.roles if role.role_id != OFFICE_ROLE]
     AccessStore.save(config)
     assert OFFICE_ROLE not in {role.role_id for role in AccessStore.load().roles}
+
+
+def test_version_1_roles_upgrade_to_several_roles_and_keep_what_they_allowed(isolated_database):
+    ann, sam, quinn = _employee("Ann Admin", "100"), _employee("Sam Shop", "200"), _employee("Quinn Check", "300")
+    screens = sorted(entry.module_id for entry in access_module.MODULES)
+    old_roles = {
+        ADMIN_ROLE: ("Admin", [*screens, SCHEDULE_FULL_PERMISSION, ADMIN_PERMISSION]),
+        OFFICE_ROLE: ("Office", [*screens, SCHEDULE_FULL_PERMISSION]),
+        SHOP_FLOOR_ROLE: ("Shop Floor", ["master_schedule", "inspection_front_end", "job_traveler", "time_tracker"]),
+        "qc": ("Quality", ["inspection_front_end"]),  # the shop's own role, named like a new template
+    }
+    with sqlite3.connect(isolated_database) as connection:
+        connection.executescript("""
+            CREATE TABLE access_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE access_roles (id TEXT PRIMARY KEY, name TEXT NOT NULL CHECK (length(trim(name)) > 0));
+            CREATE UNIQUE INDEX access_roles_name_idx ON access_roles (name COLLATE NOCASE);
+            CREATE TABLE access_role_permissions
+                (role_id TEXT NOT NULL, permission TEXT NOT NULL, PRIMARY KEY (role_id, permission));
+            CREATE TABLE access_employee_roles (employee_id TEXT PRIMARY KEY, role_id TEXT NOT NULL);
+            INSERT INTO access_settings VALUES ('roles_seeded', '1'), ('sign_in_enabled', '1');
+            INSERT INTO schema_migrations VALUES ('access', 1, '2026-01-01');
+        """)
+        for role_id, (name, permissions) in old_roles.items():
+            connection.execute("INSERT INTO access_roles VALUES (?, ?)", (role_id, name))
+            connection.executemany("INSERT INTO access_role_permissions VALUES (?, ?)",
+                                   [(role_id, permission) for permission in permissions])
+        connection.executemany("INSERT INTO access_employee_roles VALUES (?, ?)",
+                               [(ann, ADMIN_ROLE), (sam, SHOP_FLOOR_ROLE), (quinn, "qc")])
+
+    config = AccessStore.load()
+    assert config.enabled and config.employee_roles == {ann: {ADMIN_ROLE}, sam: {SHOP_FLOOR_ROLE}, quinn: {"qc"}}
+    # Everyone keeps what they had; the new permissions follow what each role already allowed.
+    added = {role.role_id: role.permissions - set(old_roles[role.role_id][1])
+             for role in config.roles if role.role_id in old_roles}
+    assert added == {
+        ADMIN_ROLE: {"make_changes", "see_prices", "all_employees"}, OFFICE_ROLE: {"make_changes", "see_prices"},
+        SHOP_FLOOR_ROLE: {"make_changes"}, "qc": {"make_changes"},
+    }
+    # The new templates arrive once, except one whose name the shop already uses.
+    templates = {template.role_id for template in access_module.ROLE_TEMPLATES}
+    assert {role.role_id for role in config.roles} == templates - {"quality"} | {"qc"}
+    config.roles = [role for role in config.roles if role.role_id != "auditor"]
+    config.employee_roles[sam] = {SHOP_FLOOR_ROLE, "hr"}
+    AccessStore.save(config)
+    again = AccessStore.load()
+    assert "auditor" not in {role.role_id for role in again.roles}
+    assert again.employee_roles[sam] == {SHOP_FLOOR_ROLE, "hr"}
+    assert sign_in(isolated_database, "200").module_allowed("employee_registry")
 
 
 def test_sign_in_checks_number_role_and_active(isolated_database):
@@ -121,14 +171,14 @@ def test_employee_overrides_add_and_remove_modules(isolated_database):
 def test_lockout_guard_and_missing_admin_fallback(isolated_database):
     ids = _setup()
     config = AccessStore.load()
-    config.employee_roles[ids["ann"]] = OFFICE_ROLE
+    config.employee_roles[ids["ann"]] = {OFFICE_ROLE}
     with pytest.raises(ValueError, match="Users & Permissions access"):
         AccessStore.save(config)
     config.enabled = False
     AccessStore.save(config)  # allowed while sign-in is off
 
     config.enabled = True
-    config.employee_roles[ids["ann"]] = ADMIN_ROLE
+    config.employee_roles[ids["ann"]] = {ADMIN_ROLE}
     AccessStore.save(config)
     # The only admin later leaves; opening fully beats locking everyone out.
     EmployeeStore.save(Employee(name="Ann Admin", employee_number="100", active=False, entity_id=ids["ann"]))
@@ -278,8 +328,8 @@ def test_recovery_restores_permissions(isolated_database, tmp_path):
     assert sign_in(target, "200").employee_name == "Sam Shop"
     database.configure_database(target)
     restored = AccessStore.load()
-    assert restored.enabled and restored.employee_roles[ids["sam"]] == SHOP_FLOOR_ROLE
-    assert {role.role_id for role in restored.roles} == {ADMIN_ROLE, OFFICE_ROLE, SHOP_FLOOR_ROLE}
+    assert restored.enabled and restored.employee_roles[ids["sam"]] == {SHOP_FLOOR_ROLE}
+    assert {role.role_id for role in restored.roles} == {template.role_id for template in access_module.ROLE_TEMPLATES}
 
 
 def test_users_and_permissions_dialog_saves_role_and_override(isolated_database, root, messages, monkeypatch):

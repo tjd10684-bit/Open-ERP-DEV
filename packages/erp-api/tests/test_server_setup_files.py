@@ -6,7 +6,6 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
-from erp_api import accounts
 from qms_common import inflation
 from qms_common.database import open_connection
 from quote_builder.margin import MarginLimits
@@ -37,7 +36,7 @@ def _new_entries(owner, before):
 def test_shop_wide_settings_and_folder_cleanup_are_for_the_admin_role(auth_api_url):
     url = auth_api_url
     owner, shop, office = shop_and_office(url)
-    boss, _ = role_client(url, owner, "boss", accounts.AccessRole.ADMIN)
+    boss, _ = role_client(url, owner, "boss", "admin")
 
     # Every role reads the idle timeout its desktop locks after, and the Schedule's To Do settings.
     for client in (shop, office, boss):
@@ -78,7 +77,7 @@ def test_cpi_update_records_the_signed_in_person(auth_api_url, monkeypatch):
     monkeypatch.setattr(inflation, "_refresh_state", None)
     url = auth_api_url
     owner, _shop, _office = shop_and_office(url)
-    boss, _ = role_client(url, owner, "boss", accounts.AccessRole.ADMIN)
+    boss, _ = role_client(url, owner, "boss", "admin")
     year = date.today().year - 1
     before = owner.auth_audit_history()
 
@@ -98,7 +97,7 @@ def test_cpi_update_records_the_signed_in_person(auth_api_url, monkeypatch):
 def test_restore_permissions_and_the_document_folder_setting_stay_on_the_server_pc(auth_api_url):
     url = auth_api_url
     owner, _shop, _office = shop_and_office(url)
-    boss, _ = role_client(url, owner, "boss", accounts.AccessRole.ADMIN)
+    boss, _ = role_client(url, owner, "boss", "admin")
     for client in (owner, boss):
         for method, path, status in (
             ("PUT", "/v1/settings/document-root", 405),

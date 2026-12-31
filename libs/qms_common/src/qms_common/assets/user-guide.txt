@@ -72,19 +72,25 @@ and password issued for your account, not your employee number. Only the
 server URL, workspace ID and the certificate from a connection code are
 remembered on this PC. Administrators can set up the company profile, check
 shared documents, test backups and manage accounts.
-If an administrator gives your account a role (Shop Floor, Office or Admin,
-the same roles as local sign-in), Open ERP opens the screens the server offers
-for that role. Office and Admin get every screen, including the full Master
-Schedule with Blankets, Quotes and payments. Shop Floor gets Job Builder,
-Quality Builder and the Master Schedule's Calendar and Board, with prices,
-costs, contact details, invoice details and comments left blank. Time Tracker
+If an administrator gives your account roles (the same role list as local
+sign-in; see Signing in and permissions), Open ERP opens the screens the server
+offers for them. With several roles you get everything any of them allows.
+Without Prices, costs and contact details, those fields are left blank. The
+server blocks screens and documents that can't hide them, including tool build
+sheets with possible costs. Traveler packets made without Prices are kept in
+DOCUMENT PACKETS > SHOP FLOOR, separate from packets that may contain quotes
+or orders. Without Make changes you can look but not save.
+Shop Floor, for example, gets Job Builder, Quality Builder and the Master
+Schedule's Calendar and Board, with prices, costs, contact details, invoice
+details and comments left blank. Time Tracker
 needs your account linked to your employee record (Server Accounts or the server PC); you then
-see only your own time (the Admin role sees everyone's). Closing or reopening a
-Finance month records the person signed in, and only the Admin role can reopen
-one. Bank statement files are copied to the server when you import them. The
+see only your own time unless one of your roles has Everyone's time. Closing or
+reopening a Finance month records the person signed in, and only a role with
+Users & Permissions can reopen one. Bank statement files are copied to the server when you import them. The
 server checks every request and records every saved change.
 On the Database menu, Session Timeout, To Do Settings, Margin Colors, Folder
-Cleanup and the CPI update need the Admin role; Create Recovery Snapshot Now,
+Cleanup and the CPI update need a role with Users & Permissions (Admin has
+it); Create Recovery Snapshot Now,
 Backup Settings, Backup Status and Server Accounts need a setup administrator. Restore
 snapshots on the server PC. Document Folder only finds the folder the server PC
 set up; it cannot set one up, rename it or change it. The file lists (Part
@@ -112,11 +118,12 @@ In Qt, the shortcuts at the bottom of the sidebar open the same tools as the
 Database and Help menus. Close the tool to return to the page you were using.
 Local administrators see both groups. On a private server:
 
-  * Administration is for the Admin business role. Use it for document tools,
+  * Administration is for business roles with Users & Permissions, such as
+    Admin. Use it for document tools,
     Session Timeout, To Do Settings and Margin Colors. Changing Company Profile
     still requires setup administrator access.
   * IT & Systems is for setup administrators. Use it for Server Accounts,
-    backups, updates and troubleshooting. A setup administrator with No role
+    backups, updates and troubleshooting. A setup administrator with no roles
     can sign in here without opening any business screens. If an older server
     cannot report the idle timeout, the desktop warns you and locks this
     IT-only session after five idle minutes.
@@ -124,7 +131,7 @@ Local administrators see both groups. On a private server:
     role does not remove setup access. Use Turn Off to disable the account.
 
 Server Accounts (Database menu, server setup administrators) lists everyone who
-can sign in, with their role, linked employee and whether the account is on.
+can sign in, with their roles, linked employee and whether the account is on.
 New Account... creates a sign-in; give the person the password yourself. Turn
 Off stops an account signing in (it keeps its history). Reset Password... sets
 a new one and signs the person out everywhere. Signed In Now shows who is
@@ -137,12 +144,16 @@ Connection Code... shows the code a new PC pastes to add the server, checked
 first the way that PC will check it. Send it yourself, by email or message. It
 isn't a password; it changes only if the server's address or the shop's
 certificate authority changes.
-A setup administrator who also has the Admin role can also give, change or
-remove roles (Change Role...), link an account to its employee (Link
+A setup administrator who also has a role with Users & Permissions (such as
+Admin) can also give, change or remove roles (Give Roles...), change what each
+role includes or add the shop's own roles (Edit Roles..., the same editor as
+the Roles tab in Users & Permissions), link an account to its employee (Link
 Employee...) and reset the password of someone with a role; each asks for your
-own password, and a wrong one counts like a failed sign-in. Giving a role also
-sets a new password for that person, so only they can use the account. Change
-your own role or password on the server PC. If the server cannot
+own password, and a wrong one counts like a failed sign-in. Giving roles also
+sets a new password for that person, so only they can use the account. Editing
+roles signs out everyone holding a changed role. A role someone holds can't be
+deleted, and you must keep Users & Permissions in one of your own roles. Change
+your own roles or password on the server PC. If the server cannot
 audit a settings change or a new snapshot, it does not save the change or keep
 the new snapshot.
 
@@ -347,17 +358,22 @@ lists only the modules you may use; links to other modules say you don't have ac
 
 Database > Users & Permissions... (administrators only; everyone while sign-in is
 off) turns sign-in on and sets who sees what:
-  Employees tab - pick each person's role. Allow or Deny changes one module for that
-    person only; Role default follows the role. Result shows what they will get.
-  Roles tab - Add, Rename or Delete roles and Include/Exclude modules
-    (double-click a row to switch it). Default roles: Admin (everything), Office
-    (everything except Users & Permissions) and Shop Floor (Job Builder, Quality
-    Builder, Master Schedule Calendar and Board, Time Tracker).
+  Employees tab - tick each person's roles (Qt; the older Tk window picks one).
+    With several roles a person gets everything any of them allows. Allow or
+    Deny changes one module for that person only; Role default follows the
+    roles. Result shows what they will get.
+  Roles tab - Add, Rename or Delete roles, or start one From Template..., and
+    tick what each includes: modules plus Prices, costs and contact details,
+    Make changes, Everyone's time and Users & Permissions. The starting roles
+    are Admin, Office, Shop Floor, Estimating & Sales, Production Supervisor,
+    Quality, Accounting, Engineering / Programming, Shipping & Receiving, Human
+    Resources and Auditor (view only); change them to fit the shop. A private
+    server uses the same role list (Server Accounts > Edit Roles...).
 "Master Schedule - Calendar and Board tabs" alone hides the Schedule, Blankets and
 Quotes tabs, prices, the Billing filter and billing actions; add "Schedule and Blankets
 tabs" for the full Master Schedule. Employee numbers come from Employee Registry.
-Time Tracker shows only the signed-in person's own time; only people with Users &
-Permissions access can pick another employee and see or edit their time.
+Time Tracker shows only the signed-in person's own time; only people with a role
+that has Everyone's time can pick another employee and see or edit their time.
 Save refuses to leave nobody with Users & Permissions access while sign-in is on.
 If the last such person is later made inactive, the database opens for everyone
 until an administrator is set again.
@@ -797,7 +813,7 @@ quotes, PO or invoice lines, jobs, Crystal Ball, material plans or workbooks in
 its folder use it, the message lists them and offers Mark Obsolete instead.
 Otherwise type DELETE. A recovery snapshot is taken first and document folders
 are kept (Database > Folder Cleanup... can remove them later). Folder Cleanup
-is for the Admin role. It lists folders of deleted parts, which can be deleted,
+is for roles with Users & Permissions. It lists folders of deleted parts, which can be deleted,
 and part folders with no saved record, which can only be flagged ORPHANED for
 review. Show Contents... lists up to 100 files. The server checks the whole
 folder again before deleting or flagging it. If anything changed, refresh and
@@ -1469,7 +1485,7 @@ under <document root>\800 TEMPLATES\INSPECTION IMAGES, not a part's folder.
 Select Stock Image browses and previews images. Upload Stock Image copies into
 the library root or a category subfolder you choose, without overwriting existing
 files or changing the original. In Qt, choose "." for the library itself.
-On a server only the Admin role can upload stock images.
+On a server only a role with Users & Permissions can upload stock images.
 Uploads are available to all parts immediately, but do not assign an image to a
 characteristic. Qt uses the workspace's library without a shared drive. In the
 standalone screen, Open Library Folder opens the location in the file manager.

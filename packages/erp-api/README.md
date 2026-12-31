@@ -87,7 +87,7 @@ piece in general terms, with Windows examples.
    Company Profile, Document Folder and Backup Settings, and **Server Accounts...** creates
    more accounts and shows the connection code for other PCs (see
    [Server account setup and recovery](#server-account-setup-and-recovery)). Accounts
-   assigned a business role on the host can open the screens described in
+   given business roles can open the screens described in
    [What the server workspace opens](#what-the-server-workspace-opens).
 5. To initialize or locate the shared folder, run this on the API host with its workspace
    configuration, then check **Shared Documents** in the desktop:
@@ -132,14 +132,15 @@ Follow the [owner export procedure](../../docs/postgresql-server.md#owner-export
   in (with Sign Out Selected), the audit history and, under **Connection Code...**, the code
   new PCs use to add the server. `auth_admin` creates only the first
   administrator.
-- An **owner-level** administrator (a setup administrator who also has the Admin business role)
-  can also give, change or remove other accounts' roles, link any account to an active employee
-  and reset role holders' passwords from the desktop. Each such request carries the
-  administrator's own password (`confirm_password`): a wrong one counts against the account's
-  sign-in limit (a right one does not), and the change is recorded in the audit history under
-  that person. Giving a role sets a fresh password for that account, as on the host, so whoever
-  created it cannot keep using it; it signs the account out everywhere. Your own role and
-  password stay on the server PC. Linking an employee signs the account out of its other
+- An **owner-level** administrator (a setup administrator who also has a role with Users &
+  Permissions, such as Admin) can also give, change or remove other accounts' roles, change what
+  each role includes (**Edit Roles...**), link any account to an active employee and reset role
+  holders' passwords from the desktop. Each such request carries the administrator's own
+  password (`confirm_password`): a wrong one counts against the account's sign-in limit (a right
+  one does not), and the change is recorded in the audit history under that person. Giving roles
+  sets a fresh password for that account, as on the host, so whoever created it cannot keep
+  using it; it signs the account out everywhere. Your own roles and password stay on the server
+  PC. Linking an employee signs the account out of its other
   sessions.
   The API refuses to disable the last active administrator. Disabling an account does not
   change Employee Registry records.
@@ -152,28 +153,36 @@ Follow the [owner export procedure](../../docs/postgresql-server.md#owner-export
   60-second window, including successful attempts. Limits are shared by API workers using
   the workspace database. A throttled request returns `429` with `Retry-After` in seconds.
 
-### Grant a business role
+### Grant business roles
 
-Server accounts use the same built-in roles as desktop sign-in: Shop Floor, Office, and Admin.
-Use an already initialized test workspace with schedule data. On the trusted API host, confirm
-the database shown by the command and enter the username of an existing server account:
+Server accounts and desktop sign-in share one list of roles, kept in the workspace database
+([ADR 0030](../../docs/adr/0030-standard-editable-roles.md)). A new workspace starts with 11
+templates: Admin, Office, Shop Floor, Estimating & Sales, Production Supervisor, Quality,
+Accounting, Engineering / Programming, Shipping & Receiving, Human Resources and Auditor (view
+only). The shop can change what any role includes, rename or delete it, and add its own. A
+person can hold several roles and gets everything any of them allows.
+
+On the trusted API host, confirm the database shown by the command and enter the username of an
+existing server account. Give a role id or name; repeat `--role` for several roles:
 
 ```powershell
 python -m erp_api.auth_admin --role shop_floor
-python -m erp_api.auth_admin --role office
+python -m erp_api.auth_admin --role "Shop Floor" --role quality
 python -m erp_api.auth_admin --role admin
 python -m erp_api.auth_admin --role none
 ```
 
-The Admin role is business access only; it does not make an account a setup administrator, and
+`none` on its own removes every role; an unknown name lists the roles there are. The Admin role
+is business access only; it does not make an account a setup administrator, and
 setup administrators receive no role automatically. When granting a role or resetting a role
 holder's password, set a fresh password on the host using the corresponding command; it
 invalidates previous sessions. Desktop password resets of role holders need an owner-level
 administrator who confirms with their own password, so a setup-only administrator cannot take
 over a role holder's account. An owner-level administrator can also grant roles from
 **Database > Server Accounts...** (see above). Selecting `none` removes business access,
-not setup access. Turn off the account to block sign-in. The API checks the current role
-on each request. Reopen or sign back into the desktop pilot to
+not setup access. Turn off the account to block sign-in. The API reads the account's current
+roles on each request, so a role edited on another PC applies at once; Edit Roles also signs out
+the holders of each changed role so their desktop shows the change. Reopen or sign back into the desktop pilot to
 refresh the link and preview.
 
 ### Link an account to an employee
@@ -194,32 +203,52 @@ recorded in the audit history as a host action.
 The Qt desktop opens these screens on a server workspace. The older Tk window still opens only
 its Master Schedule.
 
-| Role | Screens |
+Each role is a set of permissions: the screens it opens plus four rules the server enforces.
+
+| Permission | Without it |
 | --- | --- |
-| Office | Every screen: Contact Registry, Part Builder, Quote Builder, PO Builder, Job Builder, Invoice Builder, the full Master Schedule (Schedule, Blankets, Quotes, Calendar and Board, with payments, blanket closeout and links to jobs, invoices and quotes), Quality Builder, Material Library, Metrology Library, Employee Registry, Material Planner, Tooling Library, Crystal Ball, Expense Tracker, Finance and Sales. Time Tracker once the account is linked to an employee. |
-| Admin | The same, plus Time Tracker for every employee, Metrology's Asset Tag settings and reopening a closed Finance month. |
-| Shop Floor | Job Builder, Quality Builder, and the Master Schedule's Calendar and Board, as on the desktop. Time Tracker once the account is linked to an employee. |
+| Users & Permissions | Can't change roles or Admin-only settings. |
+| Prices, costs and contact details | Sensitive fields are sent blank. Screens and document areas not checked for price-free access are refused (403). |
+| Make changes | The role can look but not save (403 on every change). |
+| Everyone's time and quote follow-ups | Time Tracker and quote follow-ups show only the account's own. |
 
-`GET /v1/auth/me` lists them in `modules`, and the desktop offers only those. The Database
-menu's settings, document and backup commands follow the role too (see below).
+| Template | Screens and rules |
+| --- | --- |
+| Admin | Everything, including Users & Permissions, Metrology's Asset Tag settings and reopening a closed Finance month. |
+| Office | Every screen, prices and changes, but only their own time and not Users & Permissions. |
+| Shop Floor | Job Builder, Quality Builder, the Master Schedule's Calendar and Board and their own time; no prices. |
+| Estimating & Sales | Contacts, Part, Quote and PO Builder, Sales, Crystal Ball and the full Master Schedule. |
+| Production Supervisor | Jobs, inspection, Material Planner, Part Builder, tooling, certificates, gauges and everyone's time. |
+| Quality | Job and Quality Builder, Metrology Library and material certificates. |
+| Accounting | Invoices, expenses, Finance, Sales, contacts, POs, the full Master Schedule and everyone's time. |
+| Engineering / Programming | Part and Job Builder, Quality Builder, tooling, certificates and gauges. |
+| Shipping & Receiving | Job and Quality Builder, certificates and contacts (so it has prices and contact details). |
+| Human Resources | Employee Registry and everyone's time. |
+| Auditor (view only) | Every screen, price and person, but no changes. |
 
-- **Shop Floor sees no prices, costs or contact details.** PO line prices, part-build charges
-  and costs, and contact addresses, phone numbers, emails, terms and people are sent blank.
-  Schedule and board answers also omit invoice details and comments. Shop Floor can still save
-  jobs and travelers and update board progress, routing and machines.
-- **Time Tracker shows only the account's own time.** The server refuses to list, open, save or
-  delete another employee's work sessions, and an account without a linked employee gets 403
-  ("Link this account to an employee on the server PC before using Time Tracker."). The Admin
-  role sees everyone's time. Saves use the checked save (`/v1/time-sessions/{id}/checked`).
+The office-type templates also include the Master Schedule calendar and board and their own
+time. `GET /v1/auth/me` lists the account's `roles`, its combined `permissions` and the screens
+served in `modules`, and the desktop offers only those. The Database menu's settings, document
+and backup commands follow the roles too (see below).
+
+- **A role without prices sees no prices, costs or contact details.** PO line prices, part-build
+  charges and costs, and contact addresses, phone numbers, emails, terms and people are sent
+  blank. Schedule and board answers also omit invoice details and comments. Shop Floor can still
+  save jobs and travelers and update board progress, routing and machines. The server fails
+  closed: a route without a no-price view answers 403 to such a role rather than everything.
+- **Time Tracker shows only the account's own time** unless a role has everyone's time. The
+  server refuses to list, open, save or delete another employee's work sessions, and an account
+  without a linked employee gets 403 ("Link this account to an employee on the server PC before
+  using Time Tracker."). Saves use the checked save (`/v1/time-sessions/{id}/checked`).
 - **Finance records who closed or reopened a month** as the signed-in person: the linked
-  employee's name, otherwise the username, not a name typed on the PC. Only the Admin role can
+  employee's name, otherwise the username, not a name typed on the PC. Only a role with Users & Permissions can
   reopen a month. Opening balances keep the typed "Confirmed by" name, the person who checked
   the figures. Bank statement files must arrive through the upload routes
   (`/v1/finance/reconciliation/import` and `/attach-files`) so the server keeps its own copy; the
   `import_csv` and `attach_import_files` reconciliation actions, which only record a link to a
   file the PC copied, answer 400.
-- **Every request is checked** against the account's current role: a route answers only roles
-  that open one of its screens (403 otherwise). Routes the server does not offer answer 404, and
+- **Every request is checked** against the account's current roles: a route answers only roles
+  that open one of its screens (403 otherwise), and a change needs Make changes. Routes the server does not offer answer 404, and
   a method a route does not offer answers 405.
 - **Every saved change is audited** in the same transaction, with the signed-in person, the
   server time, the route (for example `PUT /v1/customers/{entity_id}`) and the record path
@@ -236,7 +265,7 @@ menu's settings, document and backup commands follow the role too (see below).
   set one up, rename it or mark another folder (`PUT /v1/settings/document-root` answers 405).
   Document Inbox needs the four screens it files into (Contact Registry, Part Builder, PO
   Builder and Job Builder), so Shop Floor doesn't get it.
-- **Shop-wide settings need the Admin role:** Session Timeout, To Do Settings, Margin Colors,
+- **Shop-wide settings need Users & Permissions:** Session Timeout, To Do Settings, Margin Colors,
   the CPI update (and its automatic quarterly check) and Folder Cleanup with its monthly
   reminder. Other roles get 403. Business roles and setup-only administrators can read
   the idle timeout (`GET /v1/settings/timeout`),
@@ -261,9 +290,10 @@ menu's settings, document and backup commands follow the role too (see below).
 The client uses `erp_api.client.ApiClient`. In server mode, the sign-in, setup, schedule, board,
 job-certificate and file routes make their own checks. The other business routes are served only
 when listed in `erp_api/server_routes.py` (`SERVER_ROUTES`, with the screens allowed to call
-each); the rest answer 404. A route Shop Floor can reach must also say what Shop Floor may see
-(`SHOP_FLOOR_VIEWS`, even when nothing is hidden), or the server refuses to start. If an answer
-no longer matches its view, Shop Floor gets a 500 error instead of the unblanked answer.
+each); the rest answer 404. A route a price-free screen can reach must also say what a role
+without prices may see (`NO_PRICE_VIEWS`, even when nothing is hidden), or the server refuses to
+start. If an answer no longer matches its view, that role gets a 500 error instead of the
+unblanked answer.
 Server Schedule, Shop Board, company-profile, SQLite backup-policy and shared business-route
 writes commit in the same transaction as their audit entries. The API rolls back the edit if the
 actor no longer has access or the audit write fails. Retention cleanup starts only after the
@@ -374,7 +404,7 @@ through `ApiClient` (`list_files`, `file_info`, `download_file`, `add_file`, `re
   in `/health` and Part Builder access. Call `ApiClient.part_drawings_to_copy` before
   creating the new build. If it fails, stop. Then call `copy_part_drawing` per drawing;
   a failed copy does not undo the saved build or the other copies.
-- **Folder Cleanup** requires `folder-cleanup` in `/health`. On a server only the Admin role
+- **Folder Cleanup** requires `folder-cleanup` in `/health`. On a server only a role with Users & Permissions
   may use it (others get `403`). Send the scan's `version` back unchanged. It covers the
   workspace root, folder, part, deletion and entire tree, including files beyond the preview.
   The host rechecks eligibility and contents before each change. On `409`, refresh and review
@@ -408,7 +438,12 @@ through `ApiClient` (`list_files`, `file_info`, `download_file`, `add_file`, `re
   calibration certificates are read-only here (their screens check and record each file); a
   `Labels` folder under `200 MATERIAL CERTS` holds material tags, which Material Library writes.
   Finance, Employees and Sales folders open only to their screens. `800 TEMPLATES` is read by every
-  role and changed only by the Admin role. Anything else counts as office files.
+  role and changed only by roles with Users & Permissions. Anything else counts as office files.
+- **Without Prices**, both the screen granting access and the file area must allow price-free use.
+  The server filters listings and packet sources and refuses direct access to restricted files,
+  including pricing analyses, orders, invoices and tool build sheets (which can include costs).
+  Keep sensitive uploads out of shared areas such as drawings: the server checks the location,
+  not the contents of a PDF.
 - **Sealed.** The `000 DATABASE` folder, the workspace database's own folder (or, when it sits
   at the top, its backups and drafts beside it) and SQLite files (`.db`, `.sqlite`, `.sqlite3` and
   their `-wal`, `-shm`, `-journal` files) are never listed or served.
@@ -501,7 +536,7 @@ or an existing plan are left alone. Server audit actions are `inspection_plan.sa
 
 Use the file routes for verified downloads and uploads. Put an uploaded working PDF in the
 revision folder and custom images in its `INSPECTION PLAN` folder. Stock images are under
-`800 TEMPLATES/INSPECTION IMAGES`; on a server only the Admin business role may upload there.
+`800 TEMPLATES/INSPECTION IMAGES`; on a server only a role with Users & Permissions may upload there.
 
 ### Generated documents
 
@@ -509,7 +544,8 @@ revision folder and custom images in its `INSPECTION PLAN` folder. Stock images 
 so no PC writes there ([ADR 0029](../../docs/adr/0029-api-serves-document-files.md), phase 3).
 `ApiClient` uses `generate_*` to file documents and `*_pdf`, `inspection_report_pdfs` or
 `packing_labels_files` to save unfiled copies on this PC. On a server, each route needs its
-screen, and each filed file is recorded as `file.generate`.
+screen, including its Prices requirement, even for `?file=false`. Each filed file is recorded
+as `file.generate`.
 
 - **Filing.** The reply lists each filed file (`path`, `sha256`, `size`, and `recycled` when it
   replaced one). If a name is taken the answer is `409` `exists` with the `paths`. `?replace=true`
@@ -557,15 +593,19 @@ Qt downloads through `/v1/files/content` and checks the copy against the listed 
 
 For a packet, the server gathers the documents again as it combines, and takes only gathered
 files whose `sha256` hasn't changed (`400` otherwise). On a server, files the role can't read
-are left out of the list, with a warning.
+are left out of the list, with a warning. Traveler packets assembled without Prices go in
+`DOCUMENT PACKETS/SHOP FLOOR` so the person can reopen them without seeing or overwriting
+ordinary packets, which may include quotes and order attachments.
 
 ### Version compatibility
 
-Clients and the server share a **contract number** (`erp_api.compatibility.CONTRACT`, now 1),
+Clients and the server share a **contract number** (`erp_api.compatibility.CONTRACT`, now 2),
 like a drawing revision. Raise it only when requests, fields or rules change in a way the
 other side can't handle; screen-only changes, math done in the client and server-only fixes
 keep it. Prefer additions that clients look for in `/health` `features`: those keep the
 number. `OLDEST_CLIENT_CONTRACT` is the oldest client contract the server still serves.
+Contract 2 (several roles per account, editable roles) is also the oldest served: older desktops
+are told to update.
 
 - `GET /v1/compatibility` is open before sign-in and returns `api_version`, `contract` and
   `oldest_client_contract`. Servers without it (0.4.8 and older) count as contract 1.
@@ -595,7 +635,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/compatibility` | Open before sign-in and exempt from the contract check. Returns `api_version`, `contract` and `oldest_client_contract`. |
 | POST | `/v1/auth/login` | In server mode, exchanges a username/password for an eight-hour bearer session. A newer client gets `426` after the password check; see [Version compatibility](#version-compatibility). |
 | GET | `/v1/connection/certificate-authority` | Server mode, open before sign-in. Returns `certificate_authority`: the shop's public certificate authority (PEM, the certificate only), read on each request from `OPEN_ERP_CA_CERTIFICATE` (default `/etc/open-erp/tls/shop-ca.crt`); `503` if it can't be read. A connection code carries its SHA-256 fingerprint. |
-| GET | `/v1/auth/me` | Returns the account and session identity, including `role` (`shop_floor`, `office`, `admin`, or `null`), the linked `employee_id` and `employee_name` (or `null`), and the screens served for the role in `modules`. |
+| GET | `/v1/auth/me` | Returns the account and session identity, including `roles` (`role_id` and `name`, in name order; empty without a business role), their combined `permissions`, the linked `employee_id` and `employee_name` (or `null`), and the screens served for the roles in `modules`. |
 | GET | `/v1/pilot/schedule` | Returns `show_prices` and `rows`; only registered in server mode. A host-granted role is required. Shop Floor responses omit `quoted_price` and `po_unit_price` entirely. |
 | GET | `/v1/master-schedule/rows` | Role-protected schedule data. Shop Floor receives no prices, invoice details, or comments. |
 | GET, POST, PUT, DELETE | `/v1/shop-board/*` | Role-protected Board reads, progress, routing, station, and machine operations. Shop Floor responses omit prices, invoice details, and comments. |
@@ -611,10 +651,12 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | POST | `/v1/master-schedule/close` | Office or Admin only; closes confirmed eligible lines. |
 | POST | `/v1/master-schedule/rows/{line_id}/reopen` | Office or Admin only. |
 | POST | `/v1/auth/logout` | Revokes the current user session. |
-| GET, POST | `/v1/auth/accounts` | Administrator only. List accounts (with each one's `role`, `employee_name` and `employee_number`) or create one with `username`, `password`, optional `employee_id` and optional `is_admin` (defaults to false). |
+| GET, POST | `/v1/auth/accounts` | Administrator only. List accounts (with each one's `roles`, `employee_name` and `employee_number`) or create one with `username`, `password`, optional `employee_id` and optional `is_admin` (defaults to false). |
 | PUT | `/v1/auth/accounts/{id}/active` | Administrator only. Set `{"active": false}` or `{"active": true}`. Disabling the last active administrator returns 409. |
 | POST | `/v1/auth/accounts/{id}/reset-password` | Administrator only. Set a new `password` and revoke the account's existing sessions. A role holder's needs `confirm_password` from an owner-level administrator (409 without it, 403 if not owner-level or wrong). |
-| PUT | `/v1/auth/accounts/{id}/role` | Owner-level administrator only, with `confirm_password`. `role` is `shop_floor`, `office`, `admin` or null; giving one needs a new `password` for that account. Signs the account out. 409 for your own account; 403 for a wrong confirmation; 429 after too many wrong ones. |
+| PUT | `/v1/auth/accounts/{id}/roles` | Owner-level administrator only, with `confirm_password`. `roles` is a list of role ids (empty removes them all; 400 for a role that no longer exists); giving any needs a new `password` for that account. Signs the account out. 409 for your own account; 403 for a wrong confirmation; 429 after too many wrong ones. |
+| GET | `/v1/auth/roles` | Administrator only. The shared roles: `role_id`, `name` and `permissions`. |
+| PUT | `/v1/auth/roles` | Owner-level administrator only, with `confirm_password`. Replaces the role list (`roles`). 409 if it drops a role someone holds or leaves you without Users & Permissions; 400 for blank or repeated names. Signs out the holders of each changed role. |
 | PUT | `/v1/auth/accounts/{id}/employee` | Owner-level administrator only, with `confirm_password`. Links the account to an active employee (`employee_id`, or null to unlink) and signs out its other sessions. Returns the employee's name. |
 | GET | `/v1/auth/sessions` | Administrator only. Lists active sessions with account, start, expiry, and current-session details; never returns bearer tokens. |
 | DELETE | `/v1/auth/sessions/{id}` | Administrator only. Revokes another active session; revoking the current administrator session returns 409. |
@@ -625,10 +667,10 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET | `/v1/workspace` | Returns the stable workspace UUID, backend, and API version. |
 | GET | `/v1/setup/documents` | Server pilot administrator only. Reports whether the host can find the shared folder, without returning its full path. |
 | POST | `/v1/workspace/prepare` | Runs workspace schema preparation on the API host. The local desktop supplies its host callback; standalone API hosts must configure one. |
-| GET, PUT | `/v1/settings/{company,todo,timeout,document-root,cpi}` | Shared settings; document root changes compare the previous ID and name. In server mode any business role or setup administrator can read `company` and `timeout`; only setup administrators can change `company`. Schedule users read `todo`, the screens that use them read `document-root` and `cpi`, and only the Admin role changes `timeout`, `todo` and `cpi`. `PUT /v1/settings/document-root` is not served. |
+| GET, PUT | `/v1/settings/{company,todo,timeout,document-root,cpi}` | Shared settings; document root changes compare the previous ID and name. In server mode any business role or setup administrator can read `company` and `timeout`; only setup administrators can change `company`. Schedule users read `todo`, the screens that use them read `document-root` and `cpi`, and only a role with Users & Permissions changes `timeout`, `todo` and `cpi`. `PUT /v1/settings/document-root` is not served. |
 | PUT | `/v1/settings/margin-limits` | Save quote margin thresholds. Admin role only in server mode. |
 | POST | `/v1/settings/cpi/check` | Claim a CPI check before fetching data. Admin role only in server mode. |
-| GET, PUT | `/v1/access` | Local API only. Desktop employee-number sign-in: roles, each employee's role and personal changes. Saves use the desktop's rules, including keeping one administrator while sign-in is on. Server accounts get their business role on the trusted host or from an owner-level administrator instead. |
+| GET, PUT | `/v1/access` | Local API only. Desktop employee-number sign-in: roles, each employee's roles and personal changes. Saves use the desktop's rules, including keeping one administrator while sign-in is on. Server accounts get their business roles on the trusted host or from an owner-level administrator instead. |
 | GET | `/v1/quote-history` | Price history by `part_number`. |
 | GET | `/v1/jobs/{job_id}/purchased-requirements` | Purchased components for traveler packets. |
 | GET, POST | `/v1/master-schedule/blankets/{po_id}/closeout` | Load or commit a reviewed closeout, including jobs and travelers. |

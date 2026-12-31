@@ -16,7 +16,7 @@ class RemoteAccessStore:
             return AccessConfig(
                 enabled=bool(data["enabled"]),
                 roles=[Role(item["name"], set(item["permissions"]), item["role_id"]) for item in data["roles"]],
-                employee_roles=dict(data["employee_roles"]),
+                employee_roles={employee: set(held) for employee, held in data["employee_roles"].items()},
                 overrides={employee: dict(entries) for employee, entries in data["overrides"].items()},
             )
         except (KeyError, TypeError, AttributeError) as error:
@@ -27,7 +27,7 @@ class RemoteAccessStore:
             "enabled": config.enabled,
             "roles": [{"role_id": role.role_id, "name": role.name, "permissions": sorted(role.permissions)}
                       for role in config.roles],
-            "employee_roles": config.employee_roles,
+            "employee_roles": {employee: sorted(held) for employee, held in config.employee_roles.items() if held},
             "overrides": config.overrides,
         }
         try:

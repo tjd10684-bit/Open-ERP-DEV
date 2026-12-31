@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, SecretStr, StrictBool
 from qms_common.database import DatabaseError
 
 from . import accounts, compatibility
+from .access import CHANGES_PERMISSION, Role
 
 logger = logging.getLogger(__name__)
 
@@ -48,9 +49,19 @@ class ResetPasswordRequest(PasswordRequest):
     confirm_password: SecretStr | None = Field(default=None, min_length=1, max_length=1024)
 
 
-class RoleRequest(ConfirmRequest):
-    role: accounts.AccessRole | None
+class RolesRequest(ConfirmRequest):
+    roles: list[str] = Field(max_length=100)
     password: SecretStr | None = Field(default=None, min_length=1, max_length=1024)
+
+
+class RoleDefinition(BaseModel):
+    role_id: str = Field(min_length=1, max_length=128)
+    name: str = Field(min_length=1, max_length=100)
+    permissions: list[str] = Field(max_length=200)
+
+
+class SaveRolesRequest(ConfirmRequest):
+    roles: list[RoleDefinition] = Field(max_length=500)
 
 
 class EmployeeLinkRequest(ConfirmRequest):
@@ -101,10 +112,18 @@ def require_admin(request: Request) -> None:
     _session(request, admin=True)
 
 
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+SCHEDULE_SCREEN = "master_schedule"
+VIEW_ONLY = "Your roles let you view but not change anything on this server."
+
+
 def require_role(request: Request) -> accounts.AccessRole:
+    """The account's business roles; refuses a change when they lack the make-changes permission."""
     role = _session(request).role
     if role is None:
         raise HTTPException(403, "This account does not have a business role on this server.")
+    if request.method not in _READ_METHODS and not role.allows(CHANGES_PERMISSION):
+        raise HTTPException(403, VIEW_ONLY)
     return role
 
 
@@ -114,10 +133,18 @@ def require_role_or_admin(request: Request) -> None:
         raise HTTPException(403, "This account does not have a business role on this server.")
 
 
+def require_schedule(request: Request) -> accounts.AccessRole:
+    """Roles that open the Master Schedule, either part of it."""
+    role = require_role(request)
+    if not (role.allows(SCHEDULE_SCREEN) or role.schedule_full):
+        raise HTTPException(403, "Your roles do not include the Master Schedule.")
+    return role
+
+
 def require_schedule_full(request: Request) -> accounts.AccessRole:
     role = require_role(request)
-    if not role.schedule_full:
-        raise HTTPException(403, "This action requires the Office or Admin business role.")
+    if not (role.schedule_full and role.sees_prices):
+        raise HTTPException(403, "This action needs the Master Schedule - Schedule and Blankets permission and prices.")
     return role
 
 
@@ -128,6 +155,10 @@ def _identity(account: accounts.UserAccount) -> dict[str, object]:
         "employee_id": account.employee_id,
         "is_admin": account.is_admin,
     }
+
+
+def _roles(role: accounts.AccessRole | None) -> list[dict[str, str]]:
+    return [{"role_id": role_id, "name": name} for role_id, name in (role.roles if role is not None else ())]
 
 
 def register(app: FastAPI) -> None:
@@ -177,7 +208,8 @@ def register(app: FastAPI) -> None:
             employee_name = accounts.employee_name(session.account.employee_id)
         return {
             **_identity(session.account), "session_id": session.session_id,
-            "role": session.role.value if session.role is not None else None,
+            "roles": _roles(session.role),
+            "permissions": sorted(session.role.permissions) if session.role is not None else [],
             "employee_name": employee_name,
             "modules": modules_for(session.role, session.account.employee_id),
         }
@@ -197,7 +229,7 @@ def register(app: FastAPI) -> None:
         return [
             {
                 **_identity(item.account), "active": item.account.active,
-                "role": item.role.value if item.role is not None else None,
+                "roles": _roles(item.role),
                 "employee_name": item.employee_name, "employee_number": item.employee_number,
             }
             for item in users
@@ -291,12 +323,33 @@ def register(app: FastAPI) -> None:
             )
         return Response(status_code=204)
 
-    @app.put("/v1/auth/accounts/{account_id}/role", status_code=204)
-    def set_role(account_id: UUID, payload: RoleRequest, request: Request) -> Response:
+    @app.put("/v1/auth/accounts/{account_id}/roles", status_code=204)
+    def set_roles(account_id: UUID, payload: RolesRequest, request: Request) -> Response:
         session = _session(request, admin=True)
         with account_errors():
-            accounts.change_role(
-                session.session_id, str(account_id), payload.role, password=_secret(payload.password),
+            accounts.change_roles(
+                session.session_id, str(account_id), payload.roles, password=_secret(payload.password),
+                confirm_password=payload.confirm_password.get_secret_value(), peer=_peer(request),
+            )
+        return Response(status_code=204)
+
+    @app.get("/v1/auth/roles")
+    def list_roles(request: Request) -> list[dict[str, object]]:
+        session = _session(request, admin=True)
+        with account_errors():
+            roles = accounts.list_roles(session.session_id)
+        return [
+            {"role_id": role.role_id, "name": role.name, "permissions": sorted(role.permissions)}
+            for role in roles
+        ]
+
+    @app.put("/v1/auth/roles", status_code=204)
+    def save_roles(payload: SaveRolesRequest, request: Request) -> Response:
+        session = _session(request, admin=True)
+        with account_errors():
+            accounts.save_roles(
+                session.session_id,
+                [Role(role.name, set(role.permissions), role.role_id) for role in payload.roles],
                 confirm_password=payload.confirm_password.get_secret_value(), peer=_peer(request),
             )
         return Response(status_code=204)

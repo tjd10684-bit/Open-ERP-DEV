@@ -1,9 +1,10 @@
-"""Database > Server Accounts: who can sign in to a server workspace, with which role, and who is signed in now.
+"""Database > Server Accounts: who can sign in to a server workspace, with which roles, and who is signed in now.
 
-For setup administrators. An owner-level administrator (a setup administrator who also has the Admin role)
-can also give roles, link employees and reset the passwords of people with a role; the server asks for
-their own password each time and records every change in the audit history. Everything else about an
-account (creating it, turning it on or off, other password resets) works for any setup administrator.
+For setup administrators. An owner-level administrator (a setup administrator whose roles include Users &
+Permissions) can also give roles, change what each role includes, link employees and reset the passwords of
+people with a role; the server asks for their own password each time and records every change in the audit
+history. Everything else about an account (creating it, turning it on or off, other password resets) works
+for any setup administrator.
 """
 
 from __future__ import annotations
@@ -13,44 +14,66 @@ from datetime import datetime
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit, QMessageBox, QPushButton,
     QTabWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from employee_registry.persistence import Employee
-from erp_api.client import AccountSummary, ApiClient, ApiError, AuthAuditEntry, UserSessionSummary
+from erp_api.access import Role
+from erp_api.client import AccountSummary, ApiClient, ApiError, AuthAuditEntry, ServerRole, UserSessionSummary
 from erp_api.connection_code import ConnectionCheckFailed, ConnectionCode, connection_code_for
 
 from .connection_code_dialog import ShareConnectionCodeDialog
 from .editing import ValidatedDialog, add_buttons
 from .requests import RequestOwner
+from .roles_editor import RoleChecklist, RolesEditor
 from .toggle_switch import ToggleSwitch
 from .widgets import hint, set_notice, tree
 
 TITLE = "Server Accounts"
 MIN_PASSWORD = 12
-ROLES: dict[str | None, str] = {None: "No role", "shop_floor": "Shop Floor", "office": "Office", "admin": "Admin"}
+NO_ROLE = "No role"
 ROLE_HELP = (
-    "Shop Floor: production screens without prices, costs or contact details. Office: business screens "
-    "without Administration. Admin: all business screens and Administration. No role: only setup "
+    "Tick every role this person needs; they get everything any ticked role allows. A role without "
+    "Prices opens only the Schedule, Job Builder, Quality Builder and their own time. No role: only setup "
     "administrators can sign in, for IT & Systems only."
 )
-OWNER_ONLY = "Only a setup administrator who also has the Admin role can do this."
+OWNER_ONLY = "Only a setup administrator whose roles include Users & Permissions can do this."
 INTRO = (
     "Accounts sign in to this server with a username and password. A setup administrator can make backups, "
-    "change server settings and manage accounts; a role decides which business screens someone can use."
+    "change server settings and manage accounts; roles decide which business screens someone can use."
+)
+EDIT_ROLES_INTRO = (
+    "What each role on this server includes. Start a new role from a template or from nothing. Everyone "
+    "holding a role you change is signed out, so they get the change when they sign in again."
 )
 ACTIONS = {
     "account.create": "Created account", "account.create_first_admin": "Created the first administrator",
     "account.enable": "Turned account on", "account.disable": "Turned account off",
     "account.reset_password": "Reset password", "account.recover_admin": "Recovered administrator",
+    # Single-role entries recorded before accounts could hold several roles.
     "account.role.shop_floor": "Role: Shop Floor", "account.role.office": "Role: Office",
     "account.role.admin": "Role: Admin", "account.role.none": "Removed role",
+    "account.roles.none": "Removed roles", "roles.save": "Changed roles",
     "account.employee.link": "Linked to employee", "account.employee.unlink": "Removed employee link",
     "session.revoke": "Signed out a session",
     "setup.backup_retry.request": "Requested a backup retry",
     "setup.newer_client.skip": "Skipped newer desktop version",
 }
+
+
+def action_label(action: str, role_names: dict[str, str]) -> str:
+    """A history entry in words; "account.roles.office+quality" names the roles it gave."""
+    if action in ACTIONS:
+        return ACTIONS[action]
+    prefix = "account.roles."
+    if action.startswith(prefix):
+        return "Roles: " + ", ".join(role_names.get(role_id, role_id) for role_id in action[len(prefix):].split("+"))
+    return action
+
+
+def role_pairs(roles: list[ServerRole]) -> list[tuple[str, str]]:
+    return [(role.role_id, role.name) for role in roles]
 
 
 def message(error: Exception) -> str:
@@ -100,15 +123,6 @@ def own_password(field: QLineEdit) -> str:
     return field.text()
 
 
-def role_combo(selected: str | None = None) -> QComboBox:
-    combo = QComboBox()
-    combo.setAccessibleName("Role")
-    for key, label in ROLES.items():
-        combo.addItem(label, key)
-    combo.setCurrentIndex(max(0, combo.findData(selected)))
-    return combo
-
-
 def employee_combo(employees: list[Employee], selected: str | None = None) -> QComboBox:
     combo = QComboBox()
     combo.setAccessibleName("Employee")
@@ -120,9 +134,10 @@ def employee_combo(employees: list[Employee], selected: str | None = None) -> QC
 
 
 class NewAccountDialog(ValidatedDialog):
-    """Username and password; owner-level administrators can also give a role and link an employee."""
+    """Username and password; owner-level administrators can also give roles and link an employee."""
 
-    def __init__(self, parent: QWidget, *, owner: bool, employees: list[Employee]) -> None:
+    def __init__(self, parent: QWidget, *, owner: bool, employees: list[Employee],
+                 roles: list[ServerRole] | None = None) -> None:
         super().__init__(parent, "New Server Account", min_width=460)
         form = QFormLayout(self)
         self.username = QLineEdit()
@@ -137,17 +152,20 @@ class NewAccountDialog(ValidatedDialog):
         form.addRow(self.setup_admin)
         self.owner = owner
         if owner:
-            self.role = role_combo()
-            form.addRow("Role", self.role)
+            self.roles = RoleChecklist()
+            self.roles.fill(role_pairs(roles or []))
+            self.roles.setMaximumHeight(150)
+            form.addRow("Roles", self.roles)
             form.addRow(hint(ROLE_HELP))
             self.employee = employee_combo(employees)
             form.addRow("Employee", self.employee)
             form.addRow(hint("Time Tracker shows a person only their own linked employee's time."))
             self.confirm = password_field("Your password")
             form.addRow("Your password", self.confirm)
-            form.addRow(hint("Needed only when you give a role."))
+            form.addRow(hint("Needed only when you give roles."))
         else:
-            form.addRow(hint("Ask a setup administrator who also has the Admin role to give this account a role."))
+            form.addRow(hint("Ask a setup administrator whose roles include Users & Permissions to give this "
+                             "account its roles."))
         form.addRow(self.error)
         add_buttons(self, form)
 
@@ -156,12 +174,12 @@ class NewAccountDialog(ValidatedDialog):
         if not username or any(character.isspace() for character in username):
             raise ValueError("Enter a username without spaces.")
         details = {"username": username, "password": checked_password(self.password, self.again),
-                   "is_admin": self.setup_admin.isChecked(), "role": None, "employee_id": None,
+                   "is_admin": self.setup_admin.isChecked(), "roles": [], "employee_id": None,
                    "confirm_password": None}
         if self.owner:
-            details["role"] = self.role.currentData()
+            details["roles"] = self.roles.checked_ids()
             details["employee_id"] = self.employee.currentData()
-            if details["role"] is not None:
+            if details["roles"]:
                 details["confirm_password"] = own_password(self.confirm)
         return details
 
@@ -169,7 +187,7 @@ class NewAccountDialog(ValidatedDialog):
 class ResetPasswordDialog(ValidatedDialog):
     def __init__(self, parent: QWidget, account: AccountSummary) -> None:
         super().__init__(parent, "Reset Password", min_width=440)
-        self.needs_confirm = account.role is not None
+        self.needs_confirm = bool(account.roles)
         form = QFormLayout(self)
         form.addRow(hint(f"New password for {account.username}. They are signed out everywhere."))
         self.password = password_field("New password")
@@ -179,7 +197,9 @@ class ResetPasswordDialog(ValidatedDialog):
         if self.needs_confirm:
             self.confirm = password_field("Your password")
             form.addRow("Your password", self.confirm)
-            form.addRow(hint(f"{account.username} has the {ROLES[account.role]} role, so confirm with your own password."))
+            form.addRow(hint(
+                f"{account.username} has roles ({account.role_names}), so confirm with your own password."
+            ))
         form.addRow(self.error)
         add_buttons(self, form)
 
@@ -188,40 +208,68 @@ class ResetPasswordDialog(ValidatedDialog):
         return password, own_password(self.confirm) if self.needs_confirm else None
 
 
-class RoleDialog(ValidatedDialog):
-    """Giving a role also sets a fresh password, so whoever created the account can't keep using it."""
+class RolesDialog(ValidatedDialog):
+    """Giving roles also sets a fresh password, so whoever created the account can't keep using it."""
 
-    def __init__(self, parent: QWidget, account: AccountSummary) -> None:
-        super().__init__(parent, "Change Role", min_width=480)
+    def __init__(self, parent: QWidget, account: AccountSummary, roles: list[ServerRole]) -> None:
+        super().__init__(parent, "Give Roles", min_width=480)
         form = QFormLayout(self)
-        form.addRow(hint(f"{account.username} now has: {ROLES[account.role]}."))
-        self.role = role_combo(account.role)
-        form.addRow("New role", self.role)
+        form.addRow(hint(f"{account.username} now has: {account.role_names or NO_ROLE}."))
+        self.roles = RoleChecklist()
+        self.roles.fill(role_pairs(roles), account.role_ids)
+        self.roles.setMaximumHeight(170)
+        form.addRow("Roles", self.roles)
         form.addRow(hint(ROLE_HELP))
         self.password = password_field("New password for this person")
         self.again = password_field("New password again")
         form.addRow("Their new password", self.password)
         form.addRow("Again", self.again)
         form.addRow(hint(
-            "Giving a role also sets a new password, so only the person you give it to can use the account. "
+            "Giving roles also sets a new password, so only the person you give them to can use the account. "
             "They are signed out everywhere."
         ))
         self.confirm = password_field("Your password")
         form.addRow("Your password", self.confirm)
         form.addRow(self.error)
         add_buttons(self, form)
-        self.role.currentIndexChanged.connect(self._role_changed)
-        self._role_changed()
+        self.roles.toggled.connect(self._roles_changed)
+        self._roles_changed()
 
-    def _role_changed(self, _index: int = 0) -> None:
-        giving = self.role.currentData() is not None
+    def _roles_changed(self) -> None:
+        giving = bool(self.roles.checked_ids())
         for field in (self.password, self.again):
             field.setEnabled(giving)
 
-    def value(self) -> tuple[str | None, str | None, str]:
-        role = self.role.currentData()
-        password = checked_password(self.password, self.again) if role is not None else None
-        return role, password, own_password(self.confirm)
+    def value(self) -> tuple[list[str], str | None, str]:
+        role_ids = self.roles.checked_ids()
+        password = checked_password(self.password, self.again) if role_ids else None
+        return role_ids, password, own_password(self.confirm)
+
+
+class ServerRolesDialog(ValidatedDialog):
+    """Edit what each server role includes; saving needs the owner's own password."""
+
+    def __init__(self, parent: QWidget, roles: list[ServerRole], accounts: list[AccountSummary]) -> None:
+        super().__init__(parent, "Edit Roles")
+        self.resize(940, 600)
+        self.setMinimumSize(820, 480)
+        self.roles = [Role(role.name, set(role.permissions), role.role_id) for role in roles]
+        layout = QVBoxLayout(self)
+        layout.addWidget(hint(EDIT_ROLES_INTRO))
+        self.editor = RolesEditor(
+            self.roles, lambda role_id: [account.username for account in accounts if role_id in account.role_ids],
+        )
+        layout.addWidget(self.editor, 1)
+        form = QFormLayout()
+        self.confirm = password_field("Your password")
+        form.addRow("Your password", self.confirm)
+        form.addRow(self.error)
+        add_buttons(self, form)
+        layout.addLayout(form)
+
+    def value(self) -> tuple[list[ServerRole], str]:
+        confirm = own_password(self.confirm)
+        return [ServerRole(role.role_id, role.name, frozenset(role.permissions)) for role in self.roles], confirm
 
 
 class EmployeeDialog(ValidatedDialog):
@@ -246,7 +294,7 @@ class EmployeeDialog(ValidatedDialog):
 class ServerAccountsDialog(RequestOwner, QDialog):
     """Accounts, signed-in sessions and the account audit history of the connected server.
 
-    ``account_id`` is the signed-in account; ``owner`` says it may give roles and link employees.
+    ``account_id`` is the signed-in account; ``owner`` says it may give and edit roles and link employees.
     """
 
     def __init__(self, parent: QWidget | None, client: ApiClient, *, account_id: str, owner: bool) -> None:
@@ -255,6 +303,7 @@ class ServerAccountsDialog(RequestOwner, QDialog):
         self.account_id = account_id
         self.owner = owner
         self.accounts: list[AccountSummary] = []
+        self.roles: list[ServerRole] = []
         self.sessions: list[UserSessionSummary] = []
         self.employees: list[Employee] = []
         self.setWindowTitle(TITLE)
@@ -289,7 +338,7 @@ class ServerAccountsDialog(RequestOwner, QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
         self.account_list = tree((
-            ("username", "Username", 150), ("setup", "Setup admin", 90), ("role", "Role", 100),
+            ("username", "Username", 150), ("setup", "Setup admin", 90), ("roles", "Roles", 160),
             ("employee", "Employee", 190), ("status", "Status", 70),
         ))
         self.account_list.setAccessibleName("Server accounts")
@@ -303,14 +352,19 @@ class ServerAccountsDialog(RequestOwner, QDialog):
                                          "Set a new password; they are signed out everywhere.")
         self.active_button = self._button(row, "Turn Off", self.toggle_active,
                                           "Turn an account off (it can't sign in) or back on.")
-        self.role_button = self._button(row, "Change Role...", self.change_role, "Give, change or remove a role.")
+        self.role_button = self._button(row, "Give Roles...", self.change_roles, "Give, change or remove roles.")
         self.employee_button = self._button(row, "Link Employee...", self.link_employee,
                                             "Choose which employee this account is.")
         row.addStretch(1)
-        self.code_button = self._button(row, "Connection Code...", self.show_connection_code,
-                                        "The code a new PC uses to find this server and recognize its certificate.")
         self._button(row, "Refresh", self.refresh, "Load the accounts again.")
         layout.addLayout(row)
+        shop = QHBoxLayout()
+        self.edit_roles_button = self._button(shop, "Edit Roles...", self.edit_roles,
+                                              "Change what each role includes, or add your own roles.")
+        self.code_button = self._button(shop, "Connection Code...", self.show_connection_code,
+                                        "The code a new PC uses to find this server and recognize its certificate.")
+        shop.addStretch(1)
+        layout.addLayout(shop)
         return page
 
     def _build_sessions(self) -> QWidget:
@@ -360,12 +414,13 @@ class ServerAccountsDialog(RequestOwner, QDialog):
 
         def load() -> tuple:
             employees = client.employees() if owner else []
-            return client.user_accounts(), client.user_sessions(), client.auth_audit_history(), employees
+            return (client.user_accounts(), client.user_sessions(), client.auth_audit_history(), employees,
+                    client.server_roles())
 
         self._run(load, self._loaded, "Loading accounts...")
 
     def _loaded(self, loaded: tuple) -> None:
-        self.accounts, self.sessions, history, self.employees = loaded
+        self.accounts, self.sessions, history, self.employees, self.roles = loaded
         self._fill_accounts()
         self._fill_sessions()
         self._fill_history(history)
@@ -381,7 +436,7 @@ class ServerAccountsDialog(RequestOwner, QDialog):
                 employee += f" (#{account.employee_number})"
             username = account.username + (" (you)" if account.account_id == self.account_id else "")
             item = QTreeWidgetItem([
-                username, "Yes" if account.is_admin else "", ROLES[account.role], employee,
+                username, "Yes" if account.is_admin else "", account.role_names or NO_ROLE, employee,
                 "On" if account.active else "Off",
             ])
             item.setData(0, Qt.ItemDataRole.UserRole, account.account_id)
@@ -401,11 +456,13 @@ class ServerAccountsDialog(RequestOwner, QDialog):
     def _fill_history(self, history: list[AuthAuditEntry]) -> None:
         names = {account.account_id: account.username for account in self.accounts}
         names.update({item.session_id: f"{item.username}'s sign-in" for item in self.sessions})
+        names["roles"] = "Server roles"
+        role_names = dict(role_pairs(self.roles))
         self.history_list.clear()
         for entry in history:
             who = "Server PC" if entry.actor_id is None else entry.actor_name
             self.history_list.addTopLevelItem(QTreeWidgetItem([
-                when(entry.occurred_at), who, ACTIONS.get(entry.action, entry.action),
+                when(entry.occurred_at), who, action_label(entry.action, role_names),
                 names.get(entry.target_id, entry.target_id),
             ]))
 
@@ -434,18 +491,20 @@ class ServerAccountsDialog(RequestOwner, QDialog):
         self.code_button.setEnabled(idle)
         self.active_button.setText("Turn On" if account is not None and not account.active else "Turn Off")
         self.active_button.setEnabled(idle and other)
-        self.reset_button.setEnabled(idle and other and (account.role is None or self.owner))
+        self.reset_button.setEnabled(idle and other and (not account.roles or self.owner))
         self.role_button.setEnabled(idle and other and self.owner)
+        self.edit_roles_button.setEnabled(idle and self.owner)
         self.employee_button.setEnabled(idle and account is not None and self.owner)
         session = self.selected_session()
         self.revoke_button.setEnabled(idle and session is not None and not session.is_current)
         # Say why a button is greyed out for this selection, or else what it does.
         own_tip = "Change your own account on the server PC (python -m erp_api.auth_admin)."
-        role_holder = account is not None and account.role is not None and not self.owner
+        role_holder = account is not None and bool(account.roles) and not self.owner
         reasons = {
             self.reset_button: own_tip if own else OWNER_ONLY if role_holder else "",
             self.active_button: own_tip if own else "",
             self.role_button: OWNER_ONLY if not self.owner else own_tip if own else "",
+            self.edit_roles_button: OWNER_ONLY if not self.owner else "",
             self.employee_button: OWNER_ONLY if not self.owner else "",
             self.revoke_button: "Use Sign Out in the main window for this sign-in."
             if session is not None and session.is_current else "",
@@ -475,7 +534,8 @@ class ServerAccountsDialog(RequestOwner, QDialog):
         def change_and_reload() -> tuple:
             warning = action()
             employees = client.employees() if owner else []
-            return warning, (client.user_accounts(), client.user_sessions(), client.auth_audit_history(), employees)
+            return warning, (client.user_accounts(), client.user_sessions(), client.auth_audit_history(), employees,
+                             client.server_roles())
 
         def done(result: tuple) -> None:
             warning, loaded = result
@@ -485,7 +545,7 @@ class ServerAccountsDialog(RequestOwner, QDialog):
         self._run(change_and_reload, done, working)
 
     def new_account(self) -> None:
-        dialog = NewAccountDialog(self, owner=self.owner, employees=self.employees)
+        dialog = NewAccountDialog(self, owner=self.owner, employees=self.employees, roles=self.roles)
         if not dialog.exec():
             return
         details = dialog.result
@@ -494,20 +554,24 @@ class ServerAccountsDialog(RequestOwner, QDialog):
         def create() -> str | None:
             account = client.create_user_account(details["username"], details["password"], is_admin=details["is_admin"],
                                                  employee_id=details["employee_id"])
-            if details["role"] is None:
+            if not details["roles"]:
                 return None
             try:
-                client.set_user_role(account.account_id, details["role"], password=details["password"],
-                                     confirm_password=details["confirm_password"])
+                client.set_user_roles(account.account_id, details["roles"], password=details["password"],
+                                      confirm_password=details["confirm_password"])
             except ApiError as error:
                 # The account exists; say so instead of reporting the whole thing as failed.
-                return (f"{account.username} was created without a role: {message(error)} "
-                        "Select it and choose Change Role... to try again.")
+                return (f"{account.username} was created without roles: {message(error)} "
+                        "Select it and choose Give Roles... to try again.")
             return None
 
-        role = ROLES[details["role"]]
-        self._change(create, f"Created {details['username']}" + (f" with the {role} role." if details["role"] else "."),
+        given = self._role_names(details["roles"])
+        self._change(create, f"Created {details['username']}" + (f" with: {given}." if given else "."),
                      "Creating the account...")
+
+    def _role_names(self, role_ids: list[str]) -> str:
+        names = dict(role_pairs(self.roles))
+        return ", ".join(sorted((names.get(role_id, role_id) for role_id in role_ids), key=str.casefold))
 
     def reset_password(self) -> None:
         account = self.selected_account()
@@ -535,18 +599,30 @@ class ServerAccountsDialog(RequestOwner, QDialog):
         self._change(lambda: self.client.set_user_active(account.account_id, not account.active),
                      f"{account.username} is turned {'off' if account.active else 'on'}.", "Saving...")
 
-    def change_role(self) -> None:
+    def change_roles(self) -> None:
         account = self.selected_account()
         if account is None:
             return
-        dialog = RoleDialog(self, account)
+        dialog = RolesDialog(self, account, self.roles)
         if not dialog.exec():
             return
-        role, password, confirm = dialog.result
+        role_ids, password, confirm = dialog.result
         self._change(
-            lambda: self.client.set_user_role(account.account_id, role, password=password, confirm_password=confirm),
-            f"{account.username} now has: {ROLES[role]}." + (" Give them their new password." if role else ""),
-            "Saving the role...",
+            lambda: self.client.set_user_roles(account.account_id, role_ids, password=password,
+                                               confirm_password=confirm),
+            f"{account.username} now has: {self._role_names(role_ids) or NO_ROLE}."
+            + (" Give them their new password." if role_ids else ""),
+            "Saving the roles...",
+        )
+
+    def edit_roles(self) -> None:
+        dialog = ServerRolesDialog(self, self.roles, self.accounts)
+        if not dialog.exec():
+            return
+        roles, confirm = dialog.result
+        self._change(
+            lambda: self.client.save_server_roles(roles, confirm_password=confirm),
+            "Saved the roles. Anyone holding a changed role was signed out.", "Saving the roles...",
         )
 
     def link_employee(self) -> None:

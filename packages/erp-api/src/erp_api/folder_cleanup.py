@@ -91,7 +91,7 @@ def register(app: FastAPI, *, server: bool) -> None:
         role = auth.require_role(request)
         if not role.allows(ADMIN):
             raise HTTPException(403, files._detail(
-                "forbidden", "Only the Admin role can clean up document folders on this server.",
+                "forbidden", "Only a role with Users & Permissions can clean up document folders on this server.",
             ))
         return role
 

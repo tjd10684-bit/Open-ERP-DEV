@@ -51,13 +51,13 @@ def _saw_certificate(root, name="C-100", **fields):
     return record, f"OPEN-ERP:CERT:{record.entity_id}"
 
 
-def _saw_users(url, *, role=accounts.AccessRole.SHOP_FLOOR):
+def _saw_users(url, *, role="shop_floor"):
     accounts.create_first_admin("owner", OWNER_PASSWORD)
     owner = ApiClient(url)
     owner.login("owner", OWNER_PASSWORD)
     account = owner.create_user_account("operator", OPERATOR_PASSWORD, is_admin=False)
     if role is not None:
-        accounts.set_account_role("operator", role, password=NEW_PASSWORD)
+        accounts.set_account_roles("operator", [role], password=NEW_PASSWORD)
     phone = ApiClient(url)
     phone.login("operator", NEW_PASSWORD if role is not None else OPERATOR_PASSWORD)
     return owner, phone, account
@@ -210,7 +210,7 @@ def test_server_job_certificate_attach_rolls_back_when_the_audit_fails(auth_api_
 
 def test_material_recall_merges_inspection_saw_scan_and_plan_rows_per_job(auth_api_url, saw_floor):
     owner, phone, _account = _saw_users(auth_api_url)
-    office, _ = role_client(auth_api_url, owner, "office", accounts.AccessRole.OFFICE)
+    office, _ = role_client(auth_api_url, owner, "office", "office")
     record, tag = _saw_certificate(saw_floor.root, material="304 SS")
     phone.attach_job_certificate(saw_floor.traveler_scan, tag, phone.lookup_job_certificate(tag)["certificate_version"])
     line_id = saw_floor.line.entity_id

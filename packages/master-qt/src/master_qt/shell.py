@@ -21,6 +21,7 @@ from erp_api.maintenance_client import RemoteBackups
 from erp_api.module_catalog import MODULES
 from master_front_end.diagnostics import about_text, log_dir
 from master_front_end.todo_summary import skipped_today
+from master_front_end.workspace_connection import identity_roles
 from qms_common.database import get_database_path
 from qms_common.document_store import DocumentRootUnavailable, current_document_root
 from qms_common.measurement_modules.host import stop_measurement_modules
@@ -383,8 +384,12 @@ class MasterQtShell(RequestOwner, QMainWindow):
 
     def check_identity(self, identity: dict) -> None:
         session = self.session.server_session
-        if (identity.get("id"), identity.get("username"), identity.get("is_admin"), identity.get("role")) != (
-            session.account_id, session.username, session.is_admin, session.role,
+        try:
+            roles, permissions = identity_roles(identity)
+        except ValueError:
+            roles, permissions = None, None
+        if (identity.get("id"), identity.get("username"), identity.get("is_admin"), roles, permissions) != (
+            session.account_id, session.username, session.is_admin, session.roles, session.permissions,
         ):
             self.lock_session(ValueError("Your server account access changed. Sign in again."))
 
@@ -659,11 +664,9 @@ class MasterQtShell(RequestOwner, QMainWindow):
 
     def show_server_accounts(self) -> None:
         account = self.session.server_session
-        # Owner-level: a setup administrator with the Admin role may also give roles and link employees.
-        dialog = ServerAccountsDialog(
-            self, self.session.client, account_id=account.account_id,
-            owner=account.is_admin and account.role == "admin",
-        )
+        # Owner-level: a setup administrator whose roles include Users & Permissions may also give roles,
+        # change them and link employees.
+        dialog = ServerAccountsDialog(self, self.session.client, account_id=account.account_id, owner=account.owner)
         dialog.exec()
         dialog.deleteLater()
 

@@ -21,13 +21,13 @@ def register(app: FastAPI) -> None:
 
     @app.get("/v1/master-schedule/rows")
     def master_schedule_rows(
-        response: Response, role: Annotated[accounts.AccessRole, Depends(auth.require_role)],
+        response: Response, role: Annotated[accounts.AccessRole, Depends(auth.require_schedule)],
     ) -> ScheduleRowsOut:
         rows = ScheduleStore.load_rows(
             include_closed=True,
             include_components=True,
             prepare=database_backend() != "postgresql",
-            include_financials=role.schedule_full,
+            include_financials=role.schedule_full and role.sees_prices,
             include_comments=role.schedule_full,
             include_invoice_quantities=role.schedule_full,
         )
@@ -36,14 +36,16 @@ def register(app: FastAPI) -> None:
 
     @app.get("/v1/shop-board", response_model_exclude_unset=True)
     def shop_board_snapshot(
-        response: Response, role: Annotated[accounts.AccessRole, Depends(auth.require_role)], include_rows: bool = False,
+        response: Response, role: Annotated[accounts.AccessRole, Depends(auth.require_schedule)],
+        include_rows: bool = False,
     ) -> BoardSnapshotOut:
         response.headers["Cache-Control"] = "no-store"
-        return _board_call(lambda: _board_snapshot(include_rows=include_rows, full=role.schedule_full))
+        full = role.schedule_full and role.sees_prices
+        return _board_call(lambda: _board_snapshot(include_rows=include_rows, full=full))
 
     @app.post("/v1/shop-board/proposal")
     def shop_board_proposal(
-        payload: BoardActionIn, role: Annotated[accounts.AccessRole, Depends(auth.require_role)],
+        payload: BoardActionIn, role: Annotated[accounts.AccessRole, Depends(auth.require_schedule)],
     ) -> BoardProposalOut:
         source, steps, warning = _board_call(lambda: BoardStore.proposal(payload.card.to_card()))
         return BoardProposalOut(
@@ -53,7 +55,7 @@ def register(app: FastAPI) -> None:
     @app.post("/v1/shop-board/review", status_code=204)
     def shop_board_review(
         payload: BoardReviewIn, request: Request,
-        role: Annotated[accounts.AccessRole, Depends(auth.require_role)],
+        role: Annotated[accounts.AccessRole, Depends(auth.require_schedule)],
     ) -> None:
         _board_call(lambda: BoardStore.review(
             payload.card.to_card(), payload.source, [step.to_step() for step in payload.steps],
@@ -63,7 +65,7 @@ def register(app: FastAPI) -> None:
     @app.post("/v1/shop-board/advance", status_code=204)
     def shop_board_advance(
         payload: BoardAdvanceIn, request: Request,
-        role: Annotated[accounts.AccessRole, Depends(auth.require_role)],
+        role: Annotated[accounts.AccessRole, Depends(auth.require_schedule)],
     ) -> None:
         _board_call(lambda: BoardStore.advance(
             payload.card.to_card(), through=payload.through,
@@ -73,7 +75,7 @@ def register(app: FastAPI) -> None:
     @app.post("/v1/shop-board/relocate", status_code=204)
     def shop_board_relocate(
         payload: BoardRelocateIn, request: Request,
-        role: Annotated[accounts.AccessRole, Depends(auth.require_role)],
+        role: Annotated[accounts.AccessRole, Depends(auth.require_schedule)],
     ) -> None:
         _board_call(lambda: BoardStore.relocate(
             payload.card.to_card(), payload.station,
@@ -83,7 +85,7 @@ def register(app: FastAPI) -> None:
     @app.post("/v1/shop-board/undo", status_code=204)
     def shop_board_undo(
         payload: BoardActionIn, request: Request,
-        role: Annotated[accounts.AccessRole, Depends(auth.require_role)],
+        role: Annotated[accounts.AccessRole, Depends(auth.require_schedule)],
     ) -> None:
         _board_call(lambda: BoardStore.undo(
             payload.card.to_card(),
@@ -93,7 +95,7 @@ def register(app: FastAPI) -> None:
     @app.post("/v1/shop-board/assign-machines", status_code=204)
     def shop_board_assign_machines(
         payload: BoardAssignmentsIn, request: Request,
-        role: Annotated[accounts.AccessRole, Depends(auth.require_role)],
+        role: Annotated[accounts.AccessRole, Depends(auth.require_schedule)],
     ) -> None:
         _board_call(lambda: BoardStore.assign_machines(
             payload.card.to_card(), payload.choices,
@@ -103,7 +105,7 @@ def register(app: FastAPI) -> None:
     @app.post("/v1/shop-board/stations", status_code=204)
     def shop_board_add_station(
         payload: BoardStationIn, request: Request,
-        role: Annotated[accounts.AccessRole, Depends(auth.require_role)],
+        role: Annotated[accounts.AccessRole, Depends(auth.require_schedule)],
     ) -> None:
         _board_call(lambda: BoardStore.add_station(
             payload.name, before_commit=audit.business_before_commit(request, role, "shop_board.station.create", [payload.name.strip()]),
@@ -111,13 +113,13 @@ def register(app: FastAPI) -> None:
 
     @app.post("/v1/shop-board/history")
     def shop_board_history(
-        payload: BoardActionIn, role: Annotated[accounts.AccessRole, Depends(auth.require_role)],
+        payload: BoardActionIn, role: Annotated[accounts.AccessRole, Depends(auth.require_schedule)],
     ) -> list[str]:
         return _board_call(lambda: BoardStore.history(payload.card.to_card()))
 
     @app.get("/v1/shop-board/machines")
     def shop_board_machines(
-        role: Annotated[accounts.AccessRole, Depends(auth.require_role)],
+        role: Annotated[accounts.AccessRole, Depends(auth.require_schedule)],
     ) -> list[MachineModel]:
         from master_schedule.capacity import CapacityStore
 
@@ -126,7 +128,7 @@ def register(app: FastAPI) -> None:
     @app.put("/v1/shop-board/machines", status_code=204)
     def shop_board_save_machine(
         payload: MachineModel, request: Request,
-        role: Annotated[accounts.AccessRole, Depends(auth.require_role)],
+        role: Annotated[accounts.AccessRole, Depends(auth.require_schedule)],
     ) -> None:
         from master_schedule.capacity import CapacityStore
 
@@ -138,7 +140,7 @@ def register(app: FastAPI) -> None:
 
     @app.get("/v1/shop-board/machines/{entity_id}/assigned-operations")
     def shop_board_assigned_operations(
-        entity_id: machine_id, role: Annotated[accounts.AccessRole, Depends(auth.require_role)],
+        entity_id: machine_id, role: Annotated[accounts.AccessRole, Depends(auth.require_schedule)],
     ) -> int:
         from master_schedule.capacity import CapacityStore
 
@@ -147,7 +149,7 @@ def register(app: FastAPI) -> None:
     @app.delete("/v1/shop-board/machines/{entity_id}", status_code=204)
     def shop_board_delete_machine(
         entity_id: machine_id, request: Request,
-        role: Annotated[accounts.AccessRole, Depends(auth.require_role)],
+        role: Annotated[accounts.AccessRole, Depends(auth.require_schedule)],
     ) -> None:
         from master_schedule.capacity import CapacityStore
 

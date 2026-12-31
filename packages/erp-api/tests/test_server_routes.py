@@ -22,7 +22,7 @@ from po_builder.po_model import PurchaseOrder
 from qms_common.database import DatabaseError
 from tooling_library.churn import ChurnProfile, WearLine
 
-from erp_api_testkit import OWNER_PASSWORD, raw_request, role_client, serving, shop_and_office
+from erp_api_testkit import OWNER_PASSWORD, raw_request, role_client, serving, set_role_permissions, shop_and_office
 
 
 CONTACTS_SCREEN = frozenset({"customer_registry"})
@@ -40,7 +40,7 @@ def contacts_api_url(auth_database, monkeypatch):
         ("GET", "/v1/customers/{entity_id}"): CONTACTS_SCREEN,
         ("PUT", "/v1/customers/{entity_id}"): CONTACTS_SCREEN,
     })
-    monkeypatch.setattr(server_routes, "SHOP_FLOOR_VIEWS", {})
+    monkeypatch.setattr(server_routes, "NO_PRICE_VIEWS", {})
     with serving(create_app(None)) as url:
         yield url
 
@@ -49,7 +49,7 @@ def test_server_serves_only_the_shared_routes_on_its_list(auth_api_url):
     accounts.create_first_admin("owner", OWNER_PASSWORD)
     owner = ApiClient(auth_api_url)
     owner.login("owner", OWNER_PASSWORD)
-    office, _ = role_client(auth_api_url, owner, "office", accounts.AccessRole.OFFICE)
+    office, _ = role_client(auth_api_url, owner, "office", "office")
 
     assert raw_request(auth_api_url, "GET", "/v1/finance/accounts-payable", token=office._token)[0] == 404
     assert office.current_user()["modules"] == OFFICE_MODULES
@@ -61,8 +61,8 @@ def test_listed_server_routes_need_the_screen_and_audit_each_saved_change(contac
     accounts.create_first_admin("owner", OWNER_PASSWORD)
     owner = ApiClient(url)
     owner.login("owner", OWNER_PASSWORD)
-    shop, _ = role_client(url, owner, "shop", accounts.AccessRole.SHOP_FLOOR)
-    office, office_account = role_client(url, owner, "office", accounts.AccessRole.OFFICE)
+    shop, _ = role_client(url, owner, "shop", "shop_floor")
+    office, office_account = role_client(url, owner, "office", "office")
     customer_id = CustomerStore.save(Customer(name="Sampleton", customer_code="SMP"), as_new=True)
 
     for client, status in ((owner, 403), (shop, 403)):  # setup administrators need a business role too
@@ -104,6 +104,21 @@ def test_listed_server_routes_need_the_screen_and_audit_each_saved_change(contac
     assert error.value.status == 503
     assert CustomerStore.load(customer_id).city == "Toledo"
     assert owner.auth_audit_history() == history
+
+
+def test_a_role_without_prices_is_refused_a_screen_nobody_has_checked_for_prices(contacts_api_url):
+    url = contacts_api_url
+    accounts.create_first_admin("owner", OWNER_PASSWORD)
+    owner = ApiClient(url)
+    owner.login("owner", OWNER_PASSWORD)
+    customer_id = CustomerStore.save(Customer(name="Sampleton", customer_code="SMP", city="Toledo"), as_new=True)
+    # A shop's own role can open Customer Registry without prices; no no-price view says what it may see.
+    set_role_permissions("shop_floor", {"customer_registry", "make_changes"})
+    shop, _ = role_client(url, owner, "shop", "shop_floor")
+    for path in ("/v1/customers", f"/v1/customers/{customer_id}"):
+        assert raw_request(url, "GET", path, token=shop._token)[:2] == (403, {"detail": server_routes.NEEDS_PRICES})
+    office, _ = role_client(url, owner, "office", "office")
+    assert RemoteCustomerStore(office).load(customer_id).city == "Toledo"
 
 
 @pytest.fixture
@@ -192,13 +207,13 @@ _ORDER = "/v1/purchase-orders/{entity_id}"
     ({("GET", "/v1/no-such-route"): CONTACTS_SCREEN}, {}, "do not exist"),
     ({("GET", "/v1/master-schedule/rows"): frozenset({"master_schedule"})}, {}, "already answered"),
     ({("GET", "/v1/settings/company"): CONTACTS_SCREEN}, {}, "already answered"),  # Setup router
-    ({("GET", _ORDER): JOBS_SCREEN}, {}, "Say what Shop Floor may see"),
-    ({("GET", _ORDER): CONTACTS_SCREEN}, {("GET", _ORDER): {}}, "Shop Floor cannot reach"),
+    ({("GET", _ORDER): JOBS_SCREEN}, {}, "Say what a role without prices may see"),
+    ({("GET", _ORDER): CONTACTS_SCREEN}, {("GET", _ORDER): {}}, "no price-free screen calls"),
     ({("GET", _ORDER): JOBS_SCREEN}, {("GET", _ORDER): {"line_items[].price": None}}, "unknown field"),
     ({("GET", _ORDER): JOBS_SCREEN}, {("GET", _ORDER): {"po_number[].text": None}}, "non-list"),
 ])
 def test_server_route_lists_are_checked_when_the_server_starts(auth_database, monkeypatch, listed, views, problem):
     monkeypatch.setattr(server_routes, "SERVER_ROUTES", listed)
-    monkeypatch.setattr(server_routes, "SHOP_FLOOR_VIEWS", views)
+    monkeypatch.setattr(server_routes, "NO_PRICE_VIEWS", views)
     with pytest.raises(ValueError, match=problem):
         create_app(None)

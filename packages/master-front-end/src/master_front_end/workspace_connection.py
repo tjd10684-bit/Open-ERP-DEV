@@ -9,7 +9,10 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import UUID
 
-from erp_api.access import ADMIN_PERMISSION, BUILT_IN_ROLE_IDS, SCHEDULE_FULL_PERMISSION, Access, built_in_role_access
+from erp_api.access import (
+    ADMIN_PERMISSION, ALL_EMPLOYEES_PERMISSION, CHANGES_PERMISSION, PRICES_PERMISSION, SCHEDULE_FULL_PERMISSION,
+    Access, access_from_permissions,
+)
 from erp_api.client import ApiClient, ApiError, IncompatibleServerError, server_origin
 from erp_api.compatibility import SERVER_TOO_OLD
 from erp_api.connection_code import single_certificate
@@ -114,7 +117,9 @@ class ServerSession:
     account_id: str
     username: str
     is_admin: bool
-    role: str | None = None
+    # The account's business roles as (role id, name) pairs, and everything they allow together.
+    roles: tuple[tuple[str, str], ...] = ()
+    permissions: frozenset[str] = frozenset()
     # Screens the server serves for this account; None from servers that predate the list.
     modules: frozenset[str] | None = None
     # The employee the account is linked to on the server (``auth_admin --employee``), if any.
@@ -122,19 +127,43 @@ class ServerSession:
     employee_name: str | None = None
 
     @property
+    def role_names(self) -> str:
+        """The roles' names for messages, such as "Quality, Shipping & Receiving"."""
+        return ", ".join(name for _role_id, name in self.roles)
+
+    @property
+    def owner(self) -> bool:
+        """Owner-level: a setup administrator whose roles include Users & Permissions."""
+        return self.is_admin and ADMIN_PERMISSION in self.permissions
+
+    @property
     def access(self) -> Access | None:
-        """The built-in role's desktop access, or None when the account has no business role.
+        """The roles' desktop access, or None when the account has no business role.
 
         Screens the server does not serve yet are left out, so the sidebar only offers working ones.
         A linked account shows the employee's name and keeps Time Tracker to that employee's time."""
-        if self.role is None:
+        if not self.roles:
             return None
-        access = built_in_role_access(self.role, self.employee_name or self.username)
-        permissions = access.permissions if self.modules is None else frozenset(
-            permission for permission in access.permissions
-            if permission in self.modules or permission in (SCHEDULE_FULL_PERMISSION, ADMIN_PERMISSION)
+        permissions = self.permissions if self.modules is None else frozenset(
+            permission for permission in self.permissions if permission in self.modules or permission in _EXTRAS
         )
-        return Access(access.employee_name, permissions, self.employee_id or "")
+        return access_from_permissions(permissions, self.employee_name or self.username, self.employee_id or "")
+
+
+_EXTRAS = frozenset({
+    SCHEDULE_FULL_PERMISSION, ADMIN_PERMISSION, ALL_EMPLOYEES_PERMISSION, PRICES_PERMISSION, CHANGES_PERMISSION,
+})
+
+
+def identity_roles(identity: dict) -> tuple[tuple[tuple[str, str], ...], frozenset[str]]:
+    """The roles and permissions in a /v1/auth/me response; ValueError when they are malformed."""
+    roles, permissions = identity.get("roles"), identity.get("permissions")
+    if (not isinstance(roles, list) or not isinstance(permissions, list)
+            or not all(isinstance(item, dict) and isinstance(item.get("role_id"), str)
+                       and isinstance(item.get("name"), str) for item in roles)
+            or not all(isinstance(permission, str) for permission in permissions)):
+        raise ApiError("The server returned an invalid account identity.")
+    return tuple((item["role_id"], item["name"]) for item in roles), frozenset(permissions)
 
 
 def _report_newer_desktop(client: ApiClient, username: str, password: str) -> None:
@@ -179,11 +208,10 @@ def connect_server(profiles: ServerProfiles, url: str, username: str, password: 
         if workspace["api_version"] != API_VERSION or workspace["backend"] not in ("sqlite", "postgresql"):
             raise ApiError("The server returned an incompatible workspace.")
         identity = client.current_user()
-        role = identity.get("role")
+        roles, permissions = identity_roles(identity)
         modules = identity.get("modules")
         employee_id, employee_name = identity.get("employee_id"), identity.get("employee_name")
         if (not isinstance(identity.get("username"), str) or not isinstance(identity.get("is_admin"), bool)
-                or (role is not None and role not in BUILT_IN_ROLE_IDS)
                 or (modules is not None and (
                     not isinstance(modules, list) or not all(isinstance(module, str) for module in modules)))
                 or not all(value is None or isinstance(value, str) for value in (employee_id, employee_name))):
@@ -191,7 +219,8 @@ def connect_server(profiles: ServerProfiles, url: str, username: str, password: 
         workspace_id = str(UUID(workspace["workspace_id"]))
         profiles.remember(client.base_url, workspace_id)
         return ServerSession(client, workspace_id, workspace["backend"], identity["id"], identity["username"],
-                             identity["is_admin"], role, frozenset(modules) if modules is not None else None,
+                             identity["is_admin"], roles, permissions,
+                             frozenset(modules) if modules is not None else None,
                              employee_id or None, employee_name or None)
     except (DatabaseError, OSError, ValueError):
         try:

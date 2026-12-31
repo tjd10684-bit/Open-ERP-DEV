@@ -161,7 +161,13 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-_ACCOUNT_ROLES = ("shop_floor", "office", "admin")
+def _role_pairs(data: object) -> tuple[tuple[str, str], ...] | None:
+    if not isinstance(data, list) or not all(
+        isinstance(item, dict) and isinstance(item.get("role_id"), str) and isinstance(item.get("name"), str)
+        for item in data
+    ):
+        return None
+    return tuple((item["role_id"], item["name"]) for item in data)
 
 
 @dataclass(frozen=True)
@@ -170,24 +176,52 @@ class AccountSummary:
     username: str
     is_admin: bool
     active: bool
-    role: str | None = None
+    # The account's business roles as (role id, name) pairs; empty for none.
+    roles: tuple[tuple[str, str], ...] = ()
     employee_id: str | None = None
     employee_name: str | None = None
     employee_number: str | None = None
 
+    @property
+    def role_ids(self) -> tuple[str, ...]:
+        return tuple(role_id for role_id, _name in self.roles)
+
+    @property
+    def role_names(self) -> str:
+        return ", ".join(name for _role_id, name in self.roles)
+
     @classmethod
     def from_response(cls, data: object) -> AccountSummary:
+        roles = _role_pairs(data.get("roles", [])) if isinstance(data, dict) else None
         if (
             not isinstance(data, dict) or not isinstance(data.get("id"), str)
             or not isinstance(data.get("username"), str) or not isinstance(data.get("is_admin"), bool)
-            or not isinstance(data.get("active"), bool)
-            or data.get("role") not in (None, *_ACCOUNT_ROLES)
+            or not isinstance(data.get("active"), bool) or roles is None
             or any(data.get(key) is not None and not isinstance(data.get(key), str)
                    for key in ("employee_id", "employee_name", "employee_number"))
         ):
             raise ApiError("The Open ERP API returned an invalid account.")
-        return cls(data["id"], data["username"], data["is_admin"], data["active"], data.get("role"),
+        return cls(data["id"], data["username"], data["is_admin"], data["active"], roles,
                    data.get("employee_id"), data.get("employee_name"), data.get("employee_number"))
+
+
+@dataclass(frozen=True)
+class ServerRole:
+    """A business role on the shop server: what every account holding it may open and do."""
+
+    role_id: str
+    name: str
+    permissions: frozenset[str]
+
+    @classmethod
+    def from_response(cls, data: object) -> ServerRole:
+        if (
+            not isinstance(data, dict) or not isinstance(data.get("role_id"), str)
+            or not isinstance(data.get("name"), str) or not isinstance(data.get("permissions"), list)
+            or not all(isinstance(permission, str) for permission in data["permissions"])
+        ):
+            raise ApiError("The Open ERP API returned an invalid role.")
+        return cls(data["role_id"], data["name"], frozenset(data["permissions"]))
 
 
 @dataclass(frozen=True)
@@ -1480,14 +1514,35 @@ class ApiClient:
                          payload=payload) is not None:
             raise ApiError("The Open ERP API returned an unexpected response.")
 
-    def set_user_role(
-        self, account_id: str, role: str | None, *, confirm_password: str, password: str | None = None,
+    def set_user_roles(
+        self, account_id: str, roles: list[str], *, confirm_password: str, password: str | None = None,
     ) -> None:
-        """Give, change or remove another account's role (owner-level). Giving one needs a new ``password``."""
-        payload: dict[str, object] = {"role": role, "confirm_password": confirm_password}
+        """Replace another account's roles (owner-level); an empty list removes them all.
+
+        Giving roles to an account without any needs a new ``password``."""
+        payload: dict[str, object] = {"roles": list(roles), "confirm_password": confirm_password}
         if password is not None:
             payload["password"] = password
-        if self._request("PUT", f"/v1/auth/accounts/{quote(account_id, safe='')}/role", payload=payload) is not None:
+        if self._request("PUT", f"/v1/auth/accounts/{quote(account_id, safe='')}/roles", payload=payload) is not None:
+            raise ApiError("The Open ERP API returned an unexpected response.")
+
+    def server_roles(self) -> list[ServerRole]:
+        """The server's business roles, in name order (setup administrators)."""
+        data = self._request("GET", "/v1/auth/roles")
+        if not isinstance(data, list):
+            raise ApiError("The Open ERP API returned an invalid roles list.")
+        return [ServerRole.from_response(item) for item in data]
+
+    def save_server_roles(self, roles: list[ServerRole], *, confirm_password: str) -> None:
+        """Replace the server's roles (owner-level). Holders of a changed role are signed out."""
+        payload = {
+            "roles": [
+                {"role_id": role.role_id, "name": role.name, "permissions": sorted(role.permissions)}
+                for role in roles
+            ],
+            "confirm_password": confirm_password,
+        }
+        if self._request("PUT", "/v1/auth/roles", payload=payload) is not None:
             raise ApiError("The Open ERP API returned an unexpected response.")
 
     def set_user_employee(self, account_id: str, employee_id: str | None, *, confirm_password: str) -> str | None:

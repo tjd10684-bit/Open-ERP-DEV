@@ -10,7 +10,7 @@ from qms_common.database import DatabaseError, configure_database, get_database_
 from qms_common.database_targets import PostgreSQLTarget
 
 from .accounts import (
-    AccessRole, AccountNotFound, create_first_admin, recover_admin, set_account_employee, set_account_role,
+    AccountNotFound, create_first_admin, recover_admin, resolve_role_ids, set_account_employee, set_account_roles,
 )
 
 
@@ -29,9 +29,10 @@ def main() -> None:
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--recover", action="store_true", help="Reset an existing active administrator's password.")
     actions.add_argument(
-        "--role", choices=("none", *(role.value for role in AccessRole)),
-        help="Set the business role (same as desktop sign-in roles) for an existing account. "
-             "Grants require a new password.",
+        "--role", action="append", metavar="ROLE",
+        help="Set the business roles (the same roles as desktop Users & Permissions) of an existing account: "
+             "a role id or name such as admin, office or shop_floor. Repeat it to give several roles; "
+             "'none' removes them all. Giving roles requires a new password.",
     )
     actions.add_argument(
         "--employee", action="store_true",
@@ -45,11 +46,14 @@ def main() -> None:
         location = f"{target.database} on {target.host}:{target.port}" if isinstance(target, PostgreSQLTarget) else target
         print(f"Workspace database: {location}")
         if args.role is not None:
+            values = [value for value in args.role if value.strip().casefold() != "none"]
+            if values and len(values) != len(args.role):
+                raise SystemExit("Use --role none on its own to remove every role.")
+            role_ids = resolve_role_ids(values)
             username = input("Account username: ")
-            role = None if args.role == "none" else AccessRole(args.role)
-            password = _read_password("New account password (12+ characters): ") if role is not None else None
-            username = set_account_role(username, role, password=password)
-            print(f"Set the business role for '{username}' to {args.role}.")
+            password = _read_password("New account password (12+ characters): ") if role_ids else None
+            username = set_account_roles(username, role_ids, password=password)
+            print(f"Set the business roles for '{username}' to {', '.join(role_ids) or 'none'}.")
             return
         if args.employee:
             username = input("Account username: ")

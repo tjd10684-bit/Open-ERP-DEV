@@ -8,7 +8,7 @@ from datetime import date
 import pytest
 
 from employee_registry.persistence import Employee, EmployeeStore
-from erp_api import accounts, auth_admin, server_routes
+from erp_api import accounts, auth, auth_admin, server_routes
 from erp_api.client import ApiClient, ApiError
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
@@ -105,9 +105,18 @@ def test_time_tracker_keeps_linked_accounts_to_their_own_time(auth_api_url, monk
     assert SessionStore.load(mine.entity_id) is None
 
     # The Admin role sees everyone's time without a link.
-    boss, _ = role_client(url, owner, "boss", accounts.AccessRole.ADMIN)
+    boss, _ = role_client(url, owner, "boss", "admin")
     assert "time_tracker" in boss.current_user()["modules"]
     assert boss.time_sessions(bob.entity_id, DAY, DAY) == [bobs]
+    # So does any role with everyone's time; the Auditor's view-only role reads it but cannot change it.
+    people, _ = role_client(url, owner, "people", "hr")
+    assert people.time_sessions(bob.entity_id, DAY, DAY) == [bobs]
+    auditor, _ = role_client(url, owner, "auditor", "auditor")
+    assert auditor.time_sessions(bob.entity_id, DAY, DAY) == [bobs]
+    with pytest.raises(ApiError) as error:
+        auditor.delete_time_session(bobs.entity_id)
+    assert (error.value.status, error.value.detail) == (403, auth.VIEW_ONLY)
+    assert SessionStore.load(bobs.entity_id) == bobs
 
     assert "Unlinked 'shop' from its employee." in _link(monkeypatch, capsys, "shop", "")
     shop.login("shop", NEW_PASSWORD)
@@ -123,7 +132,7 @@ def test_shop_floor_screens_hide_prices_and_keep_to_their_roles(auth_api_url):
     line = order.add_line_item("P100", "A", 8, "2027-02-15", unit_price=75.25)
     PurchaseOrderStore.save(order)
     owner, shop, office = shop_and_office(url)
-    boss, _ = role_client(url, owner, "boss", accounts.AccessRole.ADMIN)
+    boss, _ = role_client(url, owner, "boss", "admin")
 
     def status(client, method, path, body=None):
         return raw_request(url, method, path, token=client._token, body=body)
@@ -150,6 +159,6 @@ def test_shop_floor_screens_hide_prices_and_keep_to_their_roles(auth_api_url):
     for path in ("/v1/metrology/tag-settings", "/v1/metrology/type-codes"):
         assert status(office, "GET", path)[0] == 403, path
         assert status(boss, "GET", path)[0] == 200, path
-    assert set(server_routes.modules_for(accounts.AccessRole.OFFICE, None)) == (
+    assert set(server_routes.modules_for(accounts.template_access("office"), None)) == (
         server_routes.SERVER_MODULES - {server_routes.TIME}
     )

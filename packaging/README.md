@@ -840,7 +840,7 @@ column, which 0.3.0 does not interpret as 0.4.x does. Do not share one workspace
 ### Version 0.2.0
 
 - Optional employee-number sign-in per database (Database > Users & Permissions...):
-  roles (Admin, Office, Shop Floor seeded) plus per-employee Allow/Deny decide which
+  roles (Admin, Office, Shop Floor seeded at the time) plus per-employee Allow/Deny decide which
   modules are built. Shop Floor sees Master Schedule Calendar and Board only. Time
   Tracker is limited to the signed-in employee unless they have Users & Permissions.
   Off by default; a convenience guard, not security.

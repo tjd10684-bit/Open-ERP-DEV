@@ -24,6 +24,7 @@ import uvicorn
 
 from erp_api import accounts
 from erp_api.client import ApiClient
+from erp_api.compatibility import CONTRACT, CONTRACT_HEADER
 from qms_common.database_adapter import connect_postgresql
 from qms_common.database_targets import PostgreSQLTarget
 
@@ -147,8 +148,12 @@ def serving(app, *, certificate=None):
         listener.close()
 
 
-def raw_request(url, method, path, *, token=None, body=None, headers=None):
-    headers = {**({"Authorization": f"Bearer {token}"} if token else {}), **(headers or {})}
+def raw_request(url, method, path, *, token=None, body=None, headers=None, contract=True):
+    """One request as this release's desktop sends it; ``contract=False`` leaves out its contract number."""
+    headers = {
+        **({CONTRACT_HEADER: str(CONTRACT)} if contract else {}),
+        **({"Authorization": f"Bearer {token}"} if token else {}), **(headers or {}),
+    }
     if body is not None:
         headers["Content-Type"] = "application/json"
     request = Request(url + path, json.dumps(body).encode() if body is not None else None, headers, method=method)
@@ -163,18 +168,38 @@ def raw_request(url, method, path, *, token=None, body=None, headers=None):
 
 def role_client(url, owner, username, role):
     account = owner.create_user_account(username, OPERATOR_PASSWORD, is_admin=False)
-    accounts.set_account_role(username, role, password=NEW_PASSWORD)
+    accounts.set_account_roles(username, [role] if isinstance(role, str) else list(role), password=NEW_PASSWORD)
     client = ApiClient(url)
     client.login(username, NEW_PASSWORD)
     return client, account
+
+
+def set_role_permissions(role_id, permissions):
+    """Give a server role exactly these permissions, as Edit Roles would; returns what it had.
+
+    Signed-in holders get the change on their next request."""
+    from qms_common.database import begin_write, open_connection
+
+    with open_connection() as connection:
+        begin_write(connection)
+        before = {row[0] for row in connection.execute(
+            "SELECT permission FROM access_role_permissions WHERE role_id = ?", (role_id,),
+        ).fetchall()}
+        connection.execute("DELETE FROM access_role_permissions WHERE role_id = ?", (role_id,))
+        for permission in permissions:
+            connection.execute(
+                "INSERT INTO access_role_permissions (role_id, permission) VALUES (?, ?)", (role_id, permission),
+            )
+        connection.commit()
+    return before
 
 
 def shop_and_office(url):
     accounts.create_first_admin("owner", OWNER_PASSWORD)
     owner = ApiClient(url)
     owner.login("owner", OWNER_PASSWORD)
-    shop, _ = role_client(url, owner, "shop", accounts.AccessRole.SHOP_FLOOR)
-    office, _ = role_client(url, owner, "office", accounts.AccessRole.OFFICE)
+    shop, _ = role_client(url, owner, "shop", "shop_floor")
+    office, _ = role_client(url, owner, "office", "office")
     return owner, shop, office
 
 

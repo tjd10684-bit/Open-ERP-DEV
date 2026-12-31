@@ -29,11 +29,14 @@ def test_server_states_its_contract_before_sign_in_and_refuses_clients_it_cannot
         "api_version": "1", "contract": CONTRACT, "oldest_client_contract": OLDEST_CLIENT_CONTRACT,
     })
     # The 401 shows each request got past the contract check to the sign-in check.
-    assert raw_request(auth_api_url, "GET", "/health")[0] == 401, "No header is contract 1 (desktops up to 0.4.8)."
+    assert raw_request(auth_api_url, "GET", "/health")[0] == 401
+    status, body, _ = raw_request(auth_api_url, "GET", "/health", contract=False)
+    assert (status, body["detail"]["error"]) == (426, CLIENT_TOO_OLD), "No header is contract 1 (desktops up to 0.4.8)."
 
     monkeypatch.setattr(app_module, "SERVER_CONTRACT", ServerContract(3, 2))
     for sent, problem in ((None, CLIENT_TOO_OLD), ("1", CLIENT_TOO_OLD), ("4", SERVER_TOO_OLD)):
-        status, body, _ = raw_request(auth_api_url, "GET", "/health", headers={CONTRACT_HEADER: sent} if sent else None)
+        status, body, _ = raw_request(auth_api_url, "GET", "/health", headers={CONTRACT_HEADER: sent} if sent else None,
+                                      contract=sent is not None)
         assert status == 426
         assert body["detail"]["error"] == problem
         assert (body["detail"]["contract"], body["detail"]["oldest_client_contract"]) == (3, 2)

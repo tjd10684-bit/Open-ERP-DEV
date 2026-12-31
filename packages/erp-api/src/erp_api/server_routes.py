@@ -4,28 +4,32 @@ Desktop (local) mode registers every route for its one signed-in person. Server 
 same routes, then keeps only the ones listed in ``SERVER_ROUTES``; the rest answer 404 until their
 screen has been checked on the server. Every kept route:
 
-* needs a signed-in account whose business role opens at least one of the route's screens (403 otherwise);
+* needs a signed-in account whose business roles open at least one of the route's screens (403 otherwise);
 * records each saved change in the server audit log, in the same transaction, as the person, the
   route (``"PUT /v1/customers/{entity_id}"``) and the record path (``"/v1/customers/<id>"``).
   If the audit record cannot be written, the change is not saved;
-* answers Shop Floor accounts with prices, costs and contact details blanked, as ``SHOP_FLOOR_VIEWS``
-  says. Every route Shop Floor can reach must be listed there, even when nothing needs hiding, so
-  the server will not start if a new route is forgotten. An answer that cannot be blanked is
-  replaced by an error instead of being sent whole.
+* answers accounts whose roles lack the prices permission (such as Shop Floor) with prices, costs and
+  contact details blanked, as ``NO_PRICE_VIEWS`` says. Every route a price-free screen
+  (``access.PRICE_FREE_SCREENS``) calls must be listed there, even when nothing needs hiding, so the
+  server will not start if a new route is forgotten. Such an account is refused every other route,
+  and an answer that cannot be blanked is replaced by an error instead of being sent whole.
+
+``auth.require_role`` also refuses every change (anything but GET, HEAD and OPTIONS) to an account
+whose roles lack the make-changes permission, such as the Auditor template.
 
 Time Tracker routes also call ``own_employee``: an account sees and changes only the time of the
-employee linked to it, unless it has the Admin role.
+employee linked to it, unless its roles include everyone's time.
 
 Finance records who closed or reopened a month as the signed-in person (``signed_in_name``), not the
-name the PC sends, and only the Admin role may reopen one, as on the desktop. Bank statement files
-reach the server as uploads that it copies into its own document folder; the reconciliation actions
-that only record a link to a file already copied there are refused on a server.
+name the PC sends, and only roles with Users & Permissions may reopen one, as on the desktop. Bank
+statement files reach the server as uploads that it copies into its own document folder; the
+reconciliation actions that only record a link to a file already copied there are refused on a server.
 
 Shop-wide settings (idle timeout, margin colors, To Do settings, the CPI update) and Folder Cleanup
-are for the Admin role; every role reads the idle timeout. The CPI update records the signed-in
-person as who updated it. Changing the document folder and Users & Permissions stay on the desktop:
-the server PC sets up its folder (``server_pilot --document-folder``) and manages accounts
-(``auth_admin``).
+are for roles with Users & Permissions; every role reads the idle timeout. The CPI update records the
+signed-in person as who updated it. Changing the document folder stays on the desktop: the server PC
+sets up its folder (``server_pilot --document-folder``). Accounts and roles are managed through
+``/v1/auth`` (Server Accounts) or on the server PC (``auth_admin``).
 
 Routes registered before the shared ones (sign-in, setup, schedule and board, phone material tags,
 and the document files in ``erp_api.files``, which check each path's area) make their own role
@@ -49,7 +53,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from qms_common import commit_hooks
 
-from . import accounts, audit, auth
+from . import access, accounts, audit, auth
 
 logger = logging.getLogger(__name__)
 
@@ -65,8 +69,11 @@ CRYSTAL_BALL, PLANNER, EXPENSES, FINANCE, TOOLING, SALES = (
 )
 # The Schedule's Office parts (blankets, quote follow-ups, stock); Shop Floor sees the Schedule without them.
 SCHEDULE_FULL = accounts.SCHEDULE_FULL_PERMISSION
-# Admin-only parts of a screen, such as Metrology's Asset Tag settings.
+# Users & Permissions holders' parts of a screen, such as Metrology's Asset Tag settings.
 ADMIN = accounts.ADMIN_PERMISSION
+ALL_EMPLOYEES = access.ALL_EMPLOYEES_PERMISSION
+PRICE_FREE_SCREENS = access.PRICE_FREE_SCREENS
+NEEDS_PRICES = "Your roles do not include prices, costs and contact details, which this screen needs on the server."
 
 # Screens (desktop module ids) a server workspace opens. Add a screen once every route it calls is listed below.
 SERVER_MODULES: frozenset[str] = frozenset({
@@ -341,7 +348,8 @@ SERVER_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     ("PUT", "/v1/settings/margin-limits"): _on(ADMIN),
 }
 
-# What Shop Floor sees of each listed route it can reach: field path -> the value sent instead of the real one.
+# What a role without prices sees of each route a price-free screen calls:
+# field path -> the value sent instead of the real one.
 # "order.line_items[].unit_price" is the unit_price of every item in the order's line_items list.
 _ORDER_PRICES: dict[str, object] = {"line_items[].unit_price": None}
 _BUILD_COSTS: dict[str, object] = {
@@ -361,7 +369,7 @@ def _under(field: str, view: dict[str, object]) -> dict[str, object]:
     return {f"{field}.{path}": blank for path, blank in view.items()}
 
 
-SHOP_FLOOR_VIEWS: dict[tuple[str, str], dict[str, object]] = {
+NO_PRICE_VIEWS: dict[tuple[str, str], dict[str, object]] = {
     ("GET", "/v1/customers/lookup"): _CONTACT_DETAILS,
     ("GET", "/v1/part-builds/{entity_id}"): _BUILD_COSTS,
     ("GET", _PO): _ORDER_PRICES,
@@ -412,27 +420,34 @@ SHOP_FLOOR_VIEWS: dict[tuple[str, str], dict[str, object]] = {
 _VIEW_STATE = "server_route_view"
 
 
+def can_open_screen(role: accounts.AccessRole, screen: str) -> bool:
+    """Screen access for the sidebar and documents, which cannot be redacted like JSON responses."""
+    return role.allows(screen) and (role.sees_prices or screen in PRICE_FREE_SCREENS)
+
+
 def modules_for(role: accounts.AccessRole | None, employee_id: str | None) -> list[str]:
     """The screens this account can open on the server, for the client's sidebar.
 
-    Time Tracker also needs a linked employee, except for the Admin role, which sees everyone's time."""
+    Without the prices permission only the price-free screens open. Time Tracker also needs a linked
+    employee, unless the account sees everyone's time."""
     if role is None:
         return []
     return sorted(
         module for module in SERVER_MODULES
-        if role.allows(module) and (module != TIME or employee_id or role.allows(ADMIN))
+        if can_open_screen(role, module)
+        and (module != TIME or employee_id or role.allows(ALL_EMPLOYEES))
     )
 
 
 def own_employee(request: Request) -> str | None:
     """The employee whose time this request may read and change, or None for everyone's.
 
-    Desktop mode and the Admin role see everyone's time. Any other server account sees only the
-    employee linked to it on the server PC (``auth_admin --employee``), as the desktop locks Time
-    Tracker to the signed-in employee.
+    Desktop mode and accounts with the everyone's-time permission see everyone's time. Any other
+    server account sees only the employee linked to it (``auth_admin --employee``), as the desktop
+    locks Time Tracker to the signed-in employee.
     """
     session = getattr(request.state, "user_session", None)
-    if session is None or (session.role is not None and session.role.allows(ADMIN)):
+    if session is None or (session.role is not None and session.role.allows(ALL_EMPLOYEES)):
         return None
     if not session.account.employee_id:
         raise HTTPException(
@@ -450,11 +465,6 @@ def signed_in_name(request: Request) -> str | None:
     if session is None:
         return None
     return accounts.employee_name(session.account.employee_id) or session.account.username
-
-
-def _limited(role: accounts.AccessRole) -> bool:
-    """Roles that see the Schedule without prices also get the Shop Floor views."""
-    return not role.schedule_full
 
 
 def _api_routes(routes: list[BaseRoute]) -> Iterator[APIRoute]:
@@ -493,29 +503,26 @@ def install(app: FastAPI, self_managed: list[BaseRoute]) -> None:
     unknown = SERVER_ROUTES.keys() - listed.keys()
     if unknown:
         raise ValueError(f"Server route list names routes that do not exist: {sorted(unknown)}")
-    limited = [role for role in accounts.AccessRole if _limited(role)]
-    reachable = {
-        key for key, screens in SERVER_ROUTES.items()
-        if any(role.allows(screen) for role in limited for screen in screens)
-    }
-    if reachable - SHOP_FLOOR_VIEWS.keys():
+    reachable = {key for key, screens in SERVER_ROUTES.items() if screens & PRICE_FREE_SCREENS}
+    if reachable - NO_PRICE_VIEWS.keys():
         raise ValueError(
-            "Say what Shop Floor may see of these server routes in SHOP_FLOOR_VIEWS: "
-            f"{sorted(reachable - SHOP_FLOOR_VIEWS.keys())}"
+            "Say what a role without prices may see of these server routes in NO_PRICE_VIEWS: "
+            f"{sorted(reachable - NO_PRICE_VIEWS.keys())}"
         )
-    if SHOP_FLOOR_VIEWS.keys() - reachable:
+    if NO_PRICE_VIEWS.keys() - reachable:
         raise ValueError(
-            f"SHOP_FLOOR_VIEWS lists routes Shop Floor cannot reach: {sorted(SHOP_FLOOR_VIEWS.keys() - reachable)}"
+            "NO_PRICE_VIEWS lists routes no price-free screen calls: "
+            f"{sorted(NO_PRICE_VIEWS.keys() - reachable)}"
         )
     views: dict[int, dict[str, object]] = {}
-    for key, view in SHOP_FLOOR_VIEWS.items():
+    for key, view in NO_PRICE_VIEWS.items():
         if view:
             _check_view(listed[key], view)
-            views[id(listed[key])] = view
+        views[id(listed[key])] = view
     app.router.routes[:] = kept
     app.state.server_route_rules = rules
     app.state.server_route_views = views
-    app.add_middleware(ShopFloorViews)
+    app.add_middleware(NoPriceViews)
 
 
 def _unwrap(annotation: object) -> object:
@@ -538,27 +545,27 @@ def _check_view(route: APIRoute, view: dict[str, object]) -> None:
     for path in view:
         names = path.split(".")
         if not all(name.removesuffix("[]") for name in names) or names[-1].endswith("[]"):
-            raise ValueError(f"Shop Floor view of {route.path} has a malformed field path: {path}")
+            raise ValueError(f"No-price view of {route.path} has a malformed field path: {path}")
         annotation = route.response_model
         for depth, name in enumerate(names):
             model = _unwrap(annotation)
             if not (isinstance(model, type) and issubclass(model, BaseModel)):
                 if depth == 0:
-                    raise ValueError(f"Shop Floor view of {route.path} needs a response model to check {path}.")
-                break  # Free-form data below here; ShopFloorViews still refuses an answer that lacks the field.
+                    raise ValueError(f"No-price view of {route.path} needs a response model to check {path}.")
+                break  # Free-form data below here; NoPriceViews still refuses an answer that lacks the field.
             field = model.model_fields.get(name.removesuffix("[]"))
             if field is None:
-                raise ValueError(f"Shop Floor view of {route.path} names an unknown field: {path}")
+                raise ValueError(f"No-price view of {route.path} names an unknown field: {path}")
             annotation = field.annotation
             if name.endswith("[]"):
                 annotation = _unwrap(annotation)
                 if get_origin(annotation) is not list:
-                    raise ValueError(f"Shop Floor view of {route.path} treats a non-list as a list: {path}")
+                    raise ValueError(f"No-price view of {route.path} treats a non-list as a list: {path}")
                 annotation = get_args(annotation)[0]
 
 
 async def gate(request: Request) -> None:
-    """Server-wide dependency, run after sign-in: role check, automatic audit and Shop Floor view.
+    """Server-wide dependency, run after sign-in: role check, automatic audit and no-price view.
 
     It is async on purpose: the commit hook set here must reach the endpoint, and FastAPI runs sync
     dependencies in a copied context that is thrown away.
@@ -571,16 +578,20 @@ async def gate(request: Request) -> None:
     role = auth.require_role(request)
     if not any(role.allows(screen) for screen in screens):
         raise HTTPException(403, "Your business role cannot use this screen on the server.")
-    view = getattr(request.app.state, "server_route_views", {}).get(id(route))
-    if view and _limited(role):
-        setattr(request.state, _VIEW_STATE, view)
+    if not role.sees_prices:
+        # Fail closed: a route nobody has checked for prices is refused, not answered whole.
+        view = getattr(request.app.state, "server_route_views", {}).get(id(route))
+        if view is None:
+            raise HTTPException(403, NEEDS_PRICES)
+        if view:
+            setattr(request.state, _VIEW_STATE, view)
     commit_hooks.set_commit_hook(
         audit.business_before_commit(request, role, f"{request.method} {route.path}", [request.url.path]),
     )
 
 
 class _ViewMismatch(Exception):
-    """The answer lacks a field its Shop Floor view hides."""
+    """The answer lacks a field its no-price view hides."""
 
 
 def _blank(value: object, names: list[str], blank: object) -> None:
@@ -611,8 +622,8 @@ def blanked(body: bytes, view: dict[str, object]) -> bytes:
     return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
 
-class ShopFloorViews:
-    """Blanks the answer to a Shop Floor account as the gate's view says, before it leaves the server.
+class NoPriceViews:
+    """Blanks the answer to an account without prices as the gate's view says, before it leaves the server.
 
     An answer that cannot be blanked becomes a 500 error rather than being sent whole.
     """
@@ -651,7 +662,10 @@ class ShopFloorViews:
             try:
                 content = blanked(bytes(body), state[_VIEW_STATE])
             except ValueError:
-                logger.exception("Could not blank %s %s for Shop Floor; sent an error instead", scope["method"], scope["path"])
+                logger.exception(
+                    "Could not blank %s %s for a role without prices; sent an error instead",
+                    scope["method"], scope["path"],
+                )
                 content = b'{"detail":"The server could not prepare this answer for your role."}'
                 start = {**start, "status": 500}
                 headers = [(name, value) for name, value in headers if name.lower() != b"content-type"]

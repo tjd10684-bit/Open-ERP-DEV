@@ -64,7 +64,7 @@ of shipped features. Mark items complete after their acceptance checks pass.
   host-managed shared documents and backups, and user onboarding.
 - [x] Bring account onboarding to the Qt client: **Database > Server Accounts...** for setup
   administrators on the same account routes, with sessions and audit history. Owner-level
-  administrators (setup administrator plus the Admin role) also grant roles, link employees and
+  administrators (setup administrator plus a role with Users & Permissions) also grant roles, link employees and
   reset role holders' passwords, confirming each with their own password (decided 2026-12-23).
 - [x] Serve only business routes that have been checked for server use (`SERVER_ROUTES` in
   `erp_api/server_routes.py`); the rest answer 404. Preserve local and example workspaces.
@@ -74,14 +74,18 @@ of shipped features. Mark items complete after their acceptance checks pass.
 - [x] Expose the Master Schedule's Schedule, Calendar, and Board views to role-authorized
   server users. Enforce reads and writes on every API request; omit financial and comment
   fields from Shop Floor data.
-- [x] Grant server accounts the built-in Admin, Office, and Shop Floor roles from the trusted host,
-  or from a PC by an owner-level administrator who confirms with their own password.
-  The desktop builds its usual access from the role; setup administration stays separate.
+- [x] Grant server accounts one or more of the shared roles from the trusted host, or from a PC
+  by an owner-level administrator who confirms with their own password. The desktop builds its
+  usual access from the roles; setup administration stays separate.
+- [x] Standard, editable roles ([ADR 0030](./adr/0030-standard-editable-roles.md)): 11 templates in
+  one role list that desktop sign-in and the server share; the shop can change them and add its
+  own. Several roles per person. The server enforces Prices, Make changes and Everyone's time,
+  and refuses rather than over-shares a route without a no-price view.
 - [x] Give Qt setup administrators an **IT & Systems** sidebar group even without a
-  business role. **Administration** follows the business Admin role independently.
-  Both can read the idle timeout; changing it requires the Admin role.
-- [ ] Carry forward custom roles and individual overrides: one permission matrix (per role, with
-  per-user toggles) that the server and the desktop both enforce. Accounts linked to an employee
+  business role. **Administration** follows Users & Permissions in the business roles independently.
+  Both can read the idle timeout; changing it requires a role with Users & Permissions.
+- [ ] Carry forward individual overrides: per-user Allow/Deny toggles that the server enforces
+  too (custom roles are done; overrides still apply only to desktop sign-in). Accounts linked to an employee
   already follow the desktop's own-quotes and own-time rules on the server.
 - [x] Make the API the authority for the enabled schedule and board reads and writes. Derive identity and effective
   permissions from the session, not desktop-supplied flags. Keep the desktop's menus
@@ -101,15 +105,15 @@ of shipped features. Mark items complete after their acceptance checks pass.
   Floor can reach has no view. Any role can read Company Profile; only setup administrators
   change it. Still to do: a live PostgreSQL run through the Qt desktop.
 - [x] Batch B, shop floor: Quality Builder lookups (Shop Floor gets no prices), Material Certs,
-  Metrology (Asset Tag settings need the Admin role), Time Tracker and Employee Registry. The
+  Metrology (Asset Tag settings need a role with Users & Permissions), Time Tracker and Employee Registry. The
   trusted host links an account to an employee (`auth_admin --employee`); Time Tracker then
-  shows only that employee's time, except for the Admin role.
+  shows only that employee's time, except for roles with Everyone's time.
 - [x] Batch C, office: Material Planner, Tooling Library (with Fusion import), Crystal Ball (with
   the pricing report folder), Expenses, Finance, the General Ledger and Sales. Month close and
-  reopen record the signed-in person; only the Admin role reopens. Bank files arrive as uploads
+  reopen record the signed-in person; only a role with Users & Permissions reopens. Bank files arrive as uploads
   the server copies. Shop Floor cannot open these screens.
 - [x] Batch D, setup and files: Session Timeout, To Do Settings, Margin Colors, the CPI update and
-  Folder Cleanup (with its reminder) need the Admin role; recovery snapshots and Backup Settings
+  Folder Cleanup (with its reminder) need a role with Users & Permissions; recovery snapshots and Backup Settings
   need a setup administrator. Restoring snapshots stays on the server PC; Server Accounts replaces
   Users & Permissions there.
   Document Folder only finds the folder the server PC set up. Drafts stay on each PC, per
@@ -284,10 +288,10 @@ must be able to recover with the provider's own tools even when Open ERP cannot 
 
 **Current stage:** Phase 2 is complete for the private setup pilot. Phase 3 serves every desktop
 screen and the Database menu's settings, document and backup commands (batches A to D) with the
-built-in Admin, Office, and Shop Floor roles. Phase 4 includes server-session locking, switching,
+shared, editable roles. Phase 4 includes server-session locking, switching,
 revalidation, and administrator session revocation and account/business audit history for enabled
-server routes. A live PostgreSQL run, custom roles, broader business permissions, and production
-rollout remain gated.
+server routes. A live PostgreSQL run, per-account overrides on the server, and production rollout remain
+gated.
 
 Related: [Application API ADR](./adr/0025-application-api-for-every-client.md) and
 [ERP API documentation](../packages/erp-api/README.md).

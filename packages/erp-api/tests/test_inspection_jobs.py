@@ -8,7 +8,6 @@ from openpyxl import load_workbook
 
 from customer_registry.customer_model import Customer
 from customer_registry.persistence import CustomerStore
-from erp_api import accounts
 from erp_api.client import ApiClient, ApiError, InspectionJobChangedError, InspectionPlanChangedError
 from erp_api.local import LocalApiServer
 from inspection_front_end.modules.excel_storage import (
@@ -25,7 +24,7 @@ from po_builder.po_model import PurchaseOrder
 from qms_common import database, document_store
 from qms_common.inspection_documents import PLAN_NEEDED, ProductionCounts
 
-from erp_api_testkit import shop_and_office
+from erp_api_testkit import set_role_permissions, shop_and_office
 
 PLAN = InspectionPlan(part_number="P-1", revision="A", customer="Example", characteristics=[
     Characteristic(balloon=1, nominal=1.0, plus_tolerance=0.01, minus_tolerance=0.01),
@@ -196,7 +195,7 @@ def test_server_jobs_need_quality_builder_and_part_file_access(auth_api_url, ser
     made = office.prepare_inspection_job(po_id=order.entity_id, line_id=line.entity_id)
     before = _job_audit(owner)
 
-    monkeypatch.setattr(accounts, "SHOP_FLOOR_PERMISSIONS", frozenset({"master_schedule"}))
+    set_role_permissions("shop_floor", {"master_schedule", "make_changes"})
     _refused(lambda: shop.open_inspection_job(made.path), 403, "forbidden")
     _refused(lambda: shop.prepare_inspection_job(po_id=order.entity_id, line_id=line.entity_id), 403, "forbidden")
     _refused(lambda: shop.save_inspection_job(made.path, made.workbook, made.sha256), 403, "forbidden")
@@ -326,7 +325,7 @@ def test_server_plan_assets_roles_and_safe_destinations(auth_api_url, server_roo
     saved = shop.save_inspection_plan(replace(PLAN, inspection_pdf=working.path))
     assert saved.plan.inspection_pdf == working.path
     assert PurePosixPath(saved.path).parent == revision and not (server_root / original).exists()
-    monkeypatch.setattr(accounts, "SHOP_FLOOR_PERMISSIONS", frozenset({"master_schedule"}))
+    set_role_permissions("shop_floor", {"master_schedule", "make_changes"})
     _refused(lambda: shop.inspection_plan(saved.path), 403, "forbidden")
     _refused(lambda: shop.inspection_plan_for_part(build.entity_id), 403, "forbidden")
     _refused(lambda: shop.save_inspection_plan(PLAN, saved.path, saved.sha256), 403, "forbidden")

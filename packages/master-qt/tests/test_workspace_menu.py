@@ -16,7 +16,7 @@ from erp_api.backup_status import BackupJob, BackupStatus
 from erp_api.client import ApiClient, ApiError, NewerClientAttempt
 from erp_api.local import LocalApiServer
 from erp_api.maintenance_client import RemoteBackups
-from erp_api.access import ADMIN_ROLE, FULL_ACCESS, OFFICE_ROLE, SHOP_FLOOR_ROLE, Access
+from erp_api.access import ADMIN_ROLE, FULL_ACCESS, OFFICE_ROLE, SHOP_FLOOR_ROLE, Access, role_template
 from master_front_end.workspace_connection import ServerSession
 from master_qt import shell as shell_module, todo
 from master_qt.backups import BackupSettingsDialog, HostSnapshotsDialog
@@ -58,8 +58,9 @@ def shell(tmp_path, client, server=None) -> MasterQtShell:
 
 
 def server_shell(tmp_path, client, role: str, *, is_admin: bool = False) -> MasterQtShell:
+    template = role_template(role)
     remote = ServerSession(client, "c5525fbf-6977-43a8-8465-22dba79477da", "postgresql", "user1", "operator",
-                           is_admin, role)
+                           is_admin, ((role, template.name),), template.permissions)
     return MasterQtShell(
         session=WorkspaceSession(client, remote.access, "Server", server_session=remote),
         settings=QSettings(str(tmp_path / f"{role}.ini"), QSettings.Format.IniFormat),

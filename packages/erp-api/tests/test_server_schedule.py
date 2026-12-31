@@ -30,7 +30,7 @@ def test_server_board_assignment_and_audit_are_transactional(auth_api_url, monke
     owner = ApiClient(auth_api_url)
     owner.login("owner", OWNER_PASSWORD)
     operator = owner.create_user_account("operator", OPERATOR_PASSWORD, is_admin=False)
-    accounts.set_account_role("operator", accounts.AccessRole.SHOP_FLOOR, password=NEW_PASSWORD)
+    accounts.set_account_roles("operator", ["shop_floor"], password=NEW_PASSWORD)
     shop = ApiClient(auth_api_url)
     shop.login("operator", NEW_PASSWORD)
     board = RemoteBoardStore(shop)
@@ -63,7 +63,7 @@ def test_server_board_assignment_and_audit_are_transactional(auth_api_url, monke
         with pytest.raises(ApiError) as error:
             board.assign_machines(unchanged, {0: machine.entity_id})
     assert error.value.status == 403
-    assert shop.current_user()["role"] == "shop_floor"
+    assert shop.current_user()["roles"] == [{"role_id": "shop_floor", "name": "Shop Floor"}]
     assert next(item for item in board.load_state([])[1] if item.row.line_id == line.entity_id).steps[0].machine_id == ""
 
     board.assign_machines(unchanged, {0: machine.entity_id})
@@ -93,8 +93,8 @@ def test_pilot_schedule_enforces_grants_and_projects_prices_on_the_server(
     with pytest.raises(ApiError) as error:
         owner.pilot_schedule()
     assert error.value.status == 403
-    assert owner.current_user()["role"] is None
-    assert office.current_user()["role"] is None
+    assert owner.current_user()["roles"] == []
+    assert office.current_user()["roles"] == []
     assert raw_request(auth_api_url, "GET", "/v1/master-schedule/rows", token=owner._token)[0] == 403
     assert raw_request(auth_api_url, "GET", "/v1/shop-board", token=owner._token)[0] == 403
 
@@ -103,7 +103,7 @@ def test_pilot_schedule_enforces_grants_and_projects_prices_on_the_server(
     monkeypatch.setattr(auth_admin, "getpass", lambda _prompt: NEW_PASSWORD)
     auth_admin.main()
     assert "shop_floor" in capsys.readouterr().out
-    accounts.set_account_role("office", accounts.AccessRole.OFFICE, password=NEW_PASSWORD)
+    accounts.set_account_roles("office", ["office"], password=NEW_PASSWORD)
     with pytest.raises(ApiError) as error:
         office.pilot_schedule()
     assert error.value.status == 401
@@ -162,7 +162,7 @@ def test_pilot_schedule_enforces_grants_and_projects_prices_on_the_server(
     })
     shop_token = login["access_token"]
     shop = ApiClient(auth_api_url, shop_token)
-    assert shop.current_user()["role"] == "shop_floor"
+    assert shop.current_user()["roles"] == [{"role_id": "shop_floor", "name": "Shop Floor"}]
     status, data, headers = raw_request(auth_api_url, "GET", path + "?show_prices=true&role=office", token=shop_token)
     assert status == 200 and headers["Cache-Control"] == "no-store"
     assert data == {"show_prices": False, "rows": [{
@@ -231,11 +231,12 @@ def test_pilot_schedule_enforces_grants_and_projects_prices_on_the_server(
     assert ScheduleStore.load_rows(include_closed=True, include_components=True)[0].comment == "Office-only note"
     show_prices, (row,) = office.pilot_schedule()
     assert show_prices is True and row.po_unit_price == "75.25" and row.part_number == "P100"
-    accounts.set_account_role("office", accounts.AccessRole.ADMIN, password=NEW_PASSWORD)
+    accounts.set_account_roles("office", ["admin"], password=NEW_PASSWORD)
     office.login("office", NEW_PASSWORD)
-    assert office.current_user()["role"] == "admin" and office.current_user()["is_admin"] is False
+    identity = office.current_user()
+    assert identity["roles"] == [{"role_id": "admin", "name": "Admin"}] and identity["is_admin"] is False
     assert office.pilot_schedule()[0] is True
 
-    accounts.set_account_role("shop", None)
-    assert shop.current_user()["role"] is None
+    accounts.set_account_roles("shop", [])
+    assert shop.current_user()["roles"] == []
     assert raw_request(auth_api_url, "GET", path, token=shop_token)[0] == 403

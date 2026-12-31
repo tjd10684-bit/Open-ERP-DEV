@@ -8,7 +8,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from enum import Enum
 from sqlite3 import Row
 from time import time
 from uuid import uuid4
@@ -19,7 +18,10 @@ from qms_common.database import (
 )
 from qms_common.database_adapter import HybridRow
 
-from .access import ADMIN_PERMISSION, SCHEDULE_FULL_PERMISSION, SHOP_FLOOR_PERMISSIONS
+from .access import (
+    ADMIN_PERMISSION, PRICES_PERMISSION, SCHEDULE_FULL_PERMISSION, Role, ensure_schema as ensure_access_schema,
+    role_template, validate_roles, write_roles,
+)
 from .compatibility import release_key
 
 PASSWORD_ITERATIONS = 600_000
@@ -58,32 +60,61 @@ class ConfirmationFailed(PermissionError):
 
 
 OWNER_REQUIRED = (
-    "Only a setup administrator who also has the Admin role can change roles, employee links "
-    "or the passwords of people with a role."
+    "Only a setup administrator who also has a role with Users & Permissions can change roles, employee "
+    "links or the passwords of people with a role."
 )
 ROLE_HOLDER_RESET = (
-    "This person has a business role. Reset their password as a setup administrator with the Admin "
-    "role (confirm with your own password), or on the server PC."
+    "This person has a business role. Reset their password as a setup administrator with a Users & "
+    "Permissions role (confirm with your own password), or on the server PC."
 )
 
 
-class AccessRole(str, Enum):
-    """Built-in desktop sign-in roles, granted to server accounts on the trusted host."""
+@dataclass(frozen=True)
+class AccessRole:
+    """A server account's business roles and everything they allow together.
 
-    SHOP_FLOOR = "shop_floor"
-    OFFICE = "office"
-    ADMIN = "admin"
+    The roles are the shared Users & Permissions roles (``access_roles``); a person with several
+    roles gets every permission any of them grants.
+    """
+
+    # (role id, name) in name order.
+    roles: tuple[tuple[str, str], ...]
+    permissions: frozenset[str]
+
+    @property
+    def role_ids(self) -> tuple[str, ...]:
+        return tuple(role_id for role_id, _name in self.roles)
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(name for _role_id, name in self.roles)
+
+    @property
+    def label(self) -> str:
+        """The role ids joined with "+", as stored in audit records."""
+        return "+".join(self.role_ids)
 
     @property
     def schedule_full(self) -> bool:
         """Matches the desktop's master_schedule_full permission: prices, billing, and edits."""
         return self.allows(SCHEDULE_FULL_PERMISSION)
 
+    @property
+    def sees_prices(self) -> bool:
+        """Without it the server blanks prices, costs and contact details and opens only price-free screens."""
+        return self.allows(PRICES_PERMISSION)
+
     def allows(self, permission: str) -> bool:
-        """Whether the built-in desktop role grants a screen (module id) or permission key."""
-        if self is AccessRole.SHOP_FLOOR:
-            return permission in SHOP_FLOOR_PERMISSIONS
-        return self is AccessRole.ADMIN or permission != ADMIN_PERMISSION
+        """Whether the roles grant a screen (module id) or permission key."""
+        return permission in self.permissions
+
+
+def template_access(role_id: str) -> AccessRole:
+    """A standard role template's permissions as an account's access: for checks that need no database."""
+    template = role_template(role_id)
+    if template is None:
+        raise ValueError(f"Unknown role template: {role_id}")
+    return AccessRole(((template.role_id, template.name),), template.permissions)
 
 
 @dataclass(frozen=True)
@@ -213,6 +244,8 @@ def _verify_password(password: str, encoded: str) -> bool:
 @schema_setup
 def ensure_auth_schema(connection: Connection) -> None:
     initialize_database(connection)
+    # Account roles are the shared Users & Permissions roles.
+    ensure_access_schema(connection)
     auth_version = connection.execute(
         "SELECT version FROM schema_migrations WHERE module='erp_auth'"
     ).fetchone()
@@ -235,10 +268,13 @@ def ensure_auth_schema(connection: Connection) -> None:
         "bucket TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires_at BIGINT NOT NULL)"
     )
     connection.execute("CREATE INDEX IF NOT EXISTS erp_login_attempts_expiry_idx ON erp_login_attempts (expires_at)")
+    if (auth_version is not None and auth_version[0] < 5 and table_exists(connection, "erp_account_roles")
+            and "role" in table_columns(connection, "erp_account_roles")):
+        _allow_several_account_roles(connection)
     connection.execute(
         "CREATE TABLE IF NOT EXISTS erp_account_roles ("
-        "account_id TEXT PRIMARY KEY REFERENCES erp_user_accounts(id) ON DELETE CASCADE, "
-        "role TEXT NOT NULL CHECK (role IN ('shop_floor', 'office', 'admin')))"
+        "account_id TEXT NOT NULL REFERENCES erp_user_accounts(id) ON DELETE CASCADE, "
+        "role_id TEXT NOT NULL, PRIMARY KEY (account_id, role_id))"
     )
     connection.execute(
         "CREATE TABLE IF NOT EXISTS erp_auth_audit ("
@@ -261,10 +297,46 @@ def ensure_auth_schema(connection: Connection) -> None:
             "SELECT account_id, role FROM erp_schedule_access WHERE role IN ('shop_floor', 'office')"
         ).fetchall()
         connection.executemany(
-            "INSERT INTO erp_account_roles (account_id, role) VALUES (?, ?) ON CONFLICT(account_id) DO NOTHING",
+            "INSERT INTO erp_account_roles (account_id, role_id) VALUES (?, ?) "
+            "ON CONFLICT(account_id, role_id) DO NOTHING",
             [(row[0], row[1]) for row in previous_roles],
         )
-    record_schema_version(connection, "erp_auth", 4)
+    if auth_version is None or auth_version[0] < 5:
+        _restore_granted_templates(connection)
+    record_schema_version(connection, "erp_auth", 5)
+
+
+def _allow_several_account_roles(connection: Connection) -> None:
+    """Version 4 held one built-in role per account; version 5 grants any number of shared roles."""
+    connection.execute(
+        "CREATE TABLE erp_account_roles_v5 ("
+        "account_id TEXT NOT NULL REFERENCES erp_user_accounts(id) ON DELETE CASCADE, "
+        "role_id TEXT NOT NULL, PRIMARY KEY (account_id, role_id))"
+    )
+    connection.execute(
+        "INSERT INTO erp_account_roles_v5 (account_id, role_id) SELECT account_id, role FROM erp_account_roles"
+    )
+    connection.execute("DROP TABLE erp_account_roles")
+    connection.execute("ALTER TABLE erp_account_roles_v5 RENAME TO erp_account_roles")
+
+
+def _restore_granted_templates(connection: Connection) -> None:
+    """Version 4 roles were built into the server; make sure the shared roles they name exist."""
+    existing = {row[0]: row[1] for row in connection.execute("SELECT id, name FROM access_roles").fetchall()}
+    taken = {name.casefold() for name in existing.values()}
+    for row in connection.execute("SELECT DISTINCT role_id FROM erp_account_roles").fetchall():
+        template = role_template(row[0])
+        if template is None or template.role_id in existing:
+            continue
+        role = template.role()
+        if role.name.casefold() in taken:
+            role.name = f"{role.name} (server)"
+        taken.add(role.name.casefold())
+        connection.execute("INSERT INTO access_roles (id, name) VALUES (?, ?)", (role.role_id, role.name))
+        connection.executemany(
+            "INSERT INTO access_role_permissions (role_id, permission) VALUES (?, ?)",
+            [(role.role_id, permission) for permission in sorted(role.permissions)],
+        )
 
 
 def _insert_account(
@@ -321,12 +393,35 @@ def _account(row: Row | HybridRow) -> UserAccount:
     return UserAccount(row["id"], row["username"], row["employee_id"], bool(row["is_admin"]), bool(row["active"]))
 
 
+def _account_roles(connection: Connection, account_id: str | None = None) -> dict[str, AccessRole]:
+    """Each account's business roles (every account, or just ``account_id``).
+
+    A grant of a role that has since been deleted counts for nothing."""
+    where, parameters = ("WHERE g.account_id=?", (account_id,)) if account_id is not None else ("", ())
+    rows = connection.execute(
+        "SELECT g.account_id, r.id, r.name, p.permission FROM erp_account_roles g "
+        "JOIN access_roles r ON r.id=g.role_id LEFT JOIN access_role_permissions p ON p.role_id=r.id "
+        f"{where}",
+        parameters,
+    ).fetchall()
+    names: dict[str, dict[str, str]] = {}
+    permissions: dict[str, set[str]] = {}
+    for row in rows:
+        names.setdefault(row[0], {})[row[1]] = row[2]
+        if row[3] is not None:
+            permissions.setdefault(row[0], set()).add(row[3])
+    return {
+        account: AccessRole(
+            tuple(sorted(held.items(), key=lambda item: (item[1].casefold(), item[0]))),
+            frozenset(permissions.get(account, ())),
+        )
+        for account, held in names.items()
+    }
+
+
 def list_accounts(session_id: str) -> list[AccountDetails]:
     with _admin_connection(session_id) as connection:
-        roles = {
-            row["account_id"]: AccessRole(row["role"])
-            for row in connection.execute("SELECT account_id, role FROM erp_account_roles").fetchall()
-        }
+        roles = _account_roles(connection)
         employees: dict[str, tuple[str, str]] = {}
         if table_exists(connection, "employees"):
             number = "employee_number" if "employee_number" in table_columns(connection, "employees") else "''"
@@ -379,12 +474,12 @@ def audit_business_transaction(
     connection: Connection, session_id: str, role: AccessRole, action: str, target_ids: list[str],
 ) -> None:
     current = connection.execute(
-        "SELECT p.role FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id=s.account_id "
-        "JOIN erp_account_roles p ON p.account_id=a.id "
+        "SELECT a.id FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id=s.account_id "
         "WHERE s.id=? AND s.expires_at>? AND a.active=1",
         (session_id, datetime.now(timezone.utc).isoformat()),
     ).fetchone()
-    if current is None or current["role"] != role.value:
+    held = _account_roles(connection, current[0]).get(current[0]) if current is not None else None
+    if held is None or held.permissions != role.permissions:
         raise AdminRequired("The session or business role changed; sign in or refresh before retrying.")
     for target_id in target_ids:
         _record_audit(connection, session_id, action, target_id)
@@ -457,9 +552,7 @@ def _replace_password(connection: Connection, account_id: str, password_hash: st
 
 
 def _has_role(connection: Connection, account_id: str) -> bool:
-    return connection.execute(
-        "SELECT 1 FROM erp_account_roles WHERE account_id=?", (account_id,),
-    ).fetchone() is not None
+    return account_id in _account_roles(connection, account_id)
 
 
 def reset_password(
@@ -482,22 +575,24 @@ def reset_password(
 
 def _actor(connection: Connection, session_id: str) -> Row | HybridRow | None:
     return connection.execute(
-        "SELECT a.id, a.username, a.password_hash, a.is_admin, p.role FROM erp_user_sessions s "
-        "JOIN erp_user_accounts a ON a.id=s.account_id LEFT JOIN erp_account_roles p ON p.account_id=a.id "
+        "SELECT a.id, a.username, a.password_hash, a.is_admin, EXISTS ("
+        "SELECT 1 FROM erp_account_roles g JOIN access_role_permissions p ON p.role_id=g.role_id "
+        "WHERE g.account_id=a.id AND p.permission=?) AS owner "
+        "FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id=s.account_id "
         "WHERE s.id=? AND s.expires_at>? AND a.active=1",
-        (session_id, datetime.now(timezone.utc).isoformat()),
+        (ADMIN_PERMISSION, session_id, datetime.now(timezone.utc).isoformat()),
     ).fetchone()
 
 
 def _check_owner(actor: Row | HybridRow | None) -> None:
     if actor is None or not actor["is_admin"]:
         raise AdminRequired("An active administrator session is required.")
-    if actor["role"] != AccessRole.ADMIN.value:
+    if not actor["owner"]:
         raise AdminRequired(OWNER_REQUIRED)
 
 
 def _confirm_owner(session_id: str, password: str, peer: str) -> str:
-    """Check the session is owner-level (setup administrator with the Admin role) and ``password`` is its own.
+    """Check the session is owner-level (setup administrator with Users & Permissions) and ``password`` is its own.
 
     A wrong password counts against the account's sign-in limit, so a session left open cannot be used
     to guess it; a right one gives its try back, so setting up several people is not throttled.
@@ -537,34 +632,99 @@ def _target(connection: Connection, account_id: str) -> None:
         raise AccountNotFound("Account not found.")
 
 
-def change_role(
-    session_id: str, account_id: str, role: AccessRole | None, *, confirm_password: str,
+def _role_names(connection: Connection) -> dict[str, str]:
+    return {row[0]: row[1] for row in connection.execute("SELECT id, name FROM access_roles").fetchall()}
+
+
+def _grant_roles(connection: Connection, account_id: str, role_ids: list[str]) -> str:
+    """Replace the account's roles; returns the audit action naming them."""
+    known = _role_names(connection)
+    missing = [role_id for role_id in role_ids if role_id not in known]
+    if missing:
+        raise ValueError("That role no longer exists. Refresh the list and try again.")
+    connection.execute("DELETE FROM erp_account_roles WHERE account_id=?", (account_id,))
+    connection.executemany(
+        "INSERT INTO erp_account_roles (account_id, role_id) VALUES (?, ?)",
+        [(account_id, role_id) for role_id in sorted(set(role_ids))],
+    )
+    return "account.roles." + ("+".join(sorted(set(role_ids))) or "none")
+
+
+def change_roles(
+    session_id: str, account_id: str, role_ids: list[str], *, confirm_password: str,
     password: str | None = None, peer: str = "unknown",
 ) -> None:
-    """Grant, change or remove another account's business role from a desktop: owner-level accounts only.
+    """Give another account its business roles (none removes them all) from a desktop: owner-level accounts only.
 
-    As on the trusted host, granting a role also sets a fresh password for that person, so whoever
+    As on the trusted host, giving roles also sets a fresh password for that person, so whoever
     created the account cannot keep using it. Their sessions are signed out either way.
     """
-    if role is not None and password is None:
+    if role_ids and password is None:
         raise ValueError("Set a new password for this person when giving them a role.")
-    password_hash = _hash_password(password) if role is not None and password is not None else None
+    password_hash = _hash_password(password) if role_ids and password is not None else None
     checked = _confirm_owner(session_id, confirm_password, peer)
     with _owner_connection(session_id, checked) as (connection, actor):
         _target(connection, account_id)
         if account_id == actor["id"]:
-            raise AccountConflict("Change your own role on the server PC (python -m erp_api.auth_admin --role).")
-        if role is None:
-            connection.execute("DELETE FROM erp_account_roles WHERE account_id=?", (account_id,))
-        else:
-            connection.execute(
-                "INSERT INTO erp_account_roles (account_id, role) VALUES (?, ?) "
-                "ON CONFLICT(account_id) DO UPDATE SET role=excluded.role",
-                (account_id, role.value),
-            )
+            raise AccountConflict("Change your own roles on the server PC (python -m erp_api.auth_admin --role).")
+        action = _grant_roles(connection, account_id, role_ids)
+        if password_hash is not None:
             _replace_password(connection, account_id, password_hash)
         _revoke_account_sessions(connection, account_id)
-        _record_audit(connection, session_id, "account.role." + (role.value if role is not None else "none"), account_id)
+        _record_audit(connection, session_id, action, account_id)
+
+
+def list_roles(session_id: str) -> list[Role]:
+    """The shared roles with their permissions, in name order, for setup administrators."""
+    with _admin_connection(session_id) as connection:
+        return _roles_in(connection)
+
+
+def _roles_in(connection: Connection) -> list[Role]:
+    roles = {row[0]: Role(row[1], set(), row[0]) for row in connection.execute(
+        "SELECT id, name FROM access_roles ORDER BY LOWER(name), name"
+    ).fetchall()}
+    for row in connection.execute("SELECT role_id, permission FROM access_role_permissions").fetchall():
+        if row[0] in roles:
+            roles[row[0]].permissions.add(row[1])
+    return list(roles.values())
+
+
+def save_roles(session_id: str, roles: list[Role], *, confirm_password: str, peer: str = "unknown") -> None:
+    """Replace the shared role list: owner-level accounts only, confirmed with their own password.
+
+    A role still given to someone cannot be removed, and the acting account must keep Users &
+    Permissions. Everyone else holding a changed role is signed out, so their desktop picks it up.
+    """
+    validate_roles(roles)
+    checked = _confirm_owner(session_id, confirm_password, peer)
+    with _owner_connection(session_id, checked) as (connection, actor):
+        before = {role.role_id: role for role in _roles_in(connection)}
+        after = {role.role_id: role for role in roles}
+        granted = {row[0] for row in connection.execute("SELECT DISTINCT role_id FROM erp_account_roles").fetchall()}
+        removed = sorted(before[role_id].name for role_id in granted & (before.keys() - after.keys()))
+        if removed:
+            raise AccountConflict(
+                f"Still given to someone: {', '.join(removed)}. Take it away from them before deleting it."
+            )
+        mine = {row[0] for row in connection.execute(
+            "SELECT role_id FROM erp_account_roles WHERE account_id=?", (actor["id"],),
+        ).fetchall()}
+        if not any(ADMIN_PERMISSION in after[role_id].permissions for role_id in mine if role_id in after):
+            raise AccountConflict("Keep Users & Permissions in one of your own roles, or nobody could change roles.")
+        changed = sorted(
+            role_id for role_id in before.keys() & after.keys()
+            if before[role_id].permissions != after[role_id].permissions
+        )
+        write_roles(connection, roles)
+        if changed:
+            placeholders = ", ".join("?" for _ in changed)
+            connection.execute(
+                f"DELETE FROM erp_user_sessions WHERE id<>? AND account_id IN "
+                f"(SELECT account_id FROM erp_account_roles WHERE role_id IN ({placeholders}))",
+                (session_id, *changed),
+            )
+        _record_audit(connection, session_id, "roles.save", "roles")
 
 
 def change_employee(
@@ -597,12 +757,35 @@ def change_employee(
         return name
 
 
-def set_account_role(username: str, role: AccessRole | None, *, password: str | None = None) -> str:
-    """Grant a business role from the trusted host, independent of setup administration."""
+def _resolve_roles(connection: Connection, roles: list[str]) -> list[str]:
+    known = _role_names(connection)
+    by_name = {name.casefold(): role_id for role_id, name in known.items()}
+    role_ids = []
+    for value in roles:
+        role_id = value if value in known else by_name.get(value.strip().casefold())
+        if role_id is None:
+            choices = ", ".join(f"{role_id} ({name})" for role_id, name in sorted(known.items()))
+            raise ValueError(f"No role is called {value!r}. Roles: {choices}.")
+        role_ids.append(role_id)
+    return role_ids
+
+
+def resolve_role_ids(roles: list[str]) -> list[str]:
+    """Role ids for role ids or names typed on the trusted host; ValueError names the choices."""
+    with open_connection() as connection:
+        ensure_auth_schema(connection)
+        return _resolve_roles(connection, roles)
+
+
+def set_account_roles(username: str, roles: list[str], *, password: str | None = None) -> str:
+    """Give an account its business roles from the trusted host, independent of setup administration.
+
+    ``roles`` holds role ids or names; an empty list removes them all.
+    """
     username = _normalize_username(username)
-    if role is not None and password is None:
+    if roles and password is None:
         raise ValueError("Set a new password on the server when granting a role.")
-    password_hash = _hash_password(password) if role is not None and password is not None else None
+    password_hash = _hash_password(password) if roles and password is not None else None
     with open_connection() as connection:
         ensure_auth_schema(connection)
         begin_write(connection)
@@ -610,18 +793,12 @@ def set_account_role(username: str, role: AccessRole | None, *, password: str | 
         if target is None:
             raise AccountNotFound("Account not found.")
         account_id = target[0]
-        if role is None:
-            connection.execute("DELETE FROM erp_account_roles WHERE account_id=?", (account_id,))
-        else:
-            connection.execute(
-                "INSERT INTO erp_account_roles (account_id, role) VALUES (?, ?) "
-                "ON CONFLICT(account_id) DO UPDATE SET role=excluded.role",
-                (account_id, role.value),
-            )
+        role_ids = _resolve_roles(connection, roles)
+        action = _grant_roles(connection, account_id, role_ids)
         if password_hash is not None:
             # Existing passwords and sessions may have come from desktop account administration.
             _replace_password(connection, account_id, password_hash)
-        _record_audit(connection, None, "account.role." + (role.value if role is not None else "none"), account_id)
+        _record_audit(connection, None, action, account_id)
     return username
 
 
@@ -814,15 +991,14 @@ def resolve_session(token: str) -> UserSession | None:
     with open_connection() as connection:
         ensure_auth_schema(connection)
         row = connection.execute(
-            "SELECT s.id AS session_id, a.id, a.username, a.employee_id, a.is_admin, a.active, p.role "
+            "SELECT s.id AS session_id, a.id, a.username, a.employee_id, a.is_admin, a.active "
             "FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id=s.account_id "
-            "LEFT JOIN erp_account_roles p ON p.account_id=a.id "
             "WHERE s.token_hash=? AND s.expires_at>? AND a.active=1",
             (token_hash, now),
         ).fetchone()
+        role = _account_roles(connection, row["id"]).get(row["id"]) if row is not None else None
     if row is None:
         return None
-    role = AccessRole(row["role"]) if row["role"] is not None else None
     return UserSession(row["session_id"], _account(row), role)
 
 

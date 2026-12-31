@@ -352,11 +352,11 @@ role. The command asks for the username and a new password (you can type the sam
 sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.auth_admin --role admin
 ```
 
-Being a setup administrator *and* having the Admin role is what lets this account add everyone
+Being a setup administrator *and* having a role with Users & Permissions (Admin has it) is what lets this account add everyone
 else from a PC in step 13.
 
 **IT-only accounts (Qt 0.4.10 and newer):** in **Database > Server Accounts... > New Account...**,
-enable **Setup administrator** and leave **Role** at **No role** if shown. The technician
+enable **Setup administrator** and leave every role unticked. The technician
 can sign in to **IT & Systems** without opening business modules. Conversely, the business
 **Admin** role alone gives **Administration**, not server setup rights. The 0.4.9 desktop
 still requires a business role.
@@ -376,8 +376,9 @@ The account was signed out everywhere; the change applies when it signs in again
 
 You can also link it later from a PC: **Database > Server Accounts...**, select the account,
 **Link Employee...**, then sign out of Open ERP and back in. The `--role` option also changes an
-existing account's role (`--role shop_floor`, `--role office` or `--role none`), and
-`--recover` resets a forgotten administrator password.
+existing account's roles: give a role id or name, and repeat it for several roles
+(`--role shop_floor --role quality`); `--role none` removes them all. `--recover` resets a
+forgotten administrator password.
 
 ## 8. Copy the document folder
 
@@ -595,11 +596,11 @@ It should include `Uvicorn running on https://192.168.1.50:8443 (Press CTRL+C to
 check the whole chain (certificate, address and API) from the server:
 
 ```bash
-curl --cacert /etc/open-erp/tls/shop-ca.crt https://192.168.1.50:8443/health
+curl --cacert /etc/open-erp/tls/shop-ca.crt https://192.168.1.50:8443/v1/compatibility
 ```
 
-The answer `{"detail":"Missing or invalid API credential."}` means it works: the API answered
-over checked HTTPS and refused only because `curl` didn't sign in.
+An answer like `{"api_version":"1","contract":2,"oldest_client_contract":2}` means it works:
+the API answered over checked HTTPS. This is the one address that answers without signing in.
 
 Don't repeat this check from a PC with `curl.exe` or PowerShell's `Invoke-WebRequest`: Windows'
 own HTTPS check refuses the server's certificate even on a PC that trusts the shop's
@@ -621,9 +622,10 @@ A PC that trusts the certificate by hand ([step 9](#trusting-the-certificate-by-
 need the code: type `https://192.168.1.50:8443` as the **Server URL (HTTPS)** instead.
 
 Then add everyone else from this PC: **Database > Server Accounts... > New Account...**. Give
-each person a username, a password of 12 or more characters (tell them yourself), a role and,
-for Time Tracker, their employee. The window asks for your own password whenever you give a
-role. **Signed In Now** and **History** on the same window show who is connected and what
+each person a username, a password of 12 or more characters (tell them yourself), one or more
+roles and, for Time Tracker, their employee. The window asks for your own password whenever you
+give roles. **Edit Roles...** changes what each role includes or adds the shop's own roles; a
+person with several roles gets everything any of them allows. **Signed In Now** and **History** on the same window show who is connected and what
 changed.
 
 Each person then connects their PC the same way, with the code and their own username and

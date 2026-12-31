@@ -6,9 +6,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from erp_api.accounts import AccessRole
 from erp_api.client import ApiClient, ApiError, AuthAuditEntry, UserSessionSummary, server_origin
-from erp_api.access import all_permissions, built_in_role_access
+from erp_api.access import role_template
 from erp_api_testkit import make_certificates
 from master_front_end import __version__
 from master_front_end.server_workspace_dialog import ServerAccountsDialog, ServerSessionsDialog, ServerWorkspaceDialog
@@ -18,6 +17,12 @@ from qms_common.database import DatabaseError
 
 URL = "https://shop.example:9443"
 WORKSPACE_ID = "c5525fbf-6977-43a8-8465-22dba79477da"
+
+
+def as_role(role_id):
+    """What /v1/auth/me says about an account holding just this template role."""
+    template = role_template(role_id)
+    return {"roles": [{"role_id": role_id, "name": template.name}], "permissions": sorted(template.permissions)}
 
 
 @pytest.mark.parametrize("url", [
@@ -37,7 +42,9 @@ def client(monkeypatch):
     api = Mock(base_url=URL)
     api.health.return_value = {"status": "ok", "api_version": "1"}
     api.workspace.return_value = {"workspace_id": WORKSPACE_ID, "backend": "postgresql", "api_version": "1"}
-    api.current_user.return_value = {"id": "identity", "username": "operator", "is_admin": False}
+    api.current_user.return_value = {
+        "id": "identity", "username": "operator", "is_admin": False, "roles": [], "permissions": [],
+    }
     monkeypatch.setattr("erp_api.client.ApiClient.for_server", Mock(return_value=api))
     return api
 
@@ -48,7 +55,7 @@ def test_profile_remembers_only_the_verified_server_and_workspace(tmp_path, clie
     assert session.username == "operator"
     assert session.client is client
     assert not session.is_admin
-    assert session.role is None and session.access is None
+    assert session.roles == () and session.access is None
     assert json.loads(profiles.path.read_text()) == {URL: WORKSPACE_ID}
     profiles.forget(URL)
     assert profiles.load() == {}
@@ -79,11 +86,11 @@ def test_profile_trusts_a_connection_code_certificate_for_its_server_only(tmp_pa
 
 def test_unready_or_replaced_server_revokes_session_without_updating_profile(tmp_path, client):
     profiles = ServerProfiles(tmp_path / "servers.json")
-    client.current_user.return_value["role"] = "superuser"
+    client.current_user.return_value["roles"] = ["superuser"]
     with pytest.raises(ApiError, match="invalid account identity"):
         connect_server(profiles, URL, "operator", "an in-memory password")
     client.logout.assert_called_once()
-    del client.current_user.return_value["role"]
+    client.current_user.return_value["roles"] = []
     client.logout.reset_mock()
     client.workspace.reset_mock()
 
@@ -103,15 +110,9 @@ def test_unready_or_replaced_server_revokes_session_without_updating_profile(tmp
     assert profiles.load() == {URL: WORKSPACE_ID}
 
 
-@pytest.mark.parametrize("role", list(AccessRole))
-def test_server_business_roles_grant_the_same_screens_as_the_desktop_roles(role):
-    granted = {permission for permission, _label in all_permissions() if role.allows(permission)}
-    assert granted == built_in_role_access(role.value).permissions
-
-
 def test_server_session_offers_only_the_screens_the_server_serves(tmp_path, client):
     profiles = ServerProfiles(tmp_path / "servers.json")
-    client.current_user.return_value.update(role="office", modules=["customer_registry", "master_schedule"])
+    client.current_user.return_value.update(as_role("office"), modules=["customer_registry", "master_schedule"])
     access = connect_server(profiles, URL, "operator", "an in-memory password").access
     assert access.module_allowed("customer_registry") and access.module_allowed("master_schedule")
     assert not access.module_allowed("finance")
@@ -128,16 +129,16 @@ def test_server_session_offers_only_the_screens_the_server_serves(tmp_path, clie
 def test_linked_server_account_shows_its_employee_and_keeps_time_tracker_to_it(tmp_path, client):
     profiles = ServerProfiles(tmp_path / "servers.json")
     client.current_user.return_value.update(
-        role="shop_floor", modules=["master_schedule", "time_tracker"], employee_id="emp-1", employee_name="Alice",
+        as_role("shop_floor"), modules=["master_schedule", "time_tracker"], employee_id="emp-1", employee_name="Alice",
     )
     access = connect_server(profiles, URL, "operator", "an in-memory password").access
     assert (access.employee_name, access.employee_id, access.own_time_only) == ("Alice", "emp-1", "emp-1")
     assert access.module_allowed("time_tracker")
 
-    client.current_user.return_value.update(role="admin", modules=None)
+    client.current_user.return_value.update(as_role("admin"), modules=None)
     access = connect_server(profiles, URL, "operator", "an in-memory password").access
     assert access.own_time_only == ""  # the Admin role sees everyone's time
-    client.current_user.return_value.update(role="office", employee_id=None, employee_name=None)
+    client.current_user.return_value.update(as_role("office"), employee_id=None, employee_name=None)
     access = connect_server(profiles, URL, "operator", "an in-memory password").access
     assert (access.employee_name, access.employee_id) == ("operator", "")
 
@@ -156,7 +157,7 @@ def test_server_workspace_opens_role_limited_master_schedule(tmp_path, client, m
     try:
         root.withdraw()
         dialog = ServerWorkspaceDialog(root, profiles)
-        client.current_user.return_value["role"] = role
+        client.current_user.return_value.update(as_role(role))
         session = connect_server(profiles, URL, "operator", "an in-memory password")
         assert session.access.schedule_limited is (role == "shop_floor")
         client.master_schedule_rows.return_value = [
@@ -210,17 +211,17 @@ def test_session_role_change_closes_open_schedule_and_updates_access(tmp_path, c
     try:
         root.withdraw()
         dialog = ServerWorkspaceDialog(root, ServerProfiles(tmp_path / "servers.json"))
-        client.current_user.return_value["role"] = "office"
+        client.current_user.return_value.update(as_role("office"))
         session = connect_server(dialog.profiles, URL, "operator", "an in-memory password")
         dialog.session = session
         dialog._show_setup(session)
         schedule = tk.Toplevel(dialog.window)
         dialog.schedule_window = schedule
 
-        client.current_user.return_value["role"] = "shop_floor"
+        client.current_user.return_value.update(as_role("shop_floor"))
         dialog._apply_session_identity(client.current_user())
 
-        assert dialog.session.role == "shop_floor"
+        assert dialog.session.roles == (("shop_floor", "Shop Floor"),)
         assert dialog.session.access.schedule_limited
         assert not schedule.winfo_exists()
         dialog.close()
@@ -233,7 +234,7 @@ def test_switching_accounts_rebuilds_schedule_without_previous_user_view_state(t
     try:
         root.withdraw()
         dialog = ServerWorkspaceDialog(root, ServerProfiles(tmp_path / "servers.json"))
-        client.current_user.return_value.update({"id": "office-id", "username": "office", "role": "office"})
+        client.current_user.return_value.update({"id": "office-id", "username": "office", **as_role("office")})
         office_session = connect_server(dialog.profiles, URL, "office", "in-memory password")
         dialog.session = office_session
         private_row = ScheduleRow(
@@ -267,7 +268,7 @@ def test_switching_accounts_rebuilds_schedule_without_previous_user_view_state(t
         assert not old_window.winfo_exists()
 
         dialog.lock_and_switch()
-        client.current_user.return_value.update({"id": "shop-id", "username": "shop", "role": "shop_floor"})
+        client.current_user.return_value.update({"id": "shop-id", "username": "shop", **as_role("shop_floor")})
         shop_session = connect_server(dialog.profiles, URL, "shop", "in-memory password")
         dialog.session = shop_session
         dialog.show_schedule(shop_session)

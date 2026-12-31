@@ -47,13 +47,13 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   come from QtAwesome's Material Design Icons.
 - **Administration** and **IT & Systems** at the bottom of the sidebar open the same commands
   as Database and Help without replacing the current page or adding to Back/Forward history.
-  - **Administration** (Admin business role): document folder, inbox and cleanup, Company
+  - **Administration** (a role with Users & Permissions, such as Admin): document folder, inbox and cleanup, Company
     Profile, Session Timeout, To Do Settings and Margin Colors. Local administrators also get
     Users & Permissions. On a server, saving Company Profile still requires setup access.
   - **IT & Systems** (server setup administrator): Current Database, Server Accounts (including
     sessions, connection codes and history), Backup Settings, recovery snapshots, Backup Status
     on PostgreSQL, update checks, troubleshooting and the error log folder. A setup administrator
-    with **No role** signs in here without business modules. An older server may refuse to
+    with no roles signs in here without business modules. An older server may refuse to
     report the idle timeout to this account; Qt warns and locks after five idle minutes.
   - An account with both grants sees both groups. Local administrators see both, with local
     snapshot restore instead of server-only tools. Regular users keep their existing menus.
@@ -62,7 +62,7 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   Shop Board, Material Planner, Crystal Ball or Quality Builder) and Help, with To Do at the
   right for Master Schedule users. Items follow Tk's permission rules. The Help menu and the
   Database menu work except the Agent API commands; on a server workspace some Database
-  commands need the Admin role or a setup administrator and restores stay on the server PC (see the
+  commands need a role with Users & Permissions or a setup administrator and restores stay on the server PC (see the
   [cutover checklist](#cutover-checklist)).
   Other commands are listed but disabled until migrated, and the layout preview disables every
   workspace command. The connected workspace appears in the window title.
@@ -90,7 +90,7 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
 - **Start-up:** installed measurement modules start after connecting. Qt also applies the
   company's window icon, offers session drafts and the To Do window (unless "Don't show again
   today"), and shows the monthly folder cleanup reminder in the status bar (on a server
-  workspace, only to the Admin role). The local idle timeout
+  workspace, only to a role with Users & Permissions). The local idle timeout
   warns two minutes before closing; supported unfinished work is kept as drafts. Tooling Library
   drafts and other unsupported screens or dialogs may be lost.
 - **Appearance:** View > Dark Mode; dark by default. The Qt preference is stored separately
@@ -566,17 +566,19 @@ Opening an out-of-date copy anyway can overwrite newer work.
 Closing Qt stops its measurement modules; running Tk and Qt at the same time
 starts them from both clients.
 
-Server sign-in uses the existing HTTPS checks, workspace identity validation, and server-issued
-business role and setup administrator flag. Passwords are cleared from the dialog on submission
+Server sign-in uses the existing HTTPS checks, workspace identity validation, and the
+server-issued business roles, their combined permissions and the setup administrator flag. A
+server without contract 2 (several roles) asks for a server update; an older desktop is told to
+update. Passwords are cleared from the dialog on submission
 and are not saved in profiles.
 Server sessions are checked periodically and close on inactivity, access changes, or a failed
 session check. Sign Out closes the client and revokes the remote session.
 
 A private server serves the screens in
 [what the server workspace opens](../erp-api/README.md#what-the-server-workspace-opens). Qt
-offers only the screens the server reports in `modules` for the account's role; every screen is
-served now. The Database menu follows the role: Session Timeout, To Do Settings, Margin Colors,
-Folder Cleanup and the CPI update need the Admin role; Create Recovery Snapshot Now and Backup
+offers only the screens the server reports in `modules` for the account's roles; every screen is
+served now. The Database menu follows the roles: Session Timeout, To Do Settings, Margin Colors,
+Folder Cleanup and the CPI update need a role with Users & Permissions (such as Admin); Create Recovery Snapshot Now and Backup
 Settings need a server setup administrator; Browse and Restore Host Snapshots stays greyed
 out and Server Accounts replaces local Users & Permissions. Each greyed-out command's
 tooltip says why. Document Folder only finds the folder the server PC set up. The record file
@@ -676,7 +678,7 @@ The Tk equivalent is named where the label differs.
 **Database menu**
 
 Commands marked *local* stay greyed out on a server workspace, with a tooltip saying why; the
-others follow the account's role there.
+others follow the account's roles there.
 
 4. [x] **Company Profile...** - including the window icon, applied at start-up and after saving.
 5. [x] **Session Timeout...**
@@ -718,7 +720,9 @@ others follow the account's role there.
     Folder** instead)
 12. [x] **Backup Settings...** (administrators)
 13. [x] **Users & Permissions...** (administrators, *local*) - through new local-API routes
-    (`/v1/access`). On a private server **Server Accounts...** takes its place (setup item 24).
+    (`/v1/access`). Employees tick one or more roles; the **Roles** tab is the shared
+    `roles_editor.RolesEditor` (Add..., From Template..., Rename..., Delete, permission ticks). On a
+    private server **Server Accounts...** takes its place (setup item 24).
 14. [x] **Margin Colors...** (administrators) - open Quote Builder and Pricing screens
     recolor on save.
 15. [ ] **Agent API...**, **Start Assistant** and **Assistant Program...** (Master Schedule users) -
@@ -736,7 +740,7 @@ others follow the account's role there.
 
 16. [x] Crystal Ball menu: **Update CPI Data...** (administrators), plus Tk's automatic quarterly
     CPI refresh at start-up. Quote Builder and Crystal Ball share the update logic. On a private
-    server they need the Admin role, and the server records the signed-in person as the updater.
+    server they need a role with Users & Permissions, and the server records the signed-in person as the updater.
 17. [x] Crystal Ball part right-click menu: **Print Stock Label...**
 18. [x] Crystal Ball Pricing: **Save PDF + JSON** in the part revision's ERP document folder.
 19. [x] Master Schedule, Blankets tab: **Show on Schedule**
@@ -759,13 +763,15 @@ The Master Schedule menu opens Machine Capacity and Shop-floor Display through t
     - [x] Separate Administration and IT & Systems shortcuts and allow a setup administrator
       to sign in without a business role.
     - [x] Private-server account administration: **Database > Server Accounts...**
-      (`server_accounts.py`, setup administrators) lists accounts with role, employee and
+      (`server_accounts.py`, setup administrators) lists accounts with roles, employee and
       status; creates accounts, turns them on or off and resets passwords; lists signed-in
       sessions (Sign Out Selected) and the audit history; and shows the connection code for
       new PCs (**Connection Code...**, checked against the server first). An owner-level
-      administrator (setup administrator with the Admin role) also gives roles, links employees
-      and resets role holders' passwords, confirming each with their own password. Your own
-      account stays on the server PC.
+      administrator (setup administrator with a role that has Users & Permissions) also gives
+      several roles (**Give Roles...**), changes what each role includes (**Edit Roles...**,
+      the same editor as local Users & Permissions), links employees and resets role holders'
+      passwords, confirming each with their own password. Your own account stays on the server
+      PC.
     - [x] Measurement modules and automatic CPI refresh (item 16) at start-up.
     - [x] An error dialog and log entry for unexpected errors.
 

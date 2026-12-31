@@ -1625,9 +1625,9 @@ def create_app(
 
         @app.get("/v1/pilot/schedule", response_model_exclude_unset=True)
         def pilot_schedule(
-            response: Response, role: Annotated[AccessRole, Depends(auth.require_role)],
+            response: Response, role: Annotated[AccessRole, Depends(auth.require_schedule)],
         ) -> PilotScheduleOut:
-            show_prices = role.schedule_full
+            show_prices = role.schedule_full and role.sees_prices
             try:
                 rows = ScheduleStore.load_rows(
                     prepare=False, include_financials=show_prices,

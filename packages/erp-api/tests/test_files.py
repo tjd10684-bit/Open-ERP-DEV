@@ -37,7 +37,7 @@ from qms_common.record_folders import (
     CUSTOMER, EMPLOYEE, JOB, PART_BUILD, PURCHASE_ORDER, get_record_folder, move_record_folder,
 )
 
-from erp_api_testkit import role_client, shop_and_office
+from erp_api_testkit import role_client, set_role_permissions, shop_and_office
 
 REVISION = "100 CUSTOMERS/EX - Example/PARTS/P-1/REV A"
 DRAWING = f"{REVISION}/DRAWINGS/P-1.pdf"
@@ -467,11 +467,33 @@ def test_server_shop_floor_reads_part_files_and_sends_back_programs_only(auth_ap
     ]
 
 
+def test_server_file_areas_require_prices_even_with_the_office_screens(auth_api_url, server_root, tmp_path):
+    owner, shop, office = shop_and_office(auth_api_url)
+    set_role_permissions("shop_floor", accounts.template_access("office").permissions - {"see_prices"})
+    pricing = f"{REVISION}/PRICING ANALYSIS"
+    (server_root / pricing).mkdir()
+    analysis = f"{pricing}/estimate.json"
+    (server_root / analysis).write_text('{"price": 75}')
+    copy = tmp_path / "copy"
+
+    assert [entry.name for entry in shop.list_files(REVISION)] == ["DRAWINGS", "PROGRAMS"]
+    _refused(lambda: shop.list_files(pricing), 403, "forbidden")
+    _refused(lambda: shop.file_info(analysis), 403, "forbidden")
+    _refused(lambda: shop.download_file("300 FINANCE/REPORTS/2026.pdf", copy), 403, "forbidden")
+    _refused(lambda: shop.record_folder(PURCHASE_ORDER, "missing"), 403, "forbidden")
+    _refused(shop.inbox_files, 403, "forbidden")
+    _refused(lambda: shop.delete_file(analysis), 403, "forbidden")
+    assert not copy.exists() and not _file_audit(owner)
+    assert office.download_file(analysis, copy) == document_store.file_sha256(server_root / analysis)
+    assert shop.download_file(DRAWING, tmp_path / "drawing.pdf") == document_store.file_sha256(server_root / DRAWING)
+    _refused(lambda: shop.add_file(f"{REVISION}/DRAWINGS/new.pdf", copy), 403, "forbidden")
+
+
 def test_server_office_manages_files_templates_need_admin_and_sensitive_downloads_are_audited(
     auth_api_url, server_root, tmp_path,
 ):
     owner, _shop, office = shop_and_office(auth_api_url)
-    admin, _ = role_client(auth_api_url, owner, "boss", accounts.AccessRole.ADMIN)
+    admin, _ = role_client(auth_api_url, owner, "boss", "admin")
     source = tmp_path / "quote.docx"
     source.write_bytes(b"new template")
 
@@ -866,7 +888,7 @@ def test_server_drawing_copy_rechecks_source_and_removes_unaudited_copies(
 
 def test_server_folder_cleanup_is_admin_only_rechecked_and_audited(auth_api_url, server_root, monkeypatch):
     owner, shop, office = shop_and_office(auth_api_url)
-    admin, _ = role_client(auth_api_url, owner, "boss", accounts.AccessRole.ADMIN)
+    admin, _ = role_client(auth_api_url, owner, "boss", "admin")
     CustomerStore.save(Customer(name="Example", customer_code="EX"), as_new=True)
     build = PartBuild(customer="Example", part_number="P-8", revision="A")
     PartBuildStore.save(build)
@@ -922,7 +944,7 @@ def test_server_folder_cleanup_is_admin_only_rechecked_and_audited(auth_api_url,
 
 def test_server_cleanup_refuses_unlisted_folders_and_edits_beyond_the_preview(auth_api_url, server_root):
     owner, _shop, _office = shop_and_office(auth_api_url)
-    admin, _ = role_client(auth_api_url, owner, "boss", accounts.AccessRole.ADMIN)
+    admin, _ = role_client(auth_api_url, owner, "boss", "admin")
     archive = server_root / REVISION / "manual archive"
     archive.mkdir()
     for index in range(101):
