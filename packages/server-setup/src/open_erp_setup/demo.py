@@ -6,6 +6,7 @@ so the whole install can be walked through on any computer without touching anyt
 
 from __future__ import annotations
 
+import base64
 import math
 import random
 import time
@@ -17,6 +18,21 @@ from .system import Command, Result, System
 ZONES = ("America/Chicago", "America/Denver", "America/Los_Angeles", "America/New_York", "Etc/UTC",
          "Europe/London", "UTC")
 CONNECTION_ID = "postgresql:6f1c0d9e2b7a4c1f"
+ADDRESS = "192.168.1.50"
+# What the practice server pretends was copied from a PC into your home folder.
+COPIED = ("Shop.sqlite3", "Shop.open-erp-stamp.json", steps.COPY, f"{steps.COPY}/{steps.MARKER}")
+TABLES = 212
+# The practice shop certificate authority: not a real certificate, only bytes to fingerprint.
+CA_BYTES = b"Open ERP practice shop certificate authority"
+CA_PEM = f"-----BEGIN CERTIFICATE-----\n{base64.b64encode(CA_BYTES).decode()}\n-----END CERTIFICATE-----\n"
+# packaging/linux/api.env.example's settings.
+TEMPLATE = {
+    "OPEN_ERP_BIND_ADDRESS": "192.168.1.50", "OPEN_ERP_PORT": "8443", "OPEN_ERP_PILOT_HOST": "192.168.1.50",
+    "OPEN_ERP_POSTGRES_BACKUP_DIR": "/srv/open-erp/backups", "OPEN_ERP_PG_DUMP": "/usr/lib/postgresql/17/bin/pg_dump",
+    "OPEN_ERP_BACKUP_CONNECTION": "paste-the-connection-id-here",
+    "OPEN_ERP_CA_CERTIFICATE": "/etc/open-erp/tls/shop-ca.crt", "OPEN_ERP_MONITORING": "prometheus",
+}
+COMPATIBILITY = '{"api_version":"1","contract":2,"oldest_client_contract":2}'
 UPDATES = ("linux-image-6.11.0-29-generic", "openssh-server", "python3.12", "libssl3t64", "systemd",
            "snapd", "curl", "tzdata", "ubuntu-pro-client", "vim-common", "git-man", "libc6")
 PARTS = ("fastapi", "uvicorn", "SQLAlchemy", "psycopg", "pydantic", "starlette", "cryptography",
@@ -31,25 +47,38 @@ def _fresh() -> dict:
         "script": False, "source": False, "cluster": "", "tools": set(),
         "account": False, "home": False, "role": False, "owner": "", "folders": False, "settings": False,
         "member": False, "venv": False, "parts": False, "connection": False,
+        "copied": set(COPIED), "installed": set(), "tables": 0, "admin": "", "roles": "", "employee": "",
+        "marker": False, "registered": False,
+        "ca": False, "cert": "", "expiring": False, "env": None, "rules": set(), "units": False, "enabled": False,
         "service": "", "timer": "", "firewall": None,
     }
 
 
-def _finished() -> dict:
+def _shop(address: str) -> str:
+    return ".".join(address.split(".")[:3]) + ".0/24"
+
+
+def _finished(address: str) -> dict:
     state = _fresh()
     state.update(
         zone="America/Chicago", updates=0, script=True, source=True, cluster="online",
         tools={"python3-venv", "git"}, account=True, home=True, role=True, owner="openerp", folders=True,
-        settings=True, member=True, venv=True, parts=True, connection=True, service="active",
-        timer="active", firewall=True,
+        settings=True, member=True, venv=True, parts=True, connection=True,
+        installed={steps.MOVED, steps.MOVED_STAMP}, tables=TABLES, admin="owner", roles="admin", employee="7",
+        marker=True, registered=True, ca=True, cert=address,
+        env={**TEMPLATE, "OPEN_ERP_BIND_ADDRESS": address, "OPEN_ERP_PILOT_HOST": address,
+             "OPEN_ERP_BACKUP_CONNECTION": CONNECTION_ID},
+        rules={"ufw allow OpenSSH", f"ufw allow from {_shop(address)} to any port 8443 proto tcp"},
+        units=True, enabled=True, service="active", timer="active", firewall=True,
     )
     return state
 
 
 class DemoSystem(System):
     def __init__(self, *, finished: bool = False, fail: str | None = None, delay: float = 0.03,
-                 release: str = "v0.6.1", seed: int = 7) -> None:
-        self.state = _finished() if finished else _fresh()
+                 release: str = "v0.6.1", seed: int = 7, address: str = ADDRESS) -> None:
+        self.address = address
+        self.state = _finished(address) if finished else _fresh()
         self.fail = fail
         self.delay = delay
         self.tag = release
@@ -84,8 +113,30 @@ class DemoSystem(System):
             case ("getent", "passwd", "openerp"):
                 return Result(0, "openerp:x:110:112::/var/lib/open-erp:/usr/sbin/nologin\n") if s["account"] \
                     else Result(2, "")
+            case ("getent", "passwd", user):
+                return Result(0, f"{user}:x:1000:1000:You:{self._home()}:/bin/bash\n")
+            case ("ip", "-4", "-o", "route", "get", _):
+                return Result(0, f"1.1.1.1 via 192.168.1.1 dev eno1 src {self.address} uid 1000 \\    cache \n")
+            case ("ip", "-4", "route"):
+                return Result(0, f"default via 192.168.1.1 dev eno1 proto dhcp src {self.address} metric 100\n"
+                                 f"{_shop(self.address)} dev eno1 proto kernel scope link src {self.address} "
+                                 "metric 100\n")
+            case ("openssl", "x509", *_):
+                return self._certificate()
+            case ("ufw", "show", "added"):
+                return Result(0, "Added user rules (see 'ufw status' for running firewall):\n"
+                                 + ("\n".join(sorted(s["rules"])) or "(None)") + "\n")
+            case ("systemctl", "is-enabled", *units):
+                if not s["units"]:
+                    return Result(1, "".join(f"Failed to get unit file state for {unit}.service: No such file or "
+                                             "directory\n" for unit in units))
+                return Result(0 if s["enabled"] else 1, ("enabled\n" if s["enabled"] else "disabled\n") * len(units))
+            case ("curl", *_, url) if url.endswith("/v1/compatibility"):
+                return self._compatibility(url)
             case ("stat", "-c", _, *paths):
                 return Result(0, "".join(self._stat(path) + "\n" for path in paths))
+            case ("sudo", "-u", "postgres", "psql", "-d", "open_erp", "-XtAc", query):
+                return Result(0, self._workspace_query(query))
             case ("sudo", "-u", "postgres", "psql", "-XtAc", query):
                 if "pg_roles" in query:
                     return Result(0, "1\n" if s["role"] else "")
@@ -132,6 +183,41 @@ class DemoSystem(System):
     def _unit(self, unit: str) -> str:
         return self.state["service"] if unit == "open-erp-api" else self.state["timer"]
 
+    def _certificate(self) -> Result:
+        s = self.state
+        until = "Apr  3 14:20:11 2026 GMT" if s["expiring"] else "Apr  3 14:20:11 2028 GMT"
+        return Result(1 if s["expiring"] else 0,
+                      f"notAfter={until}\nX509v3 Subject Alternative Name: \n    IP Address:{s['cert']}\n"
+                      + ("Certificate will expire\n" if s["expiring"] else "Certificate will not expire\n"))
+
+    def _compatibility(self, url: str) -> Result:
+        s = self.state
+        host, port = url.removeprefix("https://").split("/")[0].split(":")
+        if s["service"] != "active" or host != self.address:
+            return Result(7, f"curl: (7) Failed to connect to {host} port {port} after 0 ms: Couldn't connect to "
+                             "server\n")
+        if s["cert"] != host:
+            return Result(60, f"curl: (60) SSL: no alternative certificate subject name matches target ipv4 "
+                              f"address '{host}'\n")
+        return Result(0, COMPATIBILITY)
+
+    def _settings_file(self) -> str | None:
+        env = self.state["env"]
+        if env is None:
+            return None
+        return "# Open ERP server settings (practice copy)\n" + "".join(f"{name}={value}\n" for name, value in env.items())
+
+    def _home(self) -> str:
+        return f"/home/{self.sudo_user}"
+
+    def _workspace_query(self, query: str) -> str:
+        s = self.state
+        if "pg_tables" in query:
+            return f"{s['tables']}\n"
+        if "to_regclass" in query:
+            return "t\n" if s["tables"] else "f\n"
+        return f"{s['employee']}|{s['roles']}|{s['admin']}\n" if s["admin"] else ""
+
     def read(self, path: str) -> str | None:
         if path == "/etc/os-release":
             return ('PRETTY_NAME="Ubuntu 24.04.3 LTS"\nNAME="Ubuntu"\nVERSION_ID="24.04"\n'
@@ -149,6 +235,15 @@ class DemoSystem(System):
             return {"hwmon0": "nvme\n", "hwmon1": "k10temp\n"}.get(path.split("/")[-2])
         if path == "/sys/class/hwmon/hwmon1/temp1_input":
             return f"{44000 + int(6000 * self._load())}\n"
+        if path == steps.ROOTS and self.state["registered"]:
+            return f'{{"roots": {{"4b1e": "{steps.DOCUMENTS}"}}}}\n'
+        if path == steps.ENV:
+            return self._settings_file()
+        if path == f"{steps.TLS}/shop-ca.crt" and self.state["ca"]:
+            return CA_PEM
+        unit = path.rpartition("/")[2]
+        if unit in steps.UNITS and (path.startswith(steps.CODE) or self.state["units"]):
+            return f"# {unit} (practice copy)\n"
         return None
 
     def _load(self) -> float:
@@ -166,6 +261,8 @@ class DemoSystem(System):
 
     def exists(self, path: str) -> bool:
         s = self.state
+        if path.startswith(self._home() + "/"):
+            return path[len(self._home()) + 1:] in s["copied"]
         return {
             "/var/run/reboot-required": s["reboot"],
             steps.PGDG_SCRIPT: s["script"],
@@ -173,9 +270,14 @@ class DemoSystem(System):
             "/etc/open-erp": s["settings"],
             f"{steps.CODE}/.git": True,
             steps.SERVER_PYTHON: s["venv"],
+            steps.MOVED: steps.MOVED in s["installed"],
+            f"{steps.DOCUMENTS}/{steps.MARKER}": s["marker"],
+            f"{steps.TLS}/server.pem": bool(s["cert"]),
         }.get(path, False)
 
     def list(self, path: str) -> list[str]:
+        if path == self._home():
+            return sorted(name for name in self.state["copied"] if "/" not in name)
         return ["hwmon0", "hwmon1"] if path == "/sys/class/hwmon" else []
 
     def disk(self, path: str) -> tuple[int, int]:
@@ -211,11 +313,12 @@ class DemoSystem(System):
             say("Reading package lists...", *LOCKED)
             self.log("(finished with code 100)")
             return 100
-        self._change(cmd, say)
-        self.log("(finished with code 0)")
-        return 0
+        code = self._change(cmd, say) or 0
+        self.log(f"(finished with code {code})")
+        return code
 
-    def _change(self, cmd: Command, say: Callable[..., None]) -> None:
+    def _change(self, cmd: Command, say: Callable[..., None]) -> int | None:
+        """Changes the practice server as the command would. Returns the exit code when it isn't 0."""
         s = self.state
         match cmd.argv:
             case ("timedatectl", "set-timezone", zone):
@@ -298,3 +401,81 @@ class DemoSystem(System):
                 s["connection"] = True
             case ("sudo", "-u", "openerp", "-H", _, "-m", "erp_api.server_database", "show"):
                 say(self.run(cmd).text)
+            case ("install", "-o", "openerp", "-g", "openerp", "-m", _, _, target):
+                s["installed"].add(target)
+                s["marker"] = s["marker"] or target == f"{steps.DOCUMENTS}/{steps.MARKER}"
+            case ("rm", "-f", path):
+                s["installed"].discard(path)
+            case ("rm", path):
+                s["copied"].discard(path.removeprefix(self._home() + "/"))
+            case ("sudo", "-u", "openerp", "-H", _, "-m", "erp_api.server_migration", way, source):
+                say("Moving into open_erp on /var/run/postgresql:5432 as openerp.",
+                    "  Creating the tables...", "  Copying the records...", "  Checking every value...")
+                if way == "move":
+                    s["tables"] = TABLES
+                say("Moved. The server now holds this workspace." if way == "move"
+                    else "Rehearsal passed. Nothing was kept; the PostgreSQL database is as it was.",
+                    f"  From: {source}", f"  Records: 48,913 in 164 tables ({TABLES} tables in all), "
+                    "every value checked after copying")
+            case ("sudo", "-u", "openerp", "-H", _, "-m", "erp_api.auth_admin", "--answers-stdin", *rest):
+                username, value = (cmd.answer or "\n").split("\n")[:2]
+                say("Workspace database: open_erp on /var/run/postgresql:5432")
+                if not rest:
+                    s["admin"] = username
+                    say(f"Created the initial administrator account '{username}'.")
+                elif rest[0] == "--role":
+                    s["roles"] = "admin"
+                    say(f"Set the business roles for '{username}' to admin.")
+                else:
+                    s["employee"] = value
+                    say(f"Linked '{username}' to employee {value}.")
+            case ("cp", *units, "/etc/systemd/system/"):
+                s["units"] = True
+                s["service"] = s["service"] or "inactive"
+                s["timer"] = s["timer"] or "inactive"
+            case ("cp", "-a", _, _):
+                s["marker"] = True
+            case ("sudo", "-u", "openerp", "-H", _, "-m", "erp_api.server_pilot", "--document-folder", folder):
+                s["marker"] = s["registered"] = True
+                say(f"Server document folder: {folder}")
+            case ("bash", "packaging/linux/make-certificates.sh", address):
+                if not s["ca"]:
+                    say("Created the shop certificate authority in /etc/open-erp/ca (valid for 10 years).")
+                s.update(ca=True, cert=address, expiring=False)
+                code = steps.connection_code(self, address)
+                fingerprint = code.rpartition("=")[2]
+                say(f"Server certificate for {address}, valid until Apr  3 14:20:11 2028 GMT:",
+                    f"    {steps.TLS}/server.pem and {steps.TLS}/server-key.pem",
+                    "Restart the API to use it: sudo systemctl restart open-erp-api", "",
+                    "Connection code for new PCs. It is not secret: send it to whoever sets up a PC, who pastes it",
+                    "into Open ERP (Private Server, Connection Code...):", f"    {code}",
+                    "PCs that already trust the shop certificate need nothing new. To trust it by hand instead,",
+                    f'install {steps.TLS}/shop-ca.crt on the PC; "certutil -dump shop-ca.crt" must show this '
+                    "fingerprint:", f"    Cert Hash(sha256): {fingerprint}")
+            case ("install", "-m", "640", "-g", "openerp", _, steps.ENV):
+                s["env"] = dict(TEMPLATE)
+            case ("sed", "-i", *edits, steps.ENV):
+                for edit in edits[1::2]:
+                    line = edit.removeprefix("$a ") if edit.startswith("$a ") else edit.split("|")[2]
+                    name, _, value = line.partition("=")
+                    s["env"][name] = value
+            case ("ufw", "allow", *rule):
+                s["rules"].add(" ".join(cmd.argv))
+                s["firewall"] = bool(s["firewall"])
+                say("Rules updated", *(["Rules updated (v6)"] if rule == ["OpenSSH"] else []))
+            case ("ufw", "--force", "enable"):
+                s["firewall"] = True
+                say("Firewall is active and enabled on system startup")
+            case ("systemctl", "enable", "--now", *_):
+                s.update(enabled=True, service="active", timer="active")
+                say("Created symlink /etc/systemd/system/multi-user.target.wants/open-erp-api.service → "
+                    "/etc/systemd/system/open-erp-api.service.",
+                    "Created symlink /etc/systemd/system/timers.target.wants/open-erp-backup.timer → "
+                    "/etc/systemd/system/open-erp-backup.timer.")
+            case ("systemctl", "restart", "open-erp-api"):
+                s["service"] = "active"
+            case ("curl", *_, url) if url.endswith("/v1/compatibility"):
+                answer = self._compatibility(url)
+                say(answer.output.rstrip())
+                return answer.code
+        return None

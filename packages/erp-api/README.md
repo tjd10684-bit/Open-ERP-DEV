@@ -124,7 +124,10 @@ Follow the [owner export procedure](../../docs/postgresql-server.md#owner-export
 
 - On the trusted server host, run `python -m erp_api.auth_admin` from an interactive terminal
   under the same workspace configuration as the API. Verify the displayed database before
-  entering credentials. Bootstrap succeeds only while no accounts exist.
+  entering credentials. Bootstrap succeeds only while no accounts exist. Setup tools that have
+  already asked for the answers and confirmed the password add `--answers-stdin`: the command
+  then reads the username, then the password (once) or employee number, one per line from
+  standard input, without prompts.
 - Through the API, a signed-in setup administrator can list and create accounts, disable or
   re-enable them, and reset passwords for accounts without a business role. Use the `is_admin`
   flag at creation to provision a second administrator. In Qt, **IT & Systems > Server Access**

@@ -9,8 +9,15 @@ nobody has to type the install guide's commands by hand.
 - **Dashboard** shows live CPU, memory, disk and temperature, and Open ERP's service, database,
   backups and firewall.
 
-Steps 1 to 5 (Ubuntu, PostgreSQL, account and folders, Open ERP, database connection) work today.
-Steps 6 to 15 point to the guide's sections until they are added.
+Steps 1 to 12 work today: Ubuntu, PostgreSQL, account and folders, Open ERP, database
+connection, moving the workspace, first administrator, document folder, HTTPS certificate,
+server settings, firewall and starting the server. Steps 13 to 15 point to the guide's sections
+until they are added.
+
+In the steps, Enter runs the highlighted step, `r` checks it again (for example after copying a
+file from a PC), `s` moves to the next one and `l` shows the log. On step 9, `c` copies the
+connection code to the clipboard of the PC you're connecting from. If your terminal doesn't
+allow that, hold Shift and select the code with the mouse.
 
 ## Starting it on the server
 

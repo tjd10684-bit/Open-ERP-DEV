@@ -1,6 +1,7 @@
 """The install steps run the guide's commands, only the ones still needed, and leave foreign data alone."""
 
 import ast
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -8,14 +9,23 @@ from pathlib import Path
 import pytest
 
 from open_erp_setup import look, steps
-from open_erp_setup.demo import CONNECTION_ID, DemoSystem
+from open_erp_setup.demo import CA_BYTES, CONNECTION_ID, DemoSystem
 from open_erp_setup.system import RealSystem, command
 
 REPO = Path(__file__).resolve().parents[3]
-INSTALL = steps.STEPS[:5]
+INSTALL = [step for step in steps.STEPS if not step.later]
 PIP = f"{steps.VENV}/bin/pip"
 AS_OPENERP = " ".join(steps.AS_OPENERP)
-# docs/linux-server-install.md steps 1-5 on a new server, without the guide's sudo.
+PY = " ".join(steps.OPENERP_PYTHON)
+PASSWORD = "correct horse battery "
+ANSWERS = {"zone": "America/Chicago", "move": "yes", "username": "owner", "password": PASSWORD,
+           "password2": PASSWORD, "employee": "7", "copy": "yes", "firewall": "yes"}
+UNITS = "packaging/linux/open-erp-api.service packaging/linux/open-erp-backup.service " \
+        "packaging/linux/open-erp-backup.timer"
+CACERT = f"--cacert {steps.TLS}/shop-ca.crt https://192.168.1.50:8443/v1/compatibility"
+# docs/linux-server-install.md steps 1-12 on a new server, without the guide's sudo. The admin tool
+# gets --answers-stdin so the screens can type the answers the guide types by hand, sed fills in
+# the settings the guide has you type in nano, and ufw --force skips ufw's own "Proceed?".
 GUIDE_COMMANDS = [
     "timedatectl set-timezone America/Chicago",
     "apt-get update",
@@ -40,6 +50,28 @@ GUIDE_COMMANDS = [
     f"{PIP} check",
     f"{AS_OPENERP} save --peer --database open_erp --username openerp",
     f"{AS_OPENERP} show",
+    f"install -o openerp -g openerp -m 600 /home/you/Shop.sqlite3 {steps.MOVED}",
+    f"install -o openerp -g openerp -m 600 /home/you/Shop.open-erp-stamp.json {steps.MOVED_STAMP}",
+    f"{PY} erp_api.server_migration check {steps.MOVED}",
+    f"{PY} erp_api.server_migration move {steps.MOVED}",
+    f"{PY} erp_api.auth_admin --answers-stdin",
+    f"{PY} erp_api.auth_admin --answers-stdin --role admin",
+    f"{PY} erp_api.auth_admin --answers-stdin --employee",
+    "cp -a /home/you/documents-copy/. /srv/open-erp/documents/",
+    "chown -R openerp:openerp /srv/open-erp/documents",
+    f"{PY} erp_api.server_pilot --document-folder /srv/open-erp/documents",
+    "bash packaging/linux/make-certificates.sh 192.168.1.50",
+    f"install -m 640 -g openerp packaging/linux/api.env.example {steps.ENV}",
+    "sed -i -e 's|^OPEN_ERP_BIND_ADDRESS=.*|OPEN_ERP_BIND_ADDRESS=192.168.1.50|' "
+    "-e 's|^OPEN_ERP_PILOT_HOST=.*|OPEN_ERP_PILOT_HOST=192.168.1.50|' "
+    f"-e 's|^OPEN_ERP_BACKUP_CONNECTION=.*|OPEN_ERP_BACKUP_CONNECTION={CONNECTION_ID}|' {steps.ENV}",
+    "ufw allow OpenSSH",
+    "ufw allow from 192.168.1.0/24 to any port 8443 proto tcp",
+    "ufw --force enable",
+    f"cp {UNITS} /etc/systemd/system/",
+    "systemctl daemon-reload",
+    "systemctl enable --now open-erp-api open-erp-backup.timer",
+    f"curl --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 {CACERT}",
 ]
 
 
@@ -53,7 +85,7 @@ def run_plan(system, step, answers):
 def test_a_new_server_runs_the_guides_commands_once():
     system = DemoSystem(delay=0)
     for step in INSTALL:
-        finding = run_plan(system, step, {"zone": "America/Chicago"})
+        finding = run_plan(system, step, ANSWERS)
         if step.number == 1:
             # The updates need a restart, which the step asks about before running it.
             assert [question.key for question in finding.questions] == ["restart"]
@@ -67,6 +99,13 @@ def test_a_new_server_runs_the_guides_commands_once():
     assert places[(PIP, "install", "--no-build-isolation", "-r")] == steps.CODE
     assert places[steps.AS_OPENERP[:4]] == steps.CODE
     assert steps.STEPS[4].check(system).checks[1].text.endswith(CONNECTION_ID)
+    # The script and the unit files are read from the code folder.
+    assert places[("bash", "packaging/linux/make-certificates.sh", "192.168.1.50")] == steps.CODE
+    assert places[("cp", *UNITS.split()[:3])] == steps.CODE
+    # The password is typed into the admin tool, never shown or logged.
+    assert [cmd.answer for cmd in system.ran if cmd.answer] == [
+        f"owner\n{PASSWORD}\n", f"owner\n{PASSWORD}\n", "owner\n7\n"]
+    assert PASSWORD.strip() not in "\n".join(system.logged)
 
 
 def test_a_set_up_server_needs_nothing():
@@ -97,6 +136,165 @@ def test_only_ubuntu_24_04_is_set_up():
     assert finding.questions == []
 
 
+def empty_server():
+    """Steps 1-5 done, nothing moved yet and nothing copied from a PC."""
+    system = DemoSystem(finished=True, delay=0)
+    system.state.update(copied=set(), installed=set(), tables=0, admin="", roles="", employee="",
+                        marker=False, registered=False)
+    return system
+
+
+def test_the_move_waits_for_the_workspace_file_and_says_how_to_copy_it():
+    system = empty_server()
+    finding = steps.STEPS[5].check(system)
+    assert finding.status == "not_set_up" and steps.STEPS[5].plan(finding, {}) == []
+    assert "scp Shop.sqlite3 Shop.open-erp-stamp.json you@192.168.1.50:" in finding.problem
+    # Steps 7 and 8 wait for the move.
+    assert "step 6" in steps.STEPS[6].check(system).problem
+    assert "step 6" in steps.STEPS[7].check(system).problem
+
+
+def test_a_workspace_copied_while_open_is_not_moved():
+    system = empty_server()
+    system.state["copied"] = {"Shop.sqlite3", "Shop.open-erp-in-use.json"}
+    finding = steps.STEPS[5].check(system)
+    assert finding.status == "problem" and "Close Open ERP there" in finding.problem
+    assert steps.STEPS[5].plan(finding, {"move": "yes"}) == []
+
+
+def test_a_move_without_a_stamp_clears_an_old_one():
+    system = empty_server()
+    system.state["copied"] = {"Shop.sqlite3"}
+    finding = steps.STEPS[5].check(system)
+    assert [cmd.shown() for cmd in steps.STEPS[5].plan(finding, {"move": "yes"})][1] == f"rm -f {steps.MOVED_STAMP}"
+
+
+def test_an_administrator_without_a_role_gets_one_and_a_new_password():
+    system = DemoSystem(finished=True, delay=0)
+    system.state.update(roles="", employee="")
+    finding = steps.STEPS[6].check(system)
+    assert [question.key for question in finding.questions] == ["password", "password2", "employee"]
+    # Blank employee number: linked later from a PC.
+    plan = steps.STEPS[6].plan(finding, {"password": PASSWORD, "password2": PASSWORD, "employee": ""})
+    assert [cmd.shown() for cmd in plan] == [f"{PY} erp_api.auth_admin --answers-stdin --role admin"]
+    assert plan[0].answer == f"owner\n{PASSWORD}\n"
+
+
+def test_a_document_copy_without_its_marker_is_not_used():
+    system = DemoSystem(finished=True, delay=0)
+    system.state.update(marker=False, registered=False, copied={"documents-copy"})
+    finding = steps.STEPS[7].check(system)
+    assert finding.status == "problem" and "ls -a /home/you/documents-copy" in finding.problem
+    assert steps.STEPS[7].plan(finding, {}) == []
+
+
+def test_a_shop_without_documents_gets_an_empty_folder():
+    system = empty_server()
+    system.state["tables"] = 212
+    finding = steps.STEPS[7].check(system)
+    assert any('scp -r "Shop documents" you@192.168.1.50:documents-copy' in check.text for check in finding.checks)
+    assert [question.key for question in finding.questions] == ["empty"]
+    assert run_plan(system, steps.STEPS[7], {"empty": "yes"}).status == "ok"
+    assert [cmd.shown() for cmd in system.ran] == [
+        f"{PY} erp_api.server_pilot --document-folder /srv/open-erp/documents"]
+
+
+def test_the_connection_code_holds_the_address_and_the_shop_certificates_fingerprint():
+    system = DemoSystem(finished=True, delay=0)
+    fingerprint = hashlib.sha256(CA_BYTES).hexdigest()
+    finding = steps.STEPS[8].check(system)
+    assert finding.checks[-1].text == f"open-erp://192.168.1.50:8443?ca-sha256={fingerprint}"
+    # Port 443 is left out, as in an https:// address.
+    system.state["env"]["OPEN_ERP_PORT"] = "443"
+    assert steps.connection_code(system, "192.168.1.50") == f"open-erp://192.168.1.50?ca-sha256={fingerprint}"
+
+
+def test_a_certificate_running_out_is_made_again_without_asking():
+    system = DemoSystem(finished=True, delay=0)
+    system.state["expiring"] = True
+    finding = steps.STEPS[8].check(system)
+    assert finding.status == "attention" and finding.questions == []
+    assert [cmd.shown() for cmd in steps.STEPS[8].plan(finding, {})] == [
+        "bash packaging/linux/make-certificates.sh 192.168.1.50", "systemctl try-restart open-erp-api"]
+
+
+def test_a_server_on_a_new_address_gets_a_new_certificate_and_settings():
+    old = "192.168.1.60"
+    system = DemoSystem(finished=True, delay=0, address="192.168.1.77")
+    system.state["cert"] = old
+    system.state["env"].update(OPEN_ERP_BIND_ADDRESS=old, OPEN_ERP_PILOT_HOST=old)
+    certificate = steps.STEPS[8].check(system)
+    assert [question.key for question in certificate.questions] == ["renew"]
+    assert "for 192.168.1.60, but the server's address is now 192.168.1.77" in certificate.checks[0].text
+    # Hand-typed values are only replaced after asking.
+    settings = steps.STEPS[9].check(system)
+    assert [question.key for question in settings.questions] == ["change"]
+    assert [check.text for check in settings.checks if check.status == "attention"] == [
+        f"OPEN_ERP_BIND_ADDRESS: {old} → 192.168.1.77", f"OPEN_ERP_PILOT_HOST: {old} → 192.168.1.77"]
+    for step in steps.STEPS[8:10]:
+        assert run_plan(system, step, {}).status == "ok"
+    assert [cmd.shown() for cmd in system.ran] == [
+        "bash packaging/linux/make-certificates.sh 192.168.1.77",
+        "systemctl try-restart open-erp-api",
+        "sed -i -e 's|^OPEN_ERP_BIND_ADDRESS=.*|OPEN_ERP_BIND_ADDRESS=192.168.1.77|' "
+        f"-e 's|^OPEN_ERP_PILOT_HOST=.*|OPEN_ERP_PILOT_HOST=192.168.1.77|' {steps.ENV}",
+        "systemctl try-restart open-erp-api",
+    ]
+    assert steps.STEPS[11].check(system).status == "ok"
+
+
+def test_a_missing_setting_is_added_to_the_file():
+    system = DemoSystem(finished=True, delay=0)
+    del system.state["env"]["OPEN_ERP_BACKUP_CONNECTION"]
+    finding = steps.STEPS[9].check(system)
+    assert finding.questions == []
+    assert [cmd.argv for cmd in steps.STEPS[9].plan(finding, {})][0] == (
+        "sed", "-i", "-e", f"$a OPEN_ERP_BACKUP_CONNECTION={CONNECTION_ID}", steps.ENV)
+
+
+def test_the_firewall_keeps_ssh_open_and_opens_the_port_to_the_shop_only():
+    system = DemoSystem(finished=True, delay=0)
+    system.state.update(rules={"ufw allow OpenSSH"}, firewall=False)
+    finding = steps.STEPS[10].check(system)
+    assert [question.key for question in finding.questions] == ["firewall"]
+    assert [cmd.shown() for cmd in steps.STEPS[10].plan(finding, {"firewall": "yes"})] == [
+        "ufw allow from 192.168.1.0/24 to any port 8443 proto tcp", "ufw --force enable"]
+
+
+def test_the_server_starts_after_its_certificate_and_settings_and_restarts_for_new_service_files():
+    system = DemoSystem(finished=True, delay=0)
+    system.state.update(env=None)
+    assert "step 10" in steps.STEPS[11].check(system).problem
+    system = DemoSystem(finished=True, delay=0)
+    system.state.update(cert="")
+    assert "step 9" in steps.STEPS[11].check(system).problem
+    system = DemoSystem(finished=True, delay=0)
+    system.state.update(units=False)
+    shown = [cmd.shown() for cmd in steps.STEPS[11].plan(steps.STEPS[11].check(system), {})]
+    assert shown[1:4] == ["systemctl daemon-reload", "systemctl enable --now open-erp-api open-erp-backup.timer",
+                          "systemctl restart open-erp-api"]
+
+
+def test_an_api_that_runs_but_does_not_answer_says_where_to_look():
+    system = DemoSystem(finished=True, delay=0)
+    system.state["cert"] = "192.168.1.60"
+    finding = steps.STEPS[11].check(system)
+    assert finding.status == "problem" and steps.STEPS[11].plan(finding, {}) == []
+    assert "no alternative certificate subject name" in finding.problem
+    assert "journalctl -u open-erp-api" in finding.problem
+
+
+def test_passwords_keep_their_spaces_and_must_match():
+    password, again = steps._password_questions("?")
+    assert password.problem("too short") == "Use at least 12 characters."
+    # Spaces are part of a password, so they count.
+    assert password.problem("  too short ") is None
+    assert password.problem(PASSWORD) is None
+    assert again.problem(PASSWORD.strip(), {"password": PASSWORD})
+    assert again.problem(PASSWORD, {"password": PASSWORD}) is None
+    assert steps._employee_question().problem("") is None
+
+
 def test_the_time_zone_must_be_one_the_server_knows():
     question = steps.STEPS[0].check(DemoSystem(delay=0)).questions[0]
     assert question.key == "zone"
@@ -107,6 +305,7 @@ def test_the_time_zone_must_be_one_the_server_knows():
 
 def test_familiar_failures_get_plain_advice():
     assert "Wait a few minutes" in steps.hint(["Reading package lists...", "E: Could not get lock /var/lib/dpkg"])
+    assert "journalctl" in steps.hint(["curl: (7) Failed to connect to 192.168.1.50 port 8443 after 0 ms"])
     assert steps.hint(["E: Something new"]) == ""
 
 

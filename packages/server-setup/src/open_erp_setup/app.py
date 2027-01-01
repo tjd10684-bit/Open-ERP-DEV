@@ -134,9 +134,10 @@ class AskScreen(ModalScreen[str | None]):
 
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
-    def __init__(self, question: Question) -> None:
+    def __init__(self, question: Question, answers: dict[str, str] | None = None) -> None:
         super().__init__()
         self.question = question
+        self.answers = answers or {}
 
     def compose(self) -> ComposeResult:
         question = self.question
@@ -157,11 +158,11 @@ class AskScreen(ModalScreen[str | None]):
         self.query_one("#dialog").border_title = self.question.title
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        problem = self.question.problem(event.value)
+        problem = self.question.problem(event.value, self.answers)
         if problem:
             self.query_one("#error", Static).update(problem)
         else:
-            self.dismiss(event.value.strip())
+            self.dismiss(event.value if self.question.secret else event.value.strip())
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         self.dismiss(event.option.id)
@@ -176,10 +177,11 @@ class ProblemScreen(ModalScreen[str]):
     BINDINGS = [Binding("escape", "close", "Close")]
 
     def __init__(self, title: str, message: str, lines: Sequence[str] = (), advice: str = "",
-                 retry: bool = True, problem: bool = True) -> None:
+                 retry: bool = True, problem: bool = True, retry_label: str = "Retry") -> None:
         super().__init__()
         self.heading = f"{look.STATUS_TEXT['problem' if problem else 'not_set_up']} · {title}"
         self.message, self.lines, self.advice, self.retry, self.problem = message, lines, advice, retry, problem
+        self.retry_label = retry_label
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog", classes="problem" if self.problem else ""):
@@ -188,7 +190,7 @@ class ProblemScreen(ModalScreen[str]):
                 yield Static(Text("\n".join(self.lines[-8:]), style=look.DIM), id="tail")
             if self.advice:
                 yield Static(Text(f"→ {self.advice}", style=f"bold {look.AMBER}"), id="advice")
-            options = [Option("Retry", id="retry")] if self.retry else []
+            options = [Option(self.retry_label, id="retry")] if self.retry else []
             options += [Option("Full log", id="log"), Option("Close", id="close")]
             yield OptionList(*options, id="choice")
 
@@ -278,6 +280,8 @@ class InstallScreen(Screen):
     BINDINGS = [
         Binding("enter", "run_step", "Run", priority=True),
         Binding("s", "skip", "Skip"),
+        Binding("r", "recheck", "Check again"),
+        Binding("c", "copy_code", "Copy code"),
         Binding("b", "back", "Back"),
         Binding("l", "log", "Log"),
         Binding("q", "app.quit", "Quit"),
@@ -371,6 +375,15 @@ class InstallScreen(Screen):
         detail = self.query_one("#detail", Static)
         detail.border_title = f"Step {step.number} · {step.title}"
         detail.update(self._describe(index))
+        self.refresh_bindings()
+
+    def _code(self) -> str:
+        if not self.findings:  # Also true before the step list exists.
+            return ""
+        return self.findings.get(self._highlighted(), Finding("")).facts.get("code", "")
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        return bool(self._code()) if action == "copy_code" else True
 
     def _describe(self, index: int) -> Group:
         step = STEPS[index]
@@ -414,8 +427,13 @@ class InstallScreen(Screen):
                         severity="warning")
         elif not step.plan(finding, _placeholders(finding)):
             if finding.problem:
+                def chosen(choice: str | None) -> None:
+                    if choice == "retry":
+                        self.action_recheck()
+
                 self.app.push_screen(ProblemScreen(f"Step {step.number} · {step.title}", finding.problem,
-                                                   retry=False, problem=finding.status == "problem"))
+                                                   problem=finding.status == "problem", retry_label="Check again"),
+                                     chosen)
             else:
                 self.notify(f"Step {step.number} is already finished.")
                 self.action_skip()
@@ -434,7 +452,7 @@ class InstallScreen(Screen):
                 return
             self._ask(index, finding, questions[1:], {**answers, question.key: answer})
 
-        self.app.push_screen(AskScreen(question), answered)
+        self.app.push_screen(AskScreen(question, answers), answered)
 
     @work(thread=True, exclusive=True, group="step")
     def do_step(self, index: int, finding: Finding, answers: dict[str, str], recheck: bool = False) -> None:
@@ -507,6 +525,15 @@ class InstallScreen(Screen):
         steps_list = self.query_one("#steps", OptionList)
         steps_list.highlighted = min(self._highlighted() + 1, len(STEPS) - 1)
 
+    def action_recheck(self) -> None:
+        if self.running is not None:
+            self.notify("Wait for the step to finish first.", severity="warning")
+            return
+        index = self._highlighted()
+        self.findings.pop(index, None)
+        self._refresh_step(index)
+        self.check_all(index)
+
     def action_back(self) -> None:
         if self.running is not None:
             self.notify("Wait for the step to finish first.", severity="warning")
@@ -515,6 +542,13 @@ class InstallScreen(Screen):
 
     def action_log(self) -> None:
         self.app.push_screen(LogScreen())
+
+    def action_copy_code(self) -> None:
+        if code := self._code():
+            # The terminal puts it on the clipboard of the PC you're connecting from (OSC 52).
+            self.app.copy_to_clipboard(code)
+            self.notify("Copied the connection code. If pasting gives nothing, hold Shift and select it with "
+                        "the mouse instead.")
 
 
 # Dashboard ----------------------------------------------------------------------------------

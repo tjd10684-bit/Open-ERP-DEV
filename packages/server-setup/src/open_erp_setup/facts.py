@@ -39,19 +39,11 @@ def welcome_facts(system: System) -> list[Fact]:
     ]
 
 
-def _unit(system: System, unit: str) -> str:
-    """The unit's state ('active', 'inactive', 'failed' ...) or '' when it isn't installed."""
-    loaded = system.run(command("systemctl", "show", "-p", "LoadState", "--value", unit)).text
-    if loaded in ("", "not-found"):
-        return ""
-    return system.run(command("systemctl", "is-active", unit)).text
-
-
 def server_status(system: System) -> list[Fact]:
-    service = _unit(system, "open-erp-api")
+    service = steps.unit_state(system, "open-erp-api")
     database = steps.cluster(system)
     tag = steps.release(system)
-    timer = _unit(system, "open-erp-backup.timer")
+    timer = steps.unit_state(system, "open-erp-backup.timer")
     firewall = system.run(command("ufw", "status"))
     active = firewall.ok and "Status: active" in firewall.output
     return [

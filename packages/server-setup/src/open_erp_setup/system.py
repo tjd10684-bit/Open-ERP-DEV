@@ -106,7 +106,7 @@ class RealSystem(System):
                 cmd.argv, cwd=cmd.cwd, env=self._environment(cmd), input=cmd.answer,
                 stdin=None if cmd.answer is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                timeout=timeout,
+                timeout=timeout, start_new_session=True,
             )
         except FileNotFoundError:
             return Result(127, f"{cmd.argv[0]}: not installed")
@@ -117,11 +117,12 @@ class RealSystem(System):
     def stream(self, cmd: Command, on_line: Callable[[str], None]) -> int:
         self.log(f"$ {cmd.shown()}")
         try:
+            # A session of its own: no child can take the SSH terminal from the screens.
             process = subprocess.Popen(
                 cmd.argv, cwd=cmd.cwd, env=self._environment(cmd),
                 stdin=subprocess.PIPE if cmd.answer is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                bufsize=1,
+                bufsize=1, start_new_session=True,
             )
         except FileNotFoundError:
             line = f"{cmd.argv[0]}: not installed"

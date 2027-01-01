@@ -1,5 +1,6 @@
 """Server accounts: sign-in, sessions, password recovery, sign-in limits and the account audit history."""
 
+import io
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -342,6 +343,31 @@ def test_trusted_recovery_resets_only_an_existing_admin(auth_database, monkeypat
     assert f"Workspace database: {location}" in output and NEW_PASSWORD not in output
     assert accounts.resolve_session(token) is None
     assert accounts.sign_in("owner", OWNER_PASSWORD, peer="office") is None
+    assert accounts.sign_in("owner", NEW_PASSWORD, peer="office") is not None
+
+
+def test_trusted_host_reads_piped_answers_without_prompts_or_echo(auth_database, monkeypatch, capsys):
+    def no_terminal(_prompt):
+        raise AssertionError("asked the terminal")
+
+    monkeypatch.setattr(auth_admin, "getpass", no_terminal)
+    monkeypatch.setattr("builtins.input", no_terminal)
+
+    def run(answers, *arguments):
+        monkeypatch.setattr("sys.stdin", io.StringIO(answers))
+        monkeypatch.setattr("sys.argv", ["auth_admin", "--answers-stdin", *arguments])
+        auth_admin.main()
+        return capsys.readouterr().out
+
+    output = run(f"owner\r\n{OWNER_PASSWORD} \n")
+    assert "Created the initial administrator account 'owner'." in output and OWNER_PASSWORD not in output
+    assert "username:" not in output
+    # Only the line ending is removed; spaces belong to the password.
+    assert accounts.sign_in("owner", f"{OWNER_PASSWORD} ", peer="office") is not None
+    assert "to admin." in run(f"owner\n{NEW_PASSWORD}\n", "--role", "admin")
+    assert accounts.sign_in("owner", NEW_PASSWORD, peer="office") is not None
+    with pytest.raises(SystemExit, match="ended before every answer"):
+        run("owner\n", "--recover")
     assert accounts.sign_in("owner", NEW_PASSWORD, peer="office") is not None
 
 

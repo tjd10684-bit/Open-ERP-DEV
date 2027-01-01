@@ -6,7 +6,7 @@ import pytest
 from textual.widgets import Input, OptionList, RichLog, Static
 
 from open_erp_setup.app import AskScreen, DashboardScreen, InstallScreen, ProblemScreen, SetupApp
-from open_erp_setup.demo import DemoSystem
+from open_erp_setup.demo import COPIED, DemoSystem
 
 WIDE = (120, 34)
 
@@ -51,9 +51,63 @@ def test_welcome_opens_the_install_steps():
         await pilot.press("enter")
         await settle(app, pilot)
         assert isinstance(app.screen, InstallScreen)
-        assert [mark(app, index) for index in range(6)] == ["▲", "—", "—", "—", "—", "·"]
+        assert [mark(app, index) for index in range(13)] == ["▲", *"———————————", "·"]
 
     play(DemoSystem(delay=0), "welcome", script)
+
+
+def test_the_connection_code_can_be_copied_from_step_9():
+    async def script(app, pilot):
+        steps_list = app.screen.query_one("#steps", OptionList)
+        steps_list.highlighted = 7
+        await pilot.pause()
+        assert not app.screen.check_action("copy_code", ())
+        steps_list.highlighted = 8
+        await pilot.pause()
+        await pilot.press("c")
+        assert app.clipboard.startswith("open-erp://192.168.1.50:8443?ca-sha256=")
+
+    play(DemoSystem(finished=True, delay=0), "install", script)
+
+
+def test_check_again_finds_the_copied_file_and_passwords_stay_hidden():
+    system = DemoSystem(finished=True, delay=0)
+    system.state.update(copied=set(), installed=set(), tables=0, admin="", roles="", employee="")
+    password = "correct horse battery"
+
+    async def script(app, pilot):
+        await run_step(app, pilot, 5)
+        assert isinstance(app.screen, ProblemScreen)
+        assert "you@192.168.1.50:" in app.screen.message
+        system.state["copied"] = set(COPIED)
+        await pilot.press("enter")  # Check again
+        await settle(app, pilot)
+        await run_step(app, pilot, 5)
+        await pilot.press("enter")  # Yes, move it
+        await settle(app, pilot)
+        assert mark(app, 5) == "✓"
+
+        await run_step(app, pilot, 6)
+        await pilot.press(*"owner", "enter")
+        typed = app.screen.query_one(Input)
+        assert typed.password
+        await pilot.press(*"too short", "enter")
+        assert "at least 12" in str(app.screen.query_one("#error", Static).content)
+        typed.value = password
+        await pilot.press("enter")
+        app.screen.query_one(Input).value = "something else"
+        await pilot.press("enter")
+        assert "don't match" in str(app.screen.query_one("#error", Static).content)
+        app.screen.query_one(Input).value = password
+        await pilot.press("enter")
+        await pilot.press("enter")  # No employee number
+        await settle(app, pilot)
+        assert mark(app, 6) == "✓"
+        assert password not in output(app)
+
+    play(system, "install", script)
+    assert system.state["admin"] == "owner" and system.state["employee"] == ""
+    assert password not in "\n".join(system.logged)
 
 
 def test_a_step_shows_its_commands_as_they_run_and_is_marked_done():

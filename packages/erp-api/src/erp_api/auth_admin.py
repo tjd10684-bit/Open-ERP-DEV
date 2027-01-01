@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from argparse import ArgumentParser
 from getpass import GetPassWarning, getpass
 from warnings import catch_warnings, simplefilter
@@ -14,7 +15,16 @@ from .accounts import (
 )
 
 
-def _read_password(prompt: str) -> str:
+def _read_answer() -> str:
+    line = sys.stdin.readline()
+    if not line:
+        raise SystemExit("Standard input ended before every answer was given.")
+    return line.removesuffix("\n").removesuffix("\r")
+
+
+def _read_password(prompt: str, piped: bool = False) -> str:
+    if piped:
+        return _read_answer()
     with catch_warnings():
         simplefilter("error", GetPassWarning)
         password = getpass(prompt)
@@ -26,6 +36,12 @@ def _read_password(prompt: str) -> str:
 
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--answers-stdin", action="store_true",
+        help="Read the answers from standard input, one per line and without prompts: the username, then the "
+             "password (once, unconfirmed) or the employee number. For setup tools that have already asked for "
+             "them and confirmed the password.",
+    )
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--recover", action="store_true", help="Reset an existing active administrator's password.")
     actions.add_argument(
@@ -40,6 +56,11 @@ def main() -> None:
              "Time Tracker then opens that employee's time, and records show the employee's name.",
     )
     args = parser.parse_args()
+    piped = args.answers_stdin
+
+    def ask(prompt: str) -> str:
+        return _read_answer() if piped else input(prompt)
+
     try:
         target = get_database_target()
         configure_database(target)
@@ -50,20 +71,20 @@ def main() -> None:
             if values and len(values) != len(args.role):
                 raise SystemExit("Use --role none on its own to remove every role.")
             role_ids = resolve_role_ids(values)
-            username = input("Account username: ")
-            password = _read_password("New account password (12+ characters): ") if role_ids else None
+            username = ask("Account username: ")
+            password = _read_password("New account password (12+ characters): ", piped) if role_ids else None
             username = set_account_roles(username, role_ids, password=password)
             print(f"Set the business roles for '{username}' to {', '.join(role_ids) or 'none'}.")
             return
         if args.employee:
-            username = input("Account username: ")
-            number = input("Employee number (blank to unlink): ")
+            username = ask("Account username: ")
+            number = ask("Employee number (blank to unlink): ")
             username, name = set_account_employee(username, number)
             print(f"Linked '{username}' to employee {name}." if name else f"Unlinked '{username}' from its employee.")
             print("The account was signed out everywhere; the change applies when it signs in again.")
             return
-        username = input("Administrator username: ")
-        password = _read_password("Administrator password (12+ characters): ")
+        username = ask("Administrator username: ")
+        password = _read_password("Administrator password (12+ characters): ", piped)
         if args.recover:
             recover_admin(username, password)
             print("Administrator password reset. Previous sessions were revoked.")

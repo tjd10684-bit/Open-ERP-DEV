@@ -52,7 +52,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   checks stay after sign-in. Windows Setup does not change Git or Linux.
 - **Linux setup screens (in progress, not released):** [server-setup](./packages/server-setup/README.md)
   is a Textual app for the SSH window: install steps and a live dashboard, in a bright look
-  that is deliberately different from the Qt client. Steps 1-5 work; 6-15 point to the guide.
+  that is deliberately different from the Qt client. Steps 1-12 work; 13-15 point to the guide.
   It talks only to a `System`; tests and `--demo` use the practice `DemoSystem`, so nothing
   has run on a real server yet. `packaging/linux/open-erp-setup.py` (standard library only)
   builds its own venv from `setup-requirements.txt`/`setup-constraints.txt`. Because

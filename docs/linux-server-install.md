@@ -82,7 +82,7 @@ IDs and numbers will differ.
 
 From the first server release that includes them, the setup screens run this guide's steps in
 the SSH window. Each step shows what is already done and the exact commands it would run, and
-asks before changing anything. They cover steps 1 to 5 so far; the others point back here.
+asks before changing anything. They cover steps 1 to 12 so far; steps 13 to 15 point back here.
 
 After step 1's first six items (Ubuntu installed, fixed address, connected with `ssh`):
 
