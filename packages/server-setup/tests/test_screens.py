@@ -5,6 +5,8 @@ import asyncio
 import pytest
 from textual.widgets import Input, OptionList, RichLog, Static
 
+from open_erp_setup import app as setup_app
+from open_erp_setup import steps
 from open_erp_setup.app import AskScreen, DashboardScreen, InstallScreen, ProblemScreen, SetupApp
 from open_erp_setup.demo import COPIED, DemoSystem
 
@@ -179,6 +181,30 @@ def test_quitting_waits_for_a_running_step():
         assert exits == [()]
 
     play(DemoSystem(delay=0.05), "install", script)
+
+
+def test_a_restart_closes_the_screens_before_the_connection_drops(monkeypatch):
+    monkeypatch.setattr(setup_app, "RESTART_DELAY", 1)
+    system = DemoSystem(finished=True, delay=0)
+    system.closes_for_restart = True
+    system.state["files"].clear()
+    exits = []
+
+    async def script(app, pilot):
+        app.exit = lambda *args, **kwargs: exits.append(args)
+        await run_step(app, pilot, 14)
+        assert isinstance(app.screen, AskScreen)
+        await pilot.press("enter")
+        await settle(app, pilot)
+        assert "The server restarts in 1 seconds" in output(app)
+        assert exits == []
+        await pilot.pause(0.7)
+        assert exits == [()]
+        # Step 15 isn't checked again: the server hasn't restarted yet.
+        assert install(app).running == 14
+
+    play(system, "install", script)
+    assert system.ran[-1] == steps.RESTART
 
 
 @pytest.mark.parametrize(("size", "stacked"), [(WIDE, False), ((80, 24), True)])

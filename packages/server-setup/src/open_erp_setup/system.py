@@ -61,6 +61,8 @@ class System:
     sudo_user: str | None = None
     # True when the screens run in the setup's tmux, so a dropped SSH connection doesn't stop a step.
     kept_running: bool = True
+    # True when a restart ends the SSH connection, so the screens close before it does.
+    closes_for_restart: bool = True
 
     def run(self, cmd: Command, timeout: float = 120) -> Result:
         raise NotImplementedError

@@ -17,6 +17,8 @@ Step 13 shows ✓ while a PC is signed in (signing out removes the sign-in), so 
 26 hours or failed; a paired (Restic) backup pauses the API for a few seconds, so it asks first.
 Step 15 asks, records which boot it started from and restarts the server; after you reconnect,
 it checks that PostgreSQL, the API (over HTTPS), the backup timer and the firewall came back.
+Restarts (steps 1 and 15) wait 10 seconds so the screens can close first and leave the SSH
+window tidy before the connection drops.
 
 Steps 5 to 8, 10 and 13 first check that the API uses the guide's database. If
 `/etc/open-erp/api.env` sends it elsewhere (`APPDATA` for a

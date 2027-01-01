@@ -89,6 +89,9 @@ def _finished(address: str) -> dict:
 
 
 class DemoSystem(System):
+    # The practice server restarts at once and the screens stay open to show what came back.
+    closes_for_restart = False
+
     def __init__(self, *, finished: bool = False, fail: str | None = None, delay: float = 0.03,
                  release: str = "v0.6.1", seed: int = 7, address: str = ADDRESS) -> None:
         self.address = address
@@ -376,7 +379,7 @@ class DemoSystem(System):
                     say(f"Unpacking {name} ...", f"Setting up {name} ...")
                 s["updates"] = 0
                 s["reboot"] = True
-            case ("systemctl", "reboot"):
+            case ("systemd-run", *_, "systemctl", "reboot"):
                 say("The practice server would restart now and close this window.")
                 s["reboot"] = False
                 s["boot"] += 1

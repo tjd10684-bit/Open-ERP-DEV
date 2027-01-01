@@ -24,12 +24,13 @@ UNITS = "packaging/linux/open-erp-api.service packaging/linux/open-erp-backup.se
 CACERT = f"--cacert {steps.TLS}/shop-ca.crt https://192.168.1.50:8443/v1/compatibility"
 # docs/linux-server-install.md steps 1-15 on a new server, without the guide's sudo. The admin tool
 # gets --answers-stdin so the screens can type the answers the guide types by hand, sed fills in
-# the settings the guide has you type in nano, and ufw --force skips ufw's own "Proceed?".
+# the settings the guide has you type in nano, ufw --force skips ufw's own "Proceed?", and restarts wait a few
+# seconds so the screens can close first.
 GUIDE_COMMANDS = [
     "timedatectl set-timezone America/Chicago",
     "apt-get update",
     "apt-get full-upgrade -y",
-    "systemctl reboot",
+    "systemd-run --on-active=10 --unit=open-erp-setup-restart systemctl reboot",
     "apt-get install -y postgresql-common",
     f"{steps.PGDG_SCRIPT} -y",
     "apt-get install -y postgresql-17 python3-venv git",
@@ -75,7 +76,7 @@ GUIDE_COMMANDS = [
     "ls -lh /srv/open-erp/backups",
     "systemctl list-timers open-erp-backup.timer --no-pager",
     f"install -D -m 644 {steps.BOOT_ID} {steps.RESTART_MARK}",
-    "systemctl reboot",
+    "systemd-run --on-active=10 --unit=open-erp-setup-restart systemctl reboot",
 ]
 
 

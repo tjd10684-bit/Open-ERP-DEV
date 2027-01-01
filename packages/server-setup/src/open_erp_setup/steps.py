@@ -158,8 +158,9 @@ def check_ubuntu(system: System) -> Finding:
         facts["reboot"] = True
         checks.append(Check("attention", "Updates are waiting for a restart"))
         return Finding("attention", checks, [Question(
-            "restart", "Restart the server", "The server restarts now, which closes this window. Wait a "
-            "minute, connect again with ssh and run  sudo open-erp-setup  to carry on.", confirm=True,
+            "restart", "Restart the server", "The server restarts in a few seconds. These screens close "
+            "first, then the SSH connection drops. Wait a minute, connect again with ssh and run  "
+            "sudo open-erp-setup  to carry on.", confirm=True,
         )], facts)
     zone = system.run(command("timedatectl", "show", "-p", "Timezone", "--value")).text
     questions = []
@@ -180,9 +181,16 @@ def check_ubuntu(system: System) -> Finding:
     return Finding(_worst(checks), checks, questions, facts)
 
 
+# A restart cut straight away leaves the screens drawn in the SSH window. Waiting a few seconds
+# lets them close first, so tmux and the terminal tidy the window before the connection drops.
+RESTART_DELAY = 10
+RESTART = command("systemd-run", f"--on-active={RESTART_DELAY}", "--unit=open-erp-setup-restart",
+                  "systemctl", "reboot")
+
+
 def plan_ubuntu(finding: Finding, answers: Mapping[str, str]) -> list[Command]:
     if finding.facts.get("reboot"):
-        return [command("systemctl", "reboot")]
+        return [RESTART]
     commands = []
     if answers.get("zone"):
         commands.append(command("timedatectl", "set-timezone", answers["zone"].strip()))
@@ -1022,7 +1030,7 @@ def check_restart(system: System) -> Finding:
                                             "Not restarted since the setup")], [
             Question("restart_test", "Restart the server", (
                 "Restart the server now? First sign out and close Open ERP on every PC: one left open shows "
-                "“did not answer” while the server restarts. This window closes too. After a minute or two, "
+                "“did not answer” while the server restarts. These screens close first. After a minute or two, "
                 "connect again with ssh and run  sudo open-erp-setup  to see the result."), confirm=True)])
     values = settings(system) or {}
     answer = system.run(_compatibility(values.get("OPEN_ERP_PILOT_HOST", ""), values.get("OPEN_ERP_PORT", "8443")))
@@ -1051,7 +1059,7 @@ def check_restart(system: System) -> Finding:
 def plan_restart(finding: Finding, answers: Mapping[str, str]) -> list[Command]:
     if finding.status == "ok" or finding.problem:
         return []
-    return [command("install", "-D", "-m", "644", BOOT_ID, RESTART_MARK), command("systemctl", "reboot")]
+    return [command("install", "-D", "-m", "644", BOOT_ID, RESTART_MARK), RESTART]
 
 
 # When a command fails -----------------------------------------------------------------------

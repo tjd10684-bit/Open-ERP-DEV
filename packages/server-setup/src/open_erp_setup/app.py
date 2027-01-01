@@ -22,7 +22,7 @@ from textual.widgets import Footer, Input, OptionList, RichLog, Static
 from textual.widgets.option_list import Option
 
 from . import facts, look
-from .steps import STEPS, Check, Finding, Question, hint, os_release
+from .steps import RESTART, RESTART_DELAY, STEPS, Check, Finding, Question, hint, os_release
 from .system import Command, System
 
 CSS = """
@@ -451,7 +451,8 @@ class InstallScreen(Screen):
         call(self._started, index)
         if recheck:
             finding = self._check(index)
-        for command in step.plan(finding, answers):
+        plan = step.plan(finding, answers)
+        for command in plan:
             call(self._write, Text(f"$ {command.shown()}", style=f"bold {look.COMMAND}"))
             tail: deque[str] = deque(maxlen=12)
 
@@ -463,7 +464,17 @@ class InstallScreen(Screen):
             if code != 0:
                 call(self._failed, index, finding, answers, command, code, list(tail))
                 return
-        call(self._finished, index, self._check(index))
+        if RESTART in plan and self.app.system.closes_for_restart:
+            call(self._restarting)
+        else:
+            call(self._finished, index, self._check(index))
+
+    def _restarting(self) -> None:
+        # The step stays "running" so nothing else starts before the screens close.
+        self._write(Text(f"↻ The server restarts in {RESTART_DELAY} seconds. These screens close first. "
+                         "Wait a minute or two, connect again with ssh and run  sudo open-erp-setup  to carry on.",
+                         style=f"bold {look.AMBER}"))
+        self.set_timer(RESTART_DELAY / 2, self.app.exit)
 
     def _started(self, index: int) -> None:
         self.running = index
