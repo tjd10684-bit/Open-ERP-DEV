@@ -6,9 +6,11 @@ The checks themselves live in erp_api.connection_code so every client shares the
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
 )
+from reportlab.graphics.barcode.qrencoder import QRCode, QRErrorCorrectLevel
 
 from erp_api.connection_code import ConnectionCheckFailed, ConnectionCode, fetch_authority, parse_connection_code
 from master_front_end.workspace_connection import ServerProfiles
@@ -19,6 +21,31 @@ from .widgets import hint, set_notice
 STEPS = ("Read the code", "Reach the server", "Check the certificate against the code", "Save it on this PC")
 MARKS = {"waiting": "○", "working": "▶", "done": "✓", "failed": "✗"}
 LONG_CODE = str(ConnectionCode("https://192.168.100.100:8443", "0" * 64))
+QR_MODULE_PIXELS = 5
+QR_QUIET_MODULES = 4  # The white border a camera needs around the code.
+
+
+def qr_pixmap(text: str) -> QPixmap:
+    """The text as a QR code for the Open ERP phone app's camera."""
+    qr = QRCode(None, QRErrorCorrectLevel.M)
+    qr.addData(text)
+    qr.make()
+    count = qr.getModuleCount()
+    size = (count + 2 * QR_QUIET_MODULES) * QR_MODULE_PIXELS
+    image = QImage(size, size, QImage.Format.Format_RGB32)
+    image.fill(QColor("white"))
+    painter = QPainter(image)
+    try:
+        for row in range(count):
+            for column in range(count):
+                if qr.isDark(row, column):
+                    painter.fillRect(
+                        (column + QR_QUIET_MODULES) * QR_MODULE_PIXELS, (row + QR_QUIET_MODULES) * QR_MODULE_PIXELS,
+                        QR_MODULE_PIXELS, QR_MODULE_PIXELS, QColor("black"),
+                    )
+    finally:
+        painter.end()
+    return QPixmap.fromImage(image)
 
 
 def show_whole_code(box: QLineEdit, code: str) -> None:
@@ -140,13 +167,18 @@ class ShareConnectionCodePanel(QWidget):
         layout.addWidget(hint(
             "Check this server's connection code before sending it to someone setting up a new PC. "
             "On the Private Server tab they choose Connection Code... and paste it, then sign in "
-            "with their own username and password."
+            "with their own username and password. The Open ERP phone app scans the QR code instead."
         ))
         self.code = QPlainTextEdit()
         self.code.setReadOnly(True)
         self.code.setAccessibleName("Connection code")
         self.code.setMaximumHeight(100)
-        layout.addWidget(self.code)
+        self.qr = QLabel()
+        self.qr.setAccessibleName("Connection code QR")
+        top = QHBoxLayout()
+        top.addWidget(self.code, 1, Qt.AlignmentFlag.AlignTop)
+        top.addWidget(self.qr, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(top)
         row = QHBoxLayout()
         self.check_button = QPushButton("Check Connection Code", objectName="primaryAction")
         row.addWidget(self.check_button)
@@ -166,6 +198,8 @@ class ShareConnectionCodePanel(QWidget):
 
     def show_code(self, code: ConnectionCode | None) -> None:
         self.code.setPlainText(str(code) if code else "")
+        self.qr.setPixmap(qr_pixmap(str(code)) if code else QPixmap())
+        self.qr.setVisible(code is not None)
         self.copy_button.setEnabled(code is not None)
         self.status.clear()
 

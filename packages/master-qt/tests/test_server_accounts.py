@@ -9,8 +9,10 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
+from PIL import Image
 
 from employee_registry.persistence import Employee, EmployeeStore
 from erp_api import accounts
@@ -381,6 +383,16 @@ def test_setup_only_administrator_manages_sign_ins_but_cannot_hand_out_access(ap
         dialog.close()
 
 
+def scanned(label):
+    """What a camera reads from a label's QR image."""
+    zxingcpp = pytest.importorskip("zxingcpp")
+    image = label.pixmap().toImage().convertToFormat(QImage.Format.Format_Grayscale8)
+    picture = Image.frombuffer(
+        "L", (image.width(), image.height()), bytes(image.constBits()), "raw", "L", image.bytesPerLine(), 1,
+    )
+    return [result.text for result in zxingcpp.read_barcodes(picture)]
+
+
 def test_connection_code_is_checked_before_an_administrator_can_send_it(app, server, monkeypatch):
     _url, client, owner_id, _worker = server
     page = ServerAccountsPage(client, account_id=owner_id, owner=True, technical=True)
@@ -392,17 +404,21 @@ def test_connection_code_is_checked_before_an_administrator_can_send_it(app, ser
         panel.check_button.click()
         wait_idle(app, page)
         assert page.status.text() == "Connection codes are only for shop servers." and not panel.copy_button.isEnabled()
+        assert panel.qr.isHidden()
         code = ConnectionCode("https://192.168.1.50:8443", "ab" * 32)
         with monkeypatch.context() as checked:
             checked.setattr(server_accounts, "connection_code_for", lambda client: code)
             panel.check_button.click()
             wait_idle(app, page)
+            # The phone app scans the same code an administrator would copy.
+            assert not panel.qr.isHidden() and scanned(panel.qr) == [str(code)]
             panel.copy_button.click()
             assert panel.code.toPlainText() == QApplication.clipboard().text() == str(code)
             assert panel.status.text() == "Copied. Paste it into an email or message."
         panel.check_button.click()
         wait_idle(app, page)
         assert not panel.code.toPlainText() and not panel.copy_button.isEnabled() and not panel.status.text()
+        assert panel.qr.isHidden()
         monkeypatch.setattr(server_accounts, "connection_code_for", lambda client: code)
         panel.check_button.click()
         wait_idle(app, page)
