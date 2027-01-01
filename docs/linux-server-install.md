@@ -203,7 +203,7 @@ The repository is public, so no GitHub login is needed. The last command lists t
 versions, newest first. Switch to the desktops' version, for example:
 
 ```bash
-sudo git checkout v0.5.2
+sudo git checkout v0.5.3
 ls packaging/linux
 ```
 
@@ -1333,17 +1333,18 @@ This does not update Linux or pull changes into a development checkout.
 
 ### Manual server update
 
-Use this procedure for the first release containing [Server Updates](#optional-server-updates)
-and whenever that tool requires a manual update. **0.5.2 cannot install the updater itself.**
+Use this procedure to move to 0.5.3, the first release containing
+[Server Updates](#optional-server-updates), and whenever that tool requires a manual
+update. **0.5.2 cannot install the updater itself.**
 Arrange downtime and check that the backup succeeded before proceeding.
-Replace `v0.5.2` below with the desktops' version (or commit) before updating:
+Replace `v0.5.3` below with the intended desktop version (or commit) if different:
 
 ```bash
 sudo systemctl start open-erp-backup
 sudo systemctl stop open-erp-api
 cd /opt/open-erp/code
 sudo git fetch --tags
-sudo git checkout v0.5.2
+sudo git checkout v0.5.3
 sudo /opt/open-erp/venv/bin/pip install -c packaging/linux/server-constraints.txt setuptools
 sudo /opt/open-erp/venv/bin/pip install --no-build-isolation -r packaging/linux/server-requirements.txt
 sudo cp packaging/linux/open-erp-api.service packaging/linux/open-erp-backup.service packaging/linux/open-erp-backup.timer /etc/systemd/system/

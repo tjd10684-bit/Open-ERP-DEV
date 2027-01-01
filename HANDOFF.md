@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -26,6 +26,21 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Administration and updates (0.5.3 tester build).** Qt Company Settings (live sample
+  quote), Document Management, local Users & Permissions and Database & Backups are workspace
+  pages. Folder Cleanup can rebuild one eligible orphan as a blank revision with its drawings;
+  it cannot restore routing or override a recorded deletion. Local Qt automatic snapshots
+  still run on idle timeout, **not** hourly or on normal exit. The chooser checks for Windows
+  releases before sign-in (current desktop contract if the server is unreachable); module
+  checks stay after sign-in. Windows Setup does not change Git or Linux.
+- **Private server pilot:** training is on 0.5.2 (contract 2); the Prometheus readings and
+  eight alert rules were checked after the update. [Upgrade manually](./docs/linux-server-install.md#manual-server-update)
+  to 0.5.3 before the clients. Contract 2 stays in place; `folder-cleanup-rebuild` and
+  `server-updates` are additive capabilities. [Optional Server Updates](./docs/linux-server-install.md#optional-server-updates)
+  needs a one-time helper installation. The contract label pins the development tag's commit.
+  A queued request is not an installation result. Worker tests use real disposable Git tags
+  but simulate systemd and HTTPS. Rehearse the whole flow on disposable Linux before shop use.
+
 - **Server Health (0.5.0 tester build, 2026-12-31; extended in 0.5.1; [ADR 0031](./docs/adr/0031-replaceable-monitoring-provider.md)).**
   Setup administrators get **IT & Systems > Server Health...**: nine tiles from
   `GET /v1/monitoring/health` ([monitoring.py](./packages/erp-api/src/erp_api/monitoring.py)),
@@ -46,7 +61,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   People may hold several roles. New permissions Prices, Make changes and Everyone's time are
   enforced on the server, which refuses routes without a no-price view (`NEEDS_PRICES`).
   **API contract 2:** update the server and every desktop together; this desktop asks for a server
-  update on the training server (contract 1), and the new server tells older desktops to update. The install guide's HTTPS
+  update on a contract 1 server, and the new server tells older desktops to update. The install guide's HTTPS
   check now uses `/v1/compatibility`. Upgrades: access schema 2, `erp_auth` schema 5.
   Open choices are listed in the ADR (Office keeps own-time only).
 
@@ -619,7 +634,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   passed the API tests; `tests/test_linux_server_kit.py` keeps the kit in step with the code.
   The first real install, with a training copy, followed it on 2026-12-25. Use v0.4.5 or newer for the kit.
   The guide's "Known limits" lists what it does not cover yet.
-- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.5.2)
+- **Qt migration:** Since 2026-12-22 the update check offers the Qt client (now 0.5.3)
   to every tester; 0.3.0 (Tk) stays available for rollback. Tk stays frozen until removal.
   The installer entry point and bundle recipe launch Qt. Validate every packaged build before
   publishing. The workspace chooser remains available, so select a training
@@ -656,7 +671,15 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   The startup workspace chooser (owner-requested, 2026-12-23) lists workspaces by file name with
   Employee # first; **Open Existing...** carries Create Local and Example under its arrow, and
   right-click removes a list entry. It has no parent window, so it gets its own taskbar button.
-- **Latest validation:** The 0.5.2 release suite on 2026-12-31, after the version bump and
+- **Latest validation:** The 0.5.3 release suite on 2026-12-31 passed **4,458 tests in
+  29 groups** (default workers, 9 min 30 s), no failures, two optional Restic/rclone skips.
+  Separate checks on disposable PostgreSQL 17 verified the target and database name in each
+  test: 12 settings, roles, documents and recovery tests plus 10 server checks passed.
+  The first suite run exposed read-only temporary Git objects on Windows and a quote-history
+  fixture crossing New Year in UTC before local midnight. The fixture now dates its sample
+  quotes in the chart's local year; production timestamps and CPI exclusions are unchanged.
+  Near New Year, a UTC-dated quote can still fall outside the local chart's covered years.
+  The 0.5.2 release suite on 2026-12-31, after the version bump and
   tour refresh, passed **4,419 tests in 29 groups**, none failed, two optional tests skipped.
   The 0.5.1 release suite on 2026-12-31, after the version bump and
   tour refresh, passed **4,418 tests in 29 groups** (default workers, about 8 min), none
@@ -761,7 +784,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   Certificate saves and new POs now get strictly increasing timestamps
   (`qms_common.database.stamp_after`), so same-tick saves keep stale checks and newest-order
   sorting correct. The live dashboard retries while the open page is reading its snapshot.
-- Latest tester release: **[0.5.2](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.5.2)**,
+- Latest tester release: **[0.5.3](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.5.3)**,
+  with the administration workspaces, orphan recovery, pre-login desktop checks and optional
+  Linux update helper. [Release notes](./packaging/README.md#version-053). Publishing does
+  not install either the desktop or the server.
+- Previous tester release: **[0.5.2](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.5.2)**,
   a bug fix: on the training server's Prometheus the 0.5.1 network errors query was refused,
   which left Load, Network and Alerts "Unavailable". 0.5.2 sums received and sent errors
   separately and fixes the NetworkErrors alert rule the same way; a refused temperature, network

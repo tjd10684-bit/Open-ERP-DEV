@@ -20,22 +20,22 @@ what = "The sidebar switches between Qt modules. Job Pipeline screens follow the
 kind = "nav"
 target = "Administration"
 label = "Administration"
-what = "Open document tools and shop settings without leaving the current page. On a server this group needs a business role with Users & Permissions, such as Admin. Local administrators see both shortcut groups."
+what = "Open Company Settings or Document Management as a workspace page. Local administrators can also edit Users & Permissions here. On a server, this group needs a business role with Users & Permissions, such as Admin."
 [[page.hotspots]]
 kind = "nav"
 target = "IT & Systems"
 label = "IT & Systems"
-what = "Find backup tools, updates and troubleshooting here. On a server, setup administrators also manage Server Accounts and open Server Health, where a dot shows when something needs a look. They can sign in without a business role and see just this group."
+what = "Database & Backups shows the current connection, snapshots and available backup controls. Server setup administrators can manage Server Accounts and open Server Health. Its Server Updates drawer needs a one-time Linux setup before it can install compatible releases."
 [[page.hotspots]]
 kind = "button"
 target = "Database"
 label = "Workspace commands"
-what = "In Document Inbox, file scans to a part, PO, job or contact. Review the copies before recycling originals. On a monitored PostgreSQL server, setup administrators can open Backup Status to check the last verified backup and off-site copy. A local Retry briefly disconnects everyone."
+what = "Open Document Management to check the folder and file scans in Document Inbox. Review copies before recycling originals. In Folder Cleanup, Rebuild Part reconnects one eligible orphan folder and its drawings to a blank revision. Add the steps later in Part Builder."
 [[page.hotspots]]
 kind = "button"
 target = "Help"
 label = "Help"
-what = "Open the user guide, this tour, Check for Updates, About or the log folder. Troubleshoot checks a local file or update and can copy a report. It is also on the workspace chooser if opening fails."
+what = "Open the user guide, this tour, Check for Updates, About or the log folder. If sign-in fails, the workspace chooser also offers Troubleshoot and Check for Updates. Windows Setup updates the installed desktop, not a Linux server or Git checkout."
 
 [[page]]
 replace = "Keyboard Shortcuts and Foot Pedals"
@@ -137,7 +137,7 @@ what = "Record the customer, quote number, request contact, salesperson and requ
 kind = "group"
 target = "Quantity && Pricing"
 label = "Quantity and pricing"
-what = "Review quantity tiers and choose the markup preset for the quote."
+what = "Review quantity tiers and choose the markup preset. Settings opens Company Settings at Business Defaults for price rounding. Existing quote lines keep their prices."
 [[page.hotspots]]
 kind = "button"
 target = "Load Part Build..."
@@ -165,7 +165,7 @@ what = "Add the currently selected quantity and calculated or overridden price t
 kind = "button"
 target = "Generate Quote"
 label = "Generate the quote"
-what = "Create the quote output from the saved quote lines."
+what = "Create the quote output from the saved quote lines. To try a new logo, color or closing message first, use Preview Quote in Company Settings. The sample updates as you edit without making a PDF."
 [[page.hotspots]]
 kind = "button"
 target = "No Quote..."

@@ -83,6 +83,29 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Version 0.5.3
+
+**Back up the database and document folder separately, save your work and close Open ERP.
+If you use a private server, [update it manually](../docs/linux-server-install.md#manual-server-update)
+first, then update the desktops.** API contract 2 is unchanged. The desktop checks for the
+new server features before offering them. The 0.5.0 precautions below still apply to 0.4.x.
+
+- **Company Settings** brings together the company profile, quote and To Do messages,
+  business defaults and session timeout. **Preview Quote** shows unsaved changes in a
+  separate sample window without making a PDF.
+- **Document Management** puts the folder status above Document Inbox and Folder Cleanup.
+  For one eligible orphan at a time, **Rebuild Part...** reconnects the existing folder
+  and drawings to a blank part revision. Re-enter the manufacturing steps in Part Builder.
+- Local **Users & Permissions** is now a workspace page. **Database & Backups** shows the
+  current connection, recovery snapshots and the backup settings or status you can use.
+- **Check for Updates...** works on the workspace chooser before sign-in. If the server
+  is unavailable, only releases with the current desktop contract are offered. Windows
+  Setup does not update Linux or a Git checkout.
+- **Server Health > Server Updates** lets a setup administrator approve future compatible
+  releases after [one-time Linux setup](../docs/linux-server-install.md#optional-server-updates).
+  It requires other sessions to sign out and a fresh verified database-and-documents backup.
+  Rehearse the process on a disposable Linux server before relying on it.
+
 ### Version 0.5.2
 
 A bug fix for servers using Prometheus. The training server's Prometheus (Ubuntu's package)
