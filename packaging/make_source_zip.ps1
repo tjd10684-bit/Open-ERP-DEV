@@ -50,7 +50,7 @@ function Invoke-Git {
 }
 
 $full = (Invoke-Git @("rev-parse", "--verify", "$Commit^{commit}") | Select-Object -First 1).Trim()
-if ($Commit -eq "HEAD") {
+if ($Commit -eq "HEAD" -or $full -eq (Invoke-Git @("rev-parse", "HEAD"))) {
     $dirty = Invoke-Git @("status", "--porcelain", "--untracked-files=no", "--", ".", ":(exclude).vscode")
     if ($dirty) {
         Write-Warning ("There are uncommitted changes. The source zip is made from the last commit, not from them, " +

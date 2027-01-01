@@ -84,7 +84,8 @@ piece in general terms, with Windows examples.
    DNS name. Do not bind a public interface or turn off certificate verification.
 4. In the desktop's workspace chooser, open the **Private Server** tab and sign in; a new PC
    first adds the server with **Connection Code...**. In the Qt desktop, the Database menu has
-   Company Profile, Document Folder and Backup Settings, and **Server Accounts...** creates
+   Company Settings, Document Management (with business modules) and Database & Backups.
+   **Server Accounts...** creates
    more accounts and shows the connection code for other PCs (see
    [Server account setup and recovery](#server-account-setup-and-recovery)). Accounts
    given business roles can open the screens described in
@@ -272,10 +273,12 @@ and backup commands follow the roles too (see below).
   which the desktop reads at sign-in to lock an idle session; Schedule users read the To Do
   settings, and Crystal Ball and Quote Builder read the CPI figures (`GET /v1/settings/cpi`).
   The CPI update records the signed-in person, not a name typed on the PC.
-- **Backups belong to the server's setup administrators:** Create Recovery Snapshot Now and
-  Backup Settings use the setup routes (`POST /v1/backups/snapshots`, `/v1/backups/policy`).
-  Snapshots are restored on the server PC, so Browse and Restore Host Snapshots stays greyed out on
-  a PC (`/v1/backups/restore` is not served). Users & Permissions (`/v1/access`, the desktop's
+- **Backups belong to the server's setup administrators:** In Qt, **Database & Backups**
+  shows the read-only connection to everyone. Setup administrators can create database-only
+  snapshots (`POST /v1/backups/snapshots`) and use Backup Settings on SQLite (`/v1/backups/policy`)
+  or Backup Status on PostgreSQL (`/v1/backups/status`, `/v1/backups/retry`). Browse and restore
+  snapshots on the server PC; listing and `/v1/backups/restore` are not served to remote desktops.
+  Users & Permissions (`/v1/access`, the desktop's
   employee-number sign-in) is replaced on a server by **Server Accounts...** (see
   [Server account setup and recovery](#server-account-setup-and-recovery)).
 - **Unsaved drafts stay on each PC,** in a separate folder for each server workspace and
@@ -342,6 +345,31 @@ out, and without network figures the network tile says not set up. The `network`
 0.5.1; clients render whatever tiles arrive, so the API contract stays 2.
 Sessions record `last_seen_at` at most once a minute while in use; one silent for 5 minutes
 counts as not responding.
+
+### Server Updates
+
+`server-updates` in `/health` advertises three private-server **setup administrator**
+routes, independent of Prometheus. The [Linux watcher and helper](../../docs/linux-server-install.md#optional-server-updates)
+are opt-in. The API never runs Git or takes a command, URL or path from the desktop.
+
+- `GET /v1/server-updates` reads local status without contacting GitHub: `state`, `message`,
+  `installed`, `available`, `commit` and `updated_at` (timestamp with offset). The last
+  four can be null. States are `unconfigured`, `idle`, `checking`, `current`, `ready`,
+  `manual`, `installing`, `installed` and `failed`. A ready offer expires after 30 minutes.
+- `POST /v1/server-updates/check` requests a check of the latest stable published release.
+  `202 {"state":"checking"}` means poll GET for the result, not that a release is available.
+- `POST /v1/server-updates/install` takes the reviewed `version` and `commit` (40 lowercase
+  hex characters) from `ready`, plus `"confirm_pause":true`. Stale or changed offers, missing
+  confirmation, unavailable paired backups or other active sessions block installation.
+  `202 {"state":"queued","version":"<version>"}` means sign back in later and check GET.
+
+Admission closes before the session count. Under the same write lock used to insert a
+session, the server rechecks the setup administrator, records `setup.server_update.request`
+and revokes the approving session. Only then does it signal the independent service. The
+audit records a request even if signalling fails; a lost reply is not a reason to resubmit.
+New sign-ins receive 503 during the pause. Unclaimed requests expire after two minutes;
+the service maintains its own pause across the API restart. Only the helper can report
+`installed`, after verifying a new paired backup, switching to the pinned tag and checking HTTPS.
 
 ### Phone certificate at the saw
 
@@ -429,7 +457,7 @@ through `ApiClient` (`list_files`, `file_info`, `download_file`, `add_file`, `re
   may use it (others get `403`). Send the scan's `version` back unchanged. It covers the
   workspace root, folder, part, deletion and entire tree, including files beyond the preview.
   The host rechecks eligibility and contents before each change. On `409`, refresh and review
-  again. Blocked deletions have a blank `version` and allow neither action. Successful changes
+  again. Blocked deletions have a blank `version` and allow no changes. Successful changes
   are audited.
 
 | Method | Path | Purpose |
@@ -437,6 +465,7 @@ through `ApiClient` (`list_files`, `file_info`, `download_file`, `add_file`, `re
 | GET | `/v1/files/cleanup` | Folders of deleted or missing part builds: `path`, `part_id`, `eligible`, `status`, `reason`, `deleted_at`, `version`, `file_count`, `size` and up to 100 `contents` paths. |
 | POST | `/v1/files/cleanup/delete` | Permanently delete an eligible folder (`{"path", "part_id", "deleted_at", "version"}` as listed). |
 | POST | `/v1/files/cleanup/rename` | Flag a listed orphan `ORPHANED - ...` (`{"path", "part_id", "version"}`); returns the new `path`. |
+| POST | `/v1/files/cleanup/rebuild` | Requires `folder-cleanup-rebuild` in `/health`. Send one orphan's `path`, `part_id`, `version` plus matching `part_number` and `revision` (empty for `NO REV`). Creates a blank part for the folder's customer, reuses a tagged ID and returns `part_id` and the restored `path`. |
 | GET, PUT | `/v1/files/cleanup/reminder` | Whether this month's reminder is `due`; `PUT` acknowledges it (`204`). |
 
 - **Document Inbox** requires `document-inbox` in `/health` features. On a server the three
@@ -630,6 +659,8 @@ are told to update.
 
 - `GET /v1/compatibility` is open before sign-in and returns `api_version`, `contract` and
   `oldest_client_contract`. Servers without it (0.4.8 and older) count as contract 1.
+  The Qt chooser also uses this route to filter desktop updates without credentials.
+  If no server can be checked, it offers only the current desktop contract.
 - Every request carries `X-Open-ERP-Contract: <n>` (missing means 1). Any other route answers
   a mismatch with `426` and `detail` `{"error": "client-too-old" or "server-too-old",
   "message", "contract", "oldest_client_contract"}`, naming the side to update; a header that
@@ -703,6 +734,9 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | GET, PUT | `/v1/backups/policy` | Host backup settings and retention. Setup administrator only in server mode. |
 | GET | `/v1/backups/status` | Scheduled paired backup and off-site copy results. Server setup administrators only. |
 | GET | `/v1/monitoring/health` | Server Health: nine status tiles and firing alerts. Server setup administrators only; see [Server Health](#server-health). |
+| GET | `/v1/server-updates` | Server setup administrators only. Read [Server Updates](#server-updates) status. |
+| POST | `/v1/server-updates/check` | Server setup administrators only. Request a published release check (202). |
+| POST | `/v1/server-updates/install` | Server setup administrators only. Approve the reviewed release and sign out (202). |
 | POST | `/v1/backups/retry` | Request a retry of a failed or missed job (202). Server setup administrators only. |
 | GET, POST | `/v1/backups/snapshots` | List or create host snapshots. In server mode setup administrators can create one; listing is not served. |
 | POST | `/v1/backups/restore` | Restore a host JSON export to a new database. Rejects unsupported manifest modules, unknown tables, malformed records and incomplete required table groups. Not served in server mode; restore on the server PC. |

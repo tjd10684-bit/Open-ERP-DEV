@@ -903,7 +903,7 @@ def test_server_folder_cleanup_is_admin_only_rechecked_and_audited(auth_api_url,
     deleted, orphan = sorted(admin.cleanup_folders(), key=lambda found: not found.eligible)
     assert (deleted.path, deleted.eligible, deleted.status) == (folder, True, "Deleted part")
     assert "DRAWINGS/P-8.pdf" in deleted.contents and deleted.size >= len(b"%PDF old")
-    # The seeded, untagged revision folder has no recorded deletion, so it may only be flagged.
+    # The seeded, untagged revision folder has no recorded deletion, so it cannot be deleted.
     assert (orphan.path, orphan.eligible) == (REVISION, False)
     assert admin.cleanup_reminder_due()
     admin.acknowledge_cleanup_reminder()
@@ -912,6 +912,7 @@ def test_server_folder_cleanup_is_admin_only_rechecked_and_audited(auth_api_url,
     _refused(lambda: admin.delete_cleanup_folder(replace(deleted, path="../outside")), 400, "invalid")
     _refused(lambda: admin.delete_cleanup_folder(replace(deleted, deleted_at="2000-01-01")), 409, "document")
     _refused(lambda: admin.flag_orphan_folder(deleted), 409, "document")
+    _refused(lambda: admin.rebuild_orphan_part(deleted, "P-8", "A"), 409, "document")
 
     added = server_root / folder / "DRAWINGS" / "added-after-review.pdf"
     added.write_bytes(b"keep this")
@@ -940,6 +941,31 @@ def test_server_folder_cleanup_is_admin_only_rechecked_and_audited(auth_api_url,
     assert _file_audit(owner) == sorted([
         ("file.cleanup.delete", folder), ("file.cleanup.rename", REVISION), ("file.make_folder", folder),
     ])
+
+
+def test_server_rebuilds_an_orphan_as_a_blank_part_for_admins_with_an_audit(auth_api_url, server_root, monkeypatch):
+    owner, shop, office = shop_and_office(auth_api_url)
+    admin, _ = role_client(auth_api_url, owner, "boss", "admin")
+    CustomerStore.save(Customer(name="Example", customer_code="EX"), as_new=True)
+    orphan, = admin.cleanup_folders()
+    for person in (shop, office):
+        _refused(lambda: person.rebuild_orphan_part(orphan, "P-1", "A"), 403, "forbidden")
+    _refused(lambda: admin.rebuild_orphan_part(orphan, "P-2", "A"), 409, "document")
+
+    def fail_audit(*_args):
+        raise DatabaseError("audit unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(accounts, "audit_business_transaction", fail_audit)
+        with pytest.raises(ApiError, match="audit record failed"):
+            admin.rebuild_orphan_part(orphan, "P-1", "A")
+    assert PartBuildStore.list_summaries() == [] and _file_audit(owner) == []
+
+    part_id, path = admin.rebuild_orphan_part(orphan, "P-1", "A")
+    saved = PartBuildStore.load(part_id)
+    assert path == REVISION and (saved.customer, saved.part_number, saved.revision) == ("Example", "P-1", "A")
+    assert admin.cleanup_folders() == [] and (server_root / DRAWING).read_bytes() == b"%PDF drawing"
+    assert _file_audit(owner) == [("file.cleanup.rebuild", REVISION)]
 
 
 def test_server_cleanup_refuses_unlisted_folders_and_edits_beyond_the_preview(auth_api_url, server_root):

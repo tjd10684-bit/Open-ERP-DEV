@@ -104,12 +104,14 @@ Invoke-Native $iscc @("/DAppVersion=$version", (Join-Path $packaging "OpenERP.is
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed." }
 Write-Host "Installer: $(Join-Path $packaging "installer\OpenERP-Setup-$version.exe")"
 
-# Desktops signed in to a server read this file's name in the release to tell which builds that server accepts.
+# Desktops read the contract from the name. The Linux updater also checks the tagged source against the pin.
 $installerDir = Join-Path $packaging "installer"
+$commit = (Invoke-Native git @("-C", $repo, "rev-parse", "--verify", "HEAD^{commit}") | Select-Object -First 1)
+if ($LASTEXITCODE -ne 0 -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw "Could not pin the released server source." }
 Get-ChildItem $installerDir -Filter "OpenERP-contract-*.txt" | Remove-Item
 $label = Join-Path $installerDir "OpenERP-contract-$contract.txt"
-[IO.File]::WriteAllText($label, "Open ERP $version uses server contract $contract.`n", (New-Object Text.UTF8Encoding $false))
+[IO.File]::WriteAllText($label, "Open ERP $version uses server contract $contract.`nSource commit: $commit`n", (New-Object Text.UTF8Encoding $false))
 Write-Host "Contract label: $label (attach it to the release)"
 
 # Open ERP is AGPL-3.0-or-later: the exact source of this installer is published beside it.
-& (Join-Path $packaging "make_source_zip.ps1") -Version $version
+& (Join-Path $packaging "make_source_zip.ps1") -Version $version -Commit $commit

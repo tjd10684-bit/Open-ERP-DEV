@@ -88,11 +88,12 @@ see only your own time unless one of your roles has Everyone's time. Closing or
 reopening a Finance month records the person signed in, and only a role with
 Users & Permissions can reopen one. Bank statement files are copied to the server when you import them. The
 server checks every request and records every saved change.
-On the Database menu, Session Timeout, To Do Settings, Margin Colors, Folder
-Cleanup and the CPI update need a role with Users & Permissions (Admin has
-it); Create Recovery Snapshot Now,
-Backup Settings, Backup Status, Server Health and Server Accounts need a setup administrator. Restore
-snapshots on the server PC. Document Folder only finds the folder the server PC
+Session Timeout, To Do options and Margin Colors in Company Settings need a role
+with Users & Permissions (Admin has it). So do Folder Cleanup and the CPI update.
+Anyone can check the current connection in Database > Database & Backups.
+Only setup administrators get the server backup controls, Server Health and
+Server Accounts. Browse and restore snapshots on the server PC.
+Document Folder only finds the folder the server PC
 set up; it cannot set one up, rename it or change it. The file lists (Part
 Builder drawings, PO customer documents, Job Documents and Employee Files) show
 the server's own files; see Stored files. In Qt, Quality Builder plans, jobs,
@@ -108,27 +109,48 @@ Unsaved drafts stay on this PC, kept separately for each server
 workspace and account. The older Tk
 window opens only the Master Schedule.
 Open ERP locks the server session after the shop's idle timeout (Database >
-Session Timeout; other PCs use a new value from their next sign-in) and checks
+Company Settings > Security; other PCs use a new value from their next sign-in) and checks
 the server session periodically. Use Lock / Switch User to sign out sooner or change
 users; an expired, revoked or role-changed session closes the open screens.
 
 Administration and IT & Systems
 -------------------------------
 In Qt, the shortcuts at the bottom of the sidebar open the same tools as the
-Database and Help menus. Close the tool to return to the page you were using.
+Database and Help menus. Use Back and Forward to move between Document Management,
+Company Settings, local Users & Permissions, Database & Backups and the other
+pages. Close a pop-up tool to return to the page you were using.
 Local administrators see both groups. On a private server:
 
   * Administration is for business roles with Users & Permissions, such as
-    Admin. Use it for document tools,
-    Session Timeout, To Do Settings and Margin Colors. Changing Company Profile
+    Admin. Use it for Document Management and Company Settings. Changing Company Profile
     still requires setup administrator access.
-  * IT & Systems is for setup administrators. Use it for Server Accounts,
-    backups, updates and troubleshooting. A setup administrator with no roles
+  * IT & Systems is for setup administrators. Use it for Database & Backups,
+    Server Accounts, Server Health, updates and troubleshooting. Setup administrators without the
+    Administration group also find Company Settings here. An account with setup access but no roles
     can sign in here without opening any business screens. If an older server
     cannot report the idle timeout, the desktop warns you and locks this
     IT-only session after five idle minutes.
   * An account with both kinds of access sees both groups. Removing a business
     role does not remove setup access. Use Turn Off to disable the account.
+
+Company Settings
+----------------
+Choose Database > Company Settings. The tabs depend on your access:
+  * Company Profile: contact details, report logo and color, packing labels and window icon.
+  * Messages: quote closing messages and To Do all-clear messages.
+  * Business Defaults: quote price rounding, margin colors and To Do reminder days.
+  * Security: how many idle minutes are allowed before the session ends.
+
+Preview Quote opens a separate window. Move it beside Open ERP or onto another
+monitor and keep editing. It shows the current logo, color, address, main phone
+and the closing message on the line you select. The salesperson, customer and
+prices are examples. This is an approximate layout, not a PDF or a saved quote.
+
+Save Changes (Ctrl+S) saves edits across the tabs for everyone using this workspace.
+Quote messages and rounding save together, as do To Do messages and days.
+If only some changes save, the message lists what remains. Fix the problem and
+save again. Switching pages keeps your edits; Reload asks before discarding them.
+In the older Tk client, use the separate Database menu commands and Quote Builder settings.
 
 Server Accounts (Database menu, server setup administrators) lists everyone who
 can sign in, with their roles, linked employee and whether the account is on.
@@ -219,9 +241,9 @@ friendly message instead of empty lists.
 Salespeople see only their own quotes while sign-in is on; administrators and databases
 without sign-in see all of them. People limited to the Master Schedule's Calendar and
 Board tabs see only the Purchase Orders section.
-Administrators can change the three day counts and the list of all-clear messages (one
-per line, one is picked at random) under Database > To Do Settings...; the settings are
-shared by every computer using the database.
+Under Company Settings, administrators can change the three day counts on Business
+Defaults and the all-clear messages on Messages (one per line, one picked at random).
+These settings are shared by every computer using the database.
 
 Optional assistant integration (training databases only)
 Open a disposable training SQLite database, open Master Schedule once, then choose
@@ -331,9 +353,15 @@ opening finance or employee files is recorded.
 Inspection job and plan workbooks are exceptions: use Excel copies for viewing
 only. Send Back cannot replace them. Make changes in Quality Builder.
 
-Document Inbox (Qt)
-Use Database > Document Inbox... to sort incoming scans and other files. You need
-access to Contact Registry, Part Builder, PO Builder and Job Builder.
+Document Management (Qt)
+Choose Database > Document Management, or use the Administration shortcut.
+The Document Folder stays at the top. For a new local workspace, choose or drop
+a folder and click Set Up Document Folder. If the folder moved, use Locate...
+to find it on this computer. Database > Open Document Folder is still a shortcut
+to Explorer. On a server, you can use the tabs without a mapped drive.
+
+Document Inbox shows how many files are waiting. On a server you need prices
+and contact details, Contact Registry, Part Builder, PO Builder and Job Builder.
 1. Drop files here or use Add Files... to copy them to the workspace's 900 INBOX.
    Refresh also finds files in subfolders. Open shows a private viewing copy.
    Open Inbox Folder works only in a local workspace.
@@ -347,6 +375,11 @@ access to Contact Registry, Part Builder, PO Builder and Job Builder.
    changed or the filed copy is missing, the inbox file stays. Refresh and check
    it before trying again.
 
+Folder Cleanup lists retained part folders. Select a folder to see its files
+and any safeguards on the right. See Obsolete, reactivate and delete for when
+to use Rebuild Part. The monthly Review Folders... button opens this tab directly.
+Checking the folder location or filing documents does not dismiss the reminder.
+
 SIGNING IN AND PERMISSIONS
 --------------------------
 Each database can ask for an Employee # when it is opened. Type your number in the
@@ -356,8 +389,9 @@ unknown or inactive number keeps the chooser open with a message. The example
 database never asks. Once signed in, the title bar shows your name and the sidebar
 lists only the modules you may use; links to other modules say you don't have access.
 
-Database > Users & Permissions... (administrators only; everyone while sign-in is
-off) turns sign-in on and sets who sees what:
+Choose Database > Users & Permissions to turn sign-in on and set who sees what
+(administrators only; everyone while sign-in is off). In Qt you can also open
+this page from Administration:
   Employees tab - tick each person's roles (Qt; the older Tk window picks one).
     With several roles a person gets everything any of them allows. Allow or
     Deny changes one module for that person only; Role default follows the
@@ -374,7 +408,12 @@ Quotes tabs, prices, the Billing filter and billing actions; add "Schedule and B
 tabs" for the full Master Schedule. Employee numbers come from Employee Registry.
 Time Tracker shows only the signed-in person's own time; only people with a role
 that has Everyone's time can pick another employee and see or edit their time.
-Save refuses to leave nobody with Users & Permissions access while sign-in is on.
+In Qt, Save Changes (Ctrl+S) saves both tabs without closing the page. Switching
+pages keeps your edits. Reload asks before discarding them and reads the latest
+employees and roles. If you have no unsaved changes, returning to the page also
+refreshes the list.
+While sign-in is on, at least one active employee with an Employee # must keep
+Users & Permissions access.
 If the last such person is later made inactive, the database opens for everyone
 until an administrator is set again.
 
@@ -414,17 +453,23 @@ table, check that Open ERP is at least as new as the copy that made the backup.
 A later startup failure
 returns you to the chooser so you can choose another file or recover.
 
-On a PostgreSQL server, Database > Backup Status... shows setup administrators
-the last attempt and last verified result for the database and documents, and
-for the optional off-site copy. When monitoring is enabled, problems open this
-window at sign-in. It refreshes every 30 seconds while open. If the server is
-down, it cannot warn you through Open ERP.
+In Qt, open IT & Systems > Database & Backups, or use Database > Database &
+Backups. Current Database shows the local file path or your server sign-in
+and address. You can copy it but cannot switch databases here.
+
+On a PostgreSQL server, the Backup Status tab shows setup administrators the
+last attempt and last verified result for the database and documents, and for
+the optional off-site copy. If the sign-in check finds a problem, click
+Backup needs attention - Review in the status bar to open this tab. It refreshes
+every 30 seconds while visible. If the server is down and you cannot sign in,
+it cannot warn you through Open ERP.
 
 For a failed or missed backup, use Retry if available. Before a local Retry,
 have everyone save and stop work. It briefly disconnects everyone; you may
 need to sign in again. Off-site Retry copies missing verified backups without
 disconnecting users. Queued does not mean verified. Check the result again.
-Create Recovery Snapshot Now on this server backs up only the database.
+Recovery Snapshots > Create Recovery Snapshot Now saves only the database on
+the server, not the documents. It does not replace scheduled backups.
 
 On a server, IT & Systems > Server Health... shows setup administrators nine
 checks: the Open ERP service, database, backups, server load, network, alerts,
@@ -441,27 +486,50 @@ when each last made contact and which are not responding. Select one and choose
 Sign Out Selected... to end its session; unsaved work on that PC may be lost.
 You cannot sign out your own window there.
 
-On a desktop, Database > Create Recovery Snapshot Now creates a SQLite backup and readable JSON
-exports beside the selected database in <database-name>_backups. When automatic
-backups are enabled (the default), they also run hourly and on close. Keep an
-independent backup outside the synced folder.
+Server Updates is for updating the Linux server, not the Windows app. It needs
+one-time setup on the server and working database-and-document backups. Open
+Server Health > Server Updates and choose Check for Updates. This checks for
+a compatible release without interrupting work. Refresh reads the last result.
 
-Database > Backup Settings... (administrators) controls automatic backups and adds
-extra copies. Turn automatic backups on or off, and choose how long to keep them:
-every backup for a set number of hours, then one per day, one per week, and one per
-month beyond that; older backups are pruned after each new one, and manually named
-backups are always kept. For a 3-2-1 backup, add a second copy on a different drive
-and an offsite copy on a network share or cloud-synced folder (OneDrive, Google
-Drive). The second drive must not share the database's drive letter, and the offsite
-copy must be off this computer. Each extra copy can be turned off by clearing its
-folder. If a copy is unreachable its backup is skipped and retried next time; the
-local backup is never interrupted. These settings are stored in the database and
-apply to every computer using it.
+Before installing, have everyone save and sign out, including your other PCs.
+Check Connected devices and click Refresh. Choose Install for the version you
+reviewed and confirm the interruption. If the offer is over 30 minutes old,
+check again. Your desktop closes when the server accepts the request. The
+server pauses sign-ins, verifies a fresh backup of the database and documents,
+then changes versions and restarts. Sign back in and check Server Updates for
+the result. A queued request is not proof of success. If the server does not
+come back or the screen calls for a manual update, contact your server administrator.
 
-Prefer the intact SQLite backup when available. If that file is unusable, Database >
-Restore Database from JSON Exports... rebuilds a NEW database from one snapshot's
-export folder. Choose an unused database filename; existing databases are never
-overwritten. If a rebuild fails, its incomplete output is removed.
+In a local Qt workspace, open Database & Backups > Recovery Snapshots. Create
+Recovery Snapshot Now saves a SQLite backup and readable JSON exports beside
+the current database in <database-name>_backups. The list shows the newest
+snapshots first. Keep an independent backup outside the synced folder.
+
+Prefer the intact SQLite backup from Recover Database... at startup. To use
+the JSON exports instead, select a snapshot and click Restore to New Database.
+This builds a NEW file beside the original without changing the open database
+or snapshot. Note the new filename and any missing exports. Select the new
+file at the next launch to check it. A failed rebuild removes its incomplete file.
+
+For SQLite, administrators can use Backup Settings to turn automatic backups
+on or off and choose how long to keep backups: every backup for a set number
+of hours, then one per day, one per week and optionally one per month. The
+local Qt desktop requests an automatic snapshot on idle timeout, not hourly
+or on normal exit. Manual snapshots still work when automatic backups are off.
+On a private SQLite server, the host must trigger automatic backups.
+
+Save Changes (Ctrl+S) applies these settings to the database. Older backups
+outside the limits are removed after each new backup. Manually named backups
+are kept. Clean Up Now asks before saving and removing expired backups from
+both the primary folder and any extra copies. Qt leaves extra locations set
+on the host unchanged.
+
+The older Tk desktop also backs up hourly and on close when automatic backups
+are on. Without the API, its Database > Backup Settings... can add a second
+copy on a different drive and an offsite copy on a network share or cloud-synced
+folder. Clear a location to turn that copy off. Unreachable copies are skipped
+and tried again next time without stopping the local backup. Database > Restore
+Database from JSON Exports... asks for an unused filename for the rebuilt copy.
 
 Out-of-date synced copies
 A database on Google Drive (or another synced folder) can be overwritten when a
@@ -489,7 +557,7 @@ The restored database uses current schema migrations rather than old migration t
 
 Documents are not inside the database backup. Back up drawings, workbooks, certificates
 and Sales files separately. Document links and folder identity survive recovery, but
-you may need Database > Document Folder... > Locate... on another computer.
+you may need Database > Document Management > Locate... on another computer.
 Verify the restored records before switching production work to the recovered file.
 
 EXAMPLE DATABASE
@@ -549,11 +617,11 @@ COMPANY LOGO: CHOOSING AN IMAGE
 -----------------------------
 
 Where the logo is stored
-Database > Company Profile > Choose... imports a copy of your PNG or JPEG into the
+Company Settings > Company Profile > Choose logo... imports a copy of your PNG or JPEG into the
 selected database. Open ERP does not retain the original image's file path or
 require that file afterward. Every computer using that database shares this logo.
-Choosing a file is not permanent until you click Save; Cancel leaves the saved
-profile unchanged. Clear followed by Save removes the shared logo.
+Choosing a file is not permanent until you click Save Changes. Clear followed
+by Save Changes removes the shared logo.
 Keep your original artwork somewhere safe so you can edit or restore it later.
 The Logo area previews the saved or newly chosen image with its type and file size.
 The preview fits proportionally on white; it does not crop or alter your artwork.
@@ -568,9 +636,9 @@ previews show how readable it will be at small sizes. Center crop resets the sel
 A crop of at least 256 x 256 pixels is recommended; smaller crops may look soft.
 Transparent PNG images work well. Open ERP sizes the icon automatically and keeps
 transparency, without changing your original image or the full logo used on reports.
-Use crop returns to Company Profile; Save applies and stores it. Cancel leaves the
-saved profile and running icon unchanged. Use default followed by Save restores the
-standard Open ERP icon. Save and Cancel stay visible if the profile fields need scrolling.
+Use crop returns to Company Profile; Save Changes applies and stores it. Cancel in
+the crop window leaves the icon unchanged. Use default followed by Save Changes
+restores the standard Open ERP icon.
 The custom icon follows the company database, including recovery backups. It applies
 after opening that database; other computers see it when they next open the app.
 The database chooser, installed program file, installer, desktop and Start-menu
@@ -629,7 +697,7 @@ printer's result.
 
 COMPANY COLOR AND PACKING-LABEL PRINT MODE
 ----------------------------------------
-Database > Company Profile > Company Color > Choose... selects one shared color for
+Company Settings > Company Profile > Company color > Choose... selects one shared color for
 accent bars and colored table headers. The default is the original red (#D71920).
 Quote, job traveler, invoice, packing slip, signature and inspection reports use it.
 Header lettering automatically switches to black or white for contrast.
@@ -657,16 +725,24 @@ its software/driver controls conversion to black/red. Use Monochrome when desire
 and test a physical label before producing a batch.
 
 Updates
-Startup checks for a new public installer at most once every 24 hours.
-Help > Check for Updates checks immediately. When a newer release is available, choose
+Qt checks for a published Windows update on the workspace chooser, at most once
+every 24 hours. No working login is required. Use Check for Updates... beside
+Troubleshoot... to check now, or Help > Check for Updates after opening a workspace.
+For a shop server, select it on the Private Server tab first. Open ERP checks
+which releases it accepts without using your password. If no server is selected
+or it cannot be reached, only updates with this desktop's compatibility version
+are offered before sign-in. You still need internet access to check for releases.
+
+When a newer release is available, choose
 Yes to update: Open ERP downloads the installer and checks its size and release checksum.
 Interrupted downloads retry up to three times. Cancel the download or keep Open ERP open
 to postpone. After checking for unsaved work, Open ERP starts Setup and closes. Follow
 the Setup wizard to finish. If the download or launch fails, you can open the download
 page instead. The next installed launch checks whether the new version is running.
-Your database, documents and settings are kept.
+Your database, documents and settings are kept. Setup updates the installed Windows app,
+not the server or source files run from VS Code.
 
-The same check also looks at installed measurement modules whose publisher provides
+After a workspace opens, Open ERP also checks installed measurement modules whose publisher provides
 updates. When a newer version of one is available, Open ERP names the module, its new
 version and its publisher and asks first. On Yes it downloads the package, verifies it
 against the release checksum and against the module it replaces, then replaces the module
@@ -810,7 +886,7 @@ recycle area for every computer. A new revision starts with no drawings unless
 you copy them with Save As. Documents... opens the revision folder
 (100 CUSTOMERS\<customer>\PARTS\<part #>\REV x, with DRAWINGS, PROGRAMS,
 INSPECTION PLAN and JOBS); use Add Files... or drop files to copy them in.
-Folders need Database > Document Folder... and the customer in Contact Registry
+Folders need a document folder (Database > Document Management) and a customer in Contact Registry
 with a Contact Code. If the folder name no longer matches the build after a
 Save, you are offered a rename; none is offered when another folder already
 has that name (for example an obsolete duplicate's), and the build keeps its
@@ -827,13 +903,19 @@ Part Builder > Delete Part Build... is only for unused or test builds. If
 quotes, PO or invoice lines, jobs, Crystal Ball, material plans or workbooks in
 its folder use it, the message lists them and offers Mark Obsolete instead.
 Otherwise type DELETE. A recovery snapshot is taken first and document folders
-are kept (Database > Folder Cleanup... can remove them later). Folder Cleanup
-is for roles with Users & Permissions. It lists folders of deleted parts, which can be deleted,
-and part folders with no saved record, which can only be flagged ORPHANED for
-review. Show Contents... lists up to 100 files. The server checks the whole
-folder again before deleting or flagging it. If anything changed, refresh and
-review it again. Blocked folders cannot be deleted or flagged. Deletion is
+are kept. Open Database > Document Management > Folder Cleanup to review them.
+On a server this needs Users & Permissions. Select one folder to see up to 100 files.
+Only eligible folders of recorded part deletions can be deleted. Deletion is
 permanent: back up the document folder first and stop other users editing it.
+Blocked folders are for review only. The server checks the whole folder again
+before each change. If anything changed, refresh and review it again.
+
+For a missing part, choose Rebuild Part... on one ORPHANED row.
+Check the customer folder, Part # and revision before confirming. Rebuilding
+links a blank part to that folder and its existing drawings. It removes the
+ORPHANED - prefix if you used Rename Orphans... earlier. Fill in the description,
+operations and costs later in Part Builder. If the folder is a manual archive
+rather than a missing part, leave it alone or use Rename Orphans... to flag it.
 
 Manage Operation Rates
 Part Builder > Manage Operation Rates... sets shared rates; changes save at
@@ -880,12 +962,12 @@ Calculated restores every selected line's calculated price. Override Price...
 requires exactly one selected line.
 
 Margin Colors (shared with Crystal Ball)
-Administrators choose Database > Margin Colors... to set Red below and Green
+Administrators choose Company Settings > Business Defaults to set Red below and Green
 above for everyone using this database. Defaults are 25% and 50%: red below
 25%, yellow from 25% through 50%, green above 50%. Only the percentages change,
 not the colors. Enter limits from 0% to 100%, with up to two decimal places;
 Green above must be higher than Red below. The preview updates as you type.
-Use Defaults restores 25/50; Save applies the change.
+Use Defaults restores 25/50; Save Changes applies the change.
 Open Quote Builder and Pricing screens on this computer recolor immediately.
 Other PCs pick up the limits on New/Open Quote or the next Pricing part/year
 load. Saved Pricing reports keep the limits used when they were saved.
@@ -895,7 +977,7 @@ Choose Salesperson in the quote header. Employee Registry... opens shared employ
 profiles from that header or the Quote Builder ribbon. Enter each employee's name,
 work cell and work email on the Contacts tab. Personal cell/email never print and
 are not automatically copied into work contacts. Existing employees need their
-work fields filled in to print those lines. In Database > Company Profile, save the company's Mailing
+work fields filled in to print those lines. In Company Settings > Company Profile, save the company's Mailing
 Address and Main Phone (these were previously labeled Address and Phone).
 
 The top-center quote header prints, in order:
@@ -1055,10 +1137,12 @@ The first PDF made for a saved quote also starts its follow-up reminder (see
 Following up on quotes).
 The final page can show a
 closing message centered in the open space between the quote table and footer.
-Open Quote Builder > Settings... and edit Quote Closing Messages, one message per
+Quote Builder > Settings... opens Company Settings at Business Defaults. Set the
+rounding increment here; existing quote lines keep their prices. Switch to
+Messages and edit Quote closing messages, one message per
 line. The original 15 messages are the defaults; replace, add or remove them to
 match your company's tone. Blank lines are ignored. Clear the entire list and
-Save for no closing message. Cancel leaves the saved list unchanged.
+choose Save Changes for no closing message.
 
 Each PDF randomly uses one message from the saved list. Regenerating may change
 it, and random selections can repeat. Messages print as plain text. The list is
@@ -1362,8 +1446,8 @@ Once the traveler is saved, drop files anywhere on Job Builder to open Job
 Documents and copy them into the job folder,
 ...\PARTS\<part #>\REV x\JOBS\<part> PO <order or release>. The folder is made
 when the first file is added. Open and Send Back Changes work as described
-under Stored files. Folders need
-Database > Document Folder... and the customer in Contact Registry with a
+under Stored files. Folders need a document folder (Database > Document
+Management) and the customer in Contact Registry with a
 Contact Code. For a whole blanket before a release exists, see Temporary
 Blanket Traveler under MASTER SCHEDULE.
 
@@ -2524,7 +2608,7 @@ planning allowance to build cost when CPI is on, shown in its heading; its
 profit and margin use that raised cost. The build steps and chart still use
 the original saved build cost. Quantities and PO line prices never change.
 
-Margin colors follow Database > Margin Colors... (see QUOTE BUILDER). Save
+Margin colors follow Company Settings > Business Defaults (see QUOTE BUILDER). Save
 PDF + JSON files a dated pair in the part revision's PRICING ANALYSIS
 folder, visible in Part Documents, and saves a copy in Downloads > Open ERP -
 Pricing Analyses. The PDF includes both profit lines, color
@@ -2829,7 +2913,7 @@ The Agreements and Documents box on the company form holds Documents..., and
 the line beside it says how many documents are in the company's folder. Use it
 for signed agreements, NDAs, terms and any other papers for that customer or
 supplier. Documents... opens the company's folder in the Document Folder
-(Database > Document Folder...). Save the company first and give it a Contact
+(Database > Document Management). Save the company first and give it a Contact
 Code: the folder is 100 CUSTOMERS\<Code> - <Name>, and supplier-only companies
 use the same layout. Add Files... or drop files on the window to copy them in;
 the originals stay where they are. Open, Show in Explorer and Open Folder work

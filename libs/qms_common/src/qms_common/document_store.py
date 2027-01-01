@@ -588,7 +588,7 @@ def current_document_root(
     if setting is None:
         raise DocumentRootNotConfigured(
             "No document folder has been set up for this database. "
-            "Choose Database > Document Folder... to set one up."
+            "Choose Database > Document Management (Database > Document Folder... in the older client) to set one up."
         )
     # A server database has no local file to search beside, so use the remembered location and drives.
     return locate_document_root(

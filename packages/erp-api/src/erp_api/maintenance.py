@@ -1,8 +1,9 @@
-"""Backup operations on the API host. Clients select snapshots, never filesystem paths."""
+"""Backup and update operations on the API host. Clients never supply filesystem paths."""
 
 import logging
 import re
 import sqlite3
+import subprocess
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
@@ -21,7 +22,7 @@ from qms_common.database import DatabaseError, begin_write, create_recovery_snap
 from qms_common.database_targets import PostgreSQLTarget
 from qms_common.postgresql_backup import PostgreSQLBackupError, create_postgresql_snapshot
 
-from . import audit, backup_status
+from . import accounts, audit, auth, backup_status, server_updates
 from .recovery import missing_known_module_exports, restore_database_from_exports
 
 logger = logging.getLogger(__name__)
@@ -60,7 +61,7 @@ class RetryRequest(BaseModel):
 
 
 @contextmanager
-def _maintenance():
+def _maintenance(operation: str = "Backup"):
     # A cleanup must not prune exports in the middle of a restore.
     with _maintenance_lock:
         try:
@@ -68,9 +69,9 @@ def _maintenance():
         except PostgreSQLBackupError as error:
             logger.exception("PostgreSQL backup failed")
             raise HTTPException(503, "PostgreSQL backup failed. Check pg_dump and the host backup folder.") from error
-        except (OSError, DatabaseError, sqlite3.Error, ValueError) as error:
-            logger.exception("Backup maintenance failed")
-            raise HTTPException(503, "Backup operation failed. Check the API host log for details.") from error
+        except (OSError, DatabaseError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as error:
+            logger.exception("%s maintenance failed", operation)
+            raise HTTPException(503, f"{operation} operation failed. Check the API host log for details.") from error
 
 
 def _folder(database: Path | PostgreSQLTarget) -> Path:
@@ -87,6 +88,23 @@ def _is_snapshot(path: Path) -> bool:
 
 
 def register_server_jobs(router: APIRouter) -> None:
+    @router.get("/v1/server-updates")
+    def server_update() -> server_updates.ServerUpdate:
+        with _maintenance("Server update"):
+            return server_updates.current()
+
+    @router.post("/v1/server-updates/check", status_code=202)
+    def check_server_update() -> dict[str, str]:
+        with _maintenance("Server update"):
+            server_updates.check()
+        return {"state": "checking"}
+
+    @router.post("/v1/server-updates/install", status_code=202)
+    def install_server_update(body: server_updates.UpdateApproval, request: Request) -> dict[str, str]:
+        with _maintenance("Server update"), server_updates.prepare_install(body), auth.account_errors():
+            accounts.approve_server_update(request.state.user_session.session_id, body.version)
+        return {"state": "queued", "version": body.version}
+
     @router.get("/v1/backups/status")
     def status() -> backup_status.BackupStatus:
         with _maintenance():

@@ -288,9 +288,12 @@ class PartBuildStore:
     @staticmethod
     def save(
         part_build: PartBuild, as_new: bool = False, *, reject_duplicate_identity: bool = False,
-        reject_missing: bool = False,
+        reject_missing: bool = False, connection: sqlite3.Connection | None = None,
     ) -> str:
-        """``reject_missing`` refuses to recreate a loaded build that was deleted after it was opened."""
+        """``reject_missing`` refuses to recreate a loaded build that was deleted after it was opened.
+
+        ``connection`` saves inside the caller's write transaction, which the caller commits.
+        """
         if part_build.status not in ("Active", "Obsolete"):
             raise ValueError("Part status must be Active or Obsolete.")
         part_build.validate_tooling_churn()
@@ -312,11 +315,13 @@ class PartBuildStore:
             for position, line in enumerate(part_build.operation_lines)
         }
         now = datetime.now(timezone.utc).isoformat()
+        owned = connection is None
         try:
-            with open_connection() as connection:
-                ensure_schema(connection)
-                connection.commit()
-                begin_write(connection)
+            with open_connection() if owned else nullcontext(connection) as connection:
+                if owned:
+                    ensure_schema(connection)
+                    connection.commit()
+                    begin_write(connection)
                 previous = connection.execute(
                     "SELECT created_at, edit_version, customer, part_number, revision "
                     "FROM part_builds WHERE id = ?", (entity_id,)

@@ -10,29 +10,27 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QSettings, QTimer, Qt
 from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from erp_api.backup_status import BackupJob, BackupStatus
 from erp_api.client import ApiClient, ApiError, NewerClientAttempt, UserSessionSummary
 from erp_api.local import LocalApiServer
 from erp_api.maintenance_client import RemoteBackups
 from erp_api.monitoring import HealthTile, MonitorAlert, ServerHealth
+from erp_api.server_updates import ServerUpdate
 from erp_api.access import ADMIN_ROLE, FULL_ACCESS, OFFICE_ROLE, SHOP_FLOOR_ROLE, Access, role_template
 from master_front_end.workspace_connection import ServerSession
 from master_qt import shell as shell_module, todo
-from master_qt.backups import BackupSettingsDialog, HostSnapshotsDialog
+from master_qt.backups import DatabaseBackupsPage
 from master_qt.connection import WorkspaceSession
 from master_qt.drafts import DraftsDialog
-from master_qt.margin_colors import MarginColorsDialog
 from master_qt.requests import Request
-from master_qt.shell import (
-    ADMIN_ROLE_ONLY, INBOX_NEEDS_SCREENS, RESTORE_ON_SERVER, SETUP_ADMIN_ONLY, MasterQtShell,
-)
-from master_qt.todo import TodoSettingsDialog
+from master_qt.shell import SETUP_ADMIN_ONLY, MasterQtShell
 from master_qt.widgets import colors_for
 from po_builder.persistence import PurchaseOrderStore
 from po_builder.po_model import PurchaseOrder
-from qms_common import database
+from qms_common import database, document_store
 from qms_common.session_core import DraftStore, SessionSaveResult
 from qms_common.todo_settings import INVOICE, PO, QUOTE, TodoSettings
 from quote_builder.margin import MarginLimits
@@ -96,32 +94,32 @@ def keep_draft(module_id: str, session_key: str, draft: dict, title: str = "Draf
     return store
 
 
-def test_session_timeout_changes_the_shared_idle_limit(app, workspace, tmp_path, monkeypatch):
+def test_session_timeout_changes_the_shared_idle_limit(app, workspace, tmp_path):
     server, client = workspace
-    asked, shown = [], []
-
-    def get_int(_parent, title, _label, current, minimum, maximum):
-        asked.append((title, current, minimum, maximum))
-        return 15, True
-
-    monkeypatch.setattr(QInputDialog, "getInt", get_int)
-    monkeypatch.setattr(QMessageBox, "information", lambda _parent, _title, text: shown.append(text))
     window = shell(tmp_path, client, server)
     try:
-        action(window, "Session Timeout...").trigger()
-        wait_for(app, lambda: shown)
+        window.navigation.buttons["company_settings"].click()
+        page = window.stack.currentWidget()
+        wait_for(app, lambda: not page.busy)
+        assert [page.tabs.tabText(i) for i in range(page.tabs.count())] == [
+            "Company Profile", "Messages", "Business Defaults", "Security",
+        ]
+        page.tabs.setCurrentIndex(3)
+        assert (page.minutes.value(), page.minutes.minimum(), page.minutes.maximum()) == (60, 5, 480)
+        page.minutes.setValue(15)
+        page.save.click()
+        wait_for(app, lambda: not page.busy)
         assert window.local_timeout.minutes == 15
     finally:
-        window.close()
-    assert asked == [("Session Timeout", 60, 5, 480)]
+        close_when_idle(app, window)
     assert client.timeout_minutes() == 15
-    assert shown == ["The idle timeout is now 15 minutes for every computer using this workspace."]
 
 
-def test_local_tool_shortcuts_reuse_menu_commands_without_leaving_the_page(app, workspace, tmp_path, monkeypatch):
+def test_local_permissions_shortcut_and_menu_share_a_page_but_troubleshoot_stays_a_popup(
+    app, workspace, tmp_path, monkeypatch,
+):
     server, client = workspace
     opened = []
-    monkeypatch.setattr(MasterQtShell, "show_permissions", lambda self: opened.append("permissions"))
     monkeypatch.setattr(MasterQtShell, "_troubleshoot", lambda self: opened.append("troubleshoot"))
     window = shell(tmp_path, client, server)
     try:
@@ -130,15 +128,19 @@ def test_local_tool_shortcuts_reuse_menu_commands_without_leaving_the_page(app, 
         admin = groups["Administration"].buttons
         systems = groups["IT & Systems"].buttons
         assert admin["users_permissions"].label == "Users & Permissions"
-        assert "restore_snapshots" in systems and "server_accounts" not in systems
-        assert "backup_status" not in systems
+        assert systems["database_backups"].label == "Database & Backups" and "server_accounts" not in systems
+        assert not {"current_database", "backup_status", "backup_settings", "create_snapshot", "restore_snapshots"} & systems.keys()
         admin["users_permissions"].click()
-        action(window, "Users & Permissions...").trigger()
+        permissions = window.stack.currentWidget()
+        assert window.active_module_id == "users_permissions" and admin["users_permissions"].active
+        assert permissions is not page and window.back_history == ["part_builder"]
+        assert "users_permissions" not in window.agent_api_modules()
+        window.go_back()
+        assert window.stack.currentWidget() is page
+        action(window, "Users & Permissions").trigger()
         systems["troubleshoot"].click()
-        assert opened == ["permissions", "permissions", "troubleshoot"]
-        assert window.stack.currentWidget() is page and not window.back_history
-        assert window.navigation.buttons[window.active_module_id].active
-        assert not window.open_module("users_permissions")
+        assert opened == ["troubleshoot"]
+        assert window.stack.currentWidget() is permissions and window.back_history == ["part_builder"]
     finally:
         close_when_idle(app, window)
 
@@ -378,9 +380,10 @@ def test_local_timeout_report_is_visible_and_respects_disabled_backups(app, work
 
 
 SERVER_COMMANDS = (
-    "Create Recovery Snapshot Now", "Browse and Restore Host Snapshots...", "Document Folder...",
-    "Open Document Folder", "Document Inbox...", "Folder Cleanup...", "Company Profile...", "Session Timeout...",
-    "Unsaved Drafts...", "Users & Permissions...", "Server Accounts...", "Backup Settings...", "To Do Settings...",
+    "Database & Backups", "Current Database...", "Create Recovery Snapshot Now", "Browse and Restore Host Snapshots...",
+    "Document Management", "Document Folder...",
+    "Open Document Folder", "Document Inbox...", "Folder Cleanup...", "Company Settings", "Company Profile...", "Session Timeout...",
+    "Unsaved Drafts...", "Users & Permissions", "Server Accounts...", "Backup Settings...", "To Do Settings...",
     "Margin Colors...", "Backup Status...",
 )
 
@@ -393,26 +396,16 @@ def server_commands(window: MasterQtShell) -> dict[str, str]:
 
 def test_server_database_menu_follows_the_role_and_the_setup_administrator(app, workspace, tmp_path):
     _server, client = workspace
+    document_store.setup_document_root(tmp_path / "ERP")
     everyone = {
-        "Browse and Restore Host Snapshots...": RESTORE_ON_SERVER, "Document Folder...": "",
-        "Open Document Folder": "", "Company Profile...": "", "Unsaved Drafts...": "",
+        "Database & Backups": "", "Document Management": "",
+        "Open Document Folder": "", "Company Settings": "", "Unsaved Drafts...": "",
     }
     expected = {
-        (SHOP_FLOOR_ROLE, False): everyone | {
-            "Create Recovery Snapshot Now": SETUP_ADMIN_ONLY, "Document Inbox...": INBOX_NEEDS_SCREENS,
-            "Folder Cleanup...": ADMIN_ROLE_ONLY, "Session Timeout...": ADMIN_ROLE_ONLY,
-        },
+        (SHOP_FLOOR_ROLE, False): everyone,
         # The setup administrator runs backups and manages accounts; shop-wide settings still need the Admin role.
-        (OFFICE_ROLE, True): everyone | {
-            "Create Recovery Snapshot Now": "", "Document Inbox...": "", "Folder Cleanup...": ADMIN_ROLE_ONLY,
-            "Session Timeout...": ADMIN_ROLE_ONLY, "Server Accounts...": "", "Backup Settings...": "",
-            "Backup Status...": "",
-        },
-        (ADMIN_ROLE, False): everyone | {
-            "Create Recovery Snapshot Now": SETUP_ADMIN_ONLY, "Document Inbox...": "", "Folder Cleanup...": "",
-            "Session Timeout...": "", "Server Accounts...": SETUP_ADMIN_ONLY,
-            "Backup Settings...": SETUP_ADMIN_ONLY, "To Do Settings...": "", "Margin Colors...": "",
-        },
+        (OFFICE_ROLE, True): everyone | {"Server Accounts...": ""},
+        (ADMIN_ROLE, False): everyone | {"Server Accounts...": SETUP_ADMIN_ONLY},
     }
     for (role, is_admin), commands in expected.items():
         window = server_shell(tmp_path, client, role, is_admin=is_admin)
@@ -425,12 +418,33 @@ def test_server_database_menu_follows_the_role_and_the_setup_administrator(app, 
             assert ("IT & Systems" in groups) == is_admin
             if is_admin:
                 tools = groups["IT & Systems"].buttons
-                assert {"server_accounts", "backup_status", "backup_settings", "create_snapshot"} <= tools.keys()
-                assert "restore_snapshots" not in tools
+                assert {"server_accounts", "database_backups"} <= tools.keys()
+                assert not {"backup_status", "backup_settings", "create_snapshot", "restore_snapshots"} & tools.keys()
             if role == ADMIN_ROLE:
                 tools = groups["Administration"].buttons
-                assert {"folder_cleanup", "company_profile", "session_timeout", "margin_colors"} <= tools.keys()
+                assert {"document_management", "company_settings"} <= tools.keys()
+                assert not {"document_folder", "document_inbox", "folder_cleanup"} & tools.keys()
+                assert not {"company_profile", "session_timeout", "margin_colors", "todo_settings"} & tools.keys()
                 assert "users_permissions" not in tools
+            action(window, "Database & Backups").trigger()
+            backups = window.stack.currentWidget()
+            assert backups.location.isReadOnly() and backups.location.text() == "Server"
+            assert (backups.snapshot_tab is not None) == is_admin
+            assert backups.snapshots is None and backups.settings is None
+            assert (window.backup_status is not None) == is_admin
+            action(window, "Document Management").trigger()
+            documents = window.stack.currentWidget()
+            wait_for(app, lambda: not documents.busy)
+            assert documents.folder.root_path is not None
+            assert documents.tabs.isTabEnabled(0) == (documents.inbox is not None) == (role != SHOP_FLOOR_ROLE)
+            assert documents.tabs.isTabEnabled(1) == (documents.cleanup is not None) == (role == ADMIN_ROLE)
+            action(window, "Company Settings").trigger()
+            page = window.stack.currentWidget()
+            wait_for(app, lambda: not page.busy)
+            assert page.profile.isEnabled() == is_admin
+            assert page.has_timeout == page.has_todo == page.has_margins == (role == ADMIN_ROLE)
+            assert page.has_quotes == (role != SHOP_FLOOR_ROLE)
+            assert page.tabs.count() == {SHOP_FLOOR_ROLE: 1, OFFICE_ROLE: 3, ADMIN_ROLE: 4}[role]
         finally:
             close_when_idle(app, window)
 
@@ -452,15 +466,23 @@ def test_backup_check_at_sign_in_only_warns_setup_admins_and_confirms_local_paus
     monkeypatch.setattr(RemoteBackups, "status", check)
     monkeypatch.setattr(RemoteBackups, "retry", retry)
     for window in (shell(tmp_path, client, server), server_shell(tmp_path, client, ADMIN_ROLE)):
-        assert window.backup_window is None
+        assert window.backup_status is None and window.backup_notice is None
         close_when_idle(app, window)
     assert not checks
     window = server_shell(tmp_path, client, OFFICE_ROLE, is_admin=True)
+    window.resize(1000, 600)
+    window.show()
     try:
-        dialog = window.backup_window
-        wait_for(app, lambda: dialog.isVisible() and not dialog.busy)
-        assert checks == [status] and "scheduled" in dialog.messages["local"].text()
-        assert not dialog.retries["offsite"].isEnabled()
+        panel = window.backup_status
+        wait_for(app, window.backup_notice.isVisible)
+        assert checks == [status] and not panel.isVisible() and not panel.timer.isActive()
+        assert "database_backups" not in window.pages
+        window.backup_notice.click()
+        page = window.stack.currentWidget()
+        wait_for(app, lambda: panel.isVisible() and not panel.busy)
+        assert page.tabs.currentWidget() is panel and panel.timer.isActive()
+        assert page.minimumSizeHint().width() <= page.width()
+        assert "scheduled" in panel.messages["local"].text() and not panel.retries["offsite"].isEnabled()
         asked = []
 
         def cancel(_dialog, _title, text, _buttons, default):
@@ -468,22 +490,28 @@ def test_backup_check_at_sign_in_only_warns_setup_admins_and_confirms_local_paus
             return default
 
         monkeypatch.setattr(QMessageBox, "question", cancel)
-        dialog.retries["local"].click()
+        panel.retries["local"].click()
         assert "disconnects everyone" in asked[0] and not retries
         monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
-        dialog.retries["local"].click()
-        dialog.retries["local"].click()
-        wait_for(app, lambda: not dialog.busy)
+        panel.retries["local"].click()
+        panel.retries["local"].click()
+        wait_for(app, lambda: not panel.busy)
         assert retries == [("local", None, True)]
-        assert "Queued" in dialog.messages["local"].text() and not dialog.retries["local"].isEnabled()
+        assert "Queued" in panel.messages["local"].text() and not panel.retries["local"].isEnabled()
         status = BackupStatus(local=BackupJob(state="running"), offsite=BackupJob(state="disabled"))
-        dialog.timer.timeout.emit()
-        wait_for(app, lambda: not dialog.busy)
-        assert "Running" in dialog.messages["local"].text() and not dialog.retries["local"].isEnabled()
-        dialog.close()
-        assert not dialog.timer.isActive()
-        window.navigation.buttons["backup_status"].click()
-        wait_for(app, lambda: dialog.isVisible() and not dialog.busy)
+        panel.timer.timeout.emit()
+        wait_for(app, lambda: not panel.busy)
+        assert "Running" in panel.messages["local"].text() and not panel.retries["local"].isEnabled()
+        assert not window.backup_notice.isVisible()
+        page.tabs.setCurrentWidget(page.snapshot_tab)
+        assert not panel.timer.isActive() and page.snapshots is None
+        page.tabs.setCurrentWidget(panel)
+        wait_for(app, lambda: panel.timer.isActive())
+        window.go_back()
+        assert not panel.timer.isActive()
+        window.navigation.buttons["database_backups"].click()
+        wait_for(app, lambda: panel.isVisible() and not panel.busy)
+        assert panel.timer.isActive()
     finally:
         close_when_idle(app, window)
 
@@ -537,11 +565,19 @@ def test_backup_status_failure_at_sign_in_warns_without_offering_a_blind_retry(a
 
     monkeypatch.setattr(RemoteBackups, "status", unavailable)
     window = server_shell(tmp_path, client, ADMIN_ROLE, is_admin=True)
+    window.show()
     try:
-        dialog = window.backup_window
-        wait_for(app, lambda: dialog.isVisible() and not dialog.busy)
-        assert "Cannot reach the server" in dialog.summary.text()
-        assert dialog.refresh.isEnabled() and not any(button.isEnabled() for button in dialog.retries.values())
+        panel = window.backup_status
+        wait_for(app, window.backup_notice.isVisible)
+        window.backup_notice.click()
+        wait_for(app, lambda: panel.isVisible() and not panel.busy)
+        assert "Cannot reach the server" in panel.summary.text()
+        assert panel.refresh.isEnabled() and not any(button.isEnabled() for button in panel.retries.values())
+        monkeypatch.setattr(RemoteBackups, "status", lambda _self: None)
+        panel.refresh.click()
+        wait_for(app, lambda: not panel.busy)
+        assert "Update" in panel.summary.text() and not window.backup_notice.isVisible()
+        assert not panel.timer.isActive()
     finally:
         close_when_idle(app, window)
 
@@ -560,21 +596,22 @@ def test_healthy_login_is_quiet_and_offsite_retry_does_not_request_a_local_backu
 
     monkeypatch.setattr(RemoteBackups, "retry", fail)
     window = server_shell(tmp_path, client, ADMIN_ROLE, is_admin=True)
+    window.show()
     try:
         assert {"Administration", "IT & Systems"} <= window.navigation.groups.keys()
-        dialog = window.backup_window
-        wait_for(app, lambda: dialog.status is status)
-        assert not dialog.isVisible()
+        panel = window.backup_status
+        wait_for(app, lambda: panel.status is status)
+        assert not panel.isVisible() and not window.backup_notice.isVisible()
         status = BackupStatus(local=status.local, offsite=BackupJob(state="failed", can_retry=True))
-        action(window, "Backup Status...").trigger()
-        wait_for(app, lambda: dialog.status is status)
-        assert dialog.isVisible() and "Local backup verified" in dialog.summary.text()
-        assert not dialog.retries["local"].isEnabled()
-        dialog.retries["offsite"].click()
-        wait_for(app, lambda: not dialog.busy)
+        action(window, "Database & Backups").trigger()
+        wait_for(app, lambda: panel.status is status)
+        assert panel.isVisible() and "Local backup verified" in panel.summary.text()
+        assert not panel.retries["local"].isEnabled()
+        panel.retries["offsite"].click()
+        wait_for(app, lambda: not panel.busy)
         assert attempts == [("offsite", False)]
-        assert "already retried" in dialog.summary.text()
-        assert not dialog.retries["offsite"].isEnabled()
+        assert "already retried" in panel.summary.text()
+        assert not panel.retries["offsite"].isEnabled()
     finally:
         close_when_idle(app, window)
 
@@ -630,6 +667,9 @@ def test_server_health_dot_at_sign_in_then_window_signs_out_another_pc(app, work
 
         action(window, "Server Health...").trigger()
         wait_for(app, lambda: dialog.devices.topLevelItemCount() == 2 and not dialog.busy)
+        wait_for(app, lambda: not dialog.update_drawer.busy)
+        assert "manually" in dialog.update_drawer.summary.text()  # No updater on a local or older API.
+        assert not dialog.update_drawer.check_button.isEnabled() and not dialog.update_drawer.install_button.isEnabled()
         assert dialog.summary.text() == "✕ The server has a problem. 1 check needs a look."
         assert dialog.tiles["disk"].state.text() == "✕ Problem" and dialog.alerts.topLevelItemCount() == 1
         # Alerts and devices are drawers below the tiles; a firing alert blinks until its drawer opens.
@@ -663,6 +703,87 @@ def test_server_health_dot_at_sign_in_then_window_signs_out_another_pc(app, work
         wait_for(app, lambda: item.badge == "purchase_stock" and not dialog.busy)
         assert dialog.summary.text().startswith("Could not check the server.") and header.badge == "purchase_stock"
     finally:
+        close_when_idle(app, window)
+
+
+def test_server_updates_only_check_on_request_then_guard_work_and_close_after_acceptance(
+    app, workspace, tmp_path, monkeypatch,
+):
+    _, client = workspace
+    now = datetime.now(timezone.utc)
+    health = ServerHealth(checked_at=now, source="Server", tiles=[], alerts=[])
+    sessions = [UserSessionSummary("s1", "owner", "owner", now.isoformat(), now.isoformat(), True),
+                UserSessionSummary("s2", "other", "other", now.isoformat(), now.isoformat(), False)]
+    status = ServerUpdate(state="idle", message="Check for an update.")
+    checks, installs, warnings = [], [], []
+    waiting = Event()
+
+    def check():
+        nonlocal status
+        checks.append(True)
+        status = ServerUpdate(state="checking", message="Checking...")
+
+    def install(version, commit, *, confirm_pause):
+        installs.append((version, commit, confirm_pause))
+        if len(installs) == 1:
+            raise ApiError("Conflict", status=409, detail="A new session signed in.")
+        assert waiting.wait(10)
+
+    monkeypatch.setattr(client, "server_health", lambda: health)
+    monkeypatch.setattr(client, "user_sessions", lambda: list(sessions))
+    monkeypatch.setattr(client, "server_update", lambda: status)
+    monkeypatch.setattr(client, "check_server_update", check)
+    monkeypatch.setattr(client, "install_server_update", install)
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, text: warnings.append(text))
+    window = server_shell(tmp_path, client, OFFICE_ROLE, is_admin=True)
+    dialog, drawer = window.health_window, window.health_window.update_drawer
+    drawer.poll.setInterval(100)
+    try:
+        window.show()
+        wait_for(app, lambda: dialog.health is health)
+        assert not checks and drawer.offer is None
+        dialog.check()
+        drawer.set_expanded(True, animate=False)
+        wait_for(app, lambda: drawer.check_button.isEnabled())
+        assert not checks and not drawer.install_button.isEnabled()
+        drawer.check_button.click()
+        drawer.check_button.click()
+        wait_for(app, lambda: drawer.offer is status and not drawer.busy)
+        assert checks == [True] and not drawer.check_button.isEnabled()
+        status = ServerUpdate(state="ready", message="Compatible.", installed="1.0.0", available="1.0.1",
+                              commit="b" * 40, updated_at=now)
+        wait_for(app, lambda: drawer.offer is status)
+        assert not drawer.install_button.isEnabled() and "Connected devices" in drawer.result.text()
+        sessions.pop()
+        dialog.refresh.click()
+        wait_for(app, lambda: drawer.install_button.isEnabled() and not any(
+            request.running for request in window.findChildren(Request)))
+        assert checks == [True] and "1.0.0" in drawer.versions.text() and "1.0.1" in drawer.install_button.text()
+        answers = iter([QMessageBox.StandardButton.No] + [QMessageBox.StandardButton.Yes] * 3)
+
+        def answer(_parent, _title, text, _buttons, default):
+            assert "database and documents" in text and "1.0.1" in text and default == QMessageBox.StandardButton.No
+            return next(answers)
+
+        monkeypatch.setattr(QMessageBox, "question", answer)
+        drawer.install_button.click()
+        with monkeypatch.context() as guard:
+            guard.setattr(window.stack.currentWidget(), "confirm_close", lambda: False, raising=False)
+            drawer.install_button.click()
+        assert not installs and window.isVisible()
+        drawer.install_button.click()
+        wait_for(app, lambda: warnings and drawer.install_button.isEnabled() and not dialog.busy)
+        assert warnings == ["A new session signed in."] and window.isEnabled() and window.isVisible()
+        drawer.install_button.click()
+        wait_for(app, lambda: len(installs) == 2)
+        assert window.busy and not window.isEnabled() and not dialog.timer.isActive()
+        window.check_session()
+        waiting.set()
+        wait_for(app, lambda: not window.isVisible())
+        assert installs == [("1.0.1", "b" * 40, True)] * 2
+        assert not window.session_timer.isActive() and not window.locked
+    finally:
+        waiting.set()
         close_when_idle(app, window)
 
 
@@ -707,15 +828,16 @@ def test_server_session_locks_after_the_shared_idle_timeout(app, workspace, tmp_
 
 def test_server_admin_changes_the_idle_timeout_and_gets_cleanup_reminders(app, workspace, tmp_path, monkeypatch):
     _server, client = workspace
-    shown = []
-    monkeypatch.setattr(QInputDialog, "getInt", lambda *_args: (15, True))
-    monkeypatch.setattr(QMessageBox, "information", lambda _parent, _title, text: shown.append(text))
     admin = server_shell(tmp_path, client, ADMIN_ROLE)
     office = server_shell(tmp_path, client, OFFICE_ROLE, is_admin=True)
     try:
         wait_for(app, lambda: admin.server_timeout_minutes == 60 and not admin.busy)
-        action(admin, "Session Timeout...").trigger()
-        wait_for(app, lambda: shown)
+        action(admin, "Company Settings").trigger()
+        page = admin.stack.currentWidget()
+        wait_for(app, lambda: not page.busy)
+        page.minutes.setValue(15)
+        page.save.click()
+        wait_for(app, lambda: not page.busy)
         assert admin.server_timeout_minutes == 15 and client.timeout_minutes() == 15
 
         checks = []
@@ -862,124 +984,222 @@ def test_todo_all_clear_message_and_record_permissions(app, workspace, tmp_path,
 
 def test_todo_settings_save_days_and_messages(app, workspace, tmp_path, monkeypatch):
     server, client = workspace
-    edited = []
-
-    class Edited(TodoSettingsDialog):
-        def exec(self):
-            edited.append(self)
-            assert self.days[PO].value() == 14
-            self.days[PO].setValue(21)
-            self.days[QUOTE].setValue(2)
-            self.messages.setPlainText("First\n\n  Second  ")
-            self.accept()
-            wait_for(app, lambda: not self.busy)
-            saved = self.saved
-            self.use_defaults()
-            assert self.settings() == TodoSettings()
-            return saved
-
-    monkeypatch.setattr(shell_module, "TodoSettingsDialog", Edited)
     window = shell(tmp_path, client, server)
     try:
-        action(window, "To Do Settings...").trigger()
-        wait_for(app, lambda: edited and client.todo_settings().po_days == 21)
+        action(window, "Company Settings").trigger()
+        page = window.stack.currentWidget()
+        wait_for(app, lambda: not page.busy)
+        assert page.days[PO].value() == 14
+        page.days[PO].setValue(21)
+        page.days[QUOTE].setValue(2)
+        page.todo_messages.setPlainText("First\n\n  Second  ")
+        page.save.click()
+        wait_for(app, lambda: not page.busy)
         assert client.todo_settings() == TodoSettings(21, 5, 2, ("First", "Second"))
+        page.default_days()
+        assert page.days[PO].value() == 14
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Cancel)
+        assert not window.confirm_close()
+        page.reload.click()
+        assert not page.busy and page.dirty
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Discard)
+        page.reload.click()
+        wait_for(app, lambda: not page.busy)
+        assert not page.dirty and page.days[PO].value() == 21
     finally:
-        window.close()
+        close_when_idle(app, window)
+
 
 def test_recovery_snapshot_is_created_listed_and_restored_to_a_new_database(app, workspace, tmp_path, monkeypatch):
     server, client = workspace
     shown = []
     monkeypatch.setattr(QMessageBox, "information", lambda _parent, title, text: shown.append((title, text)))
-    restores = []
-
-    def restore_first(self):
-        restores.append(self.snapshot.count())
-        self.restore()
-        wait_for(app, lambda: self.restored is not None)
-        return 1
-
-    monkeypatch.setattr(HostSnapshotsDialog, "exec", restore_first)
+    original = database.get_database_path()
     window = shell(tmp_path, client, server)
+    window.resize(1000, 600)
+    window.show()
     try:
-        action(window, "Browse and Restore Host Snapshots...").trigger()
-        wait_for(app, lambda: shown)
-        assert shown.pop() == ("Recovery Snapshots", "No snapshots are available on the API host.")
-        action(window, "Create Recovery Snapshot Now").trigger()
-        wait_for(app, lambda: shown)
+        window.navigation.buttons["database_backups"].click()
+        page = window.stack.currentWidget()
+        assert isinstance(page, DatabaseBackupsPage)
+        wait_for(app, lambda: not page.busy)
+        assert page.location.isReadOnly() and page.location.text() == str(original)
+        assert page.minimumSizeHint().width() <= page.width()
+        assert not page.restore_button.isEnabled() and "No recovery snapshots" in page.list_notice.text()
+        page.create_button.click()
+        wait_for(app, lambda: not page.busy)
+        snapshot, = RemoteBackups(client).snapshots()
+        assert snapshot in page.snapshot_notice.text()
+        assert page.snapshots.currentItem().text(1) == snapshot
+        stamp = datetime.strptime(snapshot, "%Y%m%d-%H%M%S-%f")
+        assert page.snapshots.currentItem().text(0) == f"{stamp:%Y-%m-%d %H:%M:%S}"
+        assert page.snapshots.horizontalScrollBar().maximum() == 0
+        page.restore_button.click()
+        wait_for(app, lambda: not page.busy)
         title, text = shown.pop()
-        assert title == "Recovery Snapshot Created" and text.startswith("Recovery snapshot saved on the API host:")
-        action(window, "Browse and Restore Host Snapshots...").trigger()
-        wait_for(app, lambda: shown)
-        title, text = shown.pop()
-        assert restores == [1] and title == "Database Restored"
+        assert title == "Database Restored"
         # The host names the new database; it sits beside the original.
-        restored = database.get_database_path().parent / text.splitlines()[1]
-        assert restored.is_file() and restored != database.get_database_path()
+        restored = original.parent / text.splitlines()[1]
+        assert restored.is_file() and restored != original == database.get_database_path()
+        assert page.isVisible() and RemoteBackups(client).snapshots() == [snapshot]
     finally:
-        window.close()
+        close_when_idle(app, window)
 
 
-def test_backup_settings_save_retention_and_clean_up(app, workspace, tmp_path, monkeypatch):
+def test_snapshot_failure_keeps_the_full_path_available_on_a_compact_screen(app, workspace, tmp_path, monkeypatch):
     server, client = workspace
-    shown = []
-    monkeypatch.setattr(QMessageBox, "information", lambda _parent, _title, text: shown.append(text))
-    edited = []
+    window = shell(tmp_path, client, server)
+    window.resize(1000, 600)
+    window.show()
+    path = tmp_path.joinpath(*(["workshop"] * 14), "workspace_backups")
 
-    class Edited(BackupSettingsDialog):
-        def exec(self):
-            edited.append(self)
-            assert self.enabled.isChecked() and self.hours.maximum() == 720
-            self.hours.setValue(12)
-            self.monthly.setChecked(False)
-            self.save(cleanup=True)
-            wait_for(app, lambda: not self.busy)
-            assert shown == ["Removed 0 old backups from the primary folder (mirrors pruned with the same rules)."]
-            self.weeks.setValue(8)
-            self.accept()
-            wait_for(app, lambda: not self.busy)
-            return 1
+    def denied(*, automatic):
+        raise ApiError(f"Permission denied: {path}")
 
-    monkeypatch.setattr(shell_module, "BackupSettingsDialog", Edited)
+    try:
+        window.open_module("database_backups")
+        page = window.stack.currentWidget()
+        wait_for(app, lambda: not page.busy)
+        monkeypatch.setattr(page.backups, "snapshot", denied)
+        page.create_button.click()
+        wait_for(app, lambda: not page.busy)
+        assert str(path) in page.snapshot_notice.toolTip()
+        assert page.minimumSizeHint().width() <= page.width()
+        monkeypatch.setattr(page.backups, "snapshot", lambda *, automatic: None)
+        page.create_button.click()
+        wait_for(app, lambda: not page.busy)
+        assert "did not confirm" in page.snapshot_notice.text() and not page.restore_button.isEnabled()
+    finally:
+        close_when_idle(app, window)
+
+
+def test_local_employee_keeps_snapshot_access_but_not_settings(app, workspace, tmp_path, monkeypatch):
+    server, client = workspace
+    access = Access(permissions=frozenset({"part_builder"}))
+    window = MasterQtShell(session=WorkspaceSession(client, access, "Test", local_server=server))
+    try:
+        assert "IT & Systems" not in window.navigation.groups
+        action(window, "Database & Backups").trigger()
+        page = window.stack.currentWidget()
+        wait_for(app, lambda: not page.busy)
+        assert page.settings is None and page.tabs.count() == 1
+        page.create_button.click()
+        wait_for(app, lambda: not page.busy)
+        assert page.restore_button.isEnabled()
+
+        def unavailable():
+            raise ApiError("Snapshot list unavailable")
+
+        monkeypatch.setattr(page.backups, "snapshots", unavailable)
+        page.refresh_button.click()
+        wait_for(app, lambda: not page.busy)
+        assert "Snapshot list unavailable" in page.list_notice.text()
+        assert not page.restore_button.isEnabled() and not page.snapshots.topLevelItemCount()
+    finally:
+        close_when_idle(app, window)
+
+
+def test_backup_settings_keep_edits_save_retention_and_confirm_cleanup(app, workspace, tmp_path, monkeypatch):
+    server, client = workspace
+    expired = tmp_path / "workspace_backups" / "19990101-000000-000000"
+    expired.mkdir(parents=True)
+    window = shell(tmp_path, client, server)
+    window.resize(1000, 600)
+    window.show()
+    try:
+        action(window, "Database & Backups").trigger()
+        page = window.stack.currentWidget()
+        wait_for(app, lambda: not page.busy)
+        assert page.snapshots.topLevelItemCount() == 1
+        page.tabs.setCurrentWidget(page.settings)
+        wait_for(app, lambda: not page.busy)
+        assert page.enabled.isChecked() and page.hours.maximum() == 720
+        assert page.settings.horizontalScrollBar().maximum() == 0 and not page.save.isEnabled()
+        page.hours.setValue(12)
+        page.monthly.setChecked(False)
+        window.go_back()
+        monkeypatch.setattr(QMessageBox, "warning", lambda *_args: QMessageBox.StandardButton.Cancel)
+        assert not window.confirm_close()
+        window.go_forward()
+        assert page is window.stack.currentWidget() and page.tabs.currentWidget() is page.settings
+        page.reload.click()
+        assert page.dirty and not page.busy and page.hours.value() == 12
+        monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.No)
+        page.cleanup_button.click()
+        assert expired.exists() and page.dirty and not page.busy
+        monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+        page.cleanup_button.click()
+        wait_for(app, lambda: not page.busy)
+        assert "Removed 1 old backup" in page.notice.text() and not expired.exists()
+        assert not page.dirty
+        page.weeks.setValue(7)
+        page.weeks.setFocus()
+        QTest.keyClick(page.weeks, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+        wait_for(app, lambda: not page.busy)
+        assert not page.dirty and page.isVisible()
+        page.tabs.setCurrentWidget(page.snapshot_tab)
+        wait_for(app, lambda: not page.busy)
+        assert not page.snapshots.topLevelItemCount() and not page.restore_button.isEnabled()
+    finally:
+        close_when_idle(app, window)
+    policy = RemoteBackups(client).policy()
+    assert (policy.keep_all_hours, policy.keep_weekly_weeks, policy.keep_monthly) == (12, 7, False)
+
+
+def test_backup_settings_failed_reads_and_writes_do_not_replace_saved_policy(app, workspace, tmp_path, monkeypatch):
+    server, client = workspace
     window = shell(tmp_path, client, server)
     try:
-        action(window, "Backup Settings...").trigger()
-        wait_for(app, lambda: edited and not edited[0].isVisible() and not window.busy)
+        window.navigation.buttons["database_backups"].click()
+        page = window.stack.currentWidget()
+        wait_for(app, lambda: not page.busy)
+
+        def unavailable(*_args, **_kwargs):
+            raise ApiError("Host unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(page.backups, "policy", unavailable)
+            page.tabs.setCurrentWidget(page.settings)
+            wait_for(app, lambda: not page.busy)
+        assert "Host unavailable" in page.notice.text()
+        assert not page.save.isEnabled() and not page.cleanup_button.isEnabled() and not page.enabled.isEnabled()
+        page.reload.click()
+        wait_for(app, lambda: not page.busy)
+        before = page.hours.value()
+        page.hours.setValue(12)
+        monkeypatch.setattr(page.backups, "save", unavailable)
+        page.save.click()
+        wait_for(app, lambda: not page.busy)
+        assert "Host unavailable" in page.notice.text() and page.save.isEnabled()
+        assert page.dirty and page.hours.value() == 12
+        monkeypatch.setattr(QMessageBox, "warning", lambda *_args: QMessageBox.StandardButton.Discard)
+        page.reload.click()
+        wait_for(app, lambda: not page.busy)
+        assert not page.dirty and page.hours.value() == before
     finally:
-        window.close()
-    policy = RemoteBackups(client).policy()
-    assert (policy.keep_all_hours, policy.keep_weekly_weeks, policy.keep_monthly) == (12, 8, False)
+        close_when_idle(app, window)
 
-    managed = BackupSettingsDialog(None, RemoteBackups(client), None)
-    assert not hasattr(managed, "enabled")  # PostgreSQL: the server owns backups
-    managed.accept()
-    assert managed.result() == QDialog.DialogCode.Accepted
 
-def test_margin_colors_validate_save_and_recolor_open_screens(app, workspace, tmp_path, monkeypatch):
+def test_margin_colors_validate_save_and_recolor_open_screens(app, workspace, tmp_path):
     server, client = workspace
-    edited = []
-
-    class Edited(MarginColorsDialog):
-        def exec(self):
-            edited.append(self)
-            assert [chip.text() for chip in self.chips] == ["< 25%", "25-50%", "> 50%"]
-            self.red.setValue(30)
-            self.green.setValue(20)
-            assert self.problem.text() == "Green above must be higher than Red below."
-            self.green.setValue(62.5)
-            assert self.problem.text() == "" and [chip.text() for chip in self.chips] == ["< 30%", "30-62.5%", "> 62.5%"]
-            self.accept()
-            wait_for(app, lambda: not self.busy)
-            return 1
-
-    monkeypatch.setattr(shell_module, "MarginColorsDialog", Edited)
     window = shell(tmp_path, client, server)
     try:
         window.open_module("quote_builder")
         quotes = window.pages["quote_builder"]
         wait_for(app, lambda: not quotes.busy)
-        action(window, "Margin Colors...").trigger()
-        wait_for(app, lambda: edited and edited[0].saved is not None and not window.busy)
+        action(window, "Company Settings").trigger()
+        page = window.stack.currentWidget()
+        wait_for(app, lambda: not page.busy)
+        margins = page.margins
+        assert [chip.text() for chip in margins.chips] == ["< 25%", "25-50%", "> 50%"]
+        margins.red.setValue(30)
+        margins.green.setValue(20)
+        assert margins.problem.text() == "Green above must be higher than Red below."
+        margins.green.setValue(62.5)
+        assert margins.problem.text() == ""
+        assert [chip.text() for chip in margins.chips] == ["< 30%", "30-62.5%", "> 62.5%"]
+        page.save.click()
+        wait_for(app, lambda: not page.busy)
         expected = MarginLimits(Decimal("0.3"), Decimal("0.625"))
         assert client.crystal_ball_margin_limits() == expected
         assert quotes.margin_limits == expected

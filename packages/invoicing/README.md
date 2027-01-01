@@ -140,7 +140,7 @@ module's schema follows.
   In **Color** mode the customer heading uses the shared Company Color (red by default);
   the black detail table shows **PART#, QTY, PO#, DUE DATE**, with the original-color
   Company Profile logo below. **Monochrome** mode uses black text/grid and a grayscale
-  logo. Choose the mode in **Database > Company Profile > Packing labels**; it is shared
+  logo. Choose the mode in **Company Settings > Company Profile > Packing labels** in Qt; it is shared
   through the database and applies to generated PDFs, PNGs and their Downloads copies.
   Other reports and stored logo bytes are unchanged. Existing files must be regenerated.
   QL-800/DK-2251 cannot reproduce arbitrary company colors; the driver controls black/red

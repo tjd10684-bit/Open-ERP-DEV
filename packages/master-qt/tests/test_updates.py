@@ -5,6 +5,7 @@ import time
 from concurrent.futures import Future
 from contextlib import closing
 from dataclasses import replace
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
@@ -15,7 +16,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
-from erp_api.compatibility import FIRST_CONTRACT
+from erp_api.compatibility import CONTRACT, FIRST_CONTRACT, ServerContract
 from master_front_end import __version__
 from master_front_end import updates as releases
 from master_front_end.diagnostics import logger as application_log
@@ -104,6 +105,48 @@ def test_manual_check_reports_current_version_and_failures(app, window, messages
     wait_for(app, lambda: not checker.running)
     assert messages[-1][0] == "warning" and "Could not check for updates:\noffline" in messages[-1][2]
     checker.stop()
+
+
+@pytest.mark.parametrize("sign_in", ["while_checking", "after_decline", "after_held"])
+def test_sign_in_keeps_one_desktop_check_and_still_scans_modules(
+        app, window, messages, monkeypatch, sign_in):
+    latest = replace(release(NEWER), contract=CONTRACT + 2)
+    accepted = replace(release("98.0.0"), contract=CONTRACT + 1)
+    current = replace(release("97.0.0"), contract=CONTRACT)
+    published = [latest, accepted] if sign_in == "after_held" else [latest, accepted, current]
+    allow_download = Event()
+    fetch = Mock(side_effect=lambda: published if allow_download.wait(10) else [])
+    monkeypatch.setattr(updates, "fetch_releases", fetch)
+    local_fetch = Mock(return_value=latest)
+    monkeypatch.setattr(updates, "fetch_latest_release", local_fetch)
+    monkeypatch.setattr(updates, "STARTUP_DELAY_MS", 0)
+    asked = answer(monkeypatch, False)
+    chooser = UpdateChecker(window)
+    chooser.check(before_sign_in=lambda: None)
+    if sign_in != "while_checking":
+        allow_download.set()
+        wait_for(app, lambda: not chooser.running)
+        assert len(asked) == (1 if sign_in == "after_decline" else 0)
+    chooser.stop()
+
+    modules = QtModuleUpdates()
+    scan = Mock(return_value=ModuleScan((), (), 1))
+    monkeypatch.setattr(modules, "scan", scan)
+    server = None if sign_in == "after_held" else lambda: ServerContract(CONTRACT + 1, CONTRACT)
+    connected = UpdateChecker(window, module_updates=modules, server=server)
+    connected.schedule_startup(chooser)
+    if sign_in == "while_checking":
+        wait_for(app, lambda: connected.running)
+        allow_download.set()
+    wait_for(app, lambda: not connected.startup_timer.isActive() and not connected.running)
+    expected = {"while_checking": accepted, "after_decline": current, "after_held": latest}[sign_in]
+    assert len(asked) == 1 and f"Open ERP {expected.version} has been released." in asked[0]
+    connected.check()
+    assert not connected.running and not messages
+    scan.assert_called_once_with()
+    fetch.assert_called_once_with()
+    local_fetch.assert_not_called()
+    connected.stop()
 
 
 def test_accepted_update_retries_interruption_then_checks_close_before_starting_setup(

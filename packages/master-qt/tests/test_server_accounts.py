@@ -218,10 +218,40 @@ def test_it_only_sign_in_opens_server_accounts_without_business_modules(app, ser
         assert window.navigation.groups["IT & Systems"].expanded
         assert window.stack.currentWidget() is not None and not window.modules
         assert not window.open_module("finance") and not window.open_module("employee_registry")
+        assert not window.open_module("document_management")
         assert not window.back_action.isEnabled() and window.todo_action is None
-        assert "backup_status" not in window.navigation.buttons  # SQLite server
         window.navigation.buttons["server_accounts"].click()
         assert opened == [(False, {"owner", "technician (you)"})]
+        home = window.stack.currentWidget()
+        window.navigation.buttons["database_backups"].click()
+        backups = window.stack.currentWidget()
+        assert backups.snapshots is None  # Never list or restore server files on the desktop.
+        assert backups.location.isReadOnly() and backups.location.text() == session.label
+        if session.server_session.backend == "postgresql":
+            assert backups.settings is None and backups.tabs.currentWidget() is window.backup_status
+            wait_idle(app, window.backup_status)
+        else:
+            assert window.backup_status is None
+            backups.tabs.setCurrentWidget(backups.settings)
+            wait_idle(app, backups)
+            assert backups.policy is not None and backups.cleanup_button.isEnabled()
+        backups.tabs.setCurrentWidget(backups.snapshot_tab)
+        backups.create_button.click()
+        wait_idle(app, backups)
+        assert backups.snapshot_notice.text().startswith("Snapshot saved:")
+        window.go_back()
+        assert window.stack.currentWidget() is home
+        window.navigation.buttons["company_settings"].click()
+        settings = window.stack.currentWidget()
+        wait_idle(app, settings)
+        assert settings.tabs.count() == 1 and settings.profile.isEnabled()
+        assert not settings.problem.text()
+        settings.profile.name.setText("Training shop")
+        settings.save.click()
+        wait_idle(app, settings)
+        assert owner.company_profile().name == "Training shop" and owner.timeout_minutes() == 17
+        window.go_back()
+        assert window.stack.currentWidget() is home
     finally:
         window.close()
         session.close()

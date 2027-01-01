@@ -3,16 +3,12 @@
 from math import isfinite
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QPlainTextEdit, QTreeWidgetItem, QVBoxLayout, QWidget,
-)
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QTreeWidgetItem, QVBoxLayout, QWidget
 
-from erp_api.client import ApiClient
 from part_builder.part_model import ASSEMBLY_PRICING_POLICIES
 from quote_builder.quote_model import MARKUP_REFERENCE_PERCENTAGES, QuantityTier, Quote
 
-from .requests import RequestOwner
-from .widgets import RecordPicker, hint, tree, warning_label
+from .widgets import RecordPicker, hint, tree
 
 
 def rounding_increment(value: str | float) -> float:
@@ -24,57 +20,6 @@ def rounding_increment(value: str | float) -> float:
     if not isfinite(amount) or amount < .01:
         raise ValueError(message)
     return amount
-
-
-class QuoteSettingsDialog(RequestOwner, QDialog):
-    def __init__(self, parent: QWidget, client: ApiClient, increment: float, messages: tuple[str, ...]) -> None:
-        super().__init__(parent)
-        self.client = client
-        self.increment = increment
-        self.setWindowTitle("Quote Builder Settings")
-        self.resize(570, 420)
-        layout = QVBoxLayout(self)
-        layout.addWidget(hint("These settings apply to the whole workspace. Saved quote lines keep their prices."))
-        form = QFormLayout()
-        self.rounding = QLineEdit(str(increment))
-        form.addRow("Price Each rounding increment ($)", self.rounding)
-        layout.addLayout(form)
-        layout.addWidget(hint("Prices round up to the next multiple of this amount, for example 0.25 or 0.50."))
-        layout.addWidget(hint("Quote closing messages: one per line. Each PDF uses one at random. Clear for none."))
-        self.messages = QPlainTextEdit("\n".join(messages))
-        self.messages.setAccessibleName("Quote closing messages")
-        layout.addWidget(self.messages, 1)
-        self.error = warning_label()
-        layout.addWidget(self.error)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def accept(self) -> None:
-        if self.busy:
-            return
-        try:
-            increment = rounding_increment(self.rounding.text())
-        except ValueError as error:
-            self.error.setText(str(error))
-            self.rounding.setFocus()
-            return
-        messages = self.messages.toPlainText()
-
-        def saved(_result: None) -> None:
-            self.increment = increment
-            QDialog.accept(self)
-
-        self.error.clear()
-        self.launch(
-            lambda: self.client.save_quote_settings(increment, messages), saved,
-            lambda error: self.error.setText(str(error)), freeze=True,
-        )
-
-    def reject(self) -> None:
-        if not self.busy:
-            super().reject()
 
 
 def choose_markup(parent: QWidget, quote: Quote, index: int, increment: float) -> float | None:

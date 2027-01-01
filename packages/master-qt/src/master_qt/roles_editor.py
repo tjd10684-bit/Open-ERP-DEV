@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget, QListWidgetItem,
+    QAbstractItemView, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -20,12 +20,6 @@ from .widgets import hint, tree
 
 CUSTOM_ROLE = "A role made for this shop."
 CHANGED_TEMPLATE = "Changed from the template."
-
-
-def one_line_hint(text: str) -> QLabel:
-    label = hint(text)
-    label.setWordWrap(False)
-    return label
 
 
 def permission_tree(permissions: list[tuple[str, str]], columns: tuple[tuple[str, str, int], ...],
@@ -151,8 +145,7 @@ class RolesEditor(QWidget):
         actions = QHBoxLayout()
         for text, included in (("Include", True), ("Exclude", False)):
             actions.addWidget(self._button(text, lambda value=included: self.set_role_permissions(value)))
-        actions.addWidget(one_line_hint("Double-click a row to switch it."))
-        actions.addStretch(1)
+        actions.addWidget(hint("Double-click a row to switch it."), 1)
         layout.addLayout(actions, 2, 1, Qt.AlignmentFlag.AlignTop)
         layout.setColumnStretch(1, 1)
         self.load_roles()

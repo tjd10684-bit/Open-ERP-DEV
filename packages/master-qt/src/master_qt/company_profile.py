@@ -1,4 +1,4 @@
-"""Database > Company Profile: report branding and the application window icon, saved through the API."""
+"""Company Settings: the shared profile, report branding and application window icon."""
 
 from __future__ import annotations
 
@@ -10,29 +10,24 @@ from PIL import Image
 from PySide6.QtCore import QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QMouseEvent, QPainter, QPaintEvent, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout,
-    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+    QApplication, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout, QGridLayout,
+    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QSlider, QVBoxLayout, QWidget,
 )
 
-from erp_api.client import ApiClient
 from master_front_end.application_icon import DEFAULT_ICON
 from master_front_end.icon_crop_dialog import crop_application_icon, load_icon_source
 from qms_common.company_profile import (
     APPLICATION_ICON_SIZE, CompanyProfile, logo_kind, read_logo_file, validate_application_icon,
 )
 
-from .requests import RequestOwner
+from .flow_layout import ColumnsLayout
 from .user_guide import show_user_guide
 from .widgets import hint
 
 logger = logging.getLogger(__name__)
 LOGO_HELP_TOPIC = "COMPANY LOGO: CHOOSING AN IMAGE"
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg);;All files (*.*)"
-INTRO = (
-    "Company details and logo are printed on quotes, invoices, job travelers and inspection reports. "
-    "The optional application icon is separate. Saved in the database and shared by every computer."
-)
 
 
 def pixmap(image: Image.Image) -> QPixmap:
@@ -220,35 +215,37 @@ class IconCropDialog(QDialog):
         self.accept()
 
 
-class CompanyProfileDialog(RequestOwner, QDialog):
-    def __init__(self, parent: QWidget, client: ApiClient, profile: CompanyProfile) -> None:
-        super().__init__(parent)
-        self.client = client
-        self.logo = profile.logo
-        self.icon_data = profile.application_icon
-        self.saved = False
-        self.setWindowTitle("Company Profile")
-        self.resize(620, 680)
-        outer = QVBoxLayout(self)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        body = QWidget()
-        form = QFormLayout(body)
-        form.addRow(hint(INTRO))
-        self.name = QLineEdit(profile.name)
+class CompanyProfileForm(QWidget):
+    changed = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        columns = ColumnsLayout(self)
+        details = QGroupBox("Company details")
+        columns.addWidget(details)
+        form = QFormLayout(details)
+        form.setContentsMargins(12, 18, 12, 12)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.name = QLineEdit()
         form.addRow("Company Name", self.name)
-        self.address = QPlainTextEdit(profile.address)
+        self.address = QPlainTextEdit()
         self.address.setAccessibleName("Mailing Address")
         self.address.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.address.setFixedHeight(self.address.fontMetrics().lineSpacing() * 4 + 12)
         form.addRow("Mailing Address", self.address)
-        self.phone = QLineEdit(profile.phone)
+        self.phone = QLineEdit()
         form.addRow("Main Phone", self.phone)
-        self.email = QLineEdit(profile.email)
+        self.email = QLineEdit()
         form.addRow("Email", self.email)
+        form.addRow(hint("Quotes use the mailing address and main phone above, plus the salesperson's "
+                         "name, cell phone and work email."))
 
-        self.logo_label = QLabel("Logo")
+        branding = QGroupBox("Report branding")
+        columns.addWidget(branding)
+        brand = QVBoxLayout(branding)
+        brand.setContentsMargins(12, 18, 12, 12)
+        self.logo_label = QLabel("Company logo")
+        brand.addWidget(self.logo_label)
         logo_row = QWidget()
         logo_layout = QHBoxLayout(logo_row)
         logo_layout.setContentsMargins(0, 0, 0, 0)
@@ -260,50 +257,56 @@ class CompanyProfileDialog(RequestOwner, QDialog):
         logo_text.addWidget(self.logo_status, 0, Qt.AlignmentFlag.AlignHCenter)
         logo_layout.addLayout(logo_text)
         logo_layout.addStretch(1)
-        choose_logo = QPushButton("Choose...")
+        choose_logo = QPushButton("Choose logo...")
         choose_logo.clicked.connect(self.choose_logo)
         clear_logo = QPushButton("Clear")
         clear_logo.clicked.connect(self.clear_logo)
-        logo_layout.addWidget(choose_logo, 0, Qt.AlignmentFlag.AlignTop)
-        logo_layout.addWidget(clear_logo, 0, Qt.AlignmentFlag.AlignTop)
+        logo_buttons = QVBoxLayout()
+        logo_buttons.addWidget(choose_logo)
+        logo_buttons.addWidget(clear_logo)
+        logo_buttons.addStretch()
+        logo_layout.addLayout(logo_buttons)
         for widget in (self.logo_label, logo_row):
             widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             widget.customContextMenuRequested.connect(
                 lambda point, source=widget: self.logo_menu().exec(source.mapToGlobal(point))
             )
         logo_row.setToolTip("Right-click for help choosing a logo.")
-        form.addRow(self.logo_label, logo_row)
+        brand.addWidget(logo_row)
 
-        color_box = QWidget()
-        color_layout = QVBoxLayout(color_box)
-        color_layout.setContentsMargins(0, 0, 0, 0)
+        brand.addWidget(QLabel("Company color"))
         self.color_sample = QLabel("Sample Report Header")
         self.color_sample.setObjectName("companyColorSample")
-        color_layout.addWidget(self.color_sample)
+        brand.addWidget(self.color_sample)
         color_controls = QHBoxLayout()
         self.color_value = QLabel()
         color_controls.addWidget(self.color_value)
         color_controls.addStretch(1)
+        for color in ("#19496C", "#00786F", "#D71920", "#FFDD68", "#E7EDF4"):
+            button = QPushButton()
+            button.setFixedSize(24, 24)
+            button.setAccessibleName(f"Use {color}")
+            button.setToolTip(color)
+            button.setStyleSheet(f"background: {color}; padding: 0;")
+            button.clicked.connect(lambda _checked=False, value=color: self.set_color(value))
+            color_controls.addWidget(button)
         choose_color = QPushButton("Choose...")
         choose_color.clicked.connect(self.choose_color)
         color_controls.addWidget(choose_color)
-        color_layout.addLayout(color_controls)
-        color_layout.addWidget(hint("Accent bars and table headers; inspection status colors stay unchanged."))
-        form.addRow("Company Color", color_box)
+        brand.addLayout(color_controls)
+        brand.addWidget(hint("Accent bars and table headers; inspection status colors stay unchanged."))
         self.packing = QComboBox()
         self.packing.setAccessibleName("Packing labels")
         self.packing.addItems(("Color", "Monochrome"))
-        self.packing.setCurrentText(profile.packing_label_mode)
-        packing_box = QWidget()
-        packing_layout = QVBoxLayout(packing_box)
-        packing_layout.setContentsMargins(0, 0, 0, 0)
-        packing_layout.addWidget(self.packing, 0, Qt.AlignmentFlag.AlignLeft)
-        packing_layout.addWidget(hint("Monochrome uses black text and a grayscale logo. Shared by this database."))
-        form.addRow("Packing labels", packing_box)
+        packing = QFormLayout()
+        packing.addRow("Packing labels", self.packing)
+        brand.addLayout(packing)
+        brand.addWidget(hint("Monochrome uses black text and a grayscale logo on packing labels only."))
+        brand.addStretch()
 
-        icon_box = QWidget()
+        icon_box = QGroupBox("Application icon")
         icon_layout = QGridLayout(icon_box)
-        icon_layout.setContentsMargins(0, 8, 0, 0)
+        icon_layout.setContentsMargins(12, 18, 12, 12)
         self.icon_preview = QLabel()
         self.icon_preview.setFixedSize(64, 64)
         self.icon_status = QLabel()
@@ -324,17 +327,24 @@ class CompanyProfileDialog(RequestOwner, QDialog):
             "PNG/JPEG up to 5 MB. Crop and preview before saving; 256 pixels or larger is best.\n"
             "Shared by this database. Changes app windows and dialogs, not installed shortcuts or reports."
         ), 2, 0, 1, 3)
-        form.addRow("Application icon", icon_box)
-        scroll.setWidget(body)
-        outer.addWidget(scroll, 1)
-        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        self.buttons.accepted.connect(self.accept)
-        self.buttons.rejected.connect(self.reject)
-        outer.addWidget(self.buttons)
+        form.addRow(icon_box)
+        self.set_profile(CompanyProfile())
+        for entry in (self.name, self.phone, self.email):
+            entry.textChanged.connect(self.changed)
+        self.address.textChanged.connect(self.changed)
+        self.packing.currentIndexChanged.connect(self.changed)
+
+    def set_profile(self, profile: CompanyProfile) -> None:
+        self.name.setText(profile.name)
+        self.address.setPlainText(profile.address)
+        self.phone.setText(profile.phone)
+        self.email.setText(profile.email)
+        self.logo = profile.logo
+        self.icon_data = profile.application_icon
+        self.packing.setCurrentText(profile.packing_label_mode)
         self.set_color(profile.report_color)
         self.show_logo()
         self.show_icon()
-        self.name.setFocus()
 
     def logo_menu(self) -> QMenu:
         menu = QMenu(self)
@@ -356,10 +366,12 @@ class CompanyProfileDialog(RequestOwner, QDialog):
                 self.logo_status.setText("Logo preview unavailable")
                 QMessageBox.critical(self, "Company Logo", f"Could not preview the saved logo:\n{error}")
         self.use_logo_button.setEnabled(bool(self.logo))
+        self.changed.emit()
 
     def show_icon(self) -> None:
         self.icon_status.setText("Custom icon" if self.icon_data else "Default Open ERP icon")
         self.icon_preview.setPixmap(application_icon(self.icon_data).pixmap(64, 64) if self.icon_data else QPixmap())
+        self.changed.emit()
 
     def set_logo_file(self, path: str | Path) -> bool:
         try:
@@ -422,11 +434,17 @@ class CompanyProfileDialog(RequestOwner, QDialog):
         self.color_value.setText(color)
         text = CompanyProfile(report_color=color).header_text_color
         self.color_sample.setStyleSheet(f"background: {color}; color: {text}; padding: 6px 8px;")
+        self.changed.emit()
 
     def choose_color(self) -> None:
-        chosen = QColorDialog.getColor(QColor(self.color_value.text()), self, "Company Color")
-        if chosen.isValid():
-            self.set_color(chosen.name())
+        original = self.color_value.text()
+        picker = QColorDialog(QColor(original), self)
+        picker.setWindowTitle("Company Color")
+        picker.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog)
+        picker.currentColorChanged.connect(lambda color: self.set_color(color.name()))
+        if not picker.exec():
+            self.set_color(original)
+        picker.deleteLater()
 
     def profile(self) -> CompanyProfile:
         return CompanyProfile(
@@ -434,26 +452,3 @@ class CompanyProfileDialog(RequestOwner, QDialog):
             email=self.email.text(), logo=self.logo, report_color=self.color_value.text(),
             packing_label_mode=self.packing.currentText(), application_icon=self.icon_data,
         )
-
-    def accept(self) -> None:
-        if self.busy:
-            return
-        profile = self.profile()
-
-        def saved(_result: None) -> None:
-            self.saved = True
-            if not apply_window_icon(profile.application_icon):
-                QMessageBox.warning(
-                    self, "Company Profile", "The profile was saved, but its window icon could not be applied. "
-                    "Check the application log and try reopening Open ERP.",
-                )
-            QDialog.accept(self)
-
-        def failed(error: Exception) -> None:
-            QMessageBox.critical(self, "Company Profile", f"Could not save the company profile:\n{error}")
-
-        self.launch(lambda: self.client.save_company_profile(profile), saved, failed, freeze=True)
-
-    def reject(self) -> None:
-        if not self.busy:
-            super().reject()

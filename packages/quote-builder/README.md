@@ -94,7 +94,7 @@ module's schema should follow as persistence is built out.
   policy does. Each tier row is shaded red below the shop's **Red below** limit, green above its
   **Green above** limit, and yellow from one to the other (defaults 25% and 50%) - the same bands
   as Crystal Ball's Pricing tab (both use `quote_builder.margin`). Administrators change the two
-  limits for everyone under **Database > Margin Colors...** in the Open ERP shell; the colors
+  limits under **Company Settings > Business Defaults > Margin Colors** in Qt; the colors
   themselves are fixed. No CPI adjustment is applied. The column stays blank while a tier has no
   price.
 - **Markup Reference...** - displays the workbook's value-add markup ladder (10%-100% in 5%
@@ -110,7 +110,8 @@ module's schema should follow as persistence is built out.
   not per quote - customers who want finer or coarser pricing precision (e.g. $0.25 or $1.00)
   change it once. It must be at least $0.01. Changing it only affects prices calculated from then on; already-frozen Quote
   Lines never recalculate (see below).
-  The same dialog offers **Quote Closing Messages**, prefilled with the original 15
+  In Qt, **Settings...** opens **Company Settings > Business Defaults**. The **Messages**
+  tab offers **Quote closing messages**, prefilled with the original 15
   messages. Edit one message per line, then Save; blank lines are ignored. Clear the
   list and Save to omit the closing entirely. These settings belong to the selected
   database and are included in readable exports and recovery (schema v10).

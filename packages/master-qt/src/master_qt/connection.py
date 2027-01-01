@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass
+from http.client import HTTPException
 import logging
 import sqlite3
 from pathlib import Path
@@ -27,7 +28,7 @@ from master_front_end.workspace_connection import ServerProfiles, ServerSession,
 from master_front_end.workspace_startup import LocalApiStartupError, start_local_api
 from qms_common import sync_guard
 from qms_common.database import (
-    DatabaseRegistry, RetiredWorkspace, configure_database, create_database_file, require_active_workspace,
+    DatabaseError, DatabaseRegistry, RetiredWorkspace, configure_database, create_database_file, require_active_workspace,
 )
 from qms_common.database_picker import check_database
 from qms_common.session_core import server_draft_folder, use_draft_folder
@@ -271,6 +272,9 @@ class WorkspaceDialog(RequestOwner, QDialog):
         self.progress_timer.timeout.connect(self._show_progress)
         self.registry = DatabaseRegistry()
         self.profiles = ServerProfiles()
+        self._update_server = ""
+        self.update_checker = self._make_update_checker()
+        self.finished.connect(lambda: self.update_checker.stop())
         layout = QVBoxLayout(self)
         self.title = QLabel("Choose an Open ERP workspace")
         self.title.setObjectName("pageTitle")
@@ -278,6 +282,11 @@ class WorkspaceDialog(RequestOwner, QDialog):
         self.title.setWordWrap(True)
         heading = QHBoxLayout()
         heading.addWidget(self.title, 1)
+        self.updates = QPushButton("Check for Updates...")
+        self.updates.setAutoDefault(False)
+        self.updates.setToolTip("Check for a published Windows app update without signing in.")
+        self.updates.clicked.connect(lambda: self.check_updates(manual=True))
+        heading.addWidget(self.updates)
         self.troubleshoot = QPushButton("Troubleshoot...")
         self.troubleshoot.clicked.connect(self.show_diagnostics)
         heading.addWidget(self.troubleshoot)
@@ -369,6 +378,8 @@ class WorkspaceDialog(RequestOwner, QDialog):
         buttons.addWidget(self.cancel)
         layout.addLayout(buttons)
         self.tabs.currentChanged.connect(self._tab_changed)
+        self.tabs.currentChanged.connect(self._update_target_changed)
+        self.url.currentTextChanged.connect(self._update_target_changed)
         for field in (self.employee, self.username, self.password):
             field.returnPressed.connect(self.connect)
         try:
@@ -387,16 +398,49 @@ class WorkspaceDialog(RequestOwner, QDialog):
 
     def _set_busy(self, busy: bool) -> None:
         for widget in (self.tabs, self.open_button, self.recover_button, self.open_existing, self.code_button,
-                       self.troubleshoot):
+                       self.troubleshoot, self.updates):
             widget.setEnabled(not busy)
         if not busy:
             self.progress_timer.stop()
             self.title.setText("Choose an Open ERP workspace")
             self.copy_progress.hide()
             self.troubleshoot.show()
+            self.updates.show()
             self.steps.hide()
             self.tabs.show()
             self.cancel.setEnabled(True)
+
+    def _make_update_checker(self) -> UpdateChecker:
+        return UpdateChecker(self, lambda: not self.busy, self.reject, can_prompt=lambda: not self.busy,
+                             startup_check=self.check_updates)
+
+    def _update_target_changed(self) -> None:
+        # A result for a different server must not turn into an install prompt here.
+        previous = self.update_checker
+        if previous.running:
+            previous.stop()
+            self.update_checker = self._make_update_checker()
+            self.update_checker.schedule_startup(previous)
+
+    def check_updates(self, *, manual: bool = False) -> None:
+        url = self.url.currentText().strip() if self.tabs.currentIndex() == 1 else ""
+        # Never contact a partially typed address on a timer or read Qt fields on the worker.
+        selected = url if manual or self.url.findText(url) >= 0 else ""
+        if selected != self._update_server:
+            self._update_target_changed()
+            self._update_server = selected
+        profiles = self.profiles
+
+        def compatibility() -> ServerContract | None:
+            if selected:
+                try:
+                    client = ApiClient.for_server(selected, authority=profiles.authority(selected), timeout=3)
+                    return client.compatibility()
+                except (DatabaseError, HTTPException, OSError, ValueError) as error:
+                    logger.warning("Cannot check the server version before sign-in: %s", error)
+            return None
+
+        self.update_checker.check(manual=manual, before_sign_in=compatibility)
 
     def show_diagnostics(self) -> None:
         path = self.selected_path() if self.tabs.currentIndex() == 0 else None
@@ -642,6 +686,8 @@ class WorkspaceDialog(RequestOwner, QDialog):
 
     def _find_release_for_server(self, refusal: IncompatibleServerError) -> None:
         """Look up the published version that works with the server that refused this copy, then offer it."""
+        self.update_checker.stop()
+        self.update_checker = self._make_update_checker()
         server: ServerContract = refusal.server
         self.status.setText(f"{refusal}\n\nLooking for the Open ERP version that works with this server...")
         self._set_busy(True)
@@ -661,8 +707,7 @@ class WorkspaceDialog(RequestOwner, QDialog):
             )
             return
         # Nobody is signed in yet, so there is no unsaved work; closing the chooser ends Open ERP for Setup.
-        self.release_installer = UpdateChecker(self, lambda: True, self.reject)
-        self.release_installer.offer_for_server(release, refusal.problem)
+        self.update_checker.offer_for_server(release, refusal.problem)
 
     def _connect_local(self, path: Path, employee: str, *, stale=None, marker=None) -> None:
         self.status.setText(
@@ -674,6 +719,7 @@ class WorkspaceDialog(RequestOwner, QDialog):
         self.opening_path = path
         self.title.setText(f"Opening {path.name}")
         self.troubleshoot.hide()
+        self.updates.hide()
         self.copy_progress.show()
         self.tabs.hide()
         self.steps.show()

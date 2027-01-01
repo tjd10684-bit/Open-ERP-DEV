@@ -33,7 +33,7 @@ from .cpi import update_cpi
 from .date_field import DateField, ISO_DATE_FORMAT
 from .generated_files import Delivered, generate_documents, show_generated
 from .part_search import PartCompleter, ask_to_switch_customer, load_active_part, pick_active_part
-from .quote_dialogs import QuoteSettingsDialog, choose_markup, rounding_increment, show_assembly
+from .quote_dialogs import choose_markup, rounding_increment, show_assembly
 from .quote_history import QuoteHistoryDialog
 from .widgets import RecordPicker, hint, table
 
@@ -99,6 +99,7 @@ def set_choices(combo: QComboBox, choices: Iterable[tuple[str, str]]) -> None:
 class QuoteBuilderPage(BuilderPage):
     session_key = "quote_builder.quote"
     cpi_updated = Signal()
+    settings_requested = Signal()
 
     def __init__(
         self, client: ApiClient | None = None, *, access: Access = FULL_ACCESS,
@@ -259,7 +260,8 @@ class QuoteBuilderPage(BuilderPage):
             self.pricing.installEventFilter(self)
             self.pricing.viewport().installEventFilter(self)
             self.quantity.installEventFilter(self)
-            for name, action in (("New Quote", self.new), ("Open...", self.open_quotes), ("Settings...", self.settings)):
+            for name, action in (("New Quote", self.new), ("Open...", self.open_quotes),
+                                 ("Settings...", self.settings_requested)):
                 self.actions[name].setEnabled(True)
                 self.actions[name].setToolTip("")
                 self.actions[name].clicked.connect(action)
@@ -333,17 +335,11 @@ class QuoteBuilderPage(BuilderPage):
 
         self.run(lambda: read_quote(self.client), created)
 
-    def settings(self) -> None:
-        def edit(settings):
-            dialog = QuoteSettingsDialog(self, self.client, settings["rounding_increment"], settings["closing_messages"])
-            if dialog.exec():
-                self.increment = dialog.increment
-                if self.quote:
-                    self.render_prices()
-                self.notice.setText("Quote settings saved. Existing quote lines have not been repriced.")
-            dialog.deleteLater()
-
-        self.run(self.client.quote_settings, edit)
+    def apply_quote_settings(self, increment: float) -> None:
+        self.increment = increment
+        if self.quote:
+            self.render_prices()
+        self.notice.setText("Quote settings saved. Existing quote lines have not been repriced.")
 
     def draft(self) -> Quote:
         draft = deepcopy(self.quote)

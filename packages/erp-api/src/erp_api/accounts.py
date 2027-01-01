@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import secrets
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -944,6 +944,7 @@ def _device_name(value: str | None) -> str | None:
 
 def sign_in(
     username: str, password: str, *, peer: str, device: str | None = None, release: str | None = None,
+    before_session: Callable[[], None] | None = None,
 ) -> tuple[UserSession, str] | None:
     """``device`` is the desktop's computer name and ``release`` its release, for Connected Devices."""
     checked = _checked_account(username, password, peer)
@@ -956,6 +957,8 @@ def sign_in(
     session_id = str(uuid4())
     with open_connection() as connection:
         begin_write(connection)
+        if before_session is not None:
+            before_session()
         created = datetime.now(timezone.utc)
         # A reset may have committed while the password was being verified.
         inserted = connection.execute(
@@ -1021,6 +1024,19 @@ def skip_newer_release(session_id: str, release: str) -> None:
         raise ValueError("Enter a release number such as 0.5.0.")
     with _admin_connection(session_id, write=True) as connection:
         _record_audit(connection, session_id, SKIP_RELEASE_ACTION, release)
+
+
+def approve_server_update(session_id: str, release: str) -> None:
+    """Only the last signed-in administrator may hand the workspace over to the updater."""
+    with _admin_connection(session_id, write=True) as connection:
+        if connection.execute(
+            "SELECT 1 FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id=s.account_id "
+            "WHERE s.id<>? AND s.expires_at>? AND a.active=1 LIMIT 1",
+            (session_id, datetime.now(timezone.utc).isoformat()),
+        ).fetchone() is not None:
+            raise AccountConflict("Other sessions are still signed in. Review Connected devices first.")
+        _record_audit(connection, session_id, "setup.server_update.request", release)
+        connection.execute("DELETE FROM erp_user_sessions WHERE id=?", (session_id,))
 
 
 def resolve_session(token: str) -> UserSession | None:

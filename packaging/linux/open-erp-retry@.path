@@ -1,6 +1,6 @@
-# Optional. Enable @backup for the paired job, @offsite only after separate approval.
+# Optional. Enable @backup, @offsite or @update only after configuring the corresponding service.
 [Unit]
-Description=Watch for an Open ERP %i retry request
+Description=Watch for an Open ERP %i request
 
 [Path]
 PathExists=/run/open-erp-retry/open-erp-%i

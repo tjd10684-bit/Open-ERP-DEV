@@ -1190,11 +1190,11 @@ Testers do not need a GitHub account. The source is developed in the public
 [Open-ERP-DEV](https://github.com/tjd10684-bit/Open-ERP-DEV) repository.
 Open ERP is licensed AGPL-3.0-or-later, so **every release also carries the exact source of that
 installer** (see "Publishing the source" below). Apart from that source zip, only verified
-installers, checksums and release notes belong in Open-ERP-Downloads; never upload business
+installers, checksums, contract labels and release notes belong in Open-ERP-Downloads; never upload business
 databases, customer documents, settings or private notes. The first
 public installer, **0.1.9**, was published on 2026-10-15.
 Testers can bookmark [the latest release](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/latest).
-Each release contains Setup, SHA256SUMS.txt, the source zip and release notes. Anonymous
+Each new release contains Setup, SHA256SUMS.txt, a contract label, the source zip and release notes. Anonymous
 download and checksum were verified for 0.1.9.
 
 ### Publishing the source (AGPL-3.0)
@@ -1209,12 +1209,23 @@ receives an installer is entitled to the matching source, so each release publis
    git push origin v<version>
    ```
 
-2. Build from that commit (`packaging\build.ps1` makes the source zip; to make one by itself run
-   `packaging\make_source_zip.ps1 -Version <version> [-Commit v<version>]`).
+2. Build from a clean checkout of that commit. `packaging\build.ps1` uses the same Git
+   commit for the source zip and the two lines in `OpenERP-contract-<n>.txt`:
+
+   ```text
+   Open ERP <version> uses server contract <n>.
+   Source commit: <40 lowercase hexadecimal characters>
+   ```
+
+   Attach the generated file unchanged. The [Linux updater](../docs/linux-server-install.md#optional-server-updates)
+   checks this pin against the development repository's `v<version>` tag, not a commit
+   in the Downloads repository. Older labels without a pin still work for desktops,
+   but cannot authorize automatic server installation. To build a source zip by itself,
+   run `packaging\make_source_zip.ps1 -Version <version> [-Commit v<version>]`.
 3. Attach `OpenERP-<version>-source.zip` to the release together with Setup,
    `SHA256SUMS.txt` and the contract label `OpenERP-contract-<n>.txt`. The checksums file may
    list the source zip as well as Setup (one `<hash>  <file name>` line each, LF-terminated);
-   the updater only reads Setup's line. Desktops signed in to a server read the label's file
+   the desktop updater only reads Setup's line. Desktops read the label's file
    name to find the release that matches the server; a release without one counts as
    contract 1, and one with two labels is skipped.
 
@@ -1243,10 +1254,11 @@ Every release's notes must include this note about the optional support files:
 The zip lives in the public repository's `support-files` folder, not in each release.
 Update that zip when layouts or tag models change, and keep personal metadata out of it.
 
-New source builds include an automatic background release check on startup, at most once
-every 24 hours per local Windows user, and **Help > Check for Updates...** in the top toolbar
-for an immediate manual check. Offline automatic failures are logged; manual checks report
-failures. No GitHub credentials or business data are sent.
+Qt starts an automatic desktop check on the workspace chooser, at most once every 24 hours
+per local Windows user. **Check for Updates...** there or under **Help** checks immediately.
+An unavailable workspace does not prevent checking. Automatic network failures are logged;
+manual checks report failures. No GitHub credentials or business data are sent. This checks
+published Windows releases even when running from source; Setup never pulls Git changes.
 
 When a newer stable release is found and the user chooses **Update now**, Open ERP downloads
 `SHA256SUMS.txt` and `OpenERP-Setup-<version>.exe` from that release into
@@ -1266,10 +1278,16 @@ first update offered to a build that contains this feature.
 
 Publish stable releases with a numeric `v<major>.<minor>.<patch>` tag (for example `v0.1.9`)
 and attach the completed `OpenERP-Setup-<major>.<minor>.<patch>.exe` before publishing.
-The checker uses the public repository's `/releases/latest` API, excludes prereleases,
+The connected local check uses the public repository's `/releases/latest` API, excludes prereleases,
 compares numeric versions, and requires the matching uploaded Setup asset. Checksums and
 release notes should accompany it. Existing 0.1.8 installers do not contain the checker;
 users must install a new verified build once before subsequent update notifications work.
+
+**Before sign-in**, Qt checks the release list against the selected private server's
+`/v1/compatibility` response, using its saved certificate authority without credentials.
+The automatic check skips unsaved addresses. With no confirmed server, it only offers
+the running desktop's contract. If the user signs in during the check, Qt reuses the
+release list and selects again for the actual workspace without repeating a prompt.
 
 **Signed in to a server**, versions newer than 0.4.8 read the release list (up to 100
 releases, skipping drafts and prereleases) and each release's contract label instead. They
@@ -1283,7 +1301,10 @@ upgraded, so don't open local workspaces after going back to one of them.
 
 ### Measurement module updates
 
-The same check also covers installed measurement modules. A module opts in with one line in
+Qt checks installed measurement modules after opening a workspace, not on the chooser.
+Their own `module-update-check.json` timestamp keeps the desktop's `update-check.json`
+from suppressing that daily scan. **Help > Check for Updates...** checks both immediately.
+A module opts in with one line in
 its `module.toml`: `update_repository = "owner/name"` (a public GitHub repository; see the
 SDK's `PROTOCOL.md`). For each installed module that has it, Open ERP reads that
 repository's `/releases/latest`, which excludes prereleases and drafts, so **module updates

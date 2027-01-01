@@ -1,8 +1,8 @@
 """Configurable backup retention and 3-2-1 mirror copies for the SQLite database.
 
 The policy lives in ``suite_metadata`` so it travels with the database to every PC. It is
-read on every snapshot and written only from the master front end's Backup Settings dialog
-(admin-only). All values have safe defaults so an untouched database behaves sensibly.
+read on every snapshot and edited through Backup Settings (admin-only). All values have
+safe defaults so an untouched database behaves sensibly.
 
 3-2-1 for a single-user SQLite app means three copies the app can actually reach:
   1. local  - ``<database>_backups`` beside the database (always on, not configurable);
@@ -178,13 +178,13 @@ def _validate_locations(policy: BackupPolicy, database_path: str | Path | None) 
             )
 
 
-def _snapshot_time(folder: Path) -> datetime | None:
+def snapshot_time(name: str) -> datetime | None:
     """The creation time encoded in a timestamped snapshot folder name, else None."""
-    match = _SNAPSHOT_NAME.match(folder.name)
+    match = _SNAPSHOT_NAME.match(name)
     if not match:
         return None
     try:
-        return datetime.strptime(folder.name, "%Y%m%d-%H%M%S-%f")
+        return datetime.strptime(name, "%Y%m%d-%H%M%S-%f")
     except ValueError:
         return None
 
@@ -195,7 +195,7 @@ def snapshots_to_keep(folders: list[Path], policy: BackupPolicy, now: datetime |
     timed: list[tuple[datetime, Path]] = []
     keep: set[Path] = set()
     for folder in folders:
-        stamp = _snapshot_time(folder)
+        stamp = snapshot_time(folder.name)
         if stamp is None:
             keep.add(folder)  # named snapshots are exempt
         else:

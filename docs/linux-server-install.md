@@ -960,8 +960,10 @@ and nobody can sign in.
    Systemd maintains private directories for the `openerp` account. The job records
    attempts and successful finishes in `/var/lib/open-erp-backup-status` per workspace
    and destination. An interrupted attempt does not replace the last verified time.
-   Old runs are not imported: expect a warning until a monitored run succeeds. Compare
-   **Database > Backup Status...** with the journal, retention result and API health.
+   Old runs are not imported: expect a warning until a monitored run succeeds. Click
+   **Backup needs attention - Review** in the Qt status bar or open **IT & Systems >
+   Database & Backups > Backup Status**. Compare the results with the journal, retention
+   result and API health.
    A new database dump alone is not a verified paired backup.
 
 3. **Optional local Retry.** First check that `/run/open-erp-retry` contains no pending
@@ -1019,7 +1021,8 @@ backups, load, network, alerts, disk space, certificates and connected devices. 
 opens by itself; a coloured dot on the sidebar item says when something needs a look.
 From 0.5.1 the desktop shows alerts and connected devices as drawers below the other tiles.
 **Connected devices** lists each signed-in PC (name, account, last contact, address, app
-version) and can sign one out. Alerts show only in Open ERP: nothing is emailed or sent
+version) and can sign one out. [Server Updates](#optional-server-updates) is a separate,
+optional drawer and does not require Prometheus. Alerts show only in Open ERP: nothing is emailed or sent
 outside the shop.
 
 Open ERP runs six of the checks itself. **Load** (CPU, memory, CPU temperature and server
@@ -1323,6 +1326,16 @@ Update the server first so IT-only sign-ins can read the shop's idle timeout. On
   (History records who skipped it). A later version shows a new message, and updating the
   server clears it.
 
+The Qt chooser can also check for a published **Windows** installer without opening a
+workspace. Select the private server and choose **Check for Updates...**. Without a
+confirmed server version it offers only releases with the desktop's current contract.
+This does not update Linux or pull changes into a development checkout.
+
+### Manual server update
+
+Use this procedure for the first release containing [Server Updates](#optional-server-updates)
+and whenever that tool requires a manual update. **0.5.2 cannot install the updater itself.**
+Arrange downtime and check that the backup succeeded before proceeding.
 Replace `v0.5.2` below with the desktops' version (or commit) before updating:
 
 ```bash
@@ -1371,6 +1384,87 @@ the nightly timer passed; check the next scheduled run's journal as well. Do not
 For Ubuntu and PostgreSQL updates, run `sudo apt update` and `sudo apt full-upgrade -y` about
 once a month, outside working hours. Ubuntu installs its own security updates by itself, but
 not PostgreSQL's.
+
+### Optional Server Updates
+
+This lets a **setup administrator** approve a published, compatible Open ERP server
+update from Qt. It is not unattended patching. Rehearse on a disposable Linux installation
+first, with a tested restore and another way to reach the server if the API does not start.
+
+**One-time Linux setup.** Manually install a release containing the updater on the server
+and a desktop with the new drawer. Use the kit's root-owned Git checkout, editable Python
+installation, working shop HTTPS certificate and [paired Restic backup](#optional-local-restic-backup).
+Set up [Backup Status](#optional-backup-status-and-retry) for the same PostgreSQL workspace
+and verify a monitored run. The `workspace-backup.conf` and `backup-status.conf` drop-ins
+are required; backup Retry, off-site copy and Prometheus are not. The server needs outbound
+HTTPS access to GitHub for release metadata, the contract label and the source tag.
+
+Outside working hours, confirm the current tag is the installed release, the status is
+clean and there are no pending requests. Stop if any check fails. Keep the
+[helper](../packaging/linux/update-server.py) outside the checkout, owned by root:
+
+```bash
+cd /opt/open-erp/code
+sudo git describe --tags --exact-match HEAD
+sudo git status --short
+sudo test ! -e /run/open-erp-retry/open-erp-update
+sudo test ! -e /run/open-erp-retry/preparing-update
+sudo install -D -o root -g root -m 644 packaging/linux/update-server.py /usr/local/libexec/open-erp-update.py
+sudo install -m 644 packaging/linux/open-erp-update.service packaging/linux/open-erp-retry@.path /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now open-erp-retry@update.path
+systemctl is-active open-erp-retry@update.path
+```
+
+Enable only the watcher. It starts the [one-shot service](../packaging/linux/open-erp-update.service)
+on request; do not start the service by hand or give the API account sudo access.
+The API and desktop cannot supply a command or repository. If the kit changes later,
+review and reinstall the helper and units manually, preserving site settings.
+
+**Check and install.**
+
+1. Open **IT & Systems > Server Health... > Server Updates > Check for Updates**.
+   Refresh alone reads the last result. Checking can fetch a Git tag but does not switch
+   the running code or interrupt anyone.
+2. Review the installed and published versions. The latest stable Downloads release
+   must have Setup, source zip, checksums and one [contract label](../packaging/README.md#publishing-the-source-agpl-30)
+   pinning the exact development-repository commit. The tag must match that pin, advance
+   from the installed revision and keep both desktop contract limits. Changes under
+   `packaging/linux` (including services or alert rules) or to any `pyproject.toml` require
+   a [manual update](#manual-server-update). No branch, downgrade or dependency install is offered.
+3. Choose a quiet period away from scheduled backups. Stop any other writers. Have everyone
+   save and sign out, including your other sessions. Check **Connected devices** and
+   **Refresh**. Within 30 minutes of the check, choose **Install &lt;version&gt;...** and confirm.
+   The server checks again for other sessions, pauses new sign-ins and signs you out.
+   The desktop closes when the request is queued. **That is not confirmation of installation.**
+4. The independent service rechecks the release, stops the API and runs the paired job.
+   Unlike an ordinary backup the API stays stopped through verification. Only a fresh
+   verified database-and-documents backup allows the switch. The service restarts the
+   API and checks HTTPS and both compatibility numbers. Sign back in and check the
+   **last result**, version and Backup Status. Update Windows desktops separately.
+
+**Failure or interruption.** If the check expired, check again. If disconnected during
+approval, inspect the last result before retrying. If the API stays down, use the server:
+
+```bash
+sudo systemctl --no-pager status open-erp-retry@update.path open-erp-update open-erp-backup open-erp-api
+sudo journalctl -u open-erp-update -u open-erp-backup -u open-erp-api -n 100 --no-pager
+sudo cat /var/lib/open-erp-update/status.json
+sudo git -C /opt/open-erp/code status --short
+sudo git -C /opt/open-erp/code rev-parse HEAD
+```
+
+The status file appears after the first result. A failed backup prevents the switch;
+the helper tries to restart a known clean checkout. Check the journal, actual commit
+and verified snapshot ID before starting a stopped API. **Do not blindly switch back:**
+new code may already have upgraded the database. Keep users out, preserve the files and
+use the [paired restore drill](#optional-local-restic-backup) on an isolated host with
+matching code if recovery is necessary. Rehearse a refused install with another user,
+a failed backup, a successful restart and a failed restart before shop use.
+
+To turn off desktop requests, wait for pending work to finish, then run
+`sudo systemctl disable --now open-erp-retry@update.path` before removing backup monitoring.
+This leaves scheduled backups and the other watchers alone.
 
 ## Troubleshooting
 

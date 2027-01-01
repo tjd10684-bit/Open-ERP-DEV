@@ -9,21 +9,25 @@ import shutil
 import sqlite3
 import stat
 from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from qms_common import desktop_api
 from qms_common.database import open_connection, begin_write, table_columns, table_exists, table_names
 from qms_common.document_cleanup import ensure_schema
 from qms_common.document_store import (
-    CUSTOMERS_FOLDER, FOLDER_TAG_NAME, ROOT_MARKER_NAME, DocumentStoreError, FolderTag,
-    current_document_root, file_sha256, is_system_file, read_folder_tag, read_root_marker, resolve_link,
-    sanitize_component, to_relative, write_folder_tag,
+    CUSTOMERS_FOLDER, FOLDER_TAG_NAME, REVISION_SUBFOLDERS, ROOT_MARKER_NAME, DocumentStoreError, FolderTag,
+    current_document_root, customer_folder, ensure_folder, file_sha256, is_system_file, part_folder,
+    read_folder_tag, read_root_marker, resolve_link, revision_folder, sanitize_component, to_relative,
+    write_folder_tag,
 )
-from qms_common.record_folders import PART_BUILD, ensure_schema as ensure_folder_schema
+from qms_common.record_folders import (
+    CUSTOMER, PART_BUILD, ensure_schema as ensure_folder_schema, rename_folder, set_record_folder,
+)
 from .reference_checks import database_references, inspection_references
 
 ORPHAN_PREFIX = "ORPHANED - "
@@ -393,6 +397,18 @@ def mark_cleaned(connection: sqlite3.Connection, root_id: str, part_id: str, del
     )
 
 
+def _check_orphan(connection: sqlite3.Connection | None, root: Path, candidate: CleanupCandidate) -> None:
+    """The reviewed folder is still an orphan candidate: no live part, no recorded deletion."""
+    _check_candidate(connection, root, candidate, deleting=False)
+    inventory = _inventory(connection, candidate.root_id)
+    part_id = _orphan_part_id(root, candidate.path, _tag(candidate.path), set(inventory["live_ids"]))
+    if part_id != candidate.part_id or any(
+        row["part_build_id"] == part_id or resolve_link(row["folder_path"], root) == candidate.path
+        for row in inventory["deleted"]
+    ):
+        raise DocumentStoreError("This folder is not a current orphan candidate. Refresh Folder Cleanup.")
+
+
 def rename_orphan(
     root: Path, candidate: CleanupCandidate, *, record: Callable[[sqlite3.Connection], None] | None = None,
 ) -> Path:
@@ -402,13 +418,7 @@ def rename_orphan(
         raise DocumentStoreError("Recorded deletions should be reviewed in the deletion list.")
     root = root.resolve()
     with _cleanup_session(write=True) as connection:
-        _check_candidate(connection, root, candidate, deleting=False)
-        inventory = _inventory(connection, candidate.root_id)
-        part_id = _orphan_part_id(root, candidate.path, _tag(candidate.path), set(inventory["live_ids"]))
-        if part_id != candidate.part_id or any(
-            resolve_link(row["folder_path"], root) == candidate.path for row in inventory["deleted"]
-        ):
-            raise DocumentStoreError("This folder is not a current orphan candidate. Refresh Folder Cleanup.")
+        _check_orphan(connection, root, candidate)
         if candidate.path.name.startswith(ORPHAN_PREFIX):
             _check_review(root, candidate)
             return candidate.path
@@ -441,3 +451,133 @@ def mark_renamed(connection: sqlite3.Connection, root_id: str, part_id: str, old
            WHERE record_type=? AND record_id=? AND folder_path=?""",
         (link, PART_BUILD, part_id, old_link),
     )
+
+
+def _folder_customer(connection: sqlite3.Connection, root: Path, folder: Path) -> tuple[str, str]:
+    """The ID and name of the Contact Registry entry whose folder this is."""
+    customers = {
+        row["id"]: row for row in connection.execute("SELECT id, name, customer_code FROM customers")
+    } if table_exists(connection, "customers") else {}
+    links = {
+        row["record_id"]: resolve_link(row["folder_path"], root).resolve()
+        for row in connection.execute(
+            "SELECT record_id, folder_path FROM record_folders WHERE record_type=?", (CUSTOMER,),
+        )
+    }
+    here = folder.resolve()
+    tag = _tag(folder)
+    if tag is not None:
+        owners = [tag.record_id] if tag.record_type == CUSTOMER else []
+    else:
+        owners = [owner for owner, linked in links.items() if linked == here]
+        if not owners:
+            owners = [
+                owner for owner, row in customers.items()
+                if owner not in links and str(row["customer_code"] or "").strip()
+                and customer_folder(row["customer_code"], row["name"]).name == folder.name
+            ]
+    if len(owners) != 1 or owners[0] not in customers:
+        raise DocumentStoreError(
+            f"No single Contact Registry entry owns the customer folder '{folder.name}'. "
+            "Open that customer's folder from Contact Registry first, then try again."
+        )
+    owner = owners[0]
+    if links.get(owner, here) != here:
+        raise DocumentStoreError(
+            f"{customers[owner]['name']}'s folder is now:\n{links[owner]}\n"
+            "Move this part folder into it first, then try again."
+        )
+    return owner, str(customers[owner]["name"]).strip()
+
+
+@contextmanager
+def _rebuild_transaction():
+    from .persistence import ensure_schema as ensure_part_schema
+
+    # Keep filesystem undo actions armed until open_connection has committed the part, links and audit.
+    with ExitStack() as undo:
+        with open_connection() as connection:
+            ensure_schema(connection)
+            ensure_folder_schema(connection)
+            ensure_part_schema(connection)
+            connection.commit()
+            begin_write(connection)
+            yield connection, undo
+        undo.pop_all()
+
+
+def _remove_rebuild_tag(folder: Path, created: FolderTag) -> None:
+    if _tag(folder) == created:
+        (folder / FOLDER_TAG_NAME).unlink()
+
+
+def rebuild_part(
+    root: Path, candidate: CleanupCandidate, part_number: str, revision: str, *,
+    record: Callable[[sqlite3.Connection], None] | None = None,
+) -> tuple[str, Path]:
+    """Save a blank part build for a reviewed orphan and link the folder to it; returns (part ID, folder).
+
+    The part keeps a tagged folder's old ID; an untagged folder gets a new one. An ``ORPHANED - ``
+    folder gets its old name back. The Part # and revision must name this folder, so the part's
+    documents open here and not in a new ``REV x (2)``. ``record`` as in ``delete_folder``.
+    """
+    from .part_model import PartBuild
+    from .persistence import PartBuildStore
+
+    if candidate.eligible or candidate.deleted_at:
+        raise DocumentStoreError("Recorded deletions should be reviewed in the deletion list.")
+    if desktop_api.current() is not None:
+        raise DocumentStoreError("Rebuild Part runs on the Open ERP host. Use Folder Cleanup in Open ERP.")
+    root = root.resolve()
+    with _rebuild_transaction() as (connection, undo):
+        _check_orphan(connection, root, candidate)
+        parts = candidate.path.relative_to(root).parts
+        if len(parts) != 5 or parts[0] != CUSTOMERS_FOLDER or parts[2] != "PARTS":
+            raise DocumentStoreError(
+                f"Only folders laid out as {CUSTOMERS_FOLDER}/<customer>/PARTS/<part #>/<REV x> "
+                "can be rebuilt as parts."
+            )
+        if not part_number.strip():
+            raise DocumentStoreError("Enter the Part #.")
+        customer_path = PurePosixPath(*parts[:2])
+        expected = revision_folder(part_folder(customer_path, part_number), revision)
+        if expected.parts != (*parts[:-1], parts[-1].removeprefix(ORPHAN_PREFIX)):
+            raise DocumentStoreError(
+                f"That Part # and revision belong in:\n{expected}\n"
+                "Use the Part # and revision this folder was named from."
+            )
+        folder = root / expected
+        if folder != candidate.path and os.path.lexists(folder):
+            raise DocumentStoreError(f"Cannot rename: the destination already exists:\n{folder}")
+        for name in REVISION_SUBFOLDERS:
+            child = candidate.path / name
+            if os.path.lexists(child) and not child.is_dir():
+                raise DocumentStoreError(f"Rebuild needs a folder here, but a file already has that name:\n{child}")
+        customer_folder_path = root / customer_path
+        customer_id, customer = _folder_customer(connection, root, customer_folder_path)
+        part_id = candidate.part_id or str(uuid4())
+        try:
+            PartBuildStore.save(
+                PartBuild(entity_id=part_id, customer=customer, part_number=part_number, revision=revision),
+                reject_duplicate_identity=True, connection=connection,
+            )
+        except ValueError as error:
+            raise DocumentStoreError(str(error)) from error
+        set_record_folder(CUSTOMER, customer_id, customer_path.as_posix(), connection=connection)
+        set_record_folder(PART_BUILD, part_id, expected.as_posix(), connection=connection)
+        if record is not None:
+            record(connection)
+        _check_review(root, candidate)
+        if folder != candidate.path:
+            rename_folder(candidate.path, folder)
+            undo.callback(rename_folder, folder, candidate.path)
+        for path, kind, key in ((folder, PART_BUILD, part_id), (customer_folder_path, CUSTOMER, customer_id)):
+            previous = _tag(path)
+            tag = write_folder_tag(path, kind, key)
+            if previous is None:
+                undo.callback(_remove_rebuild_tag, path, tag)
+        for name in REVISION_SUBFOLDERS:
+            if not (folder / name).is_dir():
+                created = ensure_folder(root, expected / name)
+                undo.callback(created.rmdir)
+    return part_id, folder

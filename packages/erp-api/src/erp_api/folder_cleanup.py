@@ -2,14 +2,15 @@
 
 The host scans its own document folder with ``part_builder.folder_cleanup``'s rules: only recorded
 Open ERP part deletions may be deleted, and older orphan candidates may only be flagged with the
-``ORPHANED - `` prefix. Every change rechecks the folder and the database history first. Clients
-send the folder's relative path and reviewed version and never touch the folders themselves.
+``ORPHANED - `` prefix or rebuilt as a blank part that takes the folder back. Every change rechecks
+the folder and the database history first. Clients send the folder's relative path and reviewed
+version and never touch the folders themselves.
 
 The monthly reminder belongs to the document folder (its root marker), so it is checked and
-acknowledged here too. On a server, only the Admin role may use these routes, and each deletion or
-rename is audited as the signed-in person in the same transaction; if the audit record cannot be
-written, the folder is not changed. The desktop's local API answers the same routes for its one
-person.
+acknowledged here too. On a server, only the Admin role may use these routes, and each deletion,
+rename or rebuild is audited as the signed-in person in the same transaction; if the audit record
+cannot be written, the folder is not changed. The desktop's local API answers the same routes for
+its one person.
 """
 
 from __future__ import annotations
@@ -61,6 +62,15 @@ class CleanupDeleteIn(CleanupSelectionIn):
 
 class CleanupPathOut(BaseModel):
     path: str
+
+
+class CleanupRebuildIn(CleanupSelectionIn):
+    part_number: str = Field(min_length=1, max_length=128)
+    revision: str = Field(default="", max_length=64)
+
+
+class CleanupRebuildOut(CleanupPathOut):
+    part_id: str
 
 
 class ReminderOut(BaseModel):
@@ -134,6 +144,21 @@ def register(app: FastAPI, *, server: bool) -> None:
                 root, candidate, record=recorder(request, role, "file.cleanup.rename", body.path),
             )
             return CleanupPathOut(path=files._relative(root, renamed))
+
+    @app.post("/v1/files/cleanup/rebuild")
+    def rebuild_orphan_part(body: CleanupRebuildIn, request: Request) -> CleanupRebuildOut:
+        """Save a blank part build for an orphan and link the folder back to it, under its old name."""
+        role = admin(request)
+        with files._file_errors():
+            root = files._root()
+            candidate = cleanup.CleanupCandidate(
+                _folder(root, body.path), cleanup.root_identity(root), body.part_id, version=body.version,
+            )
+            part_id, folder = cleanup.rebuild_part(
+                root, candidate, body.part_number, body.revision,
+                record=recorder(request, role, "file.cleanup.rebuild", body.path),
+            )
+            return CleanupRebuildOut(path=files._relative(root, folder), part_id=part_id)
 
     @app.get("/v1/files/cleanup/reminder")
     def cleanup_reminder(request: Request) -> ReminderOut:

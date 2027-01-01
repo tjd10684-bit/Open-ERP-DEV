@@ -1,12 +1,12 @@
-"""Database > Document Inbox: file loose workspace documents into contact, part, PO and job folders."""
+"""Document Management > Document Inbox: file loose documents into contact, part, PO and job folders."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QGroupBox, QHeaderView, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -17,104 +17,108 @@ from qms_common.documents import size_text
 
 from . import opened_files
 from .document_panel import local_location, modified_text
+from .flow_layout import flow_row
 from .opening import open_local_or_alert
 from .requests import RequestOwner, api_context
-from .widgets import hint, tree
+from .widgets import hint, set_notice, tree
 
 TITLE = "Document Inbox"
 
 
-class DocumentInboxDialog(RequestOwner, QDialog):
+class DocumentInbox(RequestOwner, QWidget):
     """Lists 900 INBOX and copies the selected files into a chosen record's folder."""
 
-    def __init__(self, parent: QWidget | None, client: ApiClient, *, local: bool = False) -> None:
-        super().__init__(parent)
+    title_changed = Signal(str)
+
+    def __init__(self, client: ApiClient, *, local: bool = False, writable: bool = True) -> None:
+        super().__init__()
         self.client = client
         self.choices: list[tuple[str, str]] = []
-        self.setWindowTitle(TITLE)
-        self.resize(1040, 520)
-        self.setMinimumSize(760, 360)
-        self.setAcceptDrops(True)
+        self.setAcceptDrops(writable)
         layout = QGridLayout(self)
+        layout.setContentsMargins(0, 6, 0, 0)
+        layout.setHorizontalSpacing(14)
         layout.setColumnStretch(0, 3)
         layout.setColumnStretch(1, 2)
-        layout.setRowStretch(1, 1)
-        layout.addWidget(hint(
-            "Drop files here to collect them in the workspace inbox. Open views a private copy. "
-            "Choose a record and File Selected. "
-            "Files are copied into the record's folder (drawings to DRAWINGS, programs to PROGRAMS, "
-            "spreadsheets to INSPECTION PLAN where those exist)."
-        ), 0, 0, 1, 2)
+        layout.setRowStretch(0, 1)
 
         files = QGroupBox("Inbox")
         files_layout = QVBoxLayout(files)
+        files_layout.setContentsMargins(12, 20, 12, 12)
+        files_layout.addWidget(hint(
+            "Drop files here or use Add Files. Open views a private copy." if writable else
+            "View only. Open views a private copy."
+        ))
         self.files = tree((("file", "File", 330), ("modified", "Modified", 130), ("size", "Size", 70)))
         self.files.setAccessibleName("Inbox files")
+        self.files.header().setMinimumSectionSize(70)
+        self.files.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.files.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.files.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.files.itemDoubleClicked.connect(lambda *_args: self.open_selected())
         files_layout.addWidget(self.files, 1)
-        file_buttons = QHBoxLayout()
-        for text, action in (
-            ("Add Files...", self.browse_files), ("Open", self.open_selected),
-            ("Open Inbox Folder", self.open_folder),
-            ("Refresh", self.refresh_files),
-        ):
-            control = QPushButton(text)
-            control.setAutoDefault(False)
-            if action == self.open_folder and not local:
-                control.setEnabled(False)
-                control.setToolTip("This inbox is on the server. Use Open to view a copy.")
-            control.clicked.connect(lambda _checked=False, run=action: run())
-            file_buttons.addWidget(control)
-        file_buttons.addStretch(1)
-        files_layout.addLayout(file_buttons)
-        layout.addWidget(files, 1, 0)
+        add = QPushButton("Add Files...", clicked=self.browse_files)
+        add.setEnabled(writable)
+        open_folder = QPushButton("Open Inbox Folder", clicked=self.open_folder)
+        if not local:
+            open_folder.setEnabled(False)
+            open_folder.setToolTip("This inbox is on the server. Use Open to view a copy.")
+        files_layout.addWidget(flow_row(
+            add, QPushButton("Open", clicked=self.open_selected), open_folder,
+            QPushButton("Refresh", clicked=self.refresh),
+        ))
+        layout.addWidget(files, 0, 0)
 
         target = QGroupBox("File To")
-        target_layout = QGridLayout(target)
-        target_layout.addWidget(QLabel("Record"), 0, 0)
+        target_layout = QVBoxLayout(target)
+        target_layout.setContentsMargins(12, 20, 12, 12)
         self.kind = QComboBox()
         self.kind.setAccessibleName("Record type")
         self.kind.addItems(list(INBOX_TYPES))
         self.kind.currentTextChanged.connect(lambda _text: self.load_records())
-        target_layout.addWidget(self.kind, 0, 1)
-        target_layout.addWidget(QLabel("Search"), 1, 0)
+        target_layout.addWidget(self.kind)
         self.search = QLineEdit()
         self.search.setAccessibleName("Search records")
+        self.search.setPlaceholderText("Search records...")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.filter_records)
-        target_layout.addWidget(self.search, 1, 1)
+        target_layout.addWidget(self.search)
         self.records = QListWidget()
         self.records.setAccessibleName("Records")
-        self.records.itemDoubleClicked.connect(lambda _item: self.file_selected())
-        target_layout.addWidget(self.records, 2, 0, 1, 2)
-        target_layout.setRowStretch(2, 1)
-        self.file_button = QPushButton("File Selected")
-        self.file_button.setAutoDefault(False)
-        self.file_button.clicked.connect(self.file_selected)
-        target_layout.addWidget(self.file_button, 3, 1, Qt.AlignmentFlag.AlignRight)
-        layout.addWidget(target, 1, 1)
+        target_layout.addWidget(self.records, 1)
+        self.file_button = QPushButton("File Selected", objectName="primaryAction", clicked=self.file_selected)
+        self.file_button.setEnabled(writable)
+        self.file_button.setToolTip(
+            "Copy to the record's folder. Drawings, programs and inspection spreadsheets go to their usual "
+            "subfolders when available. You'll be asked before any inbox originals are removed."
+        )
+        self.records.itemDoubleClicked.connect(lambda _item: self.file_button.click())
+        target_layout.addWidget(self.file_button, 0, Qt.AlignmentFlag.AlignRight)
+        layout.addWidget(target, 0, 1)
 
-        bottom = QHBoxLayout()
         self.status = hint()
-        bottom.addWidget(self.status, 1)
-        close = QPushButton("Close")
-        close.setAutoDefault(False)
-        close.clicked.connect(self.reject)
-        bottom.addWidget(close)
-        layout.addLayout(bottom, 2, 0, 1, 2)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.status, 1, 0, 1, 2)
+
+    def refresh(self) -> None:
+        if self.busy:
+            return
+        set_notice(self.status, "")
         self.refresh_files()
         self.load_records()
 
     # -- inbox files --------------------------------------------------------------------
 
     def failed(self, error: Exception) -> None:
-        self.status.setText(str(error))
+        set_notice(self.status, str(error), warning=True)
         QMessageBox.critical(self, TITLE, str(error))
 
     def refresh_files(self) -> None:
         self.files.clear()
-        self.launch(self.client.inbox_files, self.show_files, self.failed, freeze=True, queue=True)
+        self.title_changed.emit(TITLE)
+        self.launch(self.client.inbox_files, self.show_files,
+                    lambda error: set_notice(self.status, f"Could not load the inbox: {error}", warning=True),
+                    freeze=True, queue=True)
 
     def show_files(self, entries: list[FileEntry]) -> None:
         self.files.setSortingEnabled(False)
@@ -124,9 +128,11 @@ class DocumentInboxDialog(RequestOwner, QDialog):
                 entry.path.removeprefix(f"{INBOX_FOLDER}/"), modified_text(entry), size_text(entry.size),
             ])
             item.setData(0, Qt.ItemDataRole.UserRole, entry)
+            item.setToolTip(0, item.text(0))
             item.setTextAlignment(2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.files.addTopLevelItem(item)
         self.files.setSortingEnabled(True)
+        self.title_changed.emit(f"{TITLE} ({len(entries)})")
 
     def collect(self, paths: list[Path]) -> None:
         client = self.client
@@ -146,7 +152,7 @@ class DocumentInboxDialog(RequestOwner, QDialog):
         def collected(problems: list[str]) -> None:
             if problems:
                 QMessageBox.warning(self, TITLE, "\n".join(problems))
-            self.status.setText(f"Collected {len(paths) - len(problems)} file(s) in the inbox.")
+            set_notice(self.status, f"Collected {len(paths) - len(problems)} file(s) in the inbox.")
             self.refresh_files()
 
         self.launch(upload, collected, self.failed, freeze=True, queue=True)
@@ -246,7 +252,7 @@ class DocumentInboxDialog(RequestOwner, QDialog):
 
         def finished(result: tuple[list[tuple[FileEntry, SavedFile]], str]) -> None:
             filed, summary = result
-            self.status.setText(f"Filed {len(filed)} file(s) to {label}")
+            set_notice(self.status, f"Filed {len(filed)} file(s) to {label}")
             if len(filed) != len(files):
                 QMessageBox.warning(self, TITLE, summary)
             if filed and QMessageBox.question(
@@ -278,7 +284,3 @@ class DocumentInboxDialog(RequestOwner, QDialog):
             self.refresh_files()
 
         self.launch(remove, removed, self.failed, freeze=True)
-
-    def reject(self) -> None:
-        if not self.busy:
-            super().reject()

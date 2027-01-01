@@ -1,8 +1,9 @@
 import json
 import os
 import time
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,7 +25,6 @@ from master_qt import generated_files
 from master_qt.connection import WorkspaceSession
 from master_qt.date_field import DateField
 from master_qt.quote_builder import QuoteBuilderPage
-from master_qt.quote_dialogs import QuoteSettingsDialog
 from master_qt.quote_history import QuoteHistoryDialog
 from master_qt.shell import MasterQtShell
 from master_qt.widgets import RecordPicker
@@ -511,7 +511,7 @@ def test_part_suggestion_rechecks_the_build_while_the_popup_is_open(app, workspa
         page.close()
 
 
-def test_assembly_reference_and_workspace_settings_only_reprice_future_lines(app, workspace, monkeypatch):
+def test_assembly_reference_and_workspace_settings_only_reprice_future_lines(app, workspace, monkeypatch, tmp_path):
     client, _ = workspace
     client.save_margin_limits(MarginLimits(Decimal(".4"), Decimal(".6")))
     client.save_operation_rates(60, [
@@ -527,7 +527,7 @@ def test_assembly_reference_and_workspace_settings_only_reprice_future_lines(app
         expense_lines=[ExpenseLine(name="Cap", linked_operation_id=step.entity_id,
                                    component_build_id=cap.entity_id, component_quantity=2)],
     ), as_new=True)
-    previews, components, errors = [], [], []
+    previews, components = [], []
 
     def pick(dialog):
         if dialog.windowTitle() == "Load Part Build":
@@ -544,20 +544,14 @@ def test_assembly_reference_and_workspace_settings_only_reprice_future_lines(app
         components.append([row.text(i) for i in range(5)] + [row.child(2).text(0)])
         return QDialog.DialogCode.Rejected
 
-    def settings(dialog):
-        dialog.rounding.setText("nan")
-        dialog.accept()
-        errors.append(dialog.error.text())
-        dialog.rounding.setText("0.10")
-        dialog.messages.setPlainText("First\n\nSecond")
-        dialog.accept()
-        wait_for(app, lambda: not dialog.request.running)
-        return dialog.result()
-
     monkeypatch.setattr(RecordPicker, "exec", pick)
-    monkeypatch.setattr(QuoteSettingsDialog, "exec", settings)
     monkeypatch.setattr(QDialog, "exec", breakdown)
-    page = QuoteBuilderPage(client)
+    window = MasterQtShell(
+        session=WorkspaceSession(client, FULL_ACCESS, "Shop"),
+        settings=QSettings(str(tmp_path / "theme.ini"), QSettings.Format.IniFormat),
+    )
+    window.open_module("quote_builder")
+    page = window.stack.currentWidget()
     try:
         wait_for(app, lambda: not page.busy)
         assert not page.actions["Assembly Breakdown..."].isEnabled()
@@ -574,8 +568,16 @@ def test_assembly_reference_and_workspace_settings_only_reprice_future_lines(app
         assert components[0][:5] == ["CAP Rev A", "2", "200", "10%", "$46.4000"]
         assert "Finish" in components[0][5]
         page.actions["Settings..."].click()
-        wait_for(app, lambda: not page.busy)
-        assert "$0.01" in errors[0] and client.quote_settings()["closing_messages"] == ("First", "Second")
+        settings = window.stack.currentWidget()
+        wait_for(app, lambda: not settings.busy)
+        assert settings.tabs.tabText(settings.tabs.currentIndex()) == "Business Defaults"
+        settings.rounding.setText("0.10")
+        settings.quote_messages.setPlainText("First\n\nSecond")
+        settings.save.click()
+        wait_for(app, lambda: not settings.busy)
+        assert client.quote_settings()["closing_messages"] == ("First", "Second")
+        window.go_back()
+        assert window.stack.currentWidget() is page
         assert page.pricing.item(6, 2).text() == "51.90"
         assert page.lines.item(0, 3).text() == "65.50"
         page.actions["Add to Quote"].click()
@@ -585,11 +587,16 @@ def test_assembly_reference_and_workspace_settings_only_reprice_future_lines(app
         assert [line.price_each for line in saved.line_items] == [65.5, 51.9]
         assert [line.assembly_pricing_snapshot["rounding_increment"] for line in saved.line_items] == [.5, .1]
     finally:
-        page.close()
+        window.close()
 
 
 def test_history_uses_selected_line_and_filters_the_table_and_cpi_plot(app, workspace, monkeypatch):
     client, _ = workspace
+    # Keep the quotes' UTC creation dates in the chart's local year even on New Year's Eve.
+    today = date.today()
+    monkeypatch.setattr("quote_builder.persistence.datetime", SimpleNamespace(
+        now=lambda tz: datetime(today.year, today.month, today.day, 12, tzinfo=tz),
+    ))
     quote = Quote(customer="A", quote_number="H-1", part_number="P-4", revision="B", part_cost_snapshot=8)
     quote.add_line_item(2)
     quote.add_line_item(10)
@@ -599,7 +606,7 @@ def test_history_uses_selected_line_and_filters_the_table_and_cpi_plot(app, work
     other = Quote(customer="Other", quote_number="H-2", part_number="p-4", part_cost_snapshot=7)
     other.add_line_item(2)
     client.save_quote(other, as_new=True)
-    year = date.today().year - 1
+    year = today.year - 1
     monkeypatch.setattr(inflation, "fetch_annual_cpi", lambda: {year: 320.5})
     monkeypatch.setattr(inflation, "CPI_ANNUAL", inflation.CPI_ANNUAL.copy())
     monkeypatch.setattr(inflation, "_refresh_state", None)

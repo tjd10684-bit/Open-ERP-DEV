@@ -46,17 +46,35 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   to that group. The folded state and always-open groups are saved separately from Tk. Icons
   come from QtAwesome's Material Design Icons.
 - **Administration** and **IT & Systems** at the bottom of the sidebar open the same commands
-  as Database and Help without replacing the current page or adding to Back/Forward history.
-  - **Administration** (a role with Users & Permissions, such as Admin): document folder, inbox and cleanup, Company
-    Profile, Session Timeout, To Do Settings and Margin Colors. Local administrators also get
-    Users & Permissions. On a server, saving Company Profile still requires setup access.
-  - **IT & Systems** (server setup administrator): Current Database, Server Accounts (including
-    sessions, connection codes and history), Backup Settings, recovery snapshots, Backup Status
-    on PostgreSQL, Server Health, update checks, troubleshooting and the error log folder. A setup administrator
-    with no roles signs in here without business modules. An older server may refuse to
+  as Database and Help. Document Management, Company Settings, local Users & Permissions and
+  Database & Backups are pages with Back/Forward history.
+  - **Administration** (a role with Users & Permissions, such as Admin): Document Management
+    and Company Settings. Local administrators also get Users & Permissions.
+  - **IT & Systems** (server setup administrator): Database & Backups, Server Accounts (including
+    sessions, connection codes and history), Server Health, update checks, troubleshooting
+    and the error log folder. A setup administrator
+    without Administration also finds Company Settings here. One with no roles signs in here
+    without business modules. An older server may refuse to
     report the idle timeout to this account; Qt warns and locks after five idle minutes.
   - An account with both grants sees both groups. Local administrators see both, with local
     snapshot restore instead of server-only tools. Regular users keep their existing menus.
+- **Database > Database & Backups** shows the current SQLite path or server sign-in and address
+  in a read-only field. In a local workspace anyone can open **Recovery Snapshots** to create
+  a snapshot or **Restore to New Database** from the selected snapshot's JSON exports. The new file sits
+  beside the original; neither the open database nor the snapshot is replaced. Administrators
+  can change automatic snapshots and retention in **Backup Settings**. Back/Forward keeps
+  unsaved changes. **Save Changes** (Ctrl+S) saves the policy; **Clean Up Now** asks before
+  saving and pruning expired snapshots from the primary folder and configured mirrors.
+- **Database > Company Settings** shows the sections available to the signed-in person:
+  **Company Profile** (contact details, branding, packing labels and application icon),
+  **Messages** (quote closings and To Do all-clear messages), **Business Defaults** (rounding,
+  margin thresholds and reminder days) and **Security** (idle timeout). **Preview Quote**
+  opens a movable, live sample using unsaved branding and the current closing-message line.
+  It draws an approximate page without generating a PDF or accessing a customer or quote.
+  **Save Changes** (Ctrl+S) checks all tabs before writing changed groups through their existing
+  API calls. Quote and To Do options each save together across tabs. If a request fails, the
+  page lists completed and outstanding groups; retry only writes what's still pending. Edits
+  survive navigation. **Reload** asks before discarding them.
 - **Menu ribbon:** replicates Tk's top ribbon as a stopgap: Back/Forward, Database, View, the
   active module's menu (Part Builder, Quote Builder, PO Builder, Job Builder, Invoice Builder, Master Schedule,
   Shop Board, Material Planner, Crystal Ball or Quality Builder) and Help, with To Do at the
@@ -71,8 +89,12 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   Copy All or Ctrl+C copies text. Guided Tour... opens the bundled picture tour in the web
   browser. Getting Started, Job Pipeline, Quality Builder, Invoice Builder, Schedule (By Job
   and By PO), Blankets and Shop Board show Qt. Other pages and the checklist are labeled Legacy Tk.
-  Check for Updates... uses Tk's release checks and verified downloads; an automatic check
-  runs at most once a day at start-up.
+  **Check for Updates...** is also on the chooser. The shared release check starts there
+  without requiring a workspace, at most once per 24 hours; manual checks bypass that limit.
+  If sign-in finishes first the shell takes over without repeating an offer. Prompts wait
+  for workspace requests, other dialogs and popups. Measurement modules have their own
+  daily check after connection. `--layout` schedules neither check. Setup updates the
+  Windows installation, not a Git checkout running from VS Code.
   Interrupted installer downloads retry after 3, 10 and 20 seconds. On approval, Qt checks for
   unsaved work once, starts the verified Setup process and closes. The next installed launch
   compares its version with the requested update. Setup starting is not proof of installation.
@@ -182,8 +204,8 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
     recycle area for 90 days. **Show in Explorer** and **Documents...** open the part's folder
     when it is on this PC.
 - **Quote Builder:** start a draft or open a saved quote. Choose an active customer and contact
-  or type a one-off name, select a salesperson, load a part and save with **Ctrl+S**. Settings
-  controls workspace rounding and closing messages. **Part Build** and **Quantity & Pricing**
+  or type a one-off name, select a salesperson, load a part and save with **Ctrl+S**. **Settings...**
+  opens Company Settings at Business Defaults; closing messages are on Messages. **Part Build** and **Quantity & Pricing**
   start at equal widths when space allows. Drag the divider to adjust them.
   Choose a **Part #** suggestion or use **Load Part Build...**. Editing the number clears
   the staged revision and costs, not the tiers or existing quote lines. Another customer's
@@ -577,21 +599,26 @@ session check. Sign Out closes the client and revokes the remote session.
 A private server serves the screens in
 [what the server workspace opens](../erp-api/README.md#what-the-server-workspace-opens). Qt
 offers only the screens the server reports in `modules` for the account's roles; every screen is
-served now. The Database menu follows the roles: Session Timeout, To Do Settings, Margin Colors,
-Folder Cleanup and the CPI update need a role with Users & Permissions (such as Admin); Create Recovery Snapshot Now and Backup
-Settings need a server setup administrator; Browse and Restore Host Snapshots stays greyed
-out and Server Accounts replaces local Users & Permissions. Each greyed-out command's
-tooltip says why. Document Folder only finds the folder the server PC set up. The record file
+served now. In Company Settings, saving the profile needs setup access and changing quote
+defaults needs Quote Builder. Session Timeout, To Do options, Margin Colors,
+Folder Cleanup and the CPI update need a role with Users & Permissions (such as Admin).
+The server reads To Do options through Master Schedule and margins through Quote Builder.
+Business settings respect the server's Make changes and price permissions. On a private server,
+**Database & Backups** shows only the connection to users without setup access. Setup administrators
+can create database-only snapshots and see **Backup Settings** (SQLite) or **Backup Status**
+(PostgreSQL). Browse and restore snapshots on the server PC. Server Accounts replaces local
+Users & Permissions. Document Folder only finds the folder the server PC set up. The record file
 lists, PO supporting files, Shop Board PDFs, Finance attachments, Document Inbox, Folder Cleanup
 and Crystal Ball pricing reports use the server's own folder ([Document files](../erp-api/README.md#document-files)).
 Drafts are kept on this PC per server workspace and account, and the idle lock uses the
 server's timeout, read at sign-in.
 
-**Database > Backup Status...** is for PostgreSQL server setup administrators, not the
+**IT & Systems > Database & Backups > Backup Status** is for PostgreSQL server setup administrators, not the
 Admin role alone. With [monitoring enabled](../../docs/linux-server-install.md#optional-backup-status-and-retry),
-sign-in opens it only for problems. It shows the last attempt and verification for the
-paired backup and optional off-site copy in this PC's time. Refresh manually or leave
-it open for 30-second updates. Local **Retry** asks everyone to stop work first because
+backup problems at sign-in show **Backup needs attention - Review** in the status bar without switching
+pages. Click it to see the last attempt and verification for the paired backup and optional
+off-site copy in this PC's time. Refresh manually or leave the tab visible for 30-second
+updates. Local **Retry** asks everyone to stop work first because
 the server briefly disconnects users; off-site **Retry** copies missing verified points
 without interrupting the API. A queued request is not a verified result. Older servers
 without the feature do not trigger sign-in warnings.
@@ -610,7 +637,17 @@ IT & Systems header show a dot (`NavigationSidebar.set_badge`) when something ne
 Load, network and alerts need a [monitoring provider](../../docs/linux-server-install.md#server-health-and-prometheus)
 on the server; older servers leave the window asking for a server update.
 
+The **Server Updates** drawer reads the last result. Only **Check for Updates** requests
+a new release check on the server. With the [Linux helper installed](../../docs/linux-server-install.md#optional-server-updates),
+a compatible release and no other sessions, **Install &lt;version&gt;...** asks for confirmation
+and checks for unsaved work. Approval signs the administrator out and closes Qt. Sign back
+in and read the result after the backup and restart. This does not update the desktop.
+
 **Version check at sign-in** ([how it works](../erp-api/README.md#version-compatibility)).
+The chooser filters Windows releases using the selected private server's compatibility
+numbers without sending a password. The automatic check contacts only a saved server;
+a manual check can use a typed URL. If no server is selected or reachable, only releases
+with the same contract as this desktop are offered.
 Before sending the password, the chooser asks the server which versions it accepts. A copy
 too old for the server is offered the update; a copy newer than the server is offered the
 newest release that matches it, from the release list (Yes downloads and verifies it, starts
@@ -627,13 +664,25 @@ paths before choosing **Yes**. **No** keeps the old folder linked. A failed move
 undo the save. A successful move updates child folders and Material Recall workbook links.
 Only opening a folder in File Explorer requires access to it from this PC.
 
-**Database > Document Inbox...** needs access to Contact Registry, Part Builder, PO Builder
-and Job Builder. Drop files or use **Add Files...**. **Open** views a private copy; **Open
-Inbox Folder** is local only. Select files, choose a saved part build, PO, job or contact,
+**Database > Document Management** keeps the Document Folder status above both tabs.
+Set up a local folder there, or use **Locate...** to find an existing one on this PC.
+**Database > Open Document Folder** still opens it directly. On a server the tabs work
+without a mapped drive, and only the server PC sets up the folder.
+
+**Document Inbox** shows the file count. On a server it needs access to prices and contact details,
+Contact Registry, Part Builder, PO Builder and Job Builder. Drop files or use **Add Files...**.
+**Open** views a private copy; **Open Inbox Folder** is local only.
+Select files, choose a saved part build, PO, job or contact,
 then **File Selected**. Drawings, programs and inspection spreadsheets go into their usual
 subfolders when available. Review the results before confirming removal. Only successful
 copies are eligible, and both copies must still match the selected version. Removed originals
 go to the recycle area for 90 days.
+
+**Folder Cleanup** opens from the tab or the monthly **Review Folders...** reminder.
+Select one row to see its contents and safeguards alongside the list. Only eligible
+recorded deletions can be permanently removed (type `DELETE`). **Rebuild Part...** links
+one orphan folder to a blank part. Opening the inbox or checking the folder does not
+acknowledge the reminder; a successful review or **Dismiss This Month** does.
 
 ## Tests
 
@@ -686,16 +735,16 @@ The Tk equivalent is named where the label differs.
    Builder, Invoice Builder, Schedule (By Job and By PO), Blankets and Shop Board show Qt
    screenshots; other pages and the tester checklist remain marked Legacy Tk.
    - [ ] Refresh remaining pages and the tester checklist from the Qt client.
-3. [x] **Check for Updates...** - manual check, plus the automatic check at start-up. Testers
-   get new versions this way.
+3. [x] **Check for Updates...** - automatic and manual desktop checks on the workspace chooser
+   before sign-in, plus the manual Help command and measurement module checks after sign-in.
 
 **Database menu**
 
-Commands marked *local* stay greyed out on a server workspace, with a tooltip saying why; the
-others follow the account's roles there.
+Commands marked *local* are unavailable on a server workspace. Other commands follow the
+account's roles and setup privileges.
 
-4. [x] **Company Profile...** - including the window icon, applied at start-up and after saving.
-5. [x] **Session Timeout...**
+4. [x] **Company Settings > Company Profile** - live quote preview and window icon, applied at start-up and after saving.
+5. [x] **Company Settings > Security > Session Timeout**
    - [ ] Idle timeout for local workspaces, with a two-minute warning and draft report.
      - [x] 1. Recover Quality Builder plans, measurements and pending workbook writes.
        - [x] Inspection-plan drafts preserve unfinished fields, balloons and extracted dimensions.
@@ -724,20 +773,22 @@ others follow the account's roles there.
      - [ ] 4. Test recovery and failure cases, including the combined-run PO selection test failure.
      Local timeout is enabled; the remaining draft-safety and failure checks are still open.
 6. [x] **Unsaved Drafts...** - plus Tk's offer to restore drafts at start-up.
-7. [x] **To Do** (ribbon button, Master Schedule users) and **To Do Settings...** (administrators),
+7. [x] **To Do** (ribbon button, Master Schedule users) and **Company Settings > Messages / Business Defaults** (administrators),
    including Tk's automatic To Do at start-up.
-8. [x] **Document Folder...** and **Open Document Folder**
-9. [x] **Document Inbox...** - local and server workspaces, with version-checked filing and removal.
-10. [x] **Folder Cleanup...** - plus Tk's monthly reminder, shown in the status bar.
-11. [x] **Create Recovery Snapshot Now** and **Browse and Restore Host Snapshots...** (restore is *local*;
-    local Tk without the API shows **Restore Database from JSON Exports...** and **Open Backup
-    Folder** instead)
-12. [x] **Backup Settings...** (administrators)
-13. [x] **Users & Permissions...** (administrators, *local*) - through new local-API routes
-    (`/v1/access`). Employees tick one or more roles; the **Roles** tab is the shared
+8. [x] **Document Management > Document Folder** and **Open Document Folder**
+9. [x] **Document Management > Document Inbox** - local and server workspaces, with version-checked filing and removal.
+10. [x] **Document Management > Folder Cleanup** - inline contents and the monthly status bar reminder.
+11. [x] **Database & Backups > Recovery Snapshots** - read-only Current Database, create a
+    snapshot and **Restore to New Database** (*local*). Tk without the API uses **Restore
+    Database from JSON Exports...** and **Open Backup Folder** instead.
+12. [x] **Database & Backups > Backup Settings** (SQLite administrators) or **Backup Status**
+    (PostgreSQL setup administrators, with sign-in warning and Retry).
+13. [x] **Users & Permissions** (administrators, *local*) - workspace page using `/v1/access`.
+    **Save Changes** (Ctrl+S) applies at the next sign-in. Navigation keeps edits; **Reload**
+    asks before discarding them. Assign one or more roles per employee. The **Roles** tab is the shared
     `roles_editor.RolesEditor` (Add..., From Template..., Rename..., Delete, permission ticks). On a
     private server **Server Accounts...** takes its place (setup item 24).
-14. [x] **Margin Colors...** (administrators) - open Quote Builder and Pricing screens
+14. [x] **Company Settings > Business Defaults > Margin Colors** (administrators) - open Quote Builder and Pricing screens
     recolor on save.
 15. [ ] **Agent API...**, **Start Assistant** and **Assistant Program...** (Master Schedule users) -
     the existing Agent API and assistant are not yet connected to the Qt shell; all three
@@ -776,6 +827,9 @@ The Master Schedule menu opens Machine Capacity and Shop-floor Display through t
     - [ ] PostgreSQL workspaces in the local chooser.
     - [x] Separate Administration and IT & Systems shortcuts and allow a setup administrator
       to sign in without a business role.
+    - [x] **Server Health > Server Updates** - review a compatible release, require exclusive
+      access, confirm the interruption and close the desktop on accepted hand-off.
+      - [ ] Rehearse the optional helper with real Linux services and a disposable workspace.
     - [x] Private-server account administration: **Database > Server Accounts...**
       (`server_accounts.py`, setup administrators) lists accounts with roles, employee and
       status; creates accounts, turns them on or off and resets passwords; lists signed-in

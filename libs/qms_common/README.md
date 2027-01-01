@@ -283,7 +283,8 @@ Traveler part changes require Preview Traveler before saving or printing a diffe
 ## Document storage
 
 `qms_common.document_store` is the foundation for app-managed documents (ADR 0020). It has
-no UI of its own; Master Front End's **Database > Document Folder...** dialog drives the setup.
+no UI of its own. Use **Database > Document Management** in Qt or **Database > Document Folder...**
+in the older Tk client to set up the folder.
 
 - **Root:** `create_document_root` marks a folder with a hidden `.open-erp-root` file holding
   the database's root ID and creates the standard `100`–`900` folders.

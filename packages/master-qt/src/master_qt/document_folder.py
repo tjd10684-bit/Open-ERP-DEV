@@ -1,4 +1,4 @@
-"""Database > Document Folder: set up, locate and open the workspace's document root through the API.
+"""The Document Management page's shared folder status and setup controls.
 
 The rules (marker file, standard folders, per-PC location registry) are `qms_common.document_store`'s,
 called inside `api_context` so the root belongs to the signed-in workspace. On a server workspace the
@@ -9,20 +9,21 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QWidget,
+    QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
 )
 
 from erp_api.client import ApiClient
 from master_front_end.document_folder import suggested_folder
 from qms_common.document_store import (
     DocumentRootAlreadyMarked, DocumentRootRegistry, DocumentRootSetting, DocumentRootUnavailable,
-    DocumentRootUnmarked, current_document_root, load_root_setting, locate_root_manually, setup_document_root,
+    DocumentRootUnmarked, locate_document_root, locate_root_manually, setup_document_root,
 )
 
 from .opening import open_local_or_alert
 from .requests import RequestOwner, api_context
-from .widgets import hint
+from .widgets import ElidedLabel, set_notice, set_style_property
 
 TITLE = "Document Folder"
 INTRO = (
@@ -34,70 +35,61 @@ INTRO = (
 
 def root_status(client: ApiClient, registry: DocumentRootRegistry) -> tuple[DocumentRootSetting | None, Path | None]:
     """The workspace's saved root and where it is on this computer (None when not found)."""
-    with api_context(client):
-        setting = load_root_setting()
-        if setting is None:
-            return None, None
-        try:
-            return setting, current_document_root(registry=registry)
-        except DocumentRootUnavailable:
-            return setting, None
+    setting = client.document_root_setting()
+    if setting is None:
+        return None, None
+    try:
+        return setting, locate_document_root(setting.root_id, setting.name, registry=registry)
+    except DocumentRootUnavailable:
+        return setting, None
 
 
-class DocumentFolderDialog(RequestOwner, QDialog):
+class DocumentFolderBar(RequestOwner, QGroupBox):
     """Shows the document root's status on this computer and the actions that apply."""
 
+    checked = Signal(bool)
+
     def __init__(
-        self, parent: QWidget, client: ApiClient, database: str, database_path: Path | None = None,
+        self, client: ApiClient, database: str, database_path: Path | None = None,
         registry: DocumentRootRegistry | None = None, *, server: bool = False,
     ) -> None:
-        super().__init__(parent)
+        super().__init__()
         self.client = client
         self.server = server
         self.registry = registry if registry is not None else DocumentRootRegistry()
         self.setting: DocumentRootSetting | None = None
         self.root_path: Path | None = None
         self.loaded = False
-        self.setWindowTitle(TITLE)
-        self.setMinimumWidth(620)
         self.setAcceptDrops(True)
         layout = QGridLayout(self)
-        layout.setColumnStretch(1, 1)
-        layout.addWidget(hint(INTRO), 0, 0, 1, 3)
-        layout.addWidget(QLabel("Database"), 1, 0)
-        database_label = QLabel(database)
-        database_label.setWordWrap(True)
-        layout.addWidget(database_label, 1, 1, 1, 2)
-        layout.addWidget(QLabel("Status"), 2, 0)
-        self.status = QLabel("Checking the document folder...")
-        self.status.setWordWrap(True)
-        layout.addWidget(self.status, 2, 1, 1, 2)
-        self.folder_label = QLabel("Folder")
+        layout.setContentsMargins(14, 18, 14, 10)
+        layout.setColumnStretch(0, 1)
+        heading = QHBoxLayout()
+        title = QLabel(TITLE, objectName="panelTitle")
+        title.setToolTip(f"Database: {database}\n\n{INTRO}")
+        heading.addWidget(title)
+        self.badge = QLabel("Checking...", objectName="statusBadge")
+        heading.addWidget(self.badge)
+        heading.addStretch()
+        self.open_button = QPushButton("Open Folder", clicked=self.open_folder)
+        self.search_button = QPushButton("Search Again", clicked=self.refresh)
+        self.locate_button = QPushButton("Locate...", clicked=self.locate)
+        for control in (self.open_button, self.search_button, self.locate_button):
+            heading.addWidget(control)
+        layout.addLayout(heading, 0, 0, 1, 3)
+        self.status = ElidedLabel()
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.status, 1, 0, 1, 3)
+        self.database = ElidedLabel(f"Database: {database}")
+        layout.addWidget(self.database, 2, 0, 1, 3)
         self.folder = QLineEdit(str(suggested_folder(database_path)))
         self.folder.setAccessibleName("Document folder")
-        self.browse_button = QPushButton("Browse...")
-        self.browse_button.clicked.connect(self.browse)
-        layout.addWidget(self.folder_label, 3, 0)
-        layout.addWidget(self.folder, 3, 1)
-        layout.addWidget(self.browse_button, 3, 2)
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        self.setup_button = QPushButton("Set Up Document Folder")
-        self.setup_button.clicked.connect(self.set_up)
-        self.open_button = QPushButton("Open Folder")
-        self.open_button.clicked.connect(self.open_folder)
-        self.search_button = QPushButton("Search Again")
-        self.search_button.clicked.connect(self.refresh)
-        self.locate_button = QPushButton("Locate...")
-        self.locate_button.clicked.connect(self.locate)
-        close = QPushButton("Close")
-        close.clicked.connect(self.reject)
-        for control in (self.setup_button, self.open_button, self.search_button, self.locate_button, close):
-            control.setAutoDefault(False)
-            buttons.addWidget(control)
-        layout.addLayout(buttons, 4, 0, 1, 3)
+        self.browse_button = QPushButton("Browse...", clicked=self.browse)
+        self.setup_button = QPushButton("Set Up Document Folder", objectName="primaryAction", clicked=self.set_up)
+        layout.addWidget(self.folder, 3, 0)
+        layout.addWidget(self.browse_button, 3, 1)
+        layout.addWidget(self.setup_button, 3, 2)
         self._layout_buttons()
-        self.refresh()
 
     # -- status -------------------------------------------------------------------------
 
@@ -107,39 +99,42 @@ class DocumentFolderDialog(RequestOwner, QDialog):
 
     def _status_failed(self, error: Exception) -> None:
         self.loaded, self.setting, self.root_path = False, None, None
-        self.status.setText(f"Could not read the database: {error}")
+        self.badge.setText("Unavailable")
+        set_style_property(self.badge, "active", False)
+        set_notice(self.status, f"Could not check the document folder: {error}", warning=True)
         self._layout_buttons()
+        # Server file operations do not depend on this PC's ability to locate the root.
+        self.checked.emit(self.server)
 
     def show_status(self, status: tuple[DocumentRootSetting | None, Path | None]) -> None:
         self.loaded = True
         self.setting, self.root_path = status
-        if self.setting is None and self.server:
-            self.status.setText(
-                "Not set up. The document folder is set up on the server PC "
-                "(python -m erp_api.server_pilot --document-folder)."
-            )
-        elif self.setting is None:
-            self.status.setText(
-                "Not set up. Choose where this database's documents should be kept. "
-                "Use a shared drive if Open ERP is used on more than one computer."
-            )
+        if self.setting is None:
+            badge = "Not set up"
+            message = ("Set up the document folder on the server PC (python -m erp_api.server_pilot --document-folder)."
+                       if self.server else "Choose or drop a folder here for this database's documents.")
         elif self.root_path is None:
-            self.status.setText(
-                f"'{self.setting.name}' was not found on this computer. Check that the shared drive "
-                "is connected and click Search Again, or use Locate to choose the folder."
+            badge = "On server" if self.server else "Not found"
+            message = f"'{self.setting.name}' was not found on this computer. " + (
+                "You can still work with files on the server." if self.server else "Reconnect the drive or use Locate."
             )
         else:
-            self.status.setText(f"Found on this computer at:\n{self.root_path}")
+            badge = "Connected"
+            message = str(self.root_path)
+        available = self.setting is not None and (self.server or self.root_path is not None)
+        self.badge.setText(badge)
+        set_style_property(self.badge, "active", available)
+        set_notice(self.status, message, warning=not available)
         self._layout_buttons()
+        self.checked.emit(available)
 
     def _layout_buttons(self) -> None:
         configured = self.setting is not None
         can_set_up = self.loaded and not configured and not self.server
-        for control in (self.folder_label, self.folder, self.browse_button):
+        for control in (self.database, self.folder, self.browse_button, self.setup_button):
             control.setVisible(can_set_up)
-        self.setup_button.setVisible(can_set_up)
         self.open_button.setVisible(configured and self.root_path is not None)
-        self.search_button.setVisible(configured and self.root_path is None)
+        self.search_button.setVisible(not can_set_up and self.root_path is None)
         self.locate_button.setVisible(configured)
 
     # -- actions ------------------------------------------------------------------------
@@ -234,7 +229,3 @@ class DocumentFolderDialog(RequestOwner, QDialog):
     def open_folder(self) -> None:
         if self.root_path is not None:
             open_local_or_alert(self, TITLE, self.root_path, "the document folder")
-
-    def reject(self) -> None:
-        if not self.busy:
-            super().reject()

@@ -1,0 +1,22 @@
+# Optional. Install the helper outside the checkout; see docs/linux-server-install.md.
+[Unit]
+Description=Check or install a reviewed Open ERP server release
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/open-erp/api.env
+EnvironmentFile=/etc/open-erp/backup-status.env
+Environment=GIT_TERMINAL_PROMPT=0
+UMask=0022
+StateDirectory=open-erp-update
+StateDirectoryMode=0755
+RuntimeDirectory=open-erp-update
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/open-erp-update.py
+ExecStopPost=/usr/bin/rm -f /run/open-erp-retry/open-erp-update
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/open-erp/code -/run/open-erp-retry
+ProtectHome=yes

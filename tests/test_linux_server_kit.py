@@ -275,7 +275,7 @@ def test_retry_watcher_and_completion_hooks_match_the_api(tmp_path, monkeypatch,
     monkeypatch.setattr(backup_status, "_RECORDS", records)
     workspace = str(uuid4())
     folder = f"/etc/systemd/system/{service}.d"
-    monkeypatch.setattr(backup_status, "_unit", lambda unit: {
+    monkeypatch.setattr(backup_status, "unit_properties", lambda unit: {
         "LoadState": "loaded", "ActiveState": "inactive" if unit == service else "active", "Unit": service,
         "DropInPaths": f"{folder}/backup-status.conf {folder}/workspace-backup.conf",
     })

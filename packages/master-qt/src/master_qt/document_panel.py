@@ -42,7 +42,7 @@ RECYCLED = (
     "on every computer."
 )
 REMOVE_NOTE = f"{RECYCLED} Original source files are left untouched."
-NO_FOLDER = "Set up the document folder (Database > Document Folder...) to keep {noun}s."
+NO_FOLDER = "Set up the document folder (Database > Document Management) to keep {noun}s."
 NOT_ON_THIS_COMPUTER = (
     "These {noun}s are kept on the Open ERP server, so there is no folder on this computer to show. "
     "Use Open to work on a copy."

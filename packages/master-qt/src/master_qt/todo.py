@@ -1,4 +1,4 @@
-"""The To Do window (what needs attention soon) and administrators' To Do Settings, through the API.
+"""The To Do window (what needs attention soon), through the API.
 
 The summary is Tk's `master_front_end.todo_summary.build_summary`, so both clients list the same items.
 """
@@ -13,13 +13,13 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit,
-    QPushButton, QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QDialog, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from erp_api.client import ApiClient
 from master_front_end.todo_summary import (
-    COLUMNS, DEFAULT_DAYS, INVOICE, MAX_DAYS, MIN_DAYS, PO, QUOTE, SOON_DAYS, TodoSettings, TodoSummary,
+    COLUMNS, INVOICE, PO, QUOTE, SOON_DAYS, TodoSettings, TodoSummary,
     build_summary, pick_message, set_skipped_today, skipped_today, write_pdf,
 )
 
@@ -232,70 +232,3 @@ class TodoWindow(RequestOwner, QDialog):
         self.raise_()
         self.activateWindow()
         self.refresh()
-
-
-class TodoSettingsDialog(RequestOwner, QDialog):
-    """Administrators: how many days ahead each section looks, and the all-clear messages."""
-
-    def __init__(self, parent: QWidget, client: ApiClient, settings: TodoSettings) -> None:
-        super().__init__(parent)
-        self.client = client
-        self.saved = False
-        self.setWindowTitle("To Do Settings")
-        layout = QGridLayout(self)
-        layout.addWidget(QLabel("Show items that are due within this many days (overdue items always show)."),
-                         0, 0, 1, 2)
-        self.days: dict[str, QSpinBox] = {}
-        labels = {PO: "Purchase orders", INVOICE: "Invoices (payment due)", QUOTE: "Quotes (reminder date)"}
-        for row, key in enumerate((PO, INVOICE, QUOTE), start=1):
-            layout.addWidget(QLabel(labels[key]), row, 0)
-            box = QSpinBox()
-            box.setAccessibleName(labels[key])
-            box.setRange(MIN_DAYS, MAX_DAYS)
-            box.setValue(settings.days(key))
-            layout.addWidget(box, row, 1, Qt.AlignmentFlag.AlignLeft)
-            self.days[key] = box
-        intro = QLabel("All-clear messages, one per line. One is picked at random when nothing needs attention. "
-                       "Clear all lines for no message.")
-        intro.setWordWrap(True)
-        layout.addWidget(intro, 4, 0, 1, 2)
-        self.messages = QPlainTextEdit("\n".join(settings.messages))
-        self.messages.setAccessibleName("All-clear messages")
-        self.messages.setMinimumSize(460, 160)
-        layout.addWidget(self.messages, 5, 0, 1, 2)
-        self.error = warning_label()
-        layout.addWidget(self.error, 6, 0, 1, 2)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        defaults = buttons.addButton("Use Defaults", QDialogButtonBox.ButtonRole.ResetRole)
-        defaults.clicked.connect(self.use_defaults)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons, 7, 0, 1, 2)
-
-    def use_defaults(self) -> None:
-        for key, box in self.days.items():
-            box.setValue(DEFAULT_DAYS[key])
-        self.messages.setPlainText("\n".join(TodoSettings().messages))
-
-    def settings(self) -> TodoSettings:
-        lines = tuple(line.strip() for line in self.messages.toPlainText().splitlines() if line.strip())
-        return TodoSettings(self.days[PO].value(), self.days[INVOICE].value(), self.days[QUOTE].value(), lines)
-
-    def accept(self) -> None:
-        if self.busy:
-            return
-        settings = self.settings()
-
-        def saved(_result: None) -> None:
-            self.saved = True
-            QDialog.accept(self)
-
-        self.error.clear()
-        self.launch(
-            lambda: self.client.save_todo_settings(settings), saved,
-            lambda error: self.error.setText(f"Could not save the settings:\n{error}"), freeze=True,
-        )
-
-    def reject(self) -> None:
-        if not self.busy:
-            super().reject()

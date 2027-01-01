@@ -14,9 +14,10 @@ from PySide6.QtWidgets import QApplication, QColorDialog, QDialog, QFileDialog, 
 
 from erp_api.client import ApiClient, ApiError
 from erp_api.local import LocalApiServer
-from erp_api.access import FULL_ACCESS
-from master_qt import company_profile, shell as shell_module
-from master_qt.company_profile import CompanyProfileDialog, IconCropDialog, apply_window_icon
+from erp_api.access import FULL_ACCESS, Access, role_template
+from master_qt import company_profile
+from master_qt.company_profile import CompanyProfileForm, IconCropDialog, apply_window_icon
+from master_qt.company_settings import CompanySettingsPage
 from master_qt.connection import WorkspaceSession
 from master_qt.shell import MasterQtShell
 from qms_common import database
@@ -63,30 +64,34 @@ def test_database_menu_saves_the_shared_profile_and_applies_its_icon(app, client
     client.save_company_profile(CompanyProfile(name="Old Name", address="1 Main St"))
     icons = []
     monkeypatch.setattr(company_profile, "apply_window_icon", lambda data=b"": icons.append(data) or True)
-    opened = []
-
-    class Edited(CompanyProfileDialog):
-        def exec(self):
-            opened.append(self)
-            assert (self.name.text(), self.address.toPlainText()) == ("Old Name", "1 Main St")
-            self.name.setText("Example Precision Machining")
-            self.packing.setCurrentText("Monochrome")
-            self.set_color("#1e63b5")
-            self.set_logo_file(png(tmp_path / "logo.png"))
-            self.accept()
-            wait_for(app, lambda: not self.busy)
-            return self.saved
-
-    monkeypatch.setattr(shell_module, "CompanyProfileDialog", Edited)
     window = MasterQtShell(
         session=WorkspaceSession(client, FULL_ACCESS, "Test"),
         settings=QSettings(str(tmp_path / "shell.ini"), QSettings.Format.IniFormat),
     )
     try:
-        action = next(a for a in window.database_menu.actions() if a.text() == "Company Profile...")
+        action = next(a for a in window.database_menu.actions() if a.text() == "Company Settings")
         assert action.isEnabled()
         action.trigger()
-        wait_for(app, lambda: opened and opened[0].saved)
+        page = window.stack.currentWidget()
+        assert isinstance(page, CompanySettingsPage)
+        wait_for(app, lambda: not page.busy)
+        form = page.profile
+        assert (form.name.text(), form.address.toPlainText()) == ("Old Name", "1 Main St")
+        form.name.setText("Example Precision Machining")
+        form.packing.setCurrentText("Monochrome")
+        form.set_color("#1e63b5")
+        form.set_logo_file(png(tmp_path / "logo.png"))
+        window.resize(1000, 600)
+        window.show()
+        app.processEvents()
+        assert page.tabs.currentWidget().horizontalScrollBar().maximum() == 0
+        window.go_back()
+        assert window.active_module_id == "part_builder"
+        window.go_forward()
+        assert page is window.stack.currentWidget() and page.dirty and not page.busy
+        page.save.click()
+        wait_for(app, lambda: not page.busy)
+        assert not page.dirty
     finally:
         window.close()
     saved = client.company_profile()
@@ -97,8 +102,8 @@ def test_database_menu_saves_the_shared_profile_and_applies_its_icon(app, client
     assert icons == [b""]
 
 
-def test_logo_color_and_icon_controls(app, client, tmp_path, errors, monkeypatch):
-    dialog = CompanyProfileDialog(None, client, CompanyProfile())
+def test_logo_color_and_icon_controls(app, tmp_path, errors, monkeypatch):
+    dialog = CompanyProfileForm()
     try:
         assert dialog.logo_status.text() == "No logo" and not dialog.use_logo_button.isEnabled()
         assert dialog.icon_status.text() == "Default Open ERP icon"
@@ -113,7 +118,11 @@ def test_logo_color_and_icon_controls(app, client, tmp_path, errors, monkeypatch
         assert dialog.logo_status.text().startswith("PNG image,") and dialog.use_logo_button.isEnabled()
         assert dialog.logo_preview.pixmap().size().toTuple() == (220, 90)
 
-        monkeypatch.setattr(QColorDialog, "getColor", lambda *_args: QColor("#ffeb3b"))
+        def choose(picker):
+            picker.setCurrentColor(QColor("#ffeb3b"))
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(QColorDialog, "exec", choose)
         dialog.choose_color()
         assert dialog.color_value.text() == "#FFEB3B" and "color: #000000" in dialog.color_sample.styleSheet()
 
@@ -156,22 +165,146 @@ def test_icon_crop_drags_and_resizes_a_square_inside_the_image(app, tmp_path):
 def test_logo_help_save_failure_and_window_icon(app, client, errors, monkeypatch):
     topics = []
     monkeypatch.setattr(company_profile, "show_user_guide", lambda _parent, topic: topics.append(topic))
-    dialog = CompanyProfileDialog(None, client, CompanyProfile(name="Shop"))
+    page = CompanySettingsPage(client, FULL_ACCESS, server=False, setup_admin=False)
+    page.show()
+    wait_for(app, lambda: not page.busy)
     try:
-        dialog.logo_menu().actions()[0].trigger()
+        page.profile.logo_menu().actions()[0].trigger()
         assert topics == ["COMPANY LOGO: CHOOSING AN IMAGE"]
 
         def refuse(_profile):
             raise ApiError("The server refused the change.")
 
         monkeypatch.setattr(client, "save_company_profile", refuse)
-        dialog.show()
-        dialog.accept()
-        wait_for(app, lambda: not dialog.busy)
-        assert dialog.isVisible() and not dialog.saved
-        assert errors == [("Company Profile", "Could not save the company profile:\nThe server refused the change.")]
+        page.profile.name.setText("Shop")
+        page.save.click()
+        wait_for(app, lambda: not page.busy)
+        assert page.isVisible() and page.dirty and page.save.isEnabled()
+        assert errors == [("Company Settings", "Not saved: Company Profile\nThe server refused the change.")]
     finally:
-        dialog.close()
+        page.close()
 
     assert not apply_window_icon(b"not a png")
     assert not QApplication.windowIcon().isNull()  # the default icon replaced the unusable one
+
+
+def test_quote_popout_tracks_unsaved_edits_without_generating_a_document(app, client, tmp_path, monkeypatch):
+    client.save_quote_settings(.25, "First\nSecond")
+    monkeypatch.setattr(client, "generate_quote", lambda *_a, **_kw: pytest.fail("Preview generated a quote"))
+    page = CompanySettingsPage(client, FULL_ACCESS, server=False, setup_admin=False)
+    page.resize(740, 540)
+    page.show()
+    try:
+        wait_for(app, lambda: not page.busy)
+        assert page.preview is None
+        page.preview_button.click()
+        app.processEvents()
+        preview = page.preview
+        assert preview.isWindow() and preview.isVisible() and not preview.isModal()
+        assert page.profile.color_sample.isVisible() and page.profile.logo_preview.isVisible()
+        sample = preview.page
+        before = sample.grab().toImage()
+        page.profile.set_logo_file(png(tmp_path / "new.png"))
+        assert sample.grab().toImage() != before
+        assert not sample.logo.isNull()
+        page.profile.clear_logo()
+        assert sample.logo.isNull()
+        page.profile.set_color("#FFDD68")
+        page.profile.address.setPlainText("45 Test Street")
+        QTest.keyClicks(page.profile.phone, "555-1234")
+        assert sample.profile.phone == "555-1234" and sample.profile.address == "45 Test Street"
+        assert sample.profile.report_color == "#FFDD68"
+        page.tabs.setCurrentIndex(1)
+        page.quote_messages.moveCursor(page.quote_messages.textCursor().MoveOperation.End)
+        assert sample.message == "Second"
+        page.quote_messages.clear()
+        assert sample.message == ""
+        preview.zoom.setCurrentIndex(2)
+        preview.close()
+        page.quote_messages.setPlainText("For our customers")
+        page.preview_button.click()
+        assert preview is page.preview and preview.zoom.currentIndex() == 2
+        assert sample.message == "For our customers" and preview.isVisible()
+        assert client.company_profile() == CompanyProfile()
+        assert client.quote_settings()["closing_messages"] == ("First", "Second")
+    finally:
+        page.close()
+    assert not preview.isVisible()
+
+
+def test_save_validates_all_tabs_then_retries_only_the_unsaved_groups(app, client, errors, monkeypatch):
+    page = CompanySettingsPage(client, FULL_ACCESS, server=False, setup_admin=False)
+    wait_for(app, lambda: not page.busy)
+    calls = []
+    save_todo = client.save_todo_settings
+    save_quotes = client.save_quote_settings
+
+    def todo(values):
+        calls.append("todo")
+        save_todo(values)
+
+    def quotes(increment, messages):
+        raise ApiError("Offline")
+
+    monkeypatch.setattr(client, "save_todo_settings", todo)
+    monkeypatch.setattr(client, "save_quote_settings", quotes)
+    monkeypatch.setattr(client, "save_company_profile", lambda _: pytest.fail("Unchanged profile written"))
+    try:
+        page.todo_messages.setPlainText("Finished")
+        page.rounding.setText("nan")
+        page.minutes.setValue(45)
+        page.save.click()
+        assert not page.busy and not calls and "$0.01" in page.notice.text()
+        page.rounding.setText("0.25")
+        page.save.click()
+        wait_for(app, lambda: not page.busy)
+        assert errors == [("Company Settings", "Saved: To Do\nNot saved: Quote Builder, Session Timeout\nOffline")]
+        assert page.dirty and client.timeout_minutes() == 60
+        assert client.todo_settings().messages == ("Finished",)
+        monkeypatch.setattr(client, "save_quote_settings", save_quotes)
+        page.save.click()
+        wait_for(app, lambda: not page.busy)
+        assert calls == ["todo"] and not page.dirty
+        assert client.timeout_minutes() == 45 and client.quote_settings()["rounding_increment"] == .25
+    finally:
+        page.close()
+
+
+def test_unavailable_settings_are_not_overwritten_by_an_unrelated_save(app, client, monkeypatch):
+    client.save_quote_settings(.1, "Existing message")
+    client.save_company_profile(CompanyProfile(name="Shop", address="1 Mill Rd\r\nFairview"))
+    get_quotes = client.quote_settings
+
+    def unavailable():
+        raise ApiError("Try again later")
+
+    monkeypatch.setattr(client, "quote_settings", unavailable)
+    page = CompanySettingsPage(client, FULL_ACCESS, server=False, setup_admin=False)
+    try:
+        wait_for(app, lambda: not page.busy)
+        assert not page.dirty and not page.rounding.isEnabled() and not page.quote_messages.isEnabled()
+        assert "Try again later" in page.problem.text()
+        page.minutes.setValue(20)
+        page.save.click()
+        wait_for(app, lambda: not page.busy)
+        assert client.timeout_minutes() == 20 and get_quotes()["closing_messages"] == ("Existing message",)
+        assert client.company_profile().address == "1 Mill Rd\r\nFairview"
+        monkeypatch.setattr(client, "quote_settings", get_quotes)
+        page.reload.click()
+        wait_for(app, lambda: not page.busy)
+        assert page.quote_messages.isEnabled() and page.quote_messages.toPlainText() == "Existing message"
+        assert not page.problem.text()
+    finally:
+        page.close()
+
+
+def test_view_only_server_role_cannot_save_profile_or_quote_options(app, client):
+    access = Access(permissions=role_template("auditor").permissions)
+    page = CompanySettingsPage(client, access, server=True, setup_admin=False)
+    try:
+        wait_for(app, lambda: not page.busy)
+        assert not page.profile.name.isEnabled() and not page.rounding.isEnabled()
+        assert not page.quote_messages.isEnabled() and not page.save.isEnabled()
+        assert page.preview_button.isEnabled()
+    finally:
+        page.close()

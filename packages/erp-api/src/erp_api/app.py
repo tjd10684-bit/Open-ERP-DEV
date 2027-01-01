@@ -1592,8 +1592,10 @@ def create_app(
             "features": ["invoiced-quantities", "batch-preview", "scenario-versions", "files", "generated-documents",
                          "material-recall", "material-labels", "inspection-jobs", "inspection-plans",
                          "inspection-reports", "shop-board-documents", "document-inbox", "part-drawings",
-                         "folder-cleanup", "crystal-ball-reports", "record-folder-moves", "sales-documents",
-                         *(["backup-status", "newer-clients", "server-monitoring"] if token is None else [])],
+                         "folder-cleanup", "folder-cleanup-rebuild", "crystal-ball-reports", "record-folder-moves",
+                         "sales-documents",
+                         *(["backup-status", "newer-clients", "server-monitoring", "server-updates"]
+                           if token is None else [])],
         }
 
     @app.get("/v1/workspace")

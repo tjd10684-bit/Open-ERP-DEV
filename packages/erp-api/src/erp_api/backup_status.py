@@ -48,7 +48,7 @@ class BackupStatus(BaseModel):
         return self.local if destination == "local" else self.offsite
 
 
-def _unit(name: str) -> dict[str, str]:
+def unit_properties(name: str) -> dict[str, str]:
     # Ask for only public unit properties, never the environment, command line or journal.
     result = subprocess.run(
         ["/usr/bin/systemctl", "show", "--property=LoadState,ActiveState,SubState,Job,DropInPaths,Unit", name],
@@ -58,6 +58,18 @@ def _unit(name: str) -> dict[str, str]:
     if result.returncode and properties.get("LoadState") != "not-found":
         raise OSError(f"Could not read {name}.")
     return properties
+
+
+def request_file(name: str) -> Path:
+    return _REQUESTS / name
+
+
+def watcher_active(name: str) -> bool:
+    if not _REQUESTS.is_dir():
+        return False
+    watcher = unit_properties(f"open-erp-retry@{name.removeprefix('open-erp-')}.path")
+    return (watcher.get("LoadState") == "loaded" and watcher.get("ActiveState") == "active"
+            and watcher.get("Unit") == f"{name}.service")
 
 
 def _stamp(path: Path) -> datetime | None:
@@ -74,7 +86,7 @@ def _job(workspace: str, destination: Destination, due: datetime) -> BackupJob:
     name = _JOBS[destination]
     unit = f"{name}.service"
     try:
-        service = _unit(unit)
+        service = unit_properties(unit)
         folder = f"/etc/systemd/system/{unit}.d"
         installed = service.get("DropInPaths", "").split()
         if (service.get("LoadState") != "loaded" or f"{folder}/backup-status.conf" not in installed
@@ -93,7 +105,7 @@ def _job(workspace: str, destination: Destination, due: datetime) -> BackupJob:
             raise OSError(f"Unknown state for {unit}.")
         elif service.get("Job") not in (None, "", "0"):
             state = "queued"
-        elif (signal := _stamp(_REQUESTS / name)) is not None:
+        elif (signal := _stamp(request_file(name))) is not None:
             state = "queued"
         elif active == "failed" or (attempt is not None and (verified is None or attempt > verified)):
             state = "failed"
@@ -103,9 +115,7 @@ def _job(workspace: str, destination: Destination, due: datetime) -> BackupJob:
             state = "verified"
         allowed = False
         if state in ("failed", "missed") or signal is not None:
-            watcher = _unit(f"open-erp-retry@{name.removeprefix('open-erp-')}.path")
-            watching = (watcher.get("LoadState") == "loaded" and watcher.get("ActiveState") == "active"
-                        and watcher.get("Unit") == unit and _REQUESTS.is_dir())
+            watching = watcher_active(name)
             # A path signal should promptly turn into a systemd job, even if the job then waits.
             if signal is not None and (not watching or datetime.now().astimezone() - signal > timedelta(minutes=2)):
                 state = "unavailable"
@@ -150,4 +160,4 @@ def current() -> BackupStatus:
 
 def queue(destination: Destination) -> None:
     # A private, empty, exclusive signal. No client-supplied command, path or credentials.
-    (_REQUESTS / _JOBS[destination]).touch(mode=0o600, exist_ok=False)
+    request_file(_JOBS[destination]).touch(mode=0o600, exist_ok=False)

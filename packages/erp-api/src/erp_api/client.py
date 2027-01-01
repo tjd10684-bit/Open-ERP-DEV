@@ -102,6 +102,7 @@ from .compatibility import (
 )
 from .money import decimal_text as _decimal_text, quote_amounts as _quote_amounts
 from .monitoring import ServerHealth
+from .server_updates import ServerUpdate
 
 # A child of the desktop's "open_erp" logger, so failures land in open-erp.log.
 logger = logging.getLogger("open_erp.api")
@@ -940,6 +941,19 @@ class ApiClient:
             raise ApiError("The Open ERP API returned an invalid folder name.")
         return data["path"]
 
+    def rebuild_orphan_part(self, folder: CleanupFolder, part_number: str, revision: str) -> tuple[str, str]:
+        """Save a blank part build for an orphan and link the folder back to it; returns (part ID, folder path)."""
+        if not self._supports("folder-cleanup-rebuild"):
+            raise ApiError("Update the Open ERP server to rebuild parts from orphan folders.")
+        data = self._files("POST", "/cleanup/rebuild", payload={
+            "path": folder.path, "part_id": folder.part_id, "version": folder.version,
+            "part_number": part_number, "revision": revision,
+        })
+        if (not isinstance(data, dict) or not isinstance(data.get("path"), str) or not data["path"]
+                or not isinstance(data.get("part_id"), str) or not data["part_id"]):
+            raise ApiError("The Open ERP API returned an invalid rebuilt part.")
+        return data["part_id"], data["path"]
+
     def cleanup_reminder_due(self) -> bool:
         """Whether this month's Folder Cleanup review is due; never due on a server without Folder Cleanup."""
         if not self._supports("folder-cleanup"):
@@ -1464,6 +1478,8 @@ class ApiClient:
         return show_prices, [PilotScheduleRow.from_response(row, show_prices=show_prices) for row in data["rows"]]
 
     def logout(self) -> None:
+        if not self._token:  # The server update hand-off already signed this session out.
+            return
         try:
             if self._request("POST", "/v1/auth/logout") is not None:
                 raise ApiError("The Open ERP API returned an unexpected response.")
@@ -1506,6 +1522,28 @@ class ApiClient:
             return ServerHealth.model_validate(data)
         except ValidationError as error:
             raise ApiError("The server returned an invalid Server Health reading.") from error
+
+    def server_update(self) -> ServerUpdate | None:
+        """Read the last result without contacting the release site. Older servers have no updater."""
+        if not self._supports("server-updates"):
+            return None
+        data = self._request("GET", "/v1/server-updates", timeout=30)
+        try:
+            return ServerUpdate.model_validate(data)
+        except ValidationError as error:
+            raise ApiError("The server returned an invalid update status.") from error
+
+    def check_server_update(self) -> None:
+        if self._request("POST", "/v1/server-updates/check") != {"state": "checking"}:
+            raise ApiError("The server did not confirm the release check.")
+
+    def install_server_update(self, version: str, commit: str, *, confirm_pause: bool) -> None:
+        result = self._request("POST", "/v1/server-updates/install", payload={
+            "version": version, "commit": commit, "confirm_pause": confirm_pause,
+        }, timeout=30)
+        if result != {"state": "queued", "version": version}:
+            raise ApiError("The server did not confirm the update request. Check Server Health before retrying.")
+        self._token = ""
 
     def skip_newer_release(self, release: str) -> None:
         """Stop telling administrators about ``release`` and older ones."""

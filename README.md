@@ -185,7 +185,7 @@ employee identities, employment details, separate personal/work contacts, option
 pay and links to contracts/other documents. Quote Builder selects and saves a salesperson
 per quote, remembering the last saved selection for new quotes. Quote letterheads combine
 that employee's name and **work** cell/email with the mailing address and main phone in
-Database > Company Profile. Personal contacts never print and are not copied to work fields;
+Company Settings > Company Profile. Personal contacts never print and are not copied to work fields;
 enter work contacts for existing employees to print those lines. Blank contacts leave no empty
 line. Pay and files share database/folder access; this does not add restricted HR access,
 attendance, payroll or logins.
@@ -268,18 +268,24 @@ still support invoice quantity checks, but batch traveler previews, conflict-che
 Finance scenario saves, Qt inspection jobs and plans, Shop Board documents, Document
 Inbox, Part Builder's Save As drawing copies, Folder Cleanup, Crystal Ball pricing
 reports and stock labels, and confirmed folder moves after renames require an updated server.
+The Qt workspace chooser checks for published Windows updates before sign-in. Use **Check for
+Updates...** there even if no workspace opens. Setup does not update a development checkout.
 
 On PostgreSQL, manual recovery snapshots contain only the database. The optional
 [paired Linux backup](./docs/linux-server-install.md#optional-local-restic-backup) captures
 the documents too. With [monitoring enabled](./docs/linux-server-install.md#optional-backup-status-and-retry),
-setup administrators see problems at sign-in and can check **Database > Backup Status...**.
+setup administrators can click a status-bar warning at sign-in or open
+**IT & Systems > Database & Backups > Backup Status** to check the last verified backup and off-site copy.
 **IT & Systems > Server Health...** shows the server's service, database, backups, disk,
 certificates and connected PCs, plus load, CPU temperature, network and alerts from optional self-hosted
 [Prometheus](./docs/linux-server-install.md#server-health-and-prometheus).
+With the [optional Linux updater](./docs/linux-server-install.md#optional-server-updates),
+setup administrators can approve compatible code-only releases in **Server Health > Server Updates**.
+Installation requires exclusive access and a fresh verified backup of the database and documents.
 
 Qt files receipts, credit memos, bank evidence and invoice payment documents through the
 workspace API. Interactive reconciliation reports include verified copies in the export
-folder you choose. **Database > Document Inbox...** can file scans to a part build, PO,
+folder you choose. **Database > Document Management > Document Inbox** can file scans to a part build, PO,
 job or contact without a shared drive. It asks before recycling originals and keeps any
 scan whose contents or filed copy changed.
 
@@ -333,14 +339,17 @@ saves `quotes` and their `quote_quantity_tiers` with a foreign-key relationship 
 part build; Metrology adds `inspection_tools` and `calibration_events`. The database is an
 ordinary SQLite file that can be inspected with SQLite tools.
 
-With automatic backups enabled (the default), Open ERP creates a consistent recovery snapshot
-**hourly** and **on close**. You can also create one on demand from
-**Database > Create Recovery Snapshot Now**. Snapshots are written beside the selected database
-in `<database-name>_backups/`; each contains a SQLite database backup plus readable per-module
-JSON table exports. **Database > Restore Database from JSON Exports...** can rebuild a new
-database from one snapshot's exports; the original snapshot is left untouched. The normal
-SQLite backup file in a snapshot is the preferred restore source. **Database > Backup Settings...**
-controls automatic backups, retention and optional second-drive/offsite copies. By default, retention
+In Qt, **Database > Database & Backups** shows the current connection. In a local workspace,
+**Recovery Snapshots** lists backups newest first and lets you create one on demand. Snapshots
+are written beside the selected database in `<database-name>_backups/`; each contains a SQLite
+database backup plus readable per-module JSON table exports. Prefer the intact SQLite backup
+at startup. **Restore to New Database** rebuilds a new file from the selected snapshot's JSON
+exports without changing the current database or snapshot.
+
+SQLite administrators use **Backup Settings** to control automatic snapshots and retention.
+With automatic backups enabled (the default), local Qt takes a snapshot on idle timeout.
+Hourly and normal exit backups are features of the older Tk client. Extra backup destinations
+are configured on the host, not in Qt. By default, retention
 keeps every snapshot for 48 hours, then daily snapshots through 14 days, weekly snapshots through
 8 weeks and monthly snapshots thereafter. Older redundant snapshots are pruned; manually named
 snapshots are kept. Keep an independent backup, and back up the document folder separately.
@@ -355,7 +364,7 @@ backup for a complete original copy.
 Restore builds a new file and refuses to overwrite an existing database. A failed rebuild
 removes its incomplete output. Recovery snapshots do not contain external drawings, inspection
 workbooks, certificates or Sales documents: back up those separately. A restored database
-preserves document links, but a new computer may still need **Database > Document Folder... >
+preserves document links, but a new computer may still need **Database > Document Management >
 Locate...** to find the actual files.
 
 For a PostgreSQL workspace, the offline [Owner Export](./docs/postgresql-server.md#owner-export)

@@ -3,16 +3,18 @@
 import os
 import sqlite3
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
 
 import keyring
 import pytest
 
-from erp_api import accounts, audit, backup_status, server_database, server_migration, server_pilot
+from erp_api import accounts, audit, backup_status, server_database, server_migration, server_pilot, server_updates
 from erp_api.access_client import RemoteAccessStore
 from erp_api.client import ApiClient, ApiError
 from erp_api.maintenance_client import RemoteBackups
@@ -251,6 +253,151 @@ def test_cannot_signal_backup_job_when_admin_audit_fails(monitored, monkeypatch)
     with pytest.raises(ApiError, match="audit record failed"):
         backups.retry("local", None, confirm_pause=True)
     assert not list(requests.iterdir())
+
+
+@pytest.fixture
+def update_host(monitored, tmp_path, monkeypatch):
+    client, _, units, signals, _ = monitored
+    units["open-erp-retry@update.path"] = {"ActiveState": "active", "Unit": "open-erp-update.service"}
+    units["open-erp-update.service"] = {"ActiveState": "inactive"}
+    monkeypatch.setattr(server_updates, "_STATUS", tmp_path / "status.json")
+    monkeypatch.setattr(server_updates, "_PAUSED", tmp_path / "paused")
+    offer = server_updates.ServerUpdate(
+        state="ready", message="Ready.", installed="1.2.3", available="1.2.4", commit="a" * 40,
+        updated_at=datetime.now(timezone.utc),
+    )
+    server_updates._STATUS.write_text(offer.model_dump_json())
+    return client, units, signals / "open-erp-update", offer
+
+
+def test_server_update_only_setup_admins_can_request_a_check_and_a_check_never_installs(update_host, auth_api_url):
+    client, units, signal, offer = update_host
+    client.create_user_account("operator", OPERATOR_PASSWORD, is_admin=False)
+    accounts.set_account_roles("operator", ["admin"], password=OPERATOR_PASSWORD)
+    operator = ApiClient(auth_api_url)
+    operator.login("operator", OPERATOR_PASSWORD)
+    for operation in (operator.server_update, operator.check_server_update,
+                      lambda: operator.install_server_update(offer.available, offer.commit, confirm_pause=True)):
+        with pytest.raises(ApiError) as error:
+            operation()
+        assert error.value.status == 403
+    watcher = units["open-erp-retry@update.path"]
+    watcher["ActiveState"] = "inactive"
+    assert client.server_update().state == "unconfigured"
+    with pytest.raises(ApiError) as error:
+        client.check_server_update()
+    assert error.value.status == 409 and not signal.exists()
+    watcher["ActiveState"] = "active"
+    server_updates._STATUS.unlink()
+    assert client.server_update().state == "idle"
+    client.check_server_update()
+    assert client.server_update().state == "checking" and signal.read_bytes() == b""
+    with pytest.raises(ApiError) as error:
+        client.check_server_update()
+    assert error.value.status == 409
+    ApiClient(auth_api_url).login("owner", OWNER_PASSWORD)  # No interruption during discovery.
+    signal.unlink()
+    server_updates._STATUS.write_text(offer.model_dump_json())
+    assert client.server_update() == offer
+
+
+def test_server_update_refuses_unreviewed_busy_or_unaudited_installs(update_host, auth_api_url, monkeypatch):
+    client, units, signal, offer = update_host
+    assert client.server_update() == offer
+
+    def refused(version=offer.available, commit=offer.commit, confirm=True, status=409):
+        with pytest.raises(ApiError) as error:
+            client.install_server_update(version, commit, confirm_pause=confirm)
+        assert error.value.status == status
+        assert not list(signal.parent.iterdir())
+        return error.value.detail
+
+    refused(confirm=False)
+    refused(commit="b" * 40)
+    refused(version="1.2.5")
+    with pytest.raises(ApiError) as error:
+        client._request("POST", "/v1/server-updates/install", payload={
+            "version": offer.available, "commit": offer.commit, "confirm_pause": True, "command": "other",
+        })
+    assert error.value.status == 422
+    expired = offer.model_copy(update={"updated_at": offer.updated_at - timedelta(minutes=31)})
+    server_updates._STATUS.write_text(expired.model_dump_json())
+    assert client.server_update().state == "idle"
+    refused()
+    server_updates._STATUS.write_text(offer.model_dump_json())
+    backup = units["open-erp-backup.service"]
+    backup["ActiveState"] = "activating"
+    assert "Backup Status" in refused()
+    backup["ActiveState"] = "inactive"
+    with monkeypatch.context() as change:
+        change.delenv("OPEN_ERP_MONITOR_WORKSPACE")
+        assert "paired backup" in refused()
+    second = ApiClient(auth_api_url)
+    second.login("owner", OWNER_PASSWORD)
+    assert "Connected devices" in refused()
+    second.logout()
+
+    def reject(*args):
+        raise DatabaseError("audit unavailable")
+
+    monkeypatch.setattr(accounts, "_record_audit", reject)
+    refused(status=503)
+    assert client.current_user()["username"] == "owner"
+    assert not any(e.action == "setup.server_update.request" for e in client.auth_audit_history())
+
+
+def test_server_update_closes_sign_in_gap_and_records_approval_before_handoff(update_host, auth_api_url, monkeypatch):
+    client, _, signal, offer = update_host
+    committed, publish = Event(), Event()
+    approve = accounts.approve_server_update
+
+    def pause_after_commit(*args):
+        approve(*args)
+        committed.set()
+        assert publish.wait(10)
+
+    def blocked():
+        with pytest.raises(ApiError) as error:
+            ApiClient(auth_api_url).login("owner", OWNER_PASSWORD)
+        assert error.value.status == 503 and "updating" in error.value.detail
+
+    monkeypatch.setattr(accounts, "approve_server_update", pause_after_commit)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        queued = pool.submit(client.install_server_update, offer.available, offer.commit, confirm_pause=True)
+        try:
+            assert committed.wait(10) and not signal.exists()
+            blocked()
+        finally:
+            publish.set()
+        queued.result()
+    assert signal.read_text() == f"{offer.available} {offer.commit}"
+    blocked()
+    server_updates._PAUSED.touch()
+    signal.unlink()  # systemd removes the API's runtime directory at restart.
+    blocked()
+    server_updates._PAUSED.unlink()
+    client.logout()  # Closing the requesting desktop no longer requires a live API.
+    client.login("owner", OWNER_PASSWORD)
+    assert len(client.user_sessions()) == 1
+    assert [(e.actor_name, e.target_id) for e in client.auth_audit_history()
+            if e.action == "setup.server_update.request"] == [("owner", offer.available)]
+
+
+def test_server_update_interruption_is_not_success_and_expired_signal_does_not_lock_out_users(
+    update_host, auth_api_url,
+):
+    client, units, signal, offer = update_host
+    signal.write_text(f"{offer.available} {offer.commit}")
+    os.utime(signal, (1000, 1000))
+    assert client.server_update().state == "failed"
+    ApiClient(auth_api_url).login("owner", OWNER_PASSWORD)
+    signal.unlink()
+    units["open-erp-update.service"]["ActiveState"] = "failed"
+    assert client.server_update().state == "failed"  # Never offer the previous result after a failed job.
+    units["open-erp-update.service"]["ActiveState"] = "inactive"
+    interrupted = server_updates.ServerUpdate(state="installing", message="Restarting.")
+    server_updates._STATUS.write_text(interrupted.model_dump_json())
+    assert "interrupted" in client.server_update().message
 
 
 @pytest.mark.sqlite_only

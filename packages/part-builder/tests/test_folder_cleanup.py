@@ -12,7 +12,7 @@ from part_builder import folder_cleanup as cleanup, lifecycle
 from part_builder.folders import ensure_part_build_folder
 from part_builder.part_model import PartBuild
 from part_builder.persistence import PartBuildStore
-from qms_common import database, document_store
+from qms_common import commit_hooks, database, document_store
 from qms_common.document_cleanup import acknowledge_reminder, reminder_due
 from qms_common.record_folders import PART_BUILD, set_record_folder
 
@@ -55,7 +55,7 @@ def test_only_recorded_deletions_are_eligible_and_cleanup_keeps_parents(shop):
         assert connection.execute("SELECT cleaned_at FROM deleted_part_folders").fetchone()[0]
 
 
-def test_database_deletion_without_provenance_is_rename_only(shop):
+def test_database_deletion_without_provenance_can_be_flagged_but_not_deleted(shop):
     root, folder, build, _db = shop
     with database.open_connection() as connection:
         connection.execute("DELETE FROM part_builds WHERE id=?", (build.entity_id,))
@@ -90,6 +90,111 @@ def test_arbitrary_manual_folders_are_not_orphans(shop):
     root, _folder, _build, _db = shop
     (root / "manual archive").mkdir()
     assert cleanup.scan(root) == []
+
+
+def test_rebuild_part_reuses_a_tagged_orphans_id_and_restores_its_name(shop):
+    root, folder, build, _db = shop
+    with database.open_connection() as connection:
+        connection.execute("DELETE FROM part_builds WHERE id=?", (build.entity_id,))
+    candidate, = cleanup.scan(root)
+    cleanup.rename_orphan(root, candidate)
+    flagged, = cleanup.scan(root)
+    part_id, rebuilt = cleanup.rebuild_part(root, flagged, "TEST", "A")
+    assert (part_id, rebuilt) == (build.entity_id, folder)
+    saved = PartBuildStore.load(part_id)
+    assert (saved.customer, saved.part_number, saved.revision, saved.operation_lines) == ("Example", "TEST", "A", [])
+    assert ensure_part_build_folder(root, saved) == folder
+    assert (folder / "DRAWINGS" / "drawing.pdf").read_bytes() == b"example drawing"
+    assert cleanup.scan(root) == []
+
+
+def test_rebuild_part_gives_an_untagged_orphan_a_new_id_and_finds_its_customer_by_name(shop):
+    root, folder, _build, _db = shop
+    customer_folder = folder.parents[2]
+    (customer_folder / document_store.FOLDER_TAG_NAME).unlink()
+    with database.open_connection() as connection:
+        connection.execute("DELETE FROM record_folders WHERE record_type='customer'")
+    orphan = folder.parent.with_name("OLD-1") / "NO REV"
+    orphan.mkdir(parents=True)
+    (orphan / "archive.pdf").write_bytes(b"archive")
+    candidate, = cleanup.scan(root)
+    part_id, rebuilt = cleanup.rebuild_part(root, candidate, "OLD/1", "")
+    assert part_id and rebuilt == orphan
+    saved = PartBuildStore.load(part_id)
+    assert (saved.customer, saved.part_number, saved.revision) == ("Example", "OLD/1", "")
+    assert ensure_part_build_folder(root, saved) == orphan
+    assert document_store.read_folder_tag(customer_folder).record_type == "customer"
+    assert {path.name for path in orphan.iterdir()} >= {"archive.pdf", "DRAWINGS", "JOBS"}
+
+
+@pytest.mark.parametrize("problem", ["wrong_part", "wrong_revision", "changed"])
+def test_rebuild_part_refuses_other_names_and_changed_folders(shop, problem):
+    root, folder, build, _db = shop
+    with database.open_connection() as connection:
+        connection.execute("DELETE FROM part_builds WHERE id=?", (build.entity_id,))
+    candidate, = cleanup.scan(root)
+    cleanup.rename_orphan(root, candidate)
+    candidate, = cleanup.scan(root)
+    part_number, revision = {"wrong_part": ("TEST2", "A"), "wrong_revision": ("TEST", "B")}.get(problem, ("TEST", "A"))
+    if problem == "changed":
+        (candidate.path / "added.pdf").write_bytes(b"new")
+    with pytest.raises(document_store.DocumentStoreError, match="belong in|changed since"):
+        cleanup.rebuild_part(root, candidate, part_number, revision)
+    assert PartBuildStore.load(build.entity_id) is None and candidate.path.is_dir()
+
+
+def test_rebuild_refuses_a_file_in_place_of_a_subfolder_before_renaming(shop):
+    root, folder, _build, _db = shop
+    flagged = folder.parent.with_name("OLD") / "ORPHANED - REV B"
+    flagged.mkdir(parents=True)
+    (flagged / "DRAWINGS").write_bytes(b"manual archive")
+    candidate, = cleanup.scan(root)
+
+    with pytest.raises(document_store.DocumentStoreError, match="DRAWINGS"):
+        cleanup.rebuild_part(root, candidate, "OLD", "B")
+
+    assert not flagged.with_name("REV B").exists()
+    assert (flagged / "DRAWINGS").read_bytes() == b"manual archive"
+    assert not PartBuildStore.find_id("Example", "OLD", "B")
+    assert cleanup.scan(root) == [candidate]
+
+
+def test_rebuild_cannot_reuse_a_recorded_deletions_tag_after_a_move(shop):
+    root, folder, build, _db = shop
+    deleted(shop)
+    moved = folder.with_name("ORPHANED - REV A")
+    folder.rename(moved)
+    candidate, = cleanup.scan(root)
+    with pytest.raises(document_store.DocumentStoreError, match="not a current orphan"):
+        cleanup.rebuild_part(root, candidate, "TEST", "A")
+    assert moved.is_dir() and PartBuildStore.load(build.entity_id) is None
+
+
+def test_rebuild_undoes_rename_new_tags_and_only_new_subfolders_on_commit_failure(shop, monkeypatch):
+    root, folder, _build, _db = shop
+    customer = folder.parents[2]
+    (customer / document_store.FOLDER_TAG_NAME).unlink()
+    flagged = folder.parent.with_name("OLD") / "ORPHANED - NO REV"
+    (flagged / "DRAWINGS").mkdir(parents=True)
+    (flagged / "DRAWINGS" / "original.pdf").write_bytes(b"print")
+    (flagged / "JOBS").mkdir()
+    candidate, = cleanup.scan(root)
+    restored = flagged.with_name("NO REV")
+
+    def fail_commit(connection):
+        if restored.is_dir():
+            assert document_store.read_folder_tag(restored) and document_store.read_folder_tag(customer)
+            assert (restored / "PROGRAMS").is_dir()
+            raise database.DatabaseError("commit failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(commit_hooks, "before_commit", fail_commit)
+        with pytest.raises(database.DatabaseError, match="commit failed"):
+            cleanup.rebuild_part(root, candidate, "OLD", "")
+
+    assert not restored.exists() and not (customer / document_store.FOLDER_TAG_NAME).exists()
+    assert not PartBuildStore.find_id("Example", "OLD", "")
+    assert cleanup.scan(root) == [candidate]
 
 
 @pytest.mark.parametrize("kind", ["restored", "same_identity", "nested_tag", "folder_link", "file_link", "workbook"])

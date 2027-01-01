@@ -13,11 +13,12 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QWidget
 
 from erp_api.client import ApiError, IncompatibleServerError
 from erp_api.access import Access, FULL_ACCESS, role_template
-from erp_api.compatibility import CLIENT_TOO_OLD, FIRST_CONTRACT, SERVER_TOO_OLD
+from erp_api.compatibility import CLIENT_TOO_OLD, CONTRACT, FIRST_CONTRACT, SERVER_TOO_OLD, ServerContract
 from erp_api.connection_code import (
     MISMATCH, NOT_A_CODE, ConnectionCheckFailed, ConnectionCode, authority_fingerprint, single_certificate,
 )
@@ -62,14 +63,34 @@ def chooser_settings(tmp_path, monkeypatch):
     return registry, example
 
 
-def wait_for_request(app, dialog):
+@pytest.fixture
+def launcher(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["open-erp-qt"])
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    monkeypatch.setattr(qt_main, "setup_logging", Mock())
+    monkeypatch.setattr(qt_main, "apply_window_icon", Mock())
+    application = Mock()
+    application.exec.return_value = 0
+    monkeypatch.setattr(qt_main, "QApplication", lambda *_args: application)
+    wheel_guard = Mock()
+    monkeypatch.setattr(qt_main, "install_wheel_guard", wheel_guard)
+    reporter = Mock()
+    monkeypatch.setattr(qt_main, "ErrorReporter", lambda _app: reporter)
+    return application, wheel_guard, reporter
+
+
+def wait_for(app, done, message):
     deadline = time.monotonic() + 30
-    while dialog.busy:
+    while not done():
         app.processEvents()
-        if time.monotonic() > deadline and dialog.busy:
-            pytest.fail("Workspace request did not finish")
+        if time.monotonic() > deadline and not done():
+            pytest.fail(message)
         time.sleep(0.01)
     app.processEvents()
+
+
+def wait_for_request(app, dialog):
+    wait_for(app, lambda: not dialog.busy, "Workspace request did not finish")
 
 
 def test_shared_helpers_and_qt_screens_do_not_import_extracted_tk_views():
@@ -409,6 +430,107 @@ def test_chooser_failed_sign_in_clears_password_and_keeps_dialog_open(app, monke
     finally:
         dialog.close()
         parent.close()
+
+
+def test_modal_chooser_can_update_without_signing_in_when_the_server_is_offline(
+        app, monkeypatch, chooser_settings, launcher, tmp_path):
+    chooser_settings[0].remember(tmp_path / "existing.sqlite3")
+    dialog = WorkspaceDialog(None)
+    monkeypatch.setattr(qt_main, "MasterQtShell", Mock())
+    monkeypatch.setattr(qt_main, "workspace_chooser", lambda _preview: dialog)
+    dialog.tabs.setCurrentIndex(1)
+    dialog.url.addItem("https://shop.example")
+    client = Mock()
+    client.compatibility.side_effect = ApiError("Server offline")
+    server = Mock(return_value=client)
+    monkeypatch.setattr("master_qt.connection.ApiClient.for_server", server)
+    monkeypatch.setattr(dialog.profiles, "authority", lambda _url: "shop CA")
+    matching = Release("98.0.0", "page", "installer", 10, "sums", CONTRACT)
+    published = [replace(matching, version="99.0.0", contract=CONTRACT + 1), matching]
+    monkeypatch.setattr("master_qt.updates.fetch_releases", lambda: published)
+    monkeypatch.setattr("master_qt.updates.STARTUP_DELAY_MS", 0)
+    download = Mock(return_value=tmp_path / "verified.exe")
+    monkeypatch.setattr("master_qt.updates.download_installer", download)
+    process = Mock()
+    process.startDetached.return_value = True
+    monkeypatch.setattr("master_qt.updates.QProcess", lambda: process)
+    asked = []
+
+    def approve(parent, _title, text, *_args):
+        asked.append((parent, QApplication.activeModalWidget(), text))
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", approve)
+    watchdog = QTimer(dialog)
+    watchdog.setSingleShot(True)
+    watchdog.timeout.connect(dialog.reject)
+    watchdog.start(10_000)
+    assert qt_main.main() == 0
+    watchdog.stop()
+    launcher[0].exec.assert_not_called()
+    assert len(asked) == 1 and asked[0][:2] == (dialog, dialog)
+    assert "98.0.0" in asked[0][2] and "not the source files" in asked[0][2]
+    server.assert_called_once_with("https://shop.example", authority="shop CA", timeout=ANY)
+    client.login.assert_not_called()
+    download.assert_called_once_with(matching, ANY, ANY)
+    process.startDetached.assert_called_once()
+    assert dialog.session is None and not dialog.isVisible()
+
+
+def test_manual_update_on_chooser_waits_for_failed_login_and_child_dialog(
+        app, monkeypatch, chooser_settings, tmp_path):
+    chooser_settings[0].remember(tmp_path / "existing.sqlite3")
+    dialog = WorkspaceDialog(None)
+    dialog.tabs.setCurrentIndex(1)
+    dialog.url.setEditText("https://shop.example")
+    client = Mock()
+    client.compatibility.return_value = ServerContract(CONTRACT + 1, CONTRACT)
+    monkeypatch.setattr("master_qt.connection.ApiClient.for_server", lambda *_args, **_kwargs: client)
+    release = Release("99.0.0", "page", contract=CONTRACT + 1)
+    fetch = Mock(return_value=[release])
+    monkeypatch.setattr("master_qt.updates.fetch_releases", fetch)
+    answer = Mock(return_value=QMessageBox.StandardButton.No)
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    finish_login = threading.Event()
+
+    def login(*_args):
+        finish_login.wait(10)
+        raise ApiError("Sign-in refused")
+
+    monkeypatch.setattr("master_qt.connection.connect_private_server", login)
+    child = QDialog(dialog)
+    dialog.open()
+    try:
+        # An automatic check skips an unsaved URL. The button should use it, reusing the release list.
+        dialog.check_updates()
+        dialog.updates.click()
+        dialog.connect()
+        checker = dialog.update_checker
+        wait_for(app, lambda: not checker._results.empty(), "No update result during sign-in")
+        assert dialog.busy and not dialog.updates.isEnabled()
+        checker._poll()
+        answer.assert_not_called()
+        child.open()
+        finish_login.set()
+        wait_for_request(app, dialog)
+        assert "Sign-in refused" in dialog.status.text()
+        checker._poll()
+        answer.assert_not_called()
+        child.reject()
+        wait_for(app, lambda: not checker.running, "Update prompt did not resume after sign-in failed")
+        assert answer.call_count == 1 and "99.0.0" in answer.call_args.args[2]
+        dialog.check_updates()
+        assert not checker.running and fetch.call_count == 1
+        dialog.updates.click()
+        assert checker.running
+        wait_for(app, lambda: not checker.running, "Manual update check did not finish")
+        assert fetch.call_count == answer.call_count == 2
+        assert dialog.session is None and dialog.isVisible()
+    finally:
+        finish_login.set()
+        wait_for_request(app, dialog)
+        child.close()
+        dialog.close()
 
 
 def test_chooser_installs_the_version_that_works_with_a_server_that_refused_this_copy(
@@ -774,18 +896,8 @@ def test_unexpected_error_is_logged_and_shown_on_gui_thread(app, monkeypatch, tm
     assert shown[0][1] is threading.current_thread()
 
 
-def test_main_starts_measurements_after_connect_and_reports_startup_failure(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["open-erp-qt"])
-    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
-    monkeypatch.setattr(qt_main, "setup_logging", Mock())
-    monkeypatch.setattr(qt_main, "apply_window_icon", Mock())
-    application = Mock()
-    application.exec.return_value = 0
-    monkeypatch.setattr(qt_main, "QApplication", lambda *_args: application)
-    wheel_guard = Mock()
-    monkeypatch.setattr(qt_main, "install_wheel_guard", wheel_guard)
-    reporter = Mock()
-    monkeypatch.setattr(qt_main, "ErrorReporter", lambda _app: reporter)
+def test_main_starts_measurements_after_connect_and_reports_startup_failure(monkeypatch, launcher):
+    application, wheel_guard, reporter = launcher
     session = Mock()
     session.access = FULL_ACCESS
     session.local_server = None
@@ -802,6 +914,8 @@ def test_main_starts_measurements_after_connect_and_reports_startup_failure(monk
     monkeypatch.setattr(qt_main, "stop_measurement_modules", stop)
     assert qt_main.main() == 0
     wheel_guard.assert_called_once_with(application)
+    chooser.update_checker.schedule_startup.assert_called_once_with()
+    window.update_checker.schedule_startup.assert_called_once_with(chooser.update_checker)
     start.assert_called_once_with()
     stop.assert_called_once_with()
     session.close.assert_called_once_with()
@@ -814,6 +928,11 @@ def test_main_starts_measurements_after_connect_and_reports_startup_failure(monk
     assert qt_main.main() == 1
     assert log.call_count == 1
     reporter.show_error.assert_called_once_with("Cannot create window")
+    monkeypatch.setattr(sys, "argv", ["open-erp-qt", "--layout"])
+    shell.side_effect = [preview]
+    assert qt_main.main() == 0
+    chooser.update_checker.schedule_startup.assert_called_once()
+    preview.update_checker.schedule_startup.assert_not_called()
 
 
 def test_startup_chooser_is_its_own_window_with_the_shell_theme(app, chooser_settings, tmp_path):

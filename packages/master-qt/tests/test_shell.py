@@ -18,7 +18,6 @@ from master_qt.connection import WorkspaceSession
 from master_qt.shell import MasterQtShell
 from master_qt.sidebar import EXPANDED_WIDTH, RAIL_WIDTH
 from master_qt.toggle_switch import ToggleSwitch
-from qms_common import database
 from qms_common.theme import DARK, LIGHT, PALETTES
 
 
@@ -227,10 +226,11 @@ def test_ribbon_replicates_tk_menus_and_follows_active_module(app, tmp_path):
         ]
         assert not window.todo_action.isEnabled()
         database_items = menu_items(window.database_menu)
-        assert "Restore Database from JSON Exports..." in database_items
-        assert "Browse and Restore Host Snapshots..." not in database_items
-        assert {"Agent API...", "Users & Permissions...", "Margin Colors..."} <= set(database_items)
-        assert [text for text, enabled in database_items.items() if enabled] == ["Current Database..."]
+        assert "Database & Backups" in database_items and not window.open_module("database_backups")
+        assert {"Agent API...", "Users & Permissions", "Document Management", "Company Settings"} <= set(database_items)
+        assert not window.open_module("document_management")
+        assert not window.open_module("users_permissions")
+        assert not any(database_items.values())
         assert [text for text, enabled in menu_items(window.help_menu).items() if enabled] == [
             "User Guide...", "Guided Tour...", "Check for Updates...", "Troubleshoot...", "About Open ERP...",
             "Open Error Log Folder",
@@ -263,7 +263,7 @@ def test_ribbon_shows_tk_items_only_to_permitted_employees(app, tmp_path):
     try:
         assert ribbon_labels(scheduler)[-1] == "To Do"
         items = menu_items(scheduler.database_menu)
-        assert "Agent API..." in items and "Users & Permissions..." not in items
+        assert "Agent API..." in items and "Users & Permissions" not in items
     finally:
         scheduler.close()
     builder = MasterQtShell(Access(permissions=frozenset({"part_builder"})), settings=settings)
@@ -274,32 +274,21 @@ def test_ribbon_shows_tk_items_only_to_permitted_employees(app, tmp_path):
         builder.close()
 
 
-def test_current_database_reports_the_connected_workspace(app, tmp_path, monkeypatch):
-    shown = []
-    monkeypatch.setattr("master_qt.shell.LocalTimeout", lambda _window: None)
-    monkeypatch.setattr(QMessageBox, "information", lambda _parent, title, text: shown.append((title, text)))
-    monkeypatch.setattr(database, "_database_path", tmp_path / "local.sqlite3")
+def test_current_database_shows_the_connection_without_server_setup_access(app, tmp_path):
     settings = QSettings(str(tmp_path / "ribbon.ini"), QSettings.Format.IniFormat)
     server_label = "planner | https://erp.example.test"
-    for session, expected in (
-        (None, "No workspace is connected."),
-        (WorkspaceSession(object(), FULL_ACCESS, server_label), f"Open ERP is using:\n{server_label}"),
-        (
-            WorkspaceSession(object(), FULL_ACCESS, "local.sqlite3", local_server=object()),
-            f"Open ERP is using:\n{tmp_path / 'local.sqlite3'}",
-        ),
-    ):
-        window = MasterQtShell(settings=settings, session=session)
-        try:
-            assert window.windowTitle().startswith(f"Open ERP {__version__}")
-            assert "Qt Client Migration" not in window.windowTitle()
-            window.database_menu.actions()[0].trigger()
-            assert shown.pop() == ("Current Database", expected)
-            if session is not None:
-                assert window.windowTitle().endswith(session.label)
-                assert "Sign Out" in ribbon_labels(window)
-        finally:
-            window.close()
+    window = MasterQtShell(settings=settings, session=WorkspaceSession(None, FULL_ACCESS, server_label))
+    try:
+        assert window.windowTitle() == f"Open ERP {__version__} | {server_label}"
+        assert "Sign Out" in ribbon_labels(window)
+        window.database_menu.actions()[0].trigger()
+        page = window.stack.currentWidget()
+        assert page.location.isReadOnly() and page.location.text() == server_label
+        assert not page.tabs.count() and "database_backups" not in window.agent_api_modules()
+        window.go_back()
+        assert window.active_module_id == "part_builder"
+    finally:
+        window.close()
 
 
 def test_sidebar_folds_to_icon_rail_and_remembers(app, tmp_path):

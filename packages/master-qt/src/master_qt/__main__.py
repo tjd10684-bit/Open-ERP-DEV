@@ -72,6 +72,7 @@ def main() -> int:
         else:
             chooser = workspace_chooser(preview)
             check_previous_install(chooser)
+            chooser.update_checker.schedule_startup()
             if chooser.exec() != QDialog.DialogCode.Accepted:
                 return 0
             session = chooser.session
@@ -88,7 +89,7 @@ def main() -> int:
                 measurements_started = True
         window.show()
         if not args.layout:
-            window.update_checker.schedule_startup()
+            window.update_checker.schedule_startup(chooser.update_checker)
             if window.modules:
                 window.cpi_startup.schedule_startup()
                 QTimer.singleShot(500, window.offer_drafts)

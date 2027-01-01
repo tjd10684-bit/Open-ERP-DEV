@@ -171,7 +171,7 @@ not net profit after unrecorded costs.
 Current and proposed margins are colored red below the shop's **Red below** limit, green
 above its **Green above** limit, and yellow in between (defaults 25% and 50%); the key beside
 **Save PDF + JSON** shows the ranges in use. Administrators set the limits for everyone under
-**Database > Margin Colors...** (stored in `suite_metadata` by `quote_builder.margin`, the
+**Company Settings > Business Defaults > Margin Colors** in Qt (stored in `suite_metadata` by `quote_builder.margin`, the
 same bands as Quote Builder's Margin column). An open Pricing tab on the same computer
 recolors right after a save; other computers use them on the next part or year load.
 Blank/invalid prices have no margin. Service minimums and missing/zero cost inputs remain

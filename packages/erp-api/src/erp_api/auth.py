@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, SecretStr, StrictBool
 
 from qms_common.database import DatabaseError
 
-from . import accounts, compatibility
+from . import accounts, compatibility, server_updates
 from .access import CHANGES_PERMISSION, Role
 
 logger = logging.getLogger(__name__)
@@ -192,6 +192,7 @@ def register(app: FastAPI) -> None:
                 payload.username, payload.password.get_secret_value(),
                 peer=request.client.host if request.client else "unknown",
                 device=payload.device, release=request.headers.get(compatibility.RELEASE_HEADER),
+                before_session=server_updates.ensure_login_open,
             )
         if signed_in is None:
             raise HTTPException(401, "Invalid username or password.", {"WWW-Authenticate": "Bearer"})

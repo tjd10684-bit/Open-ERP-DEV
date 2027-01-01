@@ -130,10 +130,13 @@ neither workflow imports the other's implementation. Checks and deletion safegua
     In API mode, reference checks, the inspection-folder scan and recovery snapshot run on the
     API host; configure its document root and PostgreSQL backup settings
     ([see server setup](../../docs/postgresql-server.md#4-set-up-server-side-backups)).
-    Retained revision folders are now recorded for **Database > Folder Cleanup...**.
+    In Qt, review retained revision folders in **Database > Document Management > Folder Cleanup**.
     A monthly review notice offers cleanup; selected eligible folders require a separate
-    `DELETE` confirmation before their files are permanently removed. Folders from older
-    deletions without recorded provenance are rename-only orphan candidates. See
+    `DELETE` confirmation before their files are permanently removed. Orphans cannot be deleted
+    here. In Qt, select one standard revision folder and choose **Rebuild Part...** to link
+    its existing files to a blank part. Confirm the Part # and revision; the customer comes
+    from the folder. Rebuilding reuses the tagged part ID (or creates one if untagged) and
+    removes the `ORPHANED - ` prefix without replacing another folder. See
     [Folder Cleanup](../master-front-end/README.md) for safeguards and document backup advice.
 
 - **Manufacturing drawings** - the header's **Manufacturing Drawings** box lists the clean

@@ -25,10 +25,10 @@ from PySide6.QtWidgets import (
 )
 
 from erp_api.client import ApiError
-from erp_api.compatibility import CLIENT_TOO_OLD, ServerContract, mismatch
+from erp_api.compatibility import CLIENT_TOO_OLD, CONTRACT, ServerContract, mismatch
 from master_front_end import __version__
 from master_front_end.diagnostics import is_packaged
-from master_front_end.module_updates import ModuleUpdate, ModuleUpdates, download_package
+from master_front_end.module_updates import ModuleScan, ModuleUpdate, ModuleUpdates, download_package
 from master_front_end.updates import (
     REPOSITORY_URL, DownloadCancelled, IncompleteDownload, Release, download_installer, fetch_latest_release,
     fetch_releases, last_attempt, newest_for_server, save_attempt, version_key,
@@ -97,7 +97,7 @@ def check_previous_install(parent: QWidget) -> None:
     QMessageBox.warning(
         parent, "Open ERP Update",
         f"Setup for {target} started, but this copy is still {__version__}. "
-        "If Setup is still running, let it finish before reopening. Otherwise use Help > Check for Updates... "
+        "If Setup is still running, let it finish before reopening. Otherwise use Check for Updates... "
         "to retry or Troubleshoot... to open the download page.",
     )
 
@@ -115,10 +115,22 @@ def _ask(parent: QWidget | None, title: str, text: str) -> bool:
     return QMessageBox.question(parent, title, text, buttons) == QMessageBox.StandardButton.Yes
 
 
-def _input_grabbed() -> bool:
-    """A dialog, unsaved-work prompt or open list is waiting for the user; do not interrupt it."""
+def _input_grabbed(owner: QWidget) -> bool:
+    """The chooser itself runs modally. Don't interrupt a different dialog or an open list."""
     app = QApplication.instance()
-    return app.activeModalWidget() is not None or app.activePopupWidget() is not None
+    return app.activeModalWidget() not in (None, owner) or app.activePopupWidget() is not None
+
+
+def _begin_check(path: Path, now: datetime, manual: bool) -> bool:
+    """Record an attempt before going online, unless today's automatic check already ran."""
+    previous = last_attempt(path)
+    if not manual and previous is not None and timedelta(0) <= now - previous < timedelta(days=1):
+        return False
+    try:
+        save_attempt(path, now)
+    except OSError as error:
+        logger.warning("Could not save update-check state %s: %s", path, error)
+    return True
 
 
 class DownloadDialog(QDialog):
@@ -314,6 +326,7 @@ class UpdateChecker(QObject):
         self, window: QWidget, confirm_close: Callable[[], bool] | None = None,
         finish_close: Callable[[], bool | None] | None = None, module_updates: ModuleUpdates | None = None,
         server: Callable[[], ServerContract] | None = None,
+        *, can_prompt: Callable[[], bool] | None = None, startup_check: Callable[[], None] | None = None,
     ) -> None:
         # No QObject parent: the window refuses to close while its own requests run, but a check must not.
         super().__init__()
@@ -322,7 +335,12 @@ class UpdateChecker(QObject):
         self._finish_close = finish_close
         self._modules = module_updates
         self._server = server
-        self._module_scan = None
+        self._can_prompt = can_prompt
+        self._catalogue: Future[list[Release]] | None = None
+        self._reuse_catalogue = False
+        self._unconfirmed_server = False
+        self._modules_only = False
+        self._module_scan: ModuleScan | None = None
         self._held: Release | None = None
         self._results: Queue[Release | Exception | None] = Queue()
         self.running = False
@@ -334,12 +352,21 @@ class UpdateChecker(QObject):
         self.timer.timeout.connect(self._poll)
         self.startup_timer = QTimer(self)
         self.startup_timer.setSingleShot(True)
-        self.startup_timer.timeout.connect(self.check)
+        self.startup_timer.timeout.connect(startup_check or self.check)
 
-    def schedule_startup(self) -> None:
+    def schedule_startup(self, previous: UpdateChecker | None = None) -> None:
+        # The user can switch servers or sign in while the chooser checks. Only share the public
+        # list; select the release again using the new workspace's compatibility and close guards.
+        if previous is not None and previous._catalogue is not None:
+            self._catalogue = previous._catalogue
+            self._reuse_catalogue = True
+            self._manual = (previous.running or previous._reuse_catalogue) and previous._manual
         self.startup_timer.start(STARTUP_DELAY_MS)
 
-    def check(self, *, manual: bool = False) -> None:
+    def check(
+        self, *, manual: bool = False, before_sign_in: Callable[[], ServerContract | None] | None = None,
+    ) -> None:
+        """Before sign-in, ask the selected server on the worker; None means keep this desktop's contract."""
         if self._stopped or self.installing:
             return
         if self.running:
@@ -347,53 +374,82 @@ class UpdateChecker(QObject):
             return
         now = datetime.now(timezone.utc)
         try:
-            path = get_config_dir() / "update-check.json"
+            folder = get_config_dir()
         except OSError as error:
             logger.warning("Could not access update-check settings: %s", error)
             if manual:
                 QMessageBox.warning(self.window, "Check for Updates",
                                     f"Could not access update-check settings:\n{error}")
             return
-        previous = last_attempt(path)
-        if not manual and previous is not None and timedelta(0) <= now - previous < timedelta(days=1):
+        # Measurement helpers only exist after sign-in. Checking the app on the chooser must
+        # not consume their daily check, even if the user cancels and signs in later that day.
+        inherited, self._reuse_catalogue = self._reuse_catalogue, False
+        check_app = inherited or _begin_check(folder / "update-check.json", now, manual)
+        check_modules = (self._modules is not None and self._module_scan is None
+                         and _begin_check(folder / "module-update-check.json", now, manual))
+        if not check_app and not check_modules:
             return
         self.startup_timer.stop()
-        try:
-            save_attempt(path, now)
-        except OSError as error:
-            logger.warning("Could not save update-check state %s: %s", path, error)
-        self._manual = manual
+        if not inherited:
+            self._catalogue = Future() if before_sign_in is not None else None
+        self._manual = manual or (inherited and self._manual)
+        self._unconfirmed_server = False
+        self._modules_only = not check_app
         self.running = True
-        logger.info("Checking for Open ERP updates (installed %s, manual=%s)", __version__, manual)
-        Thread(target=self._fetch, name="OpenERP-update-check", daemon=True).start()
+        logger.info("Checking for Open ERP updates (installed %s, manual=%s)", __version__, self._manual)
+        Thread(target=self._fetch, args=(before_sign_in, inherited, check_modules),
+               name="OpenERP-update-check", daemon=True).start()
         self.timer.start(POLL_MS)
 
-    def _fetch(self) -> None:
+    def _fetch(
+        self, before_sign_in: Callable[[], ServerContract | None] | None, inherited: bool, check_modules: bool,
+    ) -> None:
         try:
             outcome: Release | Exception | None = (
-                fetch_latest_release() if self._server is None else self._fetch_for_server(self._server())
+                None if self._modules_only else self._desktop_release(before_sign_in, inherited)
             )
         except (*_NETWORK_ERRORS, ApiError) as error:
+            if self._catalogue is not None and not inherited and not self._catalogue.done():
+                self._catalogue.set_exception(error)
             outcome = error
-        if self._modules is not None:
+        if check_modules and self._modules is not None and not self._stopped:
             try:
                 self._module_scan = self._modules.scan()
             except Exception:  # noqa: BLE001 - a daemon thread must not die and leave checks stuck.
                 logger.exception("Measurement module update check failed")
         self._results.put(outcome)
 
-    def _fetch_for_server(self, server: ServerContract) -> Release | None:
-        """The newest release the server accepts; a newer one it would refuse is kept in `_held`."""
-        published = fetch_releases()
+    def _desktop_release(
+        self, before_sign_in: Callable[[], ServerContract | None] | None, inherited: bool,
+    ) -> Release | None:
+        catalogue = self._catalogue
+        if catalogue is None and self._server is None:
+            return fetch_latest_release()
+        if inherited and catalogue is not None:
+            published = catalogue.result()
+        else:
+            published = fetch_releases()
+            if catalogue is not None:
+                catalogue.set_result(published)
+        if self._stopped:
+            return None
+        if before_sign_in is not None:
+            server = before_sign_in()
+            self._unconfirmed_server = server is None
+            server = server or ServerContract(CONTRACT, CONTRACT)
+        else:
+            server = self._server() if self._server else None
         newest = max(published, key=lambda release: version_key(release.version), default=None)
+        if server is None:
+            return newest
         if newest is not None and mismatch(newest.contract, server) is not None:
             self._held = newest
         return newest_for_server(published, server)
 
     def _poll(self) -> None:
-        if self._stopped:
+        if self._stopped or not self.running:
             return
-        if _input_grabbed():
+        if _input_grabbed(self.window) or (self._can_prompt is not None and not self._can_prompt()):
             self.timer.start(POLL_MS)
             return
         try:
@@ -402,9 +458,21 @@ class UpdateChecker(QObject):
             self.timer.start(POLL_MS)
             return
         self.running = False
+        if self._modules_only and self._manual:
+            # Help was clicked during a module-only scan. Keep its result and check the desktop too.
+            self.check(manual=True)
+            return
         scan, self._module_scan = self._module_scan, None
+        if not self._modules_only:
+            self._report(result, scan)
+        # An Open ERP update that is installing closes the app, so module updates wait for the next check.
+        if scan and scan.updates and isinstance(self._modules, QtModuleUpdates) and not self.installing:
+            self._modules.offer(self.window, scan.updates)
+
+    def _report(self, result: Release | Exception | None, scan: ModuleScan | None) -> None:
+        catalogue, self._catalogue = self._catalogue, None
         held, self._held = self._held, None
-        pending = scan.updates if scan is not None else ()
+        explain = self._manual and not (scan and scan.updates)
         modules_note = scan.note if scan is not None else ""
         if isinstance(result, Exception):
             logger.warning("Update check failed: %s", result)
@@ -418,29 +486,32 @@ class UpdateChecker(QObject):
             logger.info("New release %s available; verified download supported: %s", result.version, result.can_install)
             self._offer_update(result)
         elif held is not None and version_key(held.version) > version_key(__version__):
-            logger.info("Open ERP %s is published but held back: the server does not accept it yet", held.version)
-            if self._manual and not pending:
-                QMessageBox.information(
-                    self.window, "Check for Updates",
-                    f"Open ERP {held.version} has been released, but this server does not work with it yet.\n"
-                    f"Installed: {__version__}\n\nAsk your administrator to update the server first. "
-                    "Open ERP will offer the update after that." + modules_note,
-                )
+            # A different server or a local workspace may accept a release held at sign-in.
+            self._catalogue = catalogue
+            if self._unconfirmed_server:
+                reason = (f"Open ERP {held.version} has been released.\nInstalled: {__version__}\n\n"
+                          "Server compatibility could not be confirmed. Before sign-in, only updates matching "
+                          "this desktop's compatibility version are offered.")
+            else:
+                reason = (f"Open ERP {held.version} has been released, but this server does not work with it yet.\n"
+                          f"Installed: {__version__}\n\nAsk your administrator to update the server first. "
+                          "Open ERP will offer the update after that.")
+            logger.info("Update held back: %s", reason)
+            if explain:
+                QMessageBox.information(self.window, "Check for Updates", reason + modules_note)
         elif result is None:
-            logger.info("No published Open ERP release is available in the downloads repository.")
-            if self._manual and not pending:
-                QMessageBox.information(self.window, "Check for Updates",
-                                        "No installer release has been published yet." + modules_note)
+            reason = ("No compatible update is available." if held is not None
+                      else "No installer release has been published yet.")
+            logger.info(reason)
+            if explain:
+                QMessageBox.information(self.window, "Check for Updates", reason + modules_note)
         else:
             logger.info("Open ERP up to date; published version %s", result.version)
-            if self._manual and not pending:
+            if explain:
                 QMessageBox.information(
                     self.window, "Check for Updates",
                     f"You are up to date.\nInstalled: {__version__}\nLatest published: {result.version}" + modules_note,
                 )
-        # An Open ERP update that is installing closes the app, so module updates wait for the next check.
-        if pending and isinstance(self._modules, QtModuleUpdates) and not self.installing:
-            self._modules.offer(self.window, pending)
 
     def offer_for_server(self, release: Release, problem: str) -> None:
         """At sign-in, offer `release`, which works with the server that refused this copy for `problem`."""
@@ -467,6 +538,8 @@ class UpdateChecker(QObject):
                     "Install the newer version again after the server is updated.\n\n"
                     "Choose No to cancel and ask your administrator to update the server instead.")
         automatic = release.can_install and self._confirm_close is not None and self._finish_close is not None
+        if not is_packaged():
+            heading += "Setup updates the installed Windows app, not the source files you are running.\n\n"
         if not automatic:
             if _ask(
                 self.window, title,

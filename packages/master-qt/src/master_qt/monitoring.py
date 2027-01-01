@@ -1,4 +1,4 @@
-"""IT & Systems > Server Health: the shop server's health board and the PCs signed in to it.
+"""IT & Systems > Server Health: the shop server's health board, signed-in PCs and updates.
 
 Setup administrators only. The server runs every check (erp_api.monitoring); this window shows them,
 refreshes every 30 seconds while open, and checks quietly every 5 minutes so the sidebar can show a
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from erp_api.client import ApiClient, UserSessionSummary
 from erp_api.monitoring import CONNECTED_MINUTES, HealthTile, MonitorAlert, ServerHealth
+from erp_api.server_updates import ServerUpdate
 
 from .requests import RequestOwner
 from .server_accounts import message, when
@@ -88,6 +89,94 @@ class HealthTileBox(QGroupBox):
         self.setAccessibleName(f"{tile.title}: {STATUS_TEXT[tile.status][2:]}. {tile.summary}")
 
 
+class ServerUpdatesDrawer(RequestOwner, DrawerBox):
+    installRequested = Signal(str, str)
+
+    def __init__(self, client: ApiClient) -> None:
+        content = QWidget()
+        super().__init__("Server Updates", content, key="server_health/updates")
+        self.client = client
+        self.offer: ServerUpdate | None = None
+        self.alone = False
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.versions = bold(hint())
+        self.result = hint()
+        self.result.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.versions)
+        layout.addWidget(self.result)
+        row = QHBoxLayout()
+        self.check_button = QPushButton("Check for Updates", clicked=self.check_release)
+        self.install_button = QPushButton("Install Update...", clicked=self.install)
+        for button in (self.check_button, self.install_button):
+            button.setAutoDefault(False)
+            button.setEnabled(False)
+            row.addWidget(button)
+        row.addStretch()
+        layout.addLayout(row)
+        self.poll = QTimer(self)
+        self.poll.setSingleShot(True)
+        self.poll.setInterval(2_000)
+        self.poll.timeout.connect(self.read_status)
+
+    def refresh(self, sessions: list[UserSessionSummary]) -> None:
+        self.alone = len(sessions) == 1 and sessions[0].is_current
+        self.read_status()
+
+    def read_status(self) -> None:
+        if self.isVisible() and not self.busy:
+            self.poll.stop()
+            self.install_button.setEnabled(False)
+            self.check_button.setEnabled(False)
+            self.launch(self.client.server_update, self._loaded, self.failed)
+
+    def check_release(self) -> None:
+        if self.busy or not self.check_button.isEnabled():
+            return
+        self._loaded(ServerUpdate(state="checking", message="Checking the published release on the server..."))
+        self.launch(self.client.check_server_update, lambda _: self.read_status(), self.failed)
+
+    def _loaded(self, status: ServerUpdate | None) -> None:
+        self.offer = status
+        self.poll.stop()
+        if status is None:
+            status = ServerUpdate(state="unconfigured", message="Update the server manually to enable Server Updates.")
+        ready = status.state == "ready"
+        self.check_button.setEnabled(status.state not in ("unconfigured", "checking", "installing"))
+        self.install_button.setEnabled(ready and self.alone)
+        self.install_button.setText(f"Install {status.available}..." if ready else "Install Update...")
+        versions = f"Installed: {status.installed or '-'}     Published: {status.available or '-'}"
+        if status.updated_at:
+            versions += f"     Last result: {status.updated_at.astimezone():%Y-%m-%d %H:%M}"
+        self.versions.setText(versions)
+        self.versions.setVisible(bool(status.installed or status.available or status.updated_at))
+        summary = f"Open ERP {status.available} is available." if ready else status.message
+        self.set_summary(summary)
+        _color(self.summary, "attention" if ready or status.state in ("manual", "failed") else "info")
+        self.result.setText("Other sessions are signed in. Review Connected devices, ask everyone else to sign "
+                            "out, then click Refresh." if ready and not self.alone else status.message)
+        if status.state == "checking" and self.isVisible():
+            self.poll.start()
+
+    def failed(self, error: Exception) -> None:
+        self._loaded(ServerUpdate(state="failed", message=message(error) + " Refresh Server Health to try again."))
+        self.check_button.setEnabled(False)
+
+    def install(self) -> None:
+        offer = self.offer
+        if self.busy or not self.install_button.isEnabled() or not offer or not offer.available or not offer.commit:
+            return
+        if QMessageBox.question(
+            self, "Server Updates",
+            f"Install Open ERP {offer.available} on the server?\n\n"
+            "This desktop will close when the request is queued. The server will pause sign-ins, verify a "
+            "backup of the database and documents, then update and restart. Other desktops won't be changed.\n\n"
+            "Sign back in later and check Server Health for the result.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes and self.offer == offer and self.install_button.isEnabled():
+            self.installRequested.emit(offer.available, offer.commit)
+
+
 class ServerHealthDialog(RequestOwner, QDialog):
     statusChanged = Signal(str)  # "ok", "attention" or "problem"; "unavailable" when the check failed; "" for none
 
@@ -97,7 +186,7 @@ class ServerHealthDialog(RequestOwner, QDialog):
         self.health: ServerHealth | None = None
         self.sessions: list[UserSessionSummary] = []
         self.setWindowTitle(TITLE)
-        # Tall enough for both drawers open, but never taller than the screen; the page scrolls instead.
+        # Never taller than the screen; the page scrolls as the drawers open.
         screen = parent.screen() if parent is not None else QGuiApplication.primaryScreen()
         self.resize(900, min(720, screen.availableGeometry().height() - 60) if screen is not None else 600)
         layout = QVBoxLayout(self)
@@ -160,6 +249,8 @@ class ServerHealthDialog(RequestOwner, QDialog):
         devices_layout.addLayout(row)
         self.device_drawer = DrawerBox("Connected devices", devices, key="server_health/devices")
         page.addWidget(self.device_drawer)
+        self.update_drawer = ServerUpdatesDrawer(client)
+        page.addWidget(self.update_drawer)
         page.addStretch(1)
         self.source = hint()
         layout.addWidget(self.source)
@@ -174,7 +265,7 @@ class ServerHealthDialog(RequestOwner, QDialog):
         self.timer = QTimer(self)
         self.timer.setInterval(30_000)
         self.timer.timeout.connect(lambda: self.check(automatic=True))
-        self.finished.connect(lambda: (self.timer.stop(), self._blink_if_needed()))
+        self.finished.connect(lambda: (self.timer.stop(), self.update_drawer.poll.stop(), self._blink_if_needed()))
         self.watch = QTimer(self)
         self.watch.setInterval(WATCH_MINUTES * 60_000)
         self.watch.timeout.connect(lambda: self.check(automatic=True))
@@ -198,12 +289,14 @@ class ServerHealthDialog(RequestOwner, QDialog):
     def stop(self) -> None:
         self.watch.stop()
         self.timer.stop()
+        self.update_drawer.poll.stop()
 
     def _loaded(self, result: tuple[ServerHealth | None, list[UserSessionSummary] | None]) -> None:
         health, sessions = result
         self.refresh.setEnabled(True)
         if sessions is not None:
             self._show_devices(sessions)
+            self.update_drawer.refresh(sessions)
         self.health = health
         if health is None:
             self.summary.setText("Update the Open ERP server to see Server Health.")
@@ -212,7 +305,9 @@ class ServerHealthDialog(RequestOwner, QDialog):
         else:
             self._show_health(health)
             self.statusChanged.emit(health.overall)
-        if self.isVisible():
+        if self.isVisible() and sessions is None:
+            self.check(automatic=True)  # Opened during a quiet sidebar check.
+        elif self.isVisible():
             self.timer.start()
 
     def _failed(self, error: Exception) -> None:
@@ -221,6 +316,7 @@ class ServerHealthDialog(RequestOwner, QDialog):
         _color(self.summary, "problem")
         self.statusChanged.emit("unavailable")
         if self.isVisible():
+            self.update_drawer.failed(error)
             self.timer.start()
 
     def _show_health(self, health: ServerHealth) -> None:
