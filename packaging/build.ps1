@@ -106,8 +106,11 @@ Write-Host "Installer: $(Join-Path $packaging "installer\OpenERP-Setup-$version.
 
 # Desktops read the contract from the name. The Linux updater also checks the tagged source against the pin.
 $installerDir = Join-Path $packaging "installer"
-$commit = (Invoke-Native git @("-C", $repo, "rev-parse", "--verify", "HEAD^{commit}") | Select-Object -First 1)
-if ($LASTEXITCODE -ne 0 -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw "Could not pin the released server source." }
+# Let Git finish: Select-Object -First 1 can stop it with exit code -1 in Windows PowerShell.
+$commit = & git --no-pager -C $repo rev-parse --verify 'HEAD^{commit}'
+if ($LASTEXITCODE -ne 0 -or $commit -isnot [string] -or $commit -cnotmatch '^[0-9a-f]{40}$') {
+    throw "Could not pin the released server source."
+}
 Get-ChildItem $installerDir -Filter "OpenERP-contract-*.txt" | Remove-Item
 $label = Join-Path $installerDir "OpenERP-contract-$contract.txt"
 [IO.File]::WriteAllText($label, "Open ERP $version uses server contract $contract.`nSource commit: $commit`n", (New-Object Text.UTF8Encoding $false))

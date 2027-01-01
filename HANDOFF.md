@@ -679,6 +679,9 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   fixture crossing New Year in UTC before local midnight. The fixture now dates its sample
   quotes in the chart's local year; production timestamps and CPI exclusions are unchanged.
   Near New Year, a UTC-dated quote can still fall outside the local chart's covered years.
+  A packaging-only fix followed the suite: Windows PowerShell could stop `git rev-parse`
+  with exit code -1 after receiving the correct hash. The build now waits for Git to exit
+  and checks for one complete commit ID before writing the contract label.
   The 0.5.2 release suite on 2026-12-31, after the version bump and
   tour refresh, passed **4,419 tests in 29 groups**, none failed, two optional tests skipped.
   The 0.5.1 release suite on 2026-12-31, after the version bump and
