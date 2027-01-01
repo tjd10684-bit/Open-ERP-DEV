@@ -658,8 +658,8 @@ other side can't handle; screen-only changes, math done in the client and server
 keep it. Prefer additions that clients look for in `/health` `features`: those keep the
 number. `OLDEST_CLIENT_CONTRACT` is the oldest client contract the server still serves.
 Contract 2 (several roles per account, editable roles) is also the oldest served: older desktops
-are told to update. Product versions need not match: Windows 0.6.0 and Linux 0.5.3 both
-use contract 2.
+are told to update. Product versions need not match: Windows 0.6.0 and 0.6.1, Linux 0.5.3 and
+0.6.1 and the Android app all use contract 2.
 
 - `GET /v1/compatibility` is open before sign-in and returns `api_version`, `contract` and
   `oldest_client_contract`. Servers without it (0.4.8 and older) count as contract 1.

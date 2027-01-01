@@ -182,7 +182,8 @@ profile and comment contents are not stored in the history.
 On the Connection Code tab, choose Check Connection Code, then Copy. The code
 is checked the way a new PC will check it. Send it yourself by email or message. It
 isn't a password; it changes only if the server's address or the shop's
-certificate authority changes.
+certificate authority changes. A QR code of the same code appears beside it:
+scan it with Scan Connection Code in the Open ERP Android app.
 If the server cannot audit a settings change or a new snapshot, it does not
 save the change or keep the new snapshot.
 
@@ -733,9 +734,9 @@ its software/driver controls conversion to black/red. Use Monochrome when desire
 and test a physical label before producing a batch.
 
 Updates
-Windows and Linux releases have separate version numbers. Windows 0.6.0 works
-with Linux 0.5.3. Leave that server running when you update the PCs. The
-Latest badge on GitHub is used by the 0.5.3 Linux updater, so check for
+Windows and Linux releases have separate version numbers. Windows 0.6.1 works
+with Linux 0.5.3 and 0.6.1. Leave that server running when you update the PCs.
+The Latest badge on GitHub is used by the 0.5.3 Linux updater, so check for
 Windows updates in Open ERP or choose the Windows installer in Releases.
 
 Qt checks for a published Windows update on the workspace chooser, at most once

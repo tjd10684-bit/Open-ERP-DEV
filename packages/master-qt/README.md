@@ -1,7 +1,8 @@
 # Open ERP Qt desktop client
 
-PySide6/Qt Widgets desktop client for Open ERP Windows 0.6.0. Linux 0.5.3 remains compatible
-on API contract 2; no server update is needed. Keep the database and document folder
+PySide6/Qt Widgets desktop client for Open ERP Windows 0.6.1. Linux 0.5.3 and 0.6.1 are compatible
+on API contract 2; no server update is needed. **Server Access > Connection Code** shows a QR code
+beside the code for the [Android app](../../clients/mobile/README.md) to scan. Keep the database and document folder
 backed up before installing updates, and upgrade all PCs that share inspection workbooks
 together. The remaining Qt cutover and recovery work is tracked in the checklist below;
 Tk is frozen for new features ([ADR 0027](../../docs/adr/0027-qt-only-desktop-client.md)).

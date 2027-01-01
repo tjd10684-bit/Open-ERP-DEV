@@ -8,7 +8,7 @@ Results tabs).
 Includes a **View -> Dark Mode** toggle. The choice is saved per workstation (in the local user
 config folder), so each location can keep its preferred light/dark setting independently.
 
-The Windows 0.6.0 release opens the Qt client. Back up the database and document folder before
+Windows 0.6.0 and later open the Qt client. Back up the database and document folder before
 updating, and upgrade all PCs sharing inspection workbooks together. Tk is frozen for new
 features and remains available for rollback until the cutover is complete.
 
@@ -147,10 +147,10 @@ version, only releases matching the current desktop contract are offered. Window
 does not update a Git checkout or Linux server. Measurement modules are checked separately
 after sign-in.
 
-Windows 0.6.0 finds the highest stable Windows version with a matching Setup in the release
+From 0.6.0, Windows finds the highest stable Windows version with a matching Setup in the release
 list, not GitHub's **Latest** badge. That stays on 0.5.3 for the Linux updater. On 0.5.3,
 check from the chooser or a private-server workspace; the local workspace's old Help check
-still reads **Latest**. [Download Windows 0.6.0](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.0)
+still reads **Latest**. [Download Open ERP 0.6.1](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.1)
 if needed. No Linux update is required.
 
 On normal startup, Open ERP checks the public

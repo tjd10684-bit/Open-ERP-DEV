@@ -83,6 +83,21 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Open ERP 0.6.1
+
+**Existing Linux servers stay on 0.5.3.** API contract 2 is unchanged, so no server restart.
+Update the PCs the same way as 0.6.0 below. The Windows change is the QR code on
+**IT & Systems > Server Access > Connection Code** for the Android app.
+
+- **New servers** clone `v0.6.1` and install with the
+  [setup screens](../docs/linux-server-install.md#quick-way-the-setup-screens). A 0.5.3 server
+  can take them with the [manual update](../docs/linux-server-install.md#manual-server-update).
+- **Android testers** download `OpenERP-Android-0.1.0.apk` from the release on the phone and
+  follow [clients/mobile](../clients/mobile/README.md#installing-a-tester-build). A phone with a
+  development build uninstalls it first (different signing key).
+- The APK is an extra asset with its own line in `SHA256SUMS.txt`. Windows and the Linux
+  updater pick assets by name, so it doesn't affect them.
+
 ### Windows 0.6.0
 
 **Keep Linux on 0.5.3.** This desktop-only release uses API contract 2 and needs no

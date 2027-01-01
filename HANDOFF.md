@@ -26,6 +26,22 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Open ERP 0.6.1 (contract 2): Windows, Linux setup screens and the Android app.** Published
+  on Open-ERP-Downloads with **`--latest=false`**, so **Latest** stays on 0.5.3 and installed
+  servers' updater offers nothing; 0.6.0 PCs find 0.6.1 in the release list. New servers check
+  out `v0.6.1` and use `sudo open-erp-setup`. Existing 0.5.3 servers keep running, or take a
+  [manual update](./docs/linux-server-install.md#manual-server-update) for the setup screens.
+  The Windows change is the QR code on **Server Access > Connection Code**. The release also
+  carries `OpenERP-Android-0.1.0.apk` ([clients/mobile](./clients/mobile/README.md)), signed with
+  the release key in `%USERPROFILE%\.open-erp\android` (`open-erp-release.jks` and
+  `key.properties`). **Keep an offline backup of both**: without them testers must uninstall to
+  update. A phone with a development build uninstalls it once first. Regression: 4,511 passed,
+  none failed, the two optional backup checks skipped.
+- **Android app follow-ups:** the phone has no **Parts Cut** prompt when finishing Saw or
+  Inspection (Material at the Saw records cuts); "update Part Builder from recorded moves" is a
+  future desktop feature; iOS is Flutter's untested template; updates are manual APK installs.
+  Flutter tests are not in `tests/run_parallel.py`; run `flutter analyze` and `flutter test` in
+  `clients/mobile` (71 passed for 0.6.1).
 - **Windows 0.6.0 / Linux 0.5.3 (contract 2).** Windows-only tester release. Publish
   `v0.6.0` as stable with **`--latest=false`**, not a prerelease. Keep the Windows line
   on the generated contract label. On 0.5.3 check before sign-in or in a server workspace;
@@ -50,7 +66,7 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   still run on idle timeout, **not** hourly or on normal exit. The chooser checks for Windows
   releases before sign-in (current desktop contract if the server is unreachable); module
   checks stay after sign-in. Windows Setup does not change Git or Linux.
-- **Linux setup screens (in progress, not released):** [server-setup](./packages/server-setup/README.md)
+- **Linux setup screens (released in 0.6.1 for new installs):** [server-setup](./packages/server-setup/README.md)
   is a Textual app for the SSH window: install steps and a live dashboard, in a bright look
   that is deliberately different from the Qt client. Steps 1-15 work (13 waits for a PC to sign
   in, 14 runs and checks a backup, 15 restarts the server and checks what came back), and the
@@ -60,7 +76,11 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   it to a release tag). That found step 7's query failing on the 0.4 account layout and steps
   reading the standard profile while the service used a staged `APPDATA` one: step 7 now reads
   either layout, and steps 5-8 and 10 explain a custom setup instead of offering changes. The
-  `c` copy key, tmux rejoining, the firewall step and steps 13-15 are still untried over SSH. `packaging/linux/open-erp-setup.py` (standard library only)
+  server was then tidied to the standard names and folders, and step 15's restart worked there.
+  A restart (steps 1 and 15) is scheduled 10 seconds ahead with `systemd-run`, and the screens
+  close after 5 so the SSH window isn't left showing them. The `c` copy key, tmux rejoining and
+  the firewall step are still untried over SSH, and so is a full install on a blank machine (a
+  Hyper-V VM on the programming PC needs VT-x enabled in its BIOS). `packaging/linux/open-erp-setup.py` (standard library only)
   builds its own venv from `setup-requirements.txt`/`setup-constraints.txt`. Because
   `update-server.py` refuses changes under `packaging/linux`, the first server release with it
   needs a [manual update](./docs/linux-server-install.md#manual-server-update).

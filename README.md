@@ -1,8 +1,10 @@
 # Open ERP
 
-**[Windows 0.6.0](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.0)**
-works with **[Linux server 0.5.3](./docs/linux-server-install.md)** (API contract 2).
-This is a Windows-only update. Leave an existing 0.5.3 server running.
+**[Open ERP 0.6.1](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.1)**
+for Windows works with **[Linux server 0.5.3 or 0.6.1](./docs/linux-server-install.md)** (API
+contract 2). Leave an existing 0.5.3 server running. New servers install 0.6.1 with the
+[setup screens](./packages/server-setup/README.md). The release also has the first
+[Android app](./clients/mobile/README.md) for testers.
 
 Umbrella workspace for TD Manufacturing's in-house QMS/ERP applications. Each module is an independently
 installable Python package under [packages/](./packages), so modules can be developed, tested, and
@@ -41,6 +43,12 @@ and registry screens. **Saves change the connected workspace.** Back up the data
 document folder before updating, and update all PCs sharing workbooks together. Tk is frozen
 for new features and remains available for rollback until the cutover is complete
 ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)).
+
+**Open ERP 0.6.1** adds the [Android app](./clients/mobile/README.md) (shop board, material
+at the saw, contacts and notes) and a QR code on **Server Access > Connection Code** for the
+phone to scan. New Linux servers can be installed over SSH with the
+[setup screens](./packages/server-setup/README.md). API contract 2 is unchanged and existing
+0.5.3 servers need no update.
 
 **Windows 0.6.0** puts private-server accounts and roles under **Administration > Users &
 Permissions** for owners. **Server Access**, **Server Health** and **Updates & Troubleshooting**

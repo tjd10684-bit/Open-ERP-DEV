@@ -14,10 +14,11 @@
 This guide sets up the shop server: Ubuntu Server 24.04 LTS, PostgreSQL 17 and the Open ERP API
 that the desktop app connects to. It assumes no Linux experience; every command is given in full.
 
-**Server release: [v0.5.3](https://github.com/tjd10684-bit/Open-ERP-DEV/tree/v0.5.3).**
-[Windows 0.6.0](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.0)
-is a desktop-only release. It uses the same API contract (2) and needs no Linux update,
-checkout or restart. Use the server tag in step 4, not the newest desktop tag.
+**Server release: [v0.6.1](https://github.com/tjd10684-bit/Open-ERP-DEV/tree/v0.6.1)** for new
+installs: it adds the [setup screens](#quick-way-the-setup-screens). Existing **0.5.3** servers
+can keep running: [Open ERP 0.6.1](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.1)
+and Windows 0.6.0 use the same API contract (2), and the server code is otherwise the same.
+Use the server tag in step 4, not whichever tag is newest.
 
 Background: the [PostgreSQL server setup](./postgresql-server.md) (network plans and how the
 move works), [ADR 0023](./adr/0023-postgresql-multi-user-backend.md) (why PostgreSQL) and
@@ -61,7 +62,8 @@ PostgreSQL 17: the open_erp database
 - The server is assembled and passed the
   [first power-on checks](./shop-server-hardware.md#first-power-on-checks).
 - A USB stick of 4 GB or more for the Ubuntu installer, and a Windows PC on the shop network.
-- **A compatible desktop.** Windows 0.5.3 and 0.6.0 both work with Linux 0.5.3. Versions
+- **A compatible desktop.** Windows 0.5.3, 0.6.0 and 0.6.1 all work with Linux 0.5.3 and
+  0.6.1. The phone's connection QR code needs Windows 0.6.1. Versions
   from 0.4.9 check the API contract and explain which side to update at sign-in
   ([Updating Open ERP](#updating-open-erp)). Earlier versions don't check.
 - About two hours.
@@ -78,16 +80,17 @@ IDs and numbers will differ.
 
 ## Quick way: the setup screens
 
-> **Not in a server release yet.** Server 0.5.3 doesn't include them: follow the numbered
-> steps below. The screens are still being built and tested against a practice server, and
-> have been tried look-only on the training server.
+> **New in server 0.6.1.** Server 0.5.3 doesn't include them. They have been tested against a
+> practice server and the training server, but not yet on a blank machine: if a step stops or
+> looks wrong, carry on with the numbered steps below and tell the developer.
 
-From the first server release that includes them, the setup screens run this guide's steps in
+The setup screens run this guide's steps in
 the SSH window. Each step shows what is already done and the exact commands it would run, and
 asks before changing anything. They cover steps 1 to 15. Step 13 shows the connection code
 (`c` copies it) and shows ✓ while a PC is signed in; step 14 runs a backup when the newest one
 is missing or older than a day; step 15 asks, restarts the server, and after you reconnect checks
-that everything came back by itself.
+that everything came back by itself. Restarts (steps 1 and 15) wait 10 seconds so the screens
+close first and leave the SSH window tidy.
 If `api.env` sends the API to another database (a staged profile's `APPDATA`, or a SQLite file in
 `OPEN_ERP_DATABASE_PATH`), steps 5 to 8, 10 and 13 say which one and change nothing; see
 [Making a staged copy the standard setup](#making-a-staged-copy-the-standard-setup).
@@ -96,7 +99,7 @@ After step 1's first six items (Ubuntu installed, fixed address, connected with 
 
 ```bash
 sudo apt install -y git python3-venv
-sudo git clone --branch <server release> https://github.com/tjd10684-bit/Open-ERP-DEV.git /opt/open-erp/code
+sudo git clone --branch v0.6.1 https://github.com/tjd10684-bit/Open-ERP-DEV.git /opt/open-erp/code
 sudo python3 /opt/open-erp/code/packaging/linux/open-erp-setup.py
 ```
 
@@ -108,7 +111,7 @@ The screens run inside `tmux`, which comes with Ubuntu Server, so a dropped SSH 
 doesn't stop a running step: connect again and run `sudo open-erp-setup` to rejoin them where
 they were. To leave them running on purpose, press Ctrl-b, then d. Without tmux (a minimized
 install) they still work but say so; `sudo apt install -y tmux` adds it. A server already
-installed from this guide moves to that release with a [manual update](#manual-server-update),
+installed from this guide moves to 0.6.1 with a [manual update](#manual-server-update),
 because the updater doesn't apply changes to the Linux kit.
 
 ## 1. Install Ubuntu Server
@@ -240,7 +243,7 @@ The repository is public, so no GitHub login is needed. The last command lists t
 both products. Switch to the published **server** version:
 
 ```bash
-sudo git checkout v0.5.3
+sudo git checkout v0.6.1
 ls packaging/linux
 ```
 
@@ -1426,7 +1429,8 @@ and the staged folder's leftover profile.
 
 Check the release notes for required server features and API contracts. Update the server
 first when a desktop needs a new server capability. Do **not** update Linux just to match
-the Windows number. For Windows 0.6.0, a 0.5.3 server should still report 0.5.3 as current.
+the Windows number. GitHub's **Latest** badge stays on 0.5.3 for 0.6.0 and 0.6.1, so a 0.5.3
+server reports 0.5.3 as current and a 0.6.1 server reports 0.6.1 as current.
 On a 0.5.3 desktop choose **Check for Updates...** before sign-in or in a server workspace.
 The old local workspace Help check follows GitHub's **Latest** badge, not the Windows list.
 
@@ -1474,7 +1478,12 @@ sudo systemctl daemon-reload
 sudo systemctl start open-erp-api
 ```
 
-The first line makes a backup before anything changes. Then check whether the new
+The first line makes a backup before anything changes.
+
+**Adding the setup screens (0.5.3 to 0.6.1, optional).** Run the same commands with
+`v0.6.1` in the checkout line; nothing else on the server changes. Then install the screens
+with `sudo python3 packaging/linux/open-erp-setup.py`. They check what is already done and
+ask before changing anything. Then check whether the new
 server version added settings:
 `sudo diff packaging/linux/api.env.example /etc/open-erp/api.env` shows the differences. Your
 three changed values are expected; add anything else to your `api.env` and restart the API
