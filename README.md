@@ -248,6 +248,7 @@ py -3.14 -m venv .venv
 .\.venv\Scripts\pip install -c constraints.txt -e .\packages\erp-api
 .\.venv\Scripts\pip install -c constraints.txt -e .\packages\master-front-end
 .\.venv\Scripts\pip install -c constraints.txt -e .\packages\master-qt
+.\.venv\Scripts\pip install -c constraints.txt -e .\packages\server-setup
 .\.venv\Scripts\python.exe -m pip install -c constraints.txt pytest zxing-cpp
 ```
 
@@ -256,6 +257,8 @@ model for offline drawing OCR). Use `open-erp` for the legacy Tk client,
 or launch a single module standalone with its own console script (`inspection-front-end`,
 `metrology`, `part-builder`, `quote-builder`, `po-builder`, `job-traveler`, `customer-registry`,
 `invoicing`, `master-schedule`, `crystal-ball`, `expense-tracker`, `finance`, `material-planner`, `tooling-library`) - see that module's README.
+`open-erp-setup --demo` tries the Linux server's setup screens against a practice server
+([server-setup](./packages/server-setup/README.md)).
 Install `pytest` and `zxing-cpp` (tests use it to read back printed QR codes) into the local
 environment as shown above to run the workspace test suite.
 

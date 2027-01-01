@@ -1,0 +1,16 @@
+# Exact versions of everything the server setup screens (open-erp-setup) download from PyPI.
+#
+# These are the versions in the development environment the test suite runs with. When that
+# environment is upgraded, update this file to match: tests/test_linux_server_kit.py fails
+# until it does. setup-requirements.txt reads this file; it is not installed on its own.
+
+linkify-it-py==2.2.3
+markdown-it-py==4.4.0
+mdit-py-plugins==0.8.0
+mdurl==0.1.2
+platformdirs==4.16.0
+pygments==2.21.0
+rich==15.0.0
+setuptools==84.2.1
+textual==8.2.8
+typing-extensions==4.16.0

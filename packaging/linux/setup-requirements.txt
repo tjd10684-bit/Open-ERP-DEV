@@ -1,0 +1,10 @@
+# The server setup screens (open-erp-setup), in their own Python environment apart from the
+# server's, so they still start when the server's own environment needs repairing.
+#
+# open-erp-setup.py installs this for you. By hand, from /opt/open-erp/code:
+#
+#     sudo /opt/open-erp/setup-venv/bin/pip install -c packaging/linux/setup-constraints.txt setuptools
+#     sudo /opt/open-erp/setup-venv/bin/pip install --no-build-isolation -r packaging/linux/setup-requirements.txt
+
+-c setup-constraints.txt
+-e ./packages/server-setup

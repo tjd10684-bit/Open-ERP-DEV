@@ -315,6 +315,11 @@ proposed next project, not a prerequisite for 1.0.
   for first installation and upgrades. Label testing releases clearly.
 - [ ] Provide a versioned Linux setup script alongside the [installation guide](./linux-server-install.md).
   Test a fresh install with a disposable workspace, separately from upgrading an existing server.
+  **Partial (2027-01-01):** [server-setup](../packages/server-setup/README.md) adds text screens
+  for SSH (`sudo open-erp-setup`), shipped with each server release and started by
+  `packaging/linux/open-erp-setup.py`. Steps 1-5 and a live dashboard are tested against a
+  practice server on Windows. Next: steps 6-12, then a disposable Linux rehearsal. The first
+  server release containing it needs a manual update.
 
 ### Server components
 

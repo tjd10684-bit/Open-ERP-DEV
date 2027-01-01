@@ -50,6 +50,14 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   still run on idle timeout, **not** hourly or on normal exit. The chooser checks for Windows
   releases before sign-in (current desktop contract if the server is unreachable); module
   checks stay after sign-in. Windows Setup does not change Git or Linux.
+- **Linux setup screens (in progress, not released):** [server-setup](./packages/server-setup/README.md)
+  is a Textual app for the SSH window: install steps and a live dashboard, in a bright look
+  that is deliberately different from the Qt client. Steps 1-5 work; 6-15 point to the guide.
+  It talks only to a `System`; tests and `--demo` use the practice `DemoSystem`, so nothing
+  has run on a real server yet. `packaging/linux/open-erp-setup.py` (standard library only)
+  builds its own venv from `setup-requirements.txt`/`setup-constraints.txt`. Because
+  `update-server.py` refuses changes under `packaging/linux`, the first server release with it
+  needs a [manual update](./docs/linux-server-install.md#manual-server-update).
 - **Private server pilot:** training was upgraded manually to 0.5.3 (contract 2). The paired
   backup, HTTPS, watcher, eight alert rules and the first installed PC's sign-in and
   server update check passed. [Older servers need a manual upgrade](./docs/linux-server-install.md#manual-server-update)

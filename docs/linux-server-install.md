@@ -75,6 +75,29 @@ Commands that start with `sudo` run as the administrator. The first one asks for
 password; nothing shows while you type it. The "you should see" blocks are examples: dates,
 IDs and numbers will differ.
 
+## Quick way: the setup screens
+
+> **Not in a server release yet.** Server 0.5.3 doesn't include them: follow the numbered
+> steps below. The screens are still being built and tested against a practice server.
+
+From the first server release that includes them, the setup screens run this guide's steps in
+the SSH window. Each step shows what is already done and the exact commands it would run, and
+asks before changing anything. They cover steps 1 to 5 so far; the others point back here.
+
+After step 1's first six items (Ubuntu installed, fixed address, connected with `ssh`):
+
+```bash
+sudo apt install -y git python3-venv
+sudo git clone --branch <server release> https://github.com/tjd10684-bit/Open-ERP-DEV.git /opt/open-erp/code
+sudo python3 /opt/open-erp/code/packaging/linux/open-erp-setup.py
+```
+
+Later, `sudo open-erp-setup` opens them again; `sudo open-erp-setup dashboard` goes straight to
+the live meters. Everything they run is logged in `/var/log/open-erp-setup.log`. Use a window
+of at least 80 × 24, such as Windows Terminal. A server already installed from this guide moves
+to that release with a [manual update](#manual-server-update), because the updater doesn't
+apply changes to the Linux kit.
+
 ## 1. Install Ubuntu Server
 
 1. On the PC, download **Ubuntu Server 24.04 LTS** from <https://ubuntu.com/download/server>

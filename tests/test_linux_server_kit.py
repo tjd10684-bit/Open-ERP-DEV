@@ -40,6 +40,7 @@ REPO = Path(__file__).resolve().parents[1]
 KIT = REPO / "packaging" / "linux"
 VENV_PYTHON = "/opt/open-erp/venv/bin/python"
 DESKTOP = {"master-front-end", "open-erp-qt"}
+SETUP = "open-erp-server-setup"
 # The shop server: Ubuntu Server 24.04 (Python 3.12.3) on x86-64.
 LINUX = {
     **default_environment(),
@@ -57,14 +58,14 @@ def suite_projects():
     return module.suite_projects(REPO)
 
 
-def server_needs(environment):
-    """Canonical names of every distribution the API needs on a computer with this marker environment.
+def server_needs(environment, root="open-erp-api"):
+    """Canonical names of every distribution ``root`` needs on a computer with this marker environment.
 
     The same walk as packaging/generate_notices.py, for any platform. A package that is not installed
     here (a Linux-only one, seen from Windows) adds no dependencies of its own.
     """
     projects = suite_projects()
-    queue = [("open-erp-api", {""})]
+    queue = [(root, {""})]
     expanded = {}
     while queue:
         dependency, extras = queue.pop()
@@ -94,9 +95,9 @@ def server_needs(environment):
 
 
 @functools.cache
-def needed():
+def needed(root="open-erp-api"):
     # This computer's platform too, so the same files also install a Windows test copy.
-    return server_needs(LINUX) | server_needs(default_environment())
+    return server_needs(LINUX, root) | server_needs(default_environment(), root)
 
 
 def kit_lines(name):
@@ -114,9 +115,20 @@ def test_requirements_install_the_api_and_none_of_the_desktop():
     assert listed == {projects[name].parent.resolve() for name in needed() if name in projects}
 
 
-def test_constraints_lock_every_download_at_the_tested_version():
+def test_setup_screens_install_on_their_own():
+    # open-erp-setup.py installs these into their own environment, so the setup still starts
+    # when the server's environment is broken: they must not need any other suite package.
+    lines = kit_lines("setup-requirements.txt")
+    assert lines == ["-c setup-constraints.txt", "-e ./packages/server-setup"]
+    assert needed(SETUP) & suite_projects().keys() == {SETUP}
+
+
+@pytest.mark.parametrize(("constraints", "root"), [
+    ("server-constraints.txt", "open-erp-api"), ("setup-constraints.txt", SETUP),
+])
+def test_constraints_lock_every_download_at_the_tested_version(constraints, root):
     pins = {}
-    for line in kit_lines("server-constraints.txt"):
+    for line in kit_lines(constraints):
         requirement = Requirement(line)
         specifiers = list(requirement.specifier)
         assert len(specifiers) == 1 and specifiers[0].operator == "==" and requirement.marker is None, line
@@ -124,12 +136,12 @@ def test_constraints_lock_every_download_at_the_tested_version():
     projects = suite_projects()
     # The tools that package the suite's own folders: installed first, then used with --no-build-isolation.
     build_tools = {}
-    for name in needed() & projects.keys():
+    for name in needed(root) & projects.keys():
         for tool in tomllib.loads(projects[name].read_text(encoding="utf-8"))["build-system"]["requires"]:
             requirement = Requirement(tool)
             build_tools.setdefault(canonicalize_name(requirement.name), []).append((name, requirement.specifier))
-    downloads = (needed() - projects.keys()) | build_tools.keys()
-    assert sorted(downloads - pins.keys()) == [], "Pin these in server-constraints.txt."
+    downloads = (needed(root) - projects.keys()) | build_tools.keys()
+    assert sorted(downloads - pins.keys()) == [], f"Pin these in {constraints}."
     for tool, wanted in build_tools.items():
         for project, specifier in wanted:
             assert specifier.contains(pins[tool]), f"{project} needs {tool}{specifier}; the pin is {pins[tool]}."
@@ -147,6 +159,67 @@ def test_kit_files_have_linux_line_endings():
     for path in sorted(KIT.iterdir()):
         data = path.read_bytes()
         assert b"\r" not in data and data.endswith(b"\n") and not data.startswith(codecs.BOM_UTF8), path.name
+
+
+@pytest.fixture
+def bootstrap(tmp_path):
+    """open-erp-setup.py, with a copy of the files that define the setup's environment."""
+    module = runpy.run_path(str(KIT / "open-erp-setup.py"))
+    code = tmp_path / "code"
+    for name in module["DEFINED_BY"]:
+        (code / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO / name, code / name)
+    ran = []
+
+    def run(command, cwd):
+        ran.append((command, cwd))
+        if command[1:3] == ["-m", "venv"]:
+            (tmp_path / "venv" / "bin").mkdir(parents=True, exist_ok=True)
+            (tmp_path / "venv" / "bin" / "python").touch()
+        return subprocess.CompletedProcess(command, 0)
+
+    return module, code, tmp_path / "venv", run, ran
+
+
+def test_bootstrap_builds_the_setup_environment_only_when_its_files_change(bootstrap):
+    module, code, venv, run, ran = bootstrap
+    assert module["build"](code, venv, run, "python3") is None
+    pip = str(venv / "bin" / "pip")
+    assert ran == [
+        (["python3", "-m", "venv", "--clear", str(venv)], code),
+        ([pip, "install", "--quiet", "-c", "packaging/linux/setup-constraints.txt", "setuptools"], code),
+        ([pip, "install", "--quiet", "--no-build-isolation", "-r", "packaging/linux/setup-requirements.txt"], code),
+    ]
+    ran.clear()
+    assert module["build"](code, venv, run, "python3") is None
+    assert ran == []
+    with (code / "packaging/linux/setup-constraints.txt").open("a") as file:
+        file.write("# A new release.\n")
+    assert module["build"](code, venv, run, "python3") is None
+    assert len(ran) == 3
+
+
+def test_bootstrap_explains_how_to_get_the_venv_tool(bootstrap):
+    module, code, venv, run, ran = bootstrap
+    failed = lambda command, cwd: subprocess.CompletedProcess(command, 1)
+    assert module["build"](code, venv, failed, "python3") == module["NO_VENV"]
+    assert not (venv / "open-erp-setup.stamp").exists()
+
+
+def test_bootstrap_launcher_reopens_the_setup(bootstrap, tmp_path):
+    module, *_ = bootstrap
+    launcher = tmp_path / "open-erp-setup"
+    script = "/opt/open-erp/code/packaging/linux/open-erp-setup.py"
+    module["install_launcher"](script, launcher)
+    lines = launcher.read_text().splitlines()
+    assert lines[0] == "#!/bin/sh" and lines[-1] == f'exec /usr/bin/python3 {script} "$@"'
+
+
+@pytest.mark.skipif(sys.platform == "linux", reason="Checks the refusal on other systems.")
+def test_bootstrap_only_runs_on_linux(bootstrap):
+    module, code, venv, run, ran = bootstrap
+    assert "only runs there" in module["main"]([], code, venv, run=run)
+    assert ran == []
 
 
 def example_settings():
