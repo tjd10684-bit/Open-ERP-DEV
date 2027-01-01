@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from open_erp_setup import look, steps
+from open_erp_setup import facts, look, steps
 from open_erp_setup.demo import CA_BYTES, CONNECTION_ID, DemoSystem
-from open_erp_setup.system import RealSystem, command
+from open_erp_setup.system import RealSystem, Result, command
 
 REPO = Path(__file__).resolve().parents[3]
 INSTALL = [step for step in steps.STEPS if not step.later]
@@ -178,6 +178,46 @@ def test_an_administrator_without_a_role_gets_one_and_a_new_password():
     plan = steps.STEPS[6].plan(finding, {"password": PASSWORD, "password2": PASSWORD, "employee": ""})
     assert [cmd.shown() for cmd in plan] == [f"{PY} erp_api.auth_admin --answers-stdin --role admin"]
     assert plan[0].answer == f"owner\n{PASSWORD}\n"
+
+
+def test_accounts_still_in_the_0_4_layout_are_read_from_the_old_role_column():
+    system = DemoSystem(finished=True, delay=0)
+    system.state["role_column"] = "role"
+    finding = steps.STEPS[6].check(system)
+    assert finding.status == "ok"
+    assert [check.text for check in finding.checks][:3] == [
+        "Setup administrator owner",
+        "Accounts still use the Open ERP 0.4 layout; the server updates it the next time someone signs in",
+        "Business roles: admin"]
+
+
+def test_an_account_check_psql_refuses_is_a_problem_and_changes_nothing():
+    system = DemoSystem(finished=True, delay=0)
+    run = system.run
+    system.run = lambda cmd: (Result(1, "ERROR:  permission denied for table erp_user_accounts\n")
+                              if "FROM erp_user_accounts a" in cmd.shown() else run(cmd))
+    finding = steps.STEPS[6].check(system)
+    assert finding.status == "problem"
+    assert "permission denied for table erp_user_accounts" in finding.problem
+    assert [check.text for check in finding.checks] == ["Couldn't read the server's accounts"]
+    assert steps.STEPS[6].plan(finding, {}) == []
+
+
+def test_a_server_whose_api_uses_another_database_is_explained_not_changed():
+    # Like a server left from a by-hand rehearsal: api.env's APPDATA sends the API to another database.
+    system = DemoSystem(finished=True, delay=0)
+    profile = "/srv/open-erp/rehearsal/profile"
+    system.state["env"]["APPDATA"] = profile
+    system.state["files"][f"{profile}/Open ERP/databases.json"] = (
+        '{"default": "postgresql:r", "servers": [{"credential_id": "postgresql:r", "database": "open_erp_r"}]}')
+    for number in (5, 6, 7, 8, 10):
+        step = steps.STEPS[number - 1]
+        finding = step.check(system)
+        assert finding.status == "problem", number
+        assert [check.text for check in finding.checks] == ["Custom setup: the API uses database open_erp_r"]
+        assert f"APPDATA in {steps.ENV}" in finding.problem
+        assert step.plan(finding, {"change": "yes"}) == []
+    assert facts.Fact("Setup", "custom: the API uses database open_erp_r", "attention") in facts.server_status(system)
 
 
 def test_a_document_copy_without_its_marker_is_not_used():

@@ -46,12 +46,14 @@ def server_status(system: System) -> list[Fact]:
     timer = steps.unit_state(system, "open-erp-backup.timer")
     firewall = system.run(command("ufw", "status"))
     active = firewall.ok and "Status: active" in firewall.output
+    custom = steps.custom_setup(system)
     return [
         Fact("Service", {"active": "running", "": "not installed yet"}.get(service, service),
              {"active": "ok", "": "not_set_up"}.get(service, "problem")),
         Fact("Database", {"online": "PostgreSQL 17 running", "down": "PostgreSQL 17 stopped",
                           "": "not installed yet"}[database],
              {"online": "ok", "down": "problem", "": "not_set_up"}[database]),
+        *([Fact("Setup", f"custom: the API uses {custom[1]}", "attention")] if custom else []),
         Fact("Release", tag or "development copy", "ok" if tag else "attention"),
         Fact("Backups", {"active": "nightly at 02:30", "": "not set up yet"}.get(timer, f"timer {timer}"),
              {"active": "ok", "": "not_set_up"}.get(timer, "problem")),

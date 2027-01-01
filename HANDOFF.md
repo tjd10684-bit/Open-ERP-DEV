@@ -53,8 +53,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 - **Linux setup screens (in progress, not released):** [server-setup](./packages/server-setup/README.md)
   is a Textual app for the SSH window: install steps and a live dashboard, in a bright look
   that is deliberately different from the Qt client. Steps 1-12 work; 13-15 point to the guide.
-  It talks only to a `System`; tests and `--demo` use the practice `DemoSystem`, so nothing
-  has run on a real server yet. `packaging/linux/open-erp-setup.py` (standard library only)
+  It talks only to a `System`; tests and `--demo` use the practice `DemoSystem`. On 2027-01-01
+  it ran look-only on the training server (checked out at development commit `fa92d3e`; return
+  it to a release tag). That found step 7's query failing on the 0.4 account layout and steps
+  reading the standard profile while the service used a staged `APPDATA` one: step 7 now reads
+  either layout, and steps 5-8 and 10 explain a custom setup instead of offering changes. The
+  `c` copy key and the firewall step are still untried over SSH. `packaging/linux/open-erp-setup.py` (standard library only)
   builds its own venv from `setup-requirements.txt`/`setup-constraints.txt`. Because
   `update-server.py` refuses changes under `packaging/linux`, the first server release with it
   needs a [manual update](./docs/linux-server-install.md#manual-server-update).
@@ -95,11 +99,12 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   the only source of shop work. The training API and local backup now use a matching
   copy of the database and current documents, excluding old automatic backups.
   No changes sync back to the shop.
-  **Server commands:** [use the service's `APPDATA` profile](./docs/linux-server-install.md#trying-it-out-first)
-  and check `erp_api.server_database show` before account, migration or export work.
-  Without that override the CLI still selects the first trial. The two trials share
-  a document root ID but **not** a workspace ID. Keep both database/document pairs
-  and the previous service settings intact for rollback.
+  **Standard setup since 2027-01-01:** the staged copy
+  [became the standard setup](./docs/linux-server-install.md#making-a-staged-copy-the-standard-setup)
+  (database `open_erp`, documents in `/srv/open-erp/documents`, no `APPDATA`), so server
+  commands need no profile prefix. Both paired backups around the switch verified. The first
+  trial is kept as `open_erp_first_trial` and `/srv/open-erp/documents-first-trial`, with the
+  old staged profile and the previous settings; delete them after a week of verified backups.
   Paired backups verified before the switch and again before the API restarted.
   Checked HTTPS, timer, local Retry, desktop sign-in and Backup Status passed.
   This PC had remembered the first trial at the same URL. After confirming both

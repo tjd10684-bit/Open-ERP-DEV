@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -464,11 +465,19 @@ def plan_workspace(finding: Finding, answers: Mapping[str, str]) -> list[Command
 
 # Step 7 -------------------------------------------------------------------------------------
 
-ADMIN_QUERY = (
-    "SELECT coalesce(a.employee_id, '') || '|' || coalesce((SELECT string_agg(r.role_id, ',' ORDER BY r.role_id) "
-    "FROM erp_account_roles r WHERE r.account_id = a.id), '') || '|' || a.username FROM erp_user_accounts a "
-    "WHERE a.is_admin = 1 AND a.active = 1 ORDER BY a.created_at LIMIT 1"
+# Open ERP 0.4 kept one role per account in erp_account_roles.role; 0.5 renames it role_id the first time
+# the server touches accounts (usually the next sign-in), so read whichever is there.
+ROLE_COLUMN_QUERY = (
+    "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' "
+    "AND table_name = 'erp_account_roles' AND column_name IN ('role_id', 'role')"
 )
+
+
+def admin_query(role_column: str) -> str:
+    roles = (f"(SELECT string_agg(r.{role_column}, ',' ORDER BY r.{role_column}) FROM erp_account_roles r "
+             "WHERE r.account_id = a.id)") if role_column else "NULL"
+    return (f"SELECT coalesce(a.employee_id, '') || '|' || coalesce({roles}, '') || '|' || a.username "
+            "FROM erp_user_accounts a WHERE a.is_admin = 1 AND a.active = 1 ORDER BY a.created_at LIMIT 1")
 
 
 def _password_questions(prompt: str) -> list[Question]:
@@ -489,7 +498,14 @@ def check_admin(system: System) -> Finding:
     if workspace_tables(system) <= 0:
         return _waiting_for_workspace()
     found = system.run(_psql("SELECT to_regclass('public.erp_user_accounts') IS NOT NULL", "open_erp")).text == "t"
-    row = system.run(_psql(ADMIN_QUERY, "open_erp")).text if found else ""
+    columns = system.run(_psql(ROLE_COLUMN_QUERY, "open_erp")).text.split() if found else []
+    role_column = "role_id" if "role_id" in columns else "role" if "role" in columns else ""
+    result = system.run(_psql(admin_query(role_column), "open_erp")) if found else None
+    row = result.text if result is not None else ""
+    if result is not None and (not result.ok or (row and row.count("|") < 2)):
+        return Finding("problem", [Check("problem", "Couldn't read the server's accounts")], problem=(
+            "PostgreSQL didn't answer the account check as expected, so this step won't change any "
+            f"accounts. It said:\n{row or '(nothing)'}"))
     if not row:
         return Finding("not_set_up", [Check("not_set_up", "No setup administrator yet")], [
             Question("username", "Username", "A username for the server's first account, the setup "
@@ -499,6 +515,9 @@ def check_admin(system: System) -> Finding:
         ], {"admin": "", "roles": "", "employee": ""})
     employee, roles, username = row.split("|", 2)
     checks = [Check("ok", f"Setup administrator {username}")]
+    if role_column == "role":
+        checks.append(Check("info", "Accounts still use the Open ERP 0.4 layout; the server updates it the "
+                                    "next time someone signs in"))
     questions = []
     if roles:
         checks.append(Check("ok", f"Business roles: {roles.replace(',', ', ')}"))
@@ -621,6 +640,41 @@ def settings(system: System) -> dict[str, str] | None:
 def _restart_api(system: System) -> list[Command]:
     # try-restart leaves a stopped API stopped; an API that isn't installed yet has nothing to restart.
     return [command("systemctl", "try-restart", "open-erp-api")] if unit_state(system, "open-erp-api") else []
+
+
+def custom_setup(system: System) -> tuple[str, str] | None:
+    """The setting that sends the API away from the guide's setup and what it uses, or None as in the guide.
+
+    The API and the nightly backup load the settings file, so these names send them to another database
+    or settings folder than the one steps 5-8 and 10 check and change.
+    """
+    values = settings(system) or {}
+    path = values.get("OPEN_ERP_DATABASE_PATH", "").strip("\"'")
+    if path:
+        return "OPEN_ERP_DATABASE_PATH", f"the SQLite file {path}"
+    folder = values.get("APPDATA", "").strip("\"'")
+    if not folder:
+        return None
+    try:
+        saved = json.loads(system.read(f"{folder}/Open ERP/databases.json") or "{}")
+        server = next(entry for entry in saved["servers"] if entry["credential_id"] == saved["default"])
+        return "APPDATA", f"database {server['database']}"
+    except (ValueError, KeyError, TypeError, StopIteration):
+        return "APPDATA", f"the database saved in {folder}/Open ERP"
+
+
+def _guide_setup_only(check: Callable[[System], Finding]) -> Callable[[System], Finding]:
+    def guarded(system: System) -> Finding:
+        custom = custom_setup(system)
+        if custom is None:
+            return check(system)
+        name, uses = custom
+        return Finding("problem", [Check("problem", f"Custom setup: the API uses {uses}")], problem=(
+            f"{name} in {ENV} points the API and the nightly backup at {uses}, not the guide's open_erp "
+            "database and the openerp account's own settings. This step would check and change the guide's "
+            "ones, so it won't change anything here.\n\nTo use these screens, first put the server back to "
+            "the guide's setup by hand, or keep following the guide yourself."))
+    return guarded
 
 
 def _no_address() -> Finding:
@@ -894,17 +948,18 @@ STEPS = (
     Step(4, "Open ERP", "Installs the server parts of this release in their own Python.",
          "4. Download and install Open ERP", check_code, plan_code),
     Step(5, "Connect the database", "Saves the database connection in the openerp account's settings.",
-         "5. Connect Open ERP to its database", check_connection, plan_connection),
+         "5. Connect Open ERP to its database", _guide_setup_only(check_connection), plan_connection),
     Step(6, "Move the workspace", "Moves the shop's workspace file from the PCs into the server's database.",
-         "6. Move the shop's workspace onto the server", check_workspace, plan_workspace),
+         "6. Move the shop's workspace onto the server", _guide_setup_only(check_workspace), plan_workspace),
     Step(7, "First administrator", "Creates the server's first account, gives it the Admin role and links it "
-         "to your employee record.", "7. Create the first administrator", check_admin, plan_admin),
+         "to your employee record.", "7. Create the first administrator", _guide_setup_only(check_admin),
+         plan_admin),
     Step(8, "Document folder", "Puts the shop's document folder on the server and registers it.",
-         "8. Copy the document folder", check_documents, plan_documents),
+         "8. Copy the document folder", _guide_setup_only(check_documents), plan_documents),
     Step(9, "HTTPS certificate", "Makes the certificate the PCs check, and the connection code they paste.",
          "9. Make the HTTPS certificate", check_certificate, plan_certificate),
     Step(10, "Server settings", "Fills in the server's address and backup connection in its settings file.",
-         "10. Fill in the server settings", check_settings, plan_settings),
+         "10. Fill in the server settings", _guide_setup_only(check_settings), plan_settings),
     Step(11, "Firewall", "Keeps SSH open, opens Open ERP's port to the shop network only and turns the firewall on.",
          "11. Turn on the firewall", check_firewall, plan_firewall),
     Step(12, "Start the server", "Installs the API and nightly backup services, starts them and checks HTTPS.",

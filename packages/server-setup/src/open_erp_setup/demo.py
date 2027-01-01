@@ -48,7 +48,7 @@ def _fresh() -> dict:
         "account": False, "home": False, "role": False, "owner": "", "folders": False, "settings": False,
         "member": False, "venv": False, "parts": False, "connection": False,
         "copied": set(COPIED), "installed": set(), "tables": 0, "admin": "", "roles": "", "employee": "",
-        "marker": False, "registered": False,
+        "role_column": "role_id", "marker": False, "registered": False, "files": {},
         "ca": False, "cert": "", "expiring": False, "env": None, "rules": set(), "units": False, "enabled": False,
         "service": "", "timer": "", "firewall": None,
     }
@@ -136,7 +136,7 @@ class DemoSystem(System):
             case ("stat", "-c", _, *paths):
                 return Result(0, "".join(self._stat(path) + "\n" for path in paths))
             case ("sudo", "-u", "postgres", "psql", "-d", "open_erp", "-XtAc", query):
-                return Result(0, self._workspace_query(query))
+                return self._workspace_query(query)
             case ("sudo", "-u", "postgres", "psql", "-XtAc", query):
                 if "pg_roles" in query:
                     return Result(0, "1\n" if s["role"] else "")
@@ -210,15 +210,21 @@ class DemoSystem(System):
     def _home(self) -> str:
         return f"/home/{self.sudo_user}"
 
-    def _workspace_query(self, query: str) -> str:
+    def _workspace_query(self, query: str) -> Result:
         s = self.state
         if "pg_tables" in query:
-            return f"{s['tables']}\n"
+            return Result(0, f"{s['tables']}\n")
         if "to_regclass" in query:
-            return "t\n" if s["tables"] else "f\n"
-        return f"{s['employee']}|{s['roles']}|{s['admin']}\n" if s["admin"] else ""
+            return Result(0, "t\n" if s["tables"] else "f\n")
+        if "information_schema.columns" in query:
+            return Result(0, f"{s['role_column']}\n")
+        if f"string_agg(r.{s['role_column']}," not in query:
+            return Result(1, f"ERROR:  column r.role_id does not exist\nLINE 1: {query}\n")
+        return Result(0, f"{s['employee']}|{s['roles']}|{s['admin']}\n" if s["admin"] else "")
 
     def read(self, path: str) -> str | None:
+        if path in self.state["files"]:
+            return self.state["files"][path]
         if path == "/etc/os-release":
             return ('PRETTY_NAME="Ubuntu 24.04.3 LTS"\nNAME="Ubuntu"\nVERSION_ID="24.04"\n'
                     'VERSION="24.04.3 LTS (Noble Numbat)"\nID=ubuntu\n')
@@ -419,6 +425,7 @@ class DemoSystem(System):
                     "every value checked after copying")
             case ("sudo", "-u", "openerp", "-H", _, "-m", "erp_api.auth_admin", "--answers-stdin", *rest):
                 username, value = (cmd.answer or "\n").split("\n")[:2]
+                s["role_column"] = "role_id"
                 say("Workspace database: open_erp on /var/run/postgresql:5432")
                 if not rest:
                     s["admin"] = username

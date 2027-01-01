@@ -14,6 +14,13 @@ connection, moving the workspace, first administrator, document folder, HTTPS ce
 server settings, firewall and starting the server. Steps 13 to 15 point to the guide's sections
 until they are added.
 
+Steps 5 to 8 and 10 first check that the API uses the guide's database. If
+`/etc/open-erp/api.env` sends it elsewhere (`APPDATA` for a
+[staged profile](../../docs/linux-server-install.md#making-a-staged-copy-the-standard-setup), or
+`OPEN_ERP_DATABASE_PATH`), they say which database it uses and offer no changes, and the
+dashboard shows a **Setup: custom** row. Step 7 also reads accounts still in the 0.4 layout;
+the server updates them at the next sign-in.
+
 In the steps, Enter runs the highlighted step, `r` checks it again (for example after copying a
 file from a PC), `s` moves to the next one and `l` shows the log. On step 9, `c` copies the
 connection code to the clipboard of the PC you're connecting from. If your terminal doesn't

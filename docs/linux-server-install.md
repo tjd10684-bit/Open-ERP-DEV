@@ -3,7 +3,8 @@
 > **Status: training only.** On 2026-12-25 all 15 steps ran on
 > the [reference server](./shop-server-hardware.md) (Ubuntu 24.04.5) with a training copy of the
 > workspace and without copying the documents. On 2026-12-30 the training server switched
-> to a [separate profile](#trying-it-out-first) with a fresh database and current documents.
+> to a [separate profile](#trying-it-out-first) with a fresh database and current documents;
+> on 2027-01-01 that copy [became its standard setup](#making-a-staged-copy-the-standard-setup).
 > The files in [`packaging/linux`](../packaging/linux) are also checked by automated tests
 > on Windows and against a simulated Ubuntu 24.04 install. The shop hasn't switched over yet.
 > Try it first with a **copy** of the shop's workspace while the shop keeps working as usual
@@ -78,11 +79,15 @@ IDs and numbers will differ.
 ## Quick way: the setup screens
 
 > **Not in a server release yet.** Server 0.5.3 doesn't include them: follow the numbered
-> steps below. The screens are still being built and tested against a practice server.
+> steps below. The screens are still being built and tested against a practice server, and
+> have been tried look-only on the training server.
 
 From the first server release that includes them, the setup screens run this guide's steps in
 the SSH window. Each step shows what is already done and the exact commands it would run, and
 asks before changing anything. They cover steps 1 to 12 so far; steps 13 to 15 point back here.
+If `api.env` sends the API to another database (a staged profile's `APPDATA`, or a SQLite file in
+`OPEN_ERP_DATABASE_PATH`), steps 5 to 8 and 10 say which one and change nothing; see
+[Making a staged copy the standard setup](#making-a-staged-copy-the-standard-setup).
 
 After step 1's first six items (Ubuntu installed, fixed address, connected with `ssh`):
 
@@ -1287,8 +1292,8 @@ At the switch, check `OPEN_ERP_BACKUP_CONNECTION` against the selected connectio
 `OPEN_ERP_MONITOR_WORKSPACE` (if enabled) against the selected database's workspace
 ID, not its document root ID. Verify a fresh paired backup before relying on it.
 
-**Training switch (2026-12-30).** The API and paired job now read `APPDATA` and
-the new backup connection from `api.env`, and the new workspace ID from
+**While the service uses a staged profile** (`APPDATA` in `api.env`), the API and paired
+job read it and the new backup connection from `api.env`, and the new workspace ID from
 `backup-status.env`. An interactive shell does **not** inherit these settings.
 Before account, migration or export work, set the shell variable `profile` to the
 exact `APPDATA` directory from the service's `api.env`. Check the selected database
@@ -1298,11 +1303,17 @@ and use the same prefix for subsequent Open ERP commands:
 sudo -u openerp -H env APPDATA="${profile:?Set profile to the active APPDATA directory}" /opt/open-erp/venv/bin/python -m erp_api.server_database show
 ```
 
-Stop if it shows the first trial instead of the active database. The new paired
-backup verified before the API restarted. Restore drills must check the actual
-document path: for example, a root at `/srv/open-erp/training/documents` restores
-under `training/documents` alongside `backups`, not directly under `documents`.
-Keep the previous settings, database and documents together for rollback.
+Stop if it shows the first trial instead of the active database. The setup screens
+stop too: steps 5 to 8 and 10 say which database the API uses and offer no changes.
+Restore drills must check the actual document path: for example, a root at
+`/srv/open-erp/training/documents` restores under `training/documents` alongside
+`backups`, not directly under `documents`. Keep the previous settings, database and
+documents together for rollback, and once the staged copy has settled,
+[make it the standard setup](#making-a-staged-copy-the-standard-setup).
+
+**Training switch.** The training server ran this way from 2026-12-30 (the new paired
+backup verified before the API restarted) until 2027-01-01, when its staged copy became
+the standard setup.
 
 **Only for a disposable trial**, after saving anything needed, the following commands
 replace the old database instead. Do not run them to stage a second copy:
@@ -1327,6 +1338,81 @@ sudo chmod 750 /srv/open-erp/documents
 
 Start the API again with `sudo systemctl start open-erp-api`. The saved connection, the
 certificates, the settings and the services stay as they are.
+
+### Making a staged copy the standard setup
+
+This guide's commands and the setup screens expect the standard places: the database
+`open_erp`, documents in `/srv/open-erp/documents` and the `openerp` account's own profile.
+These steps move a settled staged copy there and keep the first trial for rollback. The API
+stops for about a minute, so first make sure nobody is signed in.
+
+1. Take a paired backup:
+
+   ```bash
+   sudo systemctl start open-erp-backup
+   journalctl -u open-erp-backup -n 5 --no-pager
+   ```
+
+   You should see `Verified local snapshot`. Stop here if you don't.
+2. Save the current settings and stop the API:
+
+   ```bash
+   sudo install -d -m 700 /etc/open-erp/before-switch
+   sudo cp -a /etc/open-erp/api.env /etc/systemd/system/open-erp-backup.service.d/workspace-backup.conf /etc/open-erp/before-switch/
+   sudo systemctl stop open-erp-api
+   ```
+
+3. Rename both databases. Change `open_erp_staged` to the staged database's name (the
+   `server_database show` command above, with the `APPDATA` prefix, shows it). If PostgreSQL
+   refuses either rename, neither happens:
+
+   ```bash
+   cd /tmp
+   sudo -u postgres psql -v ON_ERROR_STOP=1 -1 -c "ALTER DATABASE open_erp RENAME TO open_erp_first_trial" -c "ALTER DATABASE open_erp_staged RENAME TO open_erp"
+   ```
+
+4. Swap the document folders. Change `/srv/open-erp/staged/documents` to the staged folder
+   (named in `document_roots.json` in the staged profile's `Open ERP` folder):
+
+   ```bash
+   sudo mv /srv/open-erp/documents /srv/open-erp/documents-first-trial
+   sudo mv /srv/open-erp/staged/documents /srv/open-erp/documents
+   sudo chmod 750 /srv/open-erp/documents
+   ```
+
+   Both trials share a document root ID, so the standard profile already points that ID at
+   `/srv/open-erp/documents`.
+5. Show the standard connection, then edit `api.env`:
+
+   ```bash
+   sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.server_database show
+   sudo nano /etc/open-erp/api.env
+   ```
+
+   Delete the `APPDATA` line and set `OPEN_ERP_BACKUP_CONNECTION` to the ID at the end of the
+   line marked `*` (it starts with `postgresql:`). Leave `OPEN_ERP_MONITOR_WORKSPACE` in
+   `backup-status.env` as it is: the workspace ID moved with the database.
+6. If the backup drop-in was changed by hand, put back the release's copy:
+
+   ```bash
+   sudo install -m 644 /opt/open-erp/code/packaging/linux/workspace-backup.conf /etc/systemd/system/open-erp-backup.service.d/workspace-backup.conf
+   sudo systemctl daemon-reload
+   ```
+
+7. Start the API and take another paired backup:
+
+   ```bash
+   sudo systemctl start open-erp-api
+   sudo systemctl start open-erp-backup
+   journalctl -u open-erp-backup -n 5 --no-pager
+   ```
+
+   You should see `Verified local snapshot` again.
+
+To undo, stop the API and reverse steps 3 to 6 with the copies in `/etc/open-erp/before-switch`.
+After a week of verified nightly backups, delete the first trial
+(`sudo -u postgres dropdb open_erp_first_trial` and `sudo rm -r /srv/open-erp/documents-first-trial`)
+and the staged folder's leftover profile.
 
 ## Updating Open ERP
 
