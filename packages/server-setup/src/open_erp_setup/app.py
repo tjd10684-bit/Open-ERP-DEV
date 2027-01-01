@@ -22,7 +22,7 @@ from textual.widgets import Footer, Input, OptionList, RichLog, Static
 from textual.widgets.option_list import Option
 
 from . import facts, look
-from .steps import GUIDE, STEPS, Check, Finding, Question, hint, os_release
+from .steps import STEPS, Check, Finding, Question, hint, os_release
 from .system import Command, System
 
 CSS = """
@@ -331,8 +331,8 @@ class InstallScreen(Screen):
         self._refresh_step(index)
 
     def _highlight_first_unfinished(self) -> None:
-        for index, step in enumerate(STEPS):
-            if step.later or self.findings.get(index, Finding("ok")).status not in ("ok", "info"):
+        for index in range(len(STEPS)):
+            if self.findings.get(index, Finding("ok")).status not in ("ok", "info"):
                 self.query_one("#steps", OptionList).highlighted = index
                 self._show(index)
                 return
@@ -346,11 +346,9 @@ class InstallScreen(Screen):
             mark = Text("▶", style=f"bold {look.AMBER}")
         elif finding is None:
             mark = Text("…", style=look.DIM)
-        elif step.later:
-            mark = Text("·", style=look.DIM)
         else:
             mark = glyph(finding.status)
-        return Text.assemble(mark, f" {step.number:>2}  ", (step.title, look.DIM if step.later else look.TEXT))
+        return Text.assemble(mark, f" {step.number:>2}  ", (step.title, look.TEXT))
 
     def _refresh_step(self, index: int) -> None:
         self.query_one("#steps", OptionList).replace_option_prompt_at_index(index, self._prompt(index))
@@ -362,10 +360,8 @@ class InstallScreen(Screen):
         return self.query_one("#steps", OptionList).highlighted or 0
 
     def _update_bar(self) -> None:
-        done = sum(1 for index, step in enumerate(STEPS)
-                   if not step.later and self.findings.get(index, Finding("")).status == "ok")
-        first = sum(1 for step in STEPS if not step.later)
-        self.query_one("#bar", Static).update(title_bar("Install", f"{done} of {first} steps done"))
+        done = sum(1 for index in range(len(STEPS)) if self.findings.get(index, Finding("")).status == "ok")
+        self.query_one("#bar", Static).update(title_bar("Install", f"{done} of {len(STEPS)} steps done"))
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         self._show(event.option_index)
@@ -393,9 +389,6 @@ class InstallScreen(Screen):
             return Group(*parts, Text("Checking…", style=look.DIM))
         parts += [Text.assemble(glyph(check.status), " ", check.text) for check in finding.checks]
         parts.append(Text(""))
-        if step.later:
-            parts.append(Text(f"Guide: {GUIDE}, section “{step.guide}”", style=look.DIM))
-            return Group(*parts)
         plan = step.plan(finding, _placeholders(finding))
         if finding.problem and not plan:
             parts.append(Text(finding.problem, style=look.PROBLEM if finding.status == "problem" else look.AMBER))
@@ -422,9 +415,6 @@ class InstallScreen(Screen):
         step, finding = STEPS[index], self.findings.get(index)
         if finding is None:
             self.notify("Still checking this step…")
-        elif step.later:
-            self.notify(f"Step {step.number} isn't in the setup yet. Follow “{step.guide}” in the guide.",
-                        severity="warning")
         elif not step.plan(finding, _placeholders(finding)):
             if finding.problem:
                 def chosen(choice: str | None) -> None:

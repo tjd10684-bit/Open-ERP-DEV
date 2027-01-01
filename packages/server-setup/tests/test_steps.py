@@ -13,7 +13,6 @@ from open_erp_setup.demo import CA_BYTES, CONNECTION_ID, DemoSystem
 from open_erp_setup.system import RealSystem, Result, command
 
 REPO = Path(__file__).resolve().parents[3]
-INSTALL = [step for step in steps.STEPS if not step.later]
 PIP = f"{steps.VENV}/bin/pip"
 AS_OPENERP = " ".join(steps.AS_OPENERP)
 PY = " ".join(steps.OPENERP_PYTHON)
@@ -23,7 +22,7 @@ ANSWERS = {"zone": "America/Chicago", "move": "yes", "username": "owner", "passw
 UNITS = "packaging/linux/open-erp-api.service packaging/linux/open-erp-backup.service " \
         "packaging/linux/open-erp-backup.timer"
 CACERT = f"--cacert {steps.TLS}/shop-ca.crt https://192.168.1.50:8443/v1/compatibility"
-# docs/linux-server-install.md steps 1-12 on a new server, without the guide's sudo. The admin tool
+# docs/linux-server-install.md steps 1-15 on a new server, without the guide's sudo. The admin tool
 # gets --answers-stdin so the screens can type the answers the guide types by hand, sed fills in
 # the settings the guide has you type in nano, and ufw --force skips ufw's own "Proceed?".
 GUIDE_COMMANDS = [
@@ -72,6 +71,11 @@ GUIDE_COMMANDS = [
     "systemctl daemon-reload",
     "systemctl enable --now open-erp-api open-erp-backup.timer",
     f"curl --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 {CACERT}",
+    "systemctl start open-erp-backup",
+    "ls -lh /srv/open-erp/backups",
+    "systemctl list-timers open-erp-backup.timer --no-pager",
+    f"install -D -m 644 {steps.BOOT_ID} {steps.RESTART_MARK}",
+    "systemctl reboot",
 ]
 
 
@@ -84,7 +88,13 @@ def run_plan(system, step, answers):
 
 def test_a_new_server_runs_the_guides_commands_once():
     system = DemoSystem(delay=0)
-    for step in INSTALL:
+    for step in steps.STEPS:
+        if step.number == 13:
+            # The rest of step 13 happens on a PC, which signs in with the step 7 account.
+            assert step.check(system).status == "not_set_up"
+            system.state["sessions"].append("OFFICE-PC as owner")
+        if step.number == 15:
+            assert [question.key for question in step.check(system).questions] == ["restart_test"]
         finding = run_plan(system, step, ANSWERS)
         if step.number == 1:
             # The updates need a restart, which the step asks about before running it.
@@ -110,7 +120,7 @@ def test_a_new_server_runs_the_guides_commands_once():
 
 def test_a_set_up_server_needs_nothing():
     system = DemoSystem(finished=True, delay=0)
-    for step in INSTALL:
+    for step in steps.STEPS:
         finding = step.check(system)
         assert finding.status == "ok", (step.title, finding.checks)
         assert step.plan(finding, {}) == []
@@ -322,6 +332,53 @@ def test_an_api_that_runs_but_does_not_answer_says_where_to_look():
     assert finding.status == "problem" and steps.STEPS[11].plan(finding, {}) == []
     assert "no alternative certificate subject name" in finding.problem
     assert "journalctl -u open-erp-api" in finding.problem
+
+
+def test_step_13_waits_for_a_pc_to_sign_in_and_offers_the_connection_code():
+    system = DemoSystem(finished=True, delay=0)
+    system.state["sessions"] = []
+    finding = steps.STEPS[12].check(system)
+    assert finding.status == "not_set_up" and "Connection Code..." in finding.problem
+    assert finding.facts["code"] == steps.connection_code(system, "192.168.1.50")
+    system.state["sessions"] = ["OFFICE-PC as owner", "SHOP-PC as sam"]
+    finding = steps.STEPS[12].check(system)
+    assert finding.status == "ok" and finding.checks[0].text == "Signed in now: OFFICE-PC as owner, SHOP-PC as sam"
+    assert finding.facts["code"]
+
+
+def test_a_failed_or_old_backup_is_run_again_and_a_database_only_backup_says_so():
+    system = DemoSystem(finished=True, delay=0)
+    finding = steps.STEPS[13].check(system)
+    assert finding.status == "ok"
+    assert any("Database only" in check.text for check in finding.checks)
+    system.state["backup"] = "failed"
+    finding = steps.STEPS[13].check(system)
+    assert finding.status == "problem" and finding.questions == []
+    assert [cmd.shown() for cmd in steps.STEPS[13].plan(finding, {})][0] == "systemctl start open-erp-backup"
+    system.state.update(backup="", backups=[f"open-erp-20250101-073005-{'a' * 32}.dump"], paired=True)
+    finding = steps.STEPS[13].check(system)
+    # The paired backup pauses the API for a moment, so it asks first and shows its journal.
+    assert finding.status == "attention" and [question.key for question in finding.questions] == ["backup"]
+    assert "journalctl -u open-erp-backup -n 50 --no-pager" in [cmd.shown() for cmd in
+                                                                steps.STEPS[13].plan(finding, {})]
+    assert "journalctl -u open-erp-backup" in steps.hint([
+        "Job for open-erp-backup.service failed because the control process exited with error code."])
+
+
+def test_the_restart_test_restarts_once_then_checks_what_came_back():
+    system = DemoSystem(finished=True, delay=0)
+    system.state["files"].clear()
+    finding = steps.STEPS[14].check(system)
+    assert finding.status == "not_set_up" and finding.questions[0].confirm
+    for cmd in steps.STEPS[14].plan(finding, {}):
+        system.stream(cmd, lambda line: None)
+    # The server came back with the backup timer stopped.
+    system.state["timer"] = "inactive"
+    finding = steps.STEPS[14].check(system)
+    assert finding.status == "problem" and steps.STEPS[14].plan(finding, {}) == []
+    assert "Nightly backup timer inactive" in [check.text for check in finding.checks]
+    system.state["timer"] = "active"
+    assert steps.STEPS[14].check(system).status == "ok"
 
 
 def test_passwords_keep_their_spaces_and_must_match():

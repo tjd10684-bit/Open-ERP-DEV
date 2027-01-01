@@ -51,7 +51,7 @@ def test_welcome_opens_the_install_steps():
         await pilot.press("enter")
         await settle(app, pilot)
         assert isinstance(app.screen, InstallScreen)
-        assert [mark(app, index) for index in range(13)] == ["▲", *"———————————", "·"]
+        assert [mark(app, index) for index in range(15)] == ["▲", *"——————————————"]
 
     play(DemoSystem(delay=0), "welcome", script)
 

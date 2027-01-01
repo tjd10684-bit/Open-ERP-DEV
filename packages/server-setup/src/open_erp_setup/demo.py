@@ -11,9 +11,11 @@ import math
 import random
 import time
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 from . import steps
-from .system import Command, Result, System
+from .system import Command, Result, System, command
 
 ZONES = ("America/Chicago", "America/Denver", "America/Los_Angeles", "America/New_York", "Etc/UTC",
          "Europe/London", "UTC")
@@ -51,7 +53,17 @@ def _fresh() -> dict:
         "role_column": "role_id", "marker": False, "registered": False, "files": {},
         "ca": False, "cert": "", "expiring": False, "env": None, "rules": set(), "units": False, "enabled": False,
         "service": "", "timer": "", "firewall": None,
+        "sessions": [], "backups": [], "backup": "", "paired": False, "boot": 1,
     }
+
+
+def _backup_name(hours_ago: float = 0) -> str:
+    made = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
+    return f"open-erp-{made:%Y%m%d-%H%M%S}-{uuid4().hex}.dump"
+
+
+def _boot_id(number: int) -> str:
+    return f"5d0c2a8e-practice-boot-{number}\n"
 
 
 def _shop(address: str) -> str:
@@ -70,6 +82,8 @@ def _finished(address: str) -> dict:
              "OPEN_ERP_BACKUP_CONNECTION": CONNECTION_ID},
         rules={"ufw allow OpenSSH", f"ufw allow from {_shop(address)} to any port 8443 proto tcp"},
         units=True, enabled=True, service="active", timer="active", firewall=True,
+        sessions=["OFFICE-PC as owner"], backups=[_backup_name(hours_ago=6)], boot=2,
+        files={steps.RESTART_MARK: _boot_id(1)},
     )
     return state
 
@@ -157,6 +171,10 @@ class DemoSystem(System):
                 return Result(0, f"* open_erp on /var/run/postgresql:5432 as openerp (peer sign-in) - {CONNECTION_ID}\n")
             case ("systemctl", "show", "-p", "LoadState", "--value", unit):
                 return Result(0, ("loaded" if self._unit(unit) else "not-found") + "\n")
+            case ("systemctl", "show", "-p", "NextElapseUSecRealtime", "--value", _):
+                if s["timer"] != "active":
+                    return Result(0, "\n")
+                return Result(0, f"{datetime.now() + timedelta(days=1):%a %Y-%m-%d} 02:30:00 CST\n")
             case ("systemctl", "is-active", unit):
                 state = self._unit(unit) or "inactive"
                 return Result(0 if state == "active" else 3, state + "\n")
@@ -181,7 +199,12 @@ class DemoSystem(System):
         return "root:root 755"
 
     def _unit(self, unit: str) -> str:
-        return self.state["service"] if unit == "open-erp-api" else self.state["timer"]
+        s = self.state
+        if unit == "open-erp-api":
+            return s["service"]
+        if unit == "open-erp-backup.service":
+            return (s["backup"] or "inactive") if s["units"] else ""
+        return s["timer"]
 
     def _certificate(self) -> Result:
         s = self.state
@@ -212,6 +235,8 @@ class DemoSystem(System):
 
     def _workspace_query(self, query: str) -> Result:
         s = self.state
+        if "erp_user_sessions" in query:
+            return Result(0, f"{1 if s['admin'] else 0}|{len(s['sessions'])}|{', '.join(s['sessions'])}\n")
         if "pg_tables" in query:
             return Result(0, f"{s['tables']}\n")
         if "to_regclass" in query:
@@ -237,6 +262,8 @@ class DemoSystem(System):
             return f"{3 * 86400 + 4 * 3600 + 17 * 60 + self._samples * 2}.52 1234.00\n"
         if path == "/proc/loadavg":
             return "0.42 0.37 0.31 1/412 52311\n"
+        if path == steps.BOOT_ID:
+            return _boot_id(self.state["boot"])
         if path.endswith("/name"):
             return {"hwmon0": "nvme\n", "hwmon1": "k10temp\n"}.get(path.split("/")[-2])
         if path == "/sys/class/hwmon/hwmon1/temp1_input":
@@ -279,11 +306,14 @@ class DemoSystem(System):
             steps.MOVED: steps.MOVED in s["installed"],
             f"{steps.DOCUMENTS}/{steps.MARKER}": s["marker"],
             f"{steps.TLS}/server.pem": bool(s["cert"]),
+            steps.PAIRED: s["paired"],
         }.get(path, False)
 
     def list(self, path: str) -> list[str]:
         if path == self._home():
             return sorted(name for name in self.state["copied"] if "/" not in name)
+        if path == steps.BACKUPS:
+            return sorted(self.state["backups"])
         return ["hwmon0", "hwmon1"] if path == "/sys/class/hwmon" else []
 
     def disk(self, path: str) -> tuple[int, int]:
@@ -349,6 +379,7 @@ class DemoSystem(System):
             case ("systemctl", "reboot"):
                 say("The practice server would restart now and close this window.")
                 s["reboot"] = False
+                s["boot"] += 1
             case ("apt-get", "install", "-y", "postgresql-common"):
                 say("Setting up postgresql-common (257build1.1) ...")
                 s["script"] = True
@@ -481,6 +512,25 @@ class DemoSystem(System):
                     "/etc/systemd/system/open-erp-backup.timer.")
             case ("systemctl", "restart", "open-erp-api"):
                 s["service"] = "active"
+            case ("systemctl", "start", "open-erp-backup"):
+                s["backups"].append(_backup_name())
+                s["backup"] = ""
+            case ("journalctl", "-u", "open-erp-backup", *_):
+                say(f"open-erp python[23365]: Verified local snapshot {uuid4().hex}: {max(s['backups'])} and "
+                    "documents. Local verification only.",
+                    "open-erp python[23365]: Applied local retention: 14 daily recovery points.")
+            case ("ls", "-lh", steps.BACKUPS):
+                say(f"total {28 * len(s['backups'])}M",
+                    *(f"-rw------- 1 openerp openerp 28M {name[9:13]}-{name[13:15]}-{name[15:17]} {name}"
+                      for name in sorted(s["backups"])))
+            case ("systemctl", "list-timers", "open-erp-backup.timer", "--no-pager"):
+                upcoming = self.run(command("systemctl", "show", "-p", "NextElapseUSecRealtime", "--value",
+                                            "open-erp-backup.timer")).text
+                say("NEXT                        LEFT  LAST  PASSED  UNIT                  ACTIVATES",
+                    f"{upcoming:<27} 14h   -     -       open-erp-backup.timer open-erp-backup.service", "",
+                    "1 timers listed.")
+            case ("install", "-D", "-m", "644", steps.BOOT_ID, target):
+                s["files"][target] = _boot_id(s["boot"])
             case ("curl", *_, url) if url.endswith("/v1/compatibility"):
                 answer = self._compatibility(url)
                 say(answer.output.rstrip())

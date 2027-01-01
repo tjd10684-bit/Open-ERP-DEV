@@ -171,7 +171,7 @@ def bootstrap(tmp_path):
         shutil.copyfile(REPO / name, code / name)
     ran = []
 
-    def run(command, cwd):
+    def run(command, cwd=None, **options):
         ran.append((command, cwd))
         if command[1:3] == ["-m", "venv"]:
             (tmp_path / "venv" / "bin").mkdir(parents=True, exist_ok=True)
@@ -220,6 +220,42 @@ def test_bootstrap_only_runs_on_linux(bootstrap):
     module, code, venv, run, ran = bootstrap
     assert "only runs there" in module["main"]([], code, venv, run=run)
     assert ran == []
+
+
+def test_bootstrap_keeps_the_screens_running_in_tmux_and_rejoins_them(bootstrap, tmp_path, monkeypatch, capsys):
+    module, code, venv, run, ran = bootstrap
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    tmux, screens_open, opened = "/usr/bin/tmux", [], []
+
+    def run_with_tmux(command, cwd=None, **options):
+        if "has-session" in command:
+            return subprocess.CompletedProcess(command, 0 if screens_open else 1)
+        return run(command, cwd)
+
+    def start(which=lambda name: tmux):
+        # The checkout the script is in; only the setup's own environment is pretend.
+        return module["main"](["install"], REPO, venv, tmp_path / "launcher", run=run_with_tmux,
+                              execv=lambda path, args: opened.append(args), which=which)
+
+    python = str(venv / "bin" / "python")
+    assert start() is None and len(ran) == 3
+    *options, shell = opened[-1]
+    assert options == [tmux, "-u", "-L", "open-erp-setup", "-f", str(KIT / "setup-tmux.conf"),
+                       "new-session", "-A", "-s", "setup", "-e", "OPEN_ERP_SETUP_TMUX=1"]
+    assert shell.startswith(shlex.join([python, "-m", "open_erp_setup", "install"]) + " || ")
+
+    # After a dropped connection: join the open screens without rebuilding the environment they use.
+    screens_open.append(True)
+    ran.clear()
+    (venv / "open-erp-setup.stamp").unlink()
+    assert start() is None and ran == []
+    assert opened[-1] == [tmux, "-u", "-L", "open-erp-setup", "attach-session", "-t", "setup"]
+
+    screens_open.clear()
+    assert start(which=lambda name: None) is None
+    assert opened[-1] == [python, "-m", "open_erp_setup", "install"]
+    assert "sudo apt install -y tmux" in capsys.readouterr().out
 
 
 def example_settings():

@@ -317,10 +317,11 @@ proposed next project, not a prerequisite for 1.0.
   Test a fresh install with a disposable workspace, separately from upgrading an existing server.
   **Partial (2027-01-01):** [server-setup](../packages/server-setup/README.md) adds text screens
   for SSH (`sudo open-erp-setup`), shipped with each server release and started by
-  `packaging/linux/open-erp-setup.py`. Steps 1-12 and a live dashboard are tested against a
-  practice server on Windows and were tried look-only on the training server, which fixed
-  step 7 and added a stop for custom (`APPDATA`) setups. Next: a disposable Linux rehearsal,
-  then steps 13-15. The first
+  `packaging/linux/open-erp-setup.py`. Steps 1-15 and a live dashboard are tested against a
+  practice server on Windows, and the screens run in tmux so a dropped SSH connection can be
+  rejoined. Steps 1-12 were tried look-only on the training server, which fixed step 7 and added
+  a stop for custom (`APPDATA`) setups. Next: try steps 13-15 and rejoining on the training
+  server, then a disposable Linux rehearsal. The first
   server release containing it needs a manual update.
 
 ### Server components

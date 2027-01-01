@@ -9,10 +9,15 @@ The first run builds the screens' own Python environment in /opt/open-erp/setup-
 the short command  sudo open-erp-setup . Later runs rebuild that environment only when the files
 that define it change (a new release), then open the screens straight away. Uses only Python's
 standard library, because it runs before anything else is installed.
+
+The screens run inside tmux, so they and a running step keep going if the SSH connection drops.
+Running  sudo open-erp-setup  again, from any SSH window, rejoins them.
 """
 
 import hashlib
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +32,14 @@ DEFINED_BY = (
 )
 NO_VENV = ("Python couldn't make the setup's environment. Install Python's venv tool, then try again:\n"
            "    sudo apt install -y python3-venv")
+# The setup's own tmux, apart from any tmux the administrator runs.
+TMUX = ("-u", "-L", "open-erp-setup")
+SESSION = "setup"
+TMUX_SETTINGS = "packaging/linux/setup-tmux.conf"
+# Tells the screens they are inside the setup's tmux.
+KEPT_RUNNING = "OPEN_ERP_SETUP_TMUX"
+NO_TMUX = ("tmux isn't installed, so a dropped SSH connection would stop a running step. To keep "
+           "steps running, quit and install it:  sudo apt install -y tmux")
 
 
 def fingerprint(code):
@@ -71,7 +84,22 @@ def install_launcher(script, launcher):
     launcher.chmod(0o755)
 
 
-def main(argv=None, code=CODE, venv=SETUP_VENV, launcher=LAUNCHER, run=subprocess.run, execv=os.execv):
+def already_open(tmux, run):
+    """True when the screens are still running, for example after the SSH connection dropped."""
+    found = run([tmux, *TMUX, "has-session", "-t", SESSION], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return found.returncode == 0
+
+
+def in_tmux(tmux, code, screens):
+    """The command that opens the screens in the setup's tmux. If they stop with an error, the
+    message stays on screen until Enter instead of disappearing with tmux."""
+    shell = f"{shlex.join(screens)} || {{ printf '\\nPress Enter to close. '; read -r _; }}"
+    return [tmux, *TMUX, "-f", str(code / TMUX_SETTINGS), "new-session", "-A", "-s", SESSION,
+            "-e", f"{KEPT_RUNNING}=1", shell]
+
+
+def main(argv=None, code=CODE, venv=SETUP_VENV, launcher=LAUNCHER, run=subprocess.run, execv=os.execv,
+         which=shutil.which):
     argv = sys.argv[1:] if argv is None else argv
     if sys.platform != "linux":
         return "This sets up the Linux server, so it only runs there."
@@ -81,12 +109,23 @@ def main(argv=None, code=CODE, venv=SETUP_VENV, launcher=LAUNCHER, run=subproces
     if code.resolve() not in script.parents:
         return (f"Run the setup from Open ERP's code in {code}. Download it there as "
                 "docs/linux-server-install.md shows, then run it again.")
+    tmux = which("tmux")
+    # Rejoin before building: the open screens are using the environment.
+    if tmux and already_open(tmux, run):
+        print("The setup screens are already open. Joining them...", flush=True)
+        execv(tmux, [tmux, *TMUX, "attach-session", "-t", SESSION])
+        return None
     problem = build(code, venv, run)
     if problem:
         return problem
     install_launcher(script, launcher)
     python = str(venv / "bin" / "python")
-    execv(python, [python, "-m", "open_erp_setup", *argv])
+    screens = [python, "-m", "open_erp_setup", *argv]
+    if tmux:
+        execv(tmux, in_tmux(tmux, code, screens))
+    else:
+        print(NO_TMUX, flush=True)
+        execv(python, screens)
     return None
 
 

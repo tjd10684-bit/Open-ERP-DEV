@@ -36,6 +36,9 @@ def welcome_facts(system: System) -> list[Fact]:
         Fact("Disk free", f"{(total - used) / GB:.0f} of {total / GB:.0f} GB"),
         Fact("Internet", "connected" if online else "no connection", "ok" if online else "problem"),
         Fact("Open ERP", f"release {tag}" if tag else "development copy", "ok" if tag else "attention"),
+        Fact("If SSH drops", "the screens keep running: sudo open-erp-setup rejoins them" if system.kept_running
+             else "a running step stops. Quit, then: sudo apt install -y tmux",
+             "ok" if system.kept_running else "attention"),
     ]
 
 

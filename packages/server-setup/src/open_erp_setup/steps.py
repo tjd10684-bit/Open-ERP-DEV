@@ -13,6 +13,7 @@ import json
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from .system import Command, System, apt, command
 
@@ -93,7 +94,6 @@ class Step:
     guide: str
     check: Callable[[System], Finding]
     plan: Callable[[Finding, Mapping[str, str]], list[Command]] = lambda finding, answers: []
-    later: bool = False
 
 
 def _worst(checks: list[Check]) -> str:
@@ -900,6 +900,160 @@ def plan_service(finding: Finding, answers: Mapping[str, str]) -> list[Command]:
     return commands + [_compatibility(facts["host"], facts["port"], retry=True)]
 
 
+# Step 13 ------------------------------------------------------------------------------------
+
+# The active accounts, then the PCs signed in now. Signing out deletes a PC's row, so only the PCs
+# signed in now show. to_jsonb reads the device name also on servers from before that column.
+PCS_QUERY = (
+    "SELECT (SELECT count(*) FROM erp_user_accounts WHERE active = 1) || '|' || count(s.id) || '|' || "
+    "COALESCE(string_agg(DISTINCT COALESCE(to_jsonb(s)->>'device_name', 'a PC') || ' as ' || a.username, ', '), '') "
+    "FROM erp_user_sessions s JOIN erp_user_accounts a ON a.id = s.account_id "
+    "WHERE s.expires_at::timestamptz > now() AND a.active = 1"
+)
+
+
+def _waiting_for_server() -> Finding:
+    return Finding("not_set_up", [Check("not_set_up", "Waiting for the server to start (step 12)")],
+                   problem="This needs the running server. Finish step 12 first.")
+
+
+def check_pcs(system: System) -> Finding:
+    if unit_state(system, "open-erp-api") != "active":
+        return _waiting_for_server()
+    result = system.run(_psql(PCS_QUERY, "open_erp"))
+    fields = result.text.split("|", 2)
+    if not result.ok or len(fields) < 3:
+        return Finding("problem", [Check("problem", "Couldn't read the server's accounts")], problem=(
+            f"PostgreSQL didn't answer the check as expected. It said:\n{result.text or '(nothing)'}"))
+    accounts, signed_in, pcs = fields
+    checks = [Check("ok", f"Signed in now: {pcs}") if signed_in != "0" else
+              Check("not_set_up", "No PC is signed in right now")]
+    if accounts == "1":
+        checks.append(Check("info", "Only the setup administrator's account so far"))
+    else:
+        checks.append(Check("info", f"{accounts} accounts on the server"))
+    here = address(system)
+    code = "" if here.startswith("<") else connection_code(system, here)
+    if code:
+        checks += [Check("info", "Connection code for the PCs. It isn't secret. Press c to copy it:"),
+                   Check("info", code)]
+    if signed_in != "0":
+        return Finding("ok", checks, facts={"code": code})
+    return Finding("not_set_up", checks, facts={"code": code}, problem=(
+        "On a PC, start Open ERP and open the Private Server tab. Choose Connection Code..., paste the code "
+        "(c copies it) and choose Check Code, then Continue to Sign In with the account from step 7. Add "
+        "everyone else there: Administration > Users & Permissions > Accounts.\n\n"
+        "Then press r here. This step shows ✓ while a PC is signed in."))
+
+
+# Step 14 ------------------------------------------------------------------------------------
+
+BACKUPS = FOLDERS[1]
+# The name holds the UTC time it was made, as in open-erp-20270104-083012-<letters>.dump.
+BACKUP_NAME = re.compile(r"^open-erp-(\d{8}-\d{6})-\w+\.dump$")
+PAIRED = "/etc/systemd/system/open-erp-backup.service.d/workspace-backup.conf"
+
+
+def newest_backup_age(system: System) -> float | None:
+    """How many hours ago the newest backup was made, or None when there is none."""
+    made = [datetime.strptime(found.group(1), "%Y%m%d-%H%M%S").replace(tzinfo=timezone.utc)
+            for name in system.list(BACKUPS) if (found := BACKUP_NAME.match(name))]
+    if not made:
+        return None
+    return (datetime.now(timezone.utc) - max(made)).total_seconds() / 3600
+
+
+def check_backups(system: System) -> Finding:
+    if unit_state(system, "open-erp-backup.timer") != "active":
+        return Finding("not_set_up", [Check("not_set_up", "Waiting for the nightly backup timer (step 12)")],
+                       problem="The nightly backup starts with the server. Finish step 12 first.")
+    job = unit_state(system, "open-erp-backup.service")
+    if job in ("active", "activating"):
+        return Finding("attention", [Check("attention", "A backup is running now")],
+                       problem="A backup is running now. Wait a minute, then choose Check again.")
+    paired = system.exists(PAIRED)
+    checks = [Check("problem", "The last backup failed")] if job == "failed" else []
+    hours = newest_backup_age(system)
+    if hours is None:
+        checks.append(Check("not_set_up", "No backup yet"))
+    else:
+        age = "made in the last hour" if hours < 1 else f"{hours:.0f} hours old" if hours < 48 else \
+            f"{hours / 24:.0f} days old"
+        checks.append(Check("ok" if hours < 26 else "attention", f"Newest backup {age}"))
+    checks.append(Check("info", "Database and documents, checked by restoring them" if paired else
+                                "Database only: documents aren't in the nightly backup (guide: “Optional local "
+                                "Restic backup”)"))
+    upcoming = system.run(command("systemctl", "show", "-p", "NextElapseUSecRealtime", "--value",
+                                  "open-erp-backup.timer")).text
+    if upcoming:
+        checks.append(Check("info", f"Next backup: {upcoming}"))
+    checks.append(Check("info", "Backups stay on this server: copy them somewhere else regularly"))
+    status = _worst(checks)
+    questions = [Question("backup", "Back up now", (
+        "Run a backup now? It pauses the API for a few seconds, so anyone saving just then waits a moment."),
+        confirm=True)] if paired and status != "ok" else []
+    return Finding(status, checks, questions, {"paired": paired})
+
+
+def plan_backups(finding: Finding, answers: Mapping[str, str]) -> list[Command]:
+    if finding.status == "ok" or finding.problem:
+        return []
+    # The paired backup reports only to the journal, where "Verified local snapshot" shows it worked.
+    journal = [command("journalctl", "-u", "open-erp-backup", "-n", "50", "--no-pager")] if finding.facts["paired"] \
+        else []
+    return [command("systemctl", "start", "open-erp-backup"), *journal, command("ls", "-lh", BACKUPS),
+            command("systemctl", "list-timers", "open-erp-backup.timer", "--no-pager")]
+
+
+# Step 15 ------------------------------------------------------------------------------------
+
+BOOT_ID = "/proc/sys/kernel/random/boot_id"
+# The boot the restart test started from. Any later boot shows whether everything came back by itself.
+RESTART_MARK = "/var/lib/open-erp-setup/restart-test"
+
+
+def check_restart(system: System) -> Finding:
+    api = unit_state(system, "open-erp-api")
+    mark, boot = ((system.read(path) or "").strip() for path in (RESTART_MARK, BOOT_ID))
+    if not mark or mark == boot:
+        if api != "active":
+            return _waiting_for_server()
+        return Finding("not_set_up", [Check("not_set_up", "Waiting for the restart" if mark else
+                                            "Not restarted since the setup")], [
+            Question("restart_test", "Restart the server", (
+                "Restart the server now? First sign out and close Open ERP on every PC: one left open shows "
+                "“did not answer” while the server restarts. This window closes too. After a minute or two, "
+                "connect again with ssh and run  sudo open-erp-setup  to see the result."), confirm=True)])
+    values = settings(system) or {}
+    answer = system.run(_compatibility(values.get("OPEN_ERP_PILOT_HOST", ""), values.get("OPEN_ERP_PORT", "8443")))
+    answering = answer.ok and "api_version" in answer.output
+    timer = unit_state(system, "open-erp-backup.timer")
+    firewall = "Status: active" in system.run(command("ufw", "status")).output
+    online = cluster(system) == "online"
+    checks = [
+        Check("ok", "The server restarted since the test began"),
+        Check("ok" if online else "problem", "PostgreSQL 17 came back" if online else "PostgreSQL 17 isn't running"),
+        Check("ok" if api == "active" else "problem", "The API came back" if api == "active" else
+              f"The API is {api or 'not installed'}"),
+        Check("ok" if answering else "problem",
+              "The API answers over checked HTTPS" if answering else "The API doesn't answer over HTTPS"),
+        Check("ok" if timer == "active" else "problem", "Nightly backup timer on" if timer == "active" else
+              f"Nightly backup timer {timer or 'not installed'}"),
+        Check("ok" if firewall else "problem", "Firewall on" if firewall else "Firewall off"),
+    ]
+    if _worst(checks) == "ok":
+        return Finding("ok", checks + [Check("info", "Connect from a PC again (step 13) to finish the test")])
+    return Finding("problem", checks, problem=(
+        "Something didn't come back by itself after the restart. The steps above check and fix each part; "
+        "for the API, its log says why:\n  journalctl -b -u open-erp-api -n 50 --no-pager"))
+
+
+def plan_restart(finding: Finding, answers: Mapping[str, str]) -> list[Command]:
+    if finding.status == "ok" or finding.problem:
+        return []
+    return [command("install", "-D", "-m", "644", BOOT_ID, RESTART_MARK), command("systemctl", "reboot")]
+
+
 # When a command fails -----------------------------------------------------------------------
 
 HINTS = (
@@ -918,6 +1072,8 @@ HINTS = (
                                                 "then Retry."),
     ("SSL certificate problem", "The API shows a certificate the shop's authority didn't make. Run step 9 "
                                 "again, then Retry."),
+    ("Job for open-erp-backup.service failed", "The backup failed. Its log says why: journalctl -u "
+                                               "open-erp-backup -n 50 --no-pager. Fix that, then Retry."),
 )
 
 
@@ -927,15 +1083,6 @@ def hint(lines: list[str]) -> str:
         if any(pattern in line for line in lines):
             return advice
     return ""
-
-
-# Later steps --------------------------------------------------------------------------------
-
-def _later(number: int, title: str, guide: str) -> Step:
-    def check(system: System) -> Finding:
-        return Finding("info", [Check("info", f"Coming later. For now, follow “{guide}” in the guide.")])
-
-    return Step(number, title, f"Section {number} of the guide.", guide, check, later=True)
 
 
 STEPS = (
@@ -964,7 +1111,10 @@ STEPS = (
          "11. Turn on the firewall", check_firewall, plan_firewall),
     Step(12, "Start the server", "Installs the API and nightly backup services, starts them and checks HTTPS.",
          "12. Start the server", check_service, plan_service),
-    _later(13, "Connect the PCs", "13. Connect the PCs"),
-    _later(14, "Backups", "14. Check the backups"),
-    _later(15, "Restart test", "15. Restart test"),
+    Step(13, "Connect the PCs", "Shows the connection code and waits for a PC to sign in. The rest happens on "
+         "the PC.", "13. Connect the PCs", _guide_setup_only(check_pcs)),
+    Step(14, "Backups", "Runs a backup now and shows the newest one and the next nightly run.",
+         "14. Check the backups", check_backups, plan_backups),
+    Step(15, "Restart test", "Restarts the server, then checks that everything came back by itself.",
+         "15. Restart test", check_restart, plan_restart),
 )

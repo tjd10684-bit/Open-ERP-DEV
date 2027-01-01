@@ -52,13 +52,15 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   checks stay after sign-in. Windows Setup does not change Git or Linux.
 - **Linux setup screens (in progress, not released):** [server-setup](./packages/server-setup/README.md)
   is a Textual app for the SSH window: install steps and a live dashboard, in a bright look
-  that is deliberately different from the Qt client. Steps 1-12 work; 13-15 point to the guide.
+  that is deliberately different from the Qt client. Steps 1-15 work (13 waits for a PC to sign
+  in, 14 runs and checks a backup, 15 restarts the server and checks what came back), and the
+  screens run in tmux so a dropped SSH connection can be rejoined with `sudo open-erp-setup`.
   It talks only to a `System`; tests and `--demo` use the practice `DemoSystem`. On 2027-01-01
   it ran look-only on the training server (checked out at development commit `fa92d3e`; return
   it to a release tag). That found step 7's query failing on the 0.4 account layout and steps
   reading the standard profile while the service used a staged `APPDATA` one: step 7 now reads
   either layout, and steps 5-8 and 10 explain a custom setup instead of offering changes. The
-  `c` copy key and the firewall step are still untried over SSH. `packaging/linux/open-erp-setup.py` (standard library only)
+  `c` copy key, tmux rejoining, the firewall step and steps 13-15 are still untried over SSH. `packaging/linux/open-erp-setup.py` (standard library only)
   builds its own venv from `setup-requirements.txt`/`setup-constraints.txt`. Because
   `update-server.py` refuses changes under `packaging/linux`, the first server release with it
   needs a [manual update](./docs/linux-server-install.md#manual-server-update).

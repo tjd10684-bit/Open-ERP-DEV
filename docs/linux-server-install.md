@@ -84,9 +84,12 @@ IDs and numbers will differ.
 
 From the first server release that includes them, the setup screens run this guide's steps in
 the SSH window. Each step shows what is already done and the exact commands it would run, and
-asks before changing anything. They cover steps 1 to 12 so far; steps 13 to 15 point back here.
+asks before changing anything. They cover steps 1 to 15. Step 13 shows the connection code
+(`c` copies it) and shows ✓ while a PC is signed in; step 14 runs a backup when the newest one
+is missing or older than a day; step 15 asks, restarts the server, and after you reconnect checks
+that everything came back by itself.
 If `api.env` sends the API to another database (a staged profile's `APPDATA`, or a SQLite file in
-`OPEN_ERP_DATABASE_PATH`), steps 5 to 8 and 10 say which one and change nothing; see
+`OPEN_ERP_DATABASE_PATH`), steps 5 to 8, 10 and 13 say which one and change nothing; see
 [Making a staged copy the standard setup](#making-a-staged-copy-the-standard-setup).
 
 After step 1's first six items (Ubuntu installed, fixed address, connected with `ssh`):
@@ -99,9 +102,14 @@ sudo python3 /opt/open-erp/code/packaging/linux/open-erp-setup.py
 
 Later, `sudo open-erp-setup` opens them again; `sudo open-erp-setup dashboard` goes straight to
 the live meters. Everything they run is logged in `/var/log/open-erp-setup.log`. Use a window
-of at least 80 × 24, such as Windows Terminal. A server already installed from this guide moves
-to that release with a [manual update](#manual-server-update), because the updater doesn't
-apply changes to the Linux kit.
+of at least 80 × 24, such as Windows Terminal.
+
+The screens run inside `tmux`, which comes with Ubuntu Server, so a dropped SSH connection
+doesn't stop a running step: connect again and run `sudo open-erp-setup` to rejoin them where
+they were. To leave them running on purpose, press Ctrl-b, then d. Without tmux (a minimized
+install) they still work but say so; `sudo apt install -y tmux` adds it. A server already
+installed from this guide moves to that release with a [manual update](#manual-server-update),
+because the updater doesn't apply changes to the Linux kit.
 
 ## 1. Install Ubuntu Server
 

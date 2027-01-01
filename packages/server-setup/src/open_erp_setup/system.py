@@ -59,6 +59,8 @@ class System:
     """What the setup needs from a computer. Every method here is answered by both systems."""
 
     sudo_user: str | None = None
+    # True when the screens run in the setup's tmux, so a dropped SSH connection doesn't stop a step.
+    kept_running: bool = True
 
     def run(self, cmd: Command, timeout: float = 120) -> Result:
         raise NotImplementedError
@@ -96,6 +98,8 @@ class RealSystem(System):
     def __init__(self, log_path: str = LOG_PATH) -> None:
         self.log_path = log_path
         self.sudo_user = os.environ.get("SUDO_USER") or None
+        # Set by packaging/linux/open-erp-setup.py when it opens the screens in tmux.
+        self.kept_running = os.environ.get("OPEN_ERP_SETUP_TMUX") == "1"
 
     def _environment(self, cmd: Command) -> dict[str, str]:
         return {**os.environ, "LC_ALL": "C.UTF-8", **cmd.env}
