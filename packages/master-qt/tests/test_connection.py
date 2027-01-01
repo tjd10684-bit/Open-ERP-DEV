@@ -314,7 +314,8 @@ def test_corrupt_file_is_not_retried_and_diagnostics_exclude_private_details(
         dialog.connect()
         wait_for_request(app, dialog)
         assert "Corrupt" in dialog.status.text() and "Retry" not in dialog.opening.snapshot()[0]
-        details = TroubleshootingDialog(dialog, path, dialog.opening, retry=True)
+        troubleshooting = TroubleshootingDialog(dialog, path, dialog.opening, retry=True)
+        details = troubleshooting.panel
         details.file_button.click()
         wait_for_request(app, details)
         monkeypatch.setattr("master_qt.troubleshooting.updates.fetch_latest_release",
@@ -326,7 +327,7 @@ def test_corrupt_file_is_not_retried_and_diagnostics_exclude_private_details(
         assert "SQLite quick check: Corrupt" in text and "TimeoutError" in text and "private-" not in text
         assert "Elapsed:" in text and "Cloud sync not confirmed" in text
         assert path.read_bytes() == b"not SQLite" * 100
-        details.close()
+        troubleshooting.close()
     finally:
         dialog.close()
 

@@ -24,7 +24,7 @@ from master_front_end.module_updates import ModuleScan, ModuleUpdate
 from master_front_end.updates import DownloadCancelled, Release
 from master_qt import updates
 from master_qt.shell import MasterQtShell
-from master_qt.troubleshooting import TroubleshootingDialog
+from master_qt.troubleshooting import TroubleshootingDialog, UpdatesPage
 from master_qt.updates import DownloadDialog, InstallState, QtModuleUpdates, UpdateChecker
 
 NEWER = "99.0.0"
@@ -105,6 +105,36 @@ def test_manual_check_reports_current_version_and_failures(app, window, messages
     wait_for(app, lambda: not checker.running)
     assert messages[-1][0] == "warning" and "Could not check for updates:\noffline" in messages[-1][2]
     checker.stop()
+
+
+def test_workspace_check_keeps_results_inline_until_review_and_clears_a_stale_offer(
+    app, window, messages, monkeypatch,
+):
+    current = replace(release(NEWER), contract=1)
+    fetch = Mock(side_effect=[[current], OSError("offline"), [replace(current, contract=2)]])
+    monkeypatch.setattr(updates, "fetch_releases", fetch)
+    asked = answer(monkeypatch, False)
+    checker = UpdateChecker(window, lambda: True, lambda: True, server=lambda: FIRST_CONTRACT)
+    page = UpdatesPage(checker, None, None)
+    page.show()
+    try:
+        checker.check()
+        page.check_button.click()
+        wait_for(app, lambda: not checker.running)
+        assert fetch.call_count == 1 and not asked and not messages
+        assert NEWER in page.result.text() and page.review.isVisible() and not page.panel.file_button.isEnabled()
+        page.review.click()
+        assert len(asked) == 1 and NEWER in asked[0]
+        page.check_button.click()
+        wait_for(app, lambda: not checker.running)
+        assert "offline" in page.result.text() and not page.review.isVisible() and page.release is None
+        page.check_button.click()
+        wait_for(app, lambda: not checker.running)
+        assert "this server does not work with it yet" in page.result.text() and not page.review.isVisible()
+        assert not messages and len(asked) == 1
+    finally:
+        checker.stop()
+        page.close()
 
 
 @pytest.mark.parametrize("sign_in", ["while_checking", "after_decline", "after_held"])
@@ -274,7 +304,7 @@ def test_launch_refusal_logged_and_manual_fallback_does_not_block_retry(
     checker.installing = True
     checker._downloaded(release(NEWER), tmp_path / "verified.exe")
     assert not checker.installing and "still open" in messages[-1][2]
-    checker._offer_update(release(NEWER))
+    checker.offer_update(release(NEWER))
     assert "Update now?" in asked[-1]
 
 
@@ -284,14 +314,14 @@ def test_failed_verification_is_not_retried_and_shows_in_report(app, window, mon
     monkeypatch.setattr(updates, "DOWNLOAD_RETRIES", (0, 0))
     asked = answer(monkeypatch, True, False)
     checker = UpdateChecker(window, lambda: True, lambda: True)
-    checker._offer_update(release(NEWER))
+    checker.offer_update(release(NEWER))
     wait_for(app, lambda: not checker.installing)
     download.assert_called_once()
     assert "SHA-256" in asked[-1]
     dialog = TroubleshootingDialog(window, None)
     try:
-        assert InstallState.FAILED.value in dialog.report.toPlainText()
-        assert not dialog.file_button.isEnabled()
+        assert InstallState.FAILED.value in dialog.panel.report.toPlainText()
+        assert not dialog.panel.file_button.isEnabled()
     finally:
         dialog.close()
 
@@ -306,13 +336,13 @@ def test_diagnostics_check_cached_installer_without_running_or_replacing_it(app,
     monkeypatch.setattr(releases, "update_folder", lambda: tmp_path)
     dialog = TroubleshootingDialog(window, None)
     try:
-        dialog.update_button.click()
-        wait_for(app, lambda: not dialog.busy)
-        assert "Cached installer verified" in dialog.report.toPlainText()
+        dialog.panel.update_button.click()
+        wait_for(app, lambda: not dialog.panel.busy)
+        assert "Cached installer verified" in dialog.panel.report.toPlainText()
         cached.write_bytes(body[::-1])
-        dialog.update_button.click()
-        wait_for(app, lambda: not dialog.busy)
-        assert "checksum mismatch" in dialog.report.toPlainText()
+        dialog.panel.update_button.click()
+        wait_for(app, lambda: not dialog.panel.busy)
+        assert "checksum mismatch" in dialog.panel.report.toPlainText()
         assert cached.read_bytes() == body[::-1]
     finally:
         dialog.close()
@@ -366,18 +396,29 @@ def test_module_update_installs_only_after_yes(app, window, messages, tmp_path, 
         return package
 
     modules = QtModuleUpdates()
-    monkeypatch.setattr(modules, "scan", lambda: ModuleScan((update,), (), 1))
+    scan = Mock(return_value=ModuleScan((update,), (), 1))
+    monkeypatch.setattr(modules, "scan", scan)
     monkeypatch.setattr(updates, "download_package", download)
     monkeypatch.setattr(updates, "current_manager", lambda create=False: Manager())
     monkeypatch.setattr(updates, "fetch_latest_release", lambda: release(__version__))
     asked = answer(monkeypatch, False, True)
+    # The chooser has already checked the desktop, so only the module scan is due at sign-in.
+    previous = UpdateChecker(window)
+    previous.check()
+    wait_for(app, lambda: not previous.running)
+    previous.stop()
     checker = UpdateChecker(window, module_updates=modules)
-
-    checker.check(manual=True)
+    page = UpdatesPage(checker, None, None)
+    checker.check()
+    page.check_button.click()
     wait_for(app, lambda: asked)
+    scan.assert_called_once_with()
+    assert "Latest published:" in page.result.text() and "Measurement modules are up to date" not in page.result.text()
+    assert page.check_button.isEnabled() and not messages
     assert "Gauge Reader 1.1.0 is available." in asked[0] and installed == []
     checker.check(manual=True)
     wait_for(app, lambda: messages)
     assert installed == ["gauge-1.1.0.zip"] and not package.exists()
     assert messages == [("information", "Measurement Module Update", "Gauge Reader was updated to 1.1.0.")]
     checker.stop()
+    page.close()

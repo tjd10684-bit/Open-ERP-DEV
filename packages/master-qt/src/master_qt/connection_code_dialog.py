@@ -1,13 +1,13 @@
 """Connection codes in the Qt client: add a shop server on a new PC, and show an administrator the code to send.
 
-The checks themselves live in erp_api.connection_code so every client shares them; these dialogs only ask and show.
+The checks themselves live in erp_api.connection_code so every client shares them.
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
 from erp_api.connection_code import ConnectionCheckFailed, ConnectionCode, fetch_authority, parse_connection_code
@@ -131,41 +131,44 @@ class ConnectionCodeDialog(RequestOwner, QDialog):
         super().reject()
 
 
-class ShareConnectionCodeDialog(QDialog):
-    """The code for a server, to copy into an email or message for whoever sets up a new PC."""
+class ShareConnectionCodePanel(QWidget):
+    """Only a freshly checked server code can be copied from Server Access."""
 
-    def __init__(self, parent: QWidget | None, code: ConnectionCode) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Connection Code")
+    def __init__(self) -> None:
+        super().__init__()
         layout = QVBoxLayout(self)
         layout.addWidget(hint(
-            "Send this code to anyone setting up Open ERP on a new PC. On the Private Server tab they choose "
-            "Connection Code... and paste it, then sign in with their own username and password."
+            "Check this server's connection code before sending it to someone setting up a new PC. "
+            "On the Private Server tab they choose Connection Code... and paste it, then sign in "
+            "with their own username and password."
         ))
-        row = QHBoxLayout()
-        self.code = QLineEdit(str(code))
+        self.code = QPlainTextEdit()
         self.code.setReadOnly(True)
         self.code.setAccessibleName("Connection code")
-        row.addWidget(self.code, 1)
-        show_whole_code(self.code, str(code))
-        self.code.setCursorPosition(0)
+        self.code.setMaximumHeight(100)
+        layout.addWidget(self.code)
+        row = QHBoxLayout()
+        self.check_button = QPushButton("Check Connection Code", objectName="primaryAction")
+        row.addWidget(self.check_button)
         self.copy_button = QPushButton("Copy")
         self.copy_button.clicked.connect(self.copy)
         row.addWidget(self.copy_button)
+        self.status = hint()
+        row.addWidget(self.status, 1)
         layout.addLayout(row)
         layout.addWidget(hint(
             "The code isn't secret and works for every PC: it holds only this server's address and the "
             "fingerprint of its certificate. People outside the shop also need Tailscale running and signed in "
             "to the shop's account."
         ))
-        self.status = hint()
-        layout.addWidget(self.status)
         layout.addStretch(1)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        self.copy_button.setFocus()
+        self.show_code(None)
+
+    def show_code(self, code: ConnectionCode | None) -> None:
+        self.code.setPlainText(str(code) if code else "")
+        self.copy_button.setEnabled(code is not None)
+        self.status.clear()
 
     def copy(self) -> None:
-        QApplication.clipboard().setText(self.code.text())
+        QApplication.clipboard().setText(self.code.toPlainText())
         set_notice(self.status, "Copied. Paste it into an email or message.")

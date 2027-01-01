@@ -58,18 +58,23 @@ def test_release_for_server_only_moves_toward_the_server():
     assert updates.release_for_server(published, ServerContract(3, 3), "0.6.0", CLIENT_TOO_OLD) is None
 
 
-def test_fetch_release_uses_public_api_without_credentials(monkeypatch):
+def test_windows_uses_newest_stable_installer_not_the_shared_latest_flag(monkeypatch):
     calls = []
+    listing = [
+        listed("0.5.3", 2), listed("0.7.0", 2, prerelease=True), listed("0.6.0", 2),
+        listed("0.6.1", 2, assets=[{"name": "server.tar.gz", "state": "uploaded", "size": 100}]),
+        listed("0.5.4", 2),
+    ]
 
     def open_url(request, *, timeout):
         calls.append((request, timeout))
-        return BytesIO(json.dumps(release_payload()).encode())
+        return BytesIO(json.dumps(listing).encode())
 
     monkeypatch.setattr(updates, "urlopen", open_url)
     release = updates.fetch_latest_release()
-    assert release == updates.Release("0.1.9", f"{updates.REPOSITORY_URL}/releases/tag/v0.1.9")
-    request, timeout = calls[0]
-    assert request.full_url == updates.LATEST_API_URL
+    assert release == updates.Release("0.6.0", f"{updates.REPOSITORY_URL}/releases/tag/v0.6.0", contract=2)
+    [(request, timeout)] = calls
+    assert request.full_url == updates.RELEASES_API_URL
     assert request.data is None
     assert "authorization" not in {key.lower() for key in request.headers}
     assert timeout == 10
@@ -78,7 +83,7 @@ def test_fetch_release_uses_public_api_without_credentials(monkeypatch):
 @pytest.mark.parametrize("code", [404, 403, 429, 500])
 def test_fetch_http_errors_and_no_release(monkeypatch, code):
     def fail(*_args, **_kwargs):
-        raise HTTPError(updates.LATEST_API_URL, code, "GitHub response", {}, None)
+        raise HTTPError(updates.RELEASES_API_URL, code, "GitHub response", {}, None)
 
     monkeypatch.setattr(updates, "urlopen", fail)
     if code == 404:
@@ -97,13 +102,12 @@ def test_fetch_http_errors_and_no_release(monkeypatch, code):
 def test_invalid_release_is_not_offered(monkeypatch, changes):
     payload = release_payload()
     payload.update(changes)
-    monkeypatch.setattr(updates, "urlopen", lambda *_a, **_kw: BytesIO(json.dumps(payload).encode()))
-    with pytest.raises(ValueError):
-        updates.fetch_latest_release()
+    monkeypatch.setattr(updates, "urlopen", lambda *_a, **_kw: BytesIO(json.dumps([payload]).encode()))
+    assert updates.fetch_latest_release() is None
 
 
-@pytest.mark.parametrize("content", [b"not JSON", b"[]", b"x" * (updates.MAX_RESPONSE_BYTES + 1)],
-                         ids=["malformed-json", "not-an-object", "oversized"])
+@pytest.mark.parametrize("content", [b"not JSON", b"{}", b"x" * (updates.MAX_RELEASE_LIST_BYTES + 1)],
+                         ids=["malformed-json", "not-a-list", "oversized"])
 def test_invalid_or_oversized_responses(monkeypatch, content):
     monkeypatch.setattr(updates, "urlopen", lambda *_a, **_kw: BytesIO(content))
     with pytest.raises(ValueError):

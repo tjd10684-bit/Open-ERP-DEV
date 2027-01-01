@@ -1,5 +1,6 @@
 import tkinter as tk
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -128,6 +129,8 @@ def test_a_quote_that_was_not_sent_starts_the_clock_when_a_sent_date_is_chosen(r
 
 
 def test_not_sent_removes_the_reminder_but_keeps_the_notes(root, tk_root, monkeypatch):
+    # Without a sent date the notes use the current year's folder.
+    monkeypatch.setattr(followup_notes, "date", SimpleNamespace(today=lambda: date(2026, 11, 3)))
     quote = sent_quote()
     shown = followup_window.open_follow_up(tk_root, quote.entity_id)
     shown.text.insert("1.0", "Keep me")

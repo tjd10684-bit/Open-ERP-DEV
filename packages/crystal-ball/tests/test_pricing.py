@@ -356,12 +356,19 @@ def test_margin_bands_and_proposed_price_validation():
             proposed_price(value)
 
 
-def test_shop_margin_limits_color_the_pricing_tab_and_the_saved_report(shop, tmp_path):
+class FixedDate(date):
+    @classmethod
+    def today(cls):
+        return cls(2026, 11, 30)
+
+
+def test_shop_margin_limits_color_the_pricing_tab_and_the_saved_report(shop, tmp_path, monkeypatch):
     import tkinter as tk
-    from crystal_ball import gui
+    from crystal_ball import gui, pricing_gui
     from quote_builder.margin import MarginLimits, save_margin_limits
     from quote_builder.margin_settings import notify_margin_limits_changed
 
+    monkeypatch.setattr(pricing_gui, "date", FixedDate)
     _, build, _ = shop
     document_store.setup_document_root(tmp_path / "Documents")
     save_margin_limits(MarginLimits(Decimal("0.7"), Decimal("0.8")))
@@ -638,11 +645,6 @@ def test_pricing_cpi_toggle_restates_past_prices_and_saves_the_dollar_basis(shop
     from crystal_ball.inflation import CPI_ANNUAL
     from crystal_ball.persistence import CrystalBallStore
     from crystal_ball.projection_model import PartRecord
-
-    class FixedDate(date):
-        @classmethod
-        def today(cls):
-            return cls(2026, 11, 30)
 
     class LaterDate(date):
         @classmethod

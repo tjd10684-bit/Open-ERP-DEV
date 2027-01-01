@@ -1,7 +1,7 @@
 """IT & Systems > Server Health: the shop server's health board, signed-in PCs and updates.
 
-Setup administrators only. The server runs every check (erp_api.monitoring); this window shows them,
-refreshes every 30 seconds while open, and checks quietly every 5 minutes so the sidebar can show a
+Setup administrators only. The server runs every check (erp_api.monitoring); this page shows them,
+refreshes every 30 seconds while visible, and checks quietly every 5 minutes so the sidebar can show a
 coloured dot. It never opens by itself.
 """
 
@@ -10,9 +10,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFrame, QGraphicsOpacityEffect, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
+    QFrame, QGraphicsOpacityEffect, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
     QMessageBox, QPushButton, QScrollArea, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -22,7 +21,7 @@ from erp_api.server_updates import ServerUpdate
 
 from .requests import RequestOwner
 from .server_accounts import message, when
-from .widgets import DrawerBox, PageLayout, bold, colors_for, hint, tree
+from .widgets import DrawerBox, ElidedLabel, PageLayout, bold, colors_for, hint, tree
 
 TITLE = "Server Health"
 WATCH_MINUTES = 5
@@ -98,6 +97,7 @@ class ServerUpdatesDrawer(RequestOwner, DrawerBox):
         self.client = client
         self.offer: ServerUpdate | None = None
         self.alone = False
+        self._stale = False
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 0, 0, 0)
         self.versions = bold(hint())
@@ -123,12 +123,26 @@ class ServerUpdatesDrawer(RequestOwner, DrawerBox):
         self.alone = len(sessions) == 1 and sessions[0].is_current
         self.read_status()
 
+    def suspend(self) -> None:
+        self.poll.stop()
+        self._stale = True
+        self.alone = False
+        self.check_button.setEnabled(False)
+        self.install_button.setEnabled(False)
+
     def read_status(self) -> None:
         if self.isVisible() and not self.busy:
             self.poll.stop()
             self.install_button.setEnabled(False)
             self.check_button.setEnabled(False)
-            self.launch(self.client.server_update, self._loaded, self.failed)
+            self._stale = False
+            self.launch(self.client.server_update, self._received, self.failed)
+
+    def _received(self, status: ServerUpdate | None) -> None:
+        if self._stale:
+            self.read_status()  # Only if the page has already reopened.
+        else:
+            self._loaded(status)
 
     def check_release(self) -> None:
         if self.busy or not self.check_button.isEnabled():
@@ -159,8 +173,13 @@ class ServerUpdatesDrawer(RequestOwner, DrawerBox):
             self.poll.start()
 
     def failed(self, error: Exception) -> None:
-        self._loaded(ServerUpdate(state="failed", message=message(error) + " Refresh Server Health to try again."))
-        self.check_button.setEnabled(False)
+        self.suspend()
+        self.offer = None
+        self.versions.hide()
+        self.install_button.setText("Install Update...")
+        self.set_summary(message(error))
+        _color(self.summary, "attention")
+        self.result.setText("Refresh Server Health to try again.")
 
     def install(self) -> None:
         offer = self.offer
@@ -177,7 +196,7 @@ class ServerUpdatesDrawer(RequestOwner, DrawerBox):
             self.installRequested.emit(offer.available, offer.commit)
 
 
-class ServerHealthDialog(RequestOwner, QDialog):
+class ServerHealthPage(RequestOwner, QWidget):
     statusChanged = Signal(str)  # "ok", "attention" or "problem"; "unavailable" when the check failed; "" for none
 
     def __init__(self, parent: QWidget, client: ApiClient) -> None:
@@ -185,12 +204,17 @@ class ServerHealthDialog(RequestOwner, QDialog):
         self.client = client
         self.health: ServerHealth | None = None
         self.sessions: list[UserSessionSummary] = []
-        self.setWindowTitle(TITLE)
-        # Never taller than the screen; the page scrolls as the drawers open.
-        screen = parent.screen() if parent is not None else QGuiApplication.primaryScreen()
-        self.resize(900, min(720, screen.availableGeometry().height() - 60) if screen is not None else 600)
+        self._sessions_stale = False
         layout = QVBoxLayout(self)
-        self.summary = bold(hint("Checking the server..."), 12)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(10)
+        heading = QHBoxLayout()
+        heading.addWidget(QLabel(TITLE, objectName="pageTitle"))
+        heading.addStretch()
+        self.refresh = QPushButton("Refresh", clicked=self.check)
+        heading.addWidget(self.refresh)
+        layout.addLayout(heading)
+        self.summary = bold(ElidedLabel("Checking the server..."), 12)
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.summary)
         body = QWidget()
@@ -252,36 +276,40 @@ class ServerHealthDialog(RequestOwner, QDialog):
         self.update_drawer = ServerUpdatesDrawer(client)
         page.addWidget(self.update_drawer)
         page.addStretch(1)
-        self.source = hint()
+        self.source = ElidedLabel()
         layout.addWidget(self.source)
 
-        layout.addWidget(hint("Times are shown on this PC's clock. Refreshes every 30 seconds while open."))
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        self.refresh = buttons.addButton("Refresh", QDialogButtonBox.ButtonRole.ActionRole)
-        self.refresh.setAutoDefault(False)
-        self.refresh.clicked.connect(lambda: self.check())
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        layout.addWidget(hint("Times use this PC's clock. Refreshes every 30 seconds while visible."))
         self.timer = QTimer(self)
         self.timer.setInterval(30_000)
-        self.timer.timeout.connect(lambda: self.check(automatic=True))
-        self.finished.connect(lambda: (self.timer.stop(), self.update_drawer.poll.stop(), self._blink_if_needed()))
+        self.timer.timeout.connect(self.check)
         self.watch = QTimer(self)
         self.watch.setInterval(WATCH_MINUTES * 60_000)
-        self.watch.timeout.connect(lambda: self.check(automatic=True))
+        self.watch.timeout.connect(self.check)
+        self.hide()  # The sidebar badge starts checking before this page enters the workspace stack.
 
-    def check(self, *, automatic: bool = False) -> None:
-        """Open and refresh the window; ``automatic`` checks quietly, for the sidebar dot."""
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._blink_if_needed()
+        self.check()
+
+    def hideEvent(self, event) -> None:
+        self.timer.stop()
+        self.blink.stop()
+        self.alert_fade.setOpacity(1.0)
+        self._sessions_stale = True
+        self.update_drawer.suspend()
+        super().hideEvent(event)
+
+    def check(self) -> None:
+        """Only fetch connected devices and update status when the page is visible."""
         if not self.watch.isActive():
             self.watch.start()
-        if not automatic:
-            self.show()
-            self.raise_()
-            self.activateWindow()
         if self.busy:
             return
         self.timer.stop()
         self.refresh.setEnabled(False)
+        self._sessions_stale = False
         client, with_devices = self.client, self.isVisible()
         self.launch(lambda: (client.server_health(), client.user_sessions() if with_devices else None),
                     self._loaded, self._failed)
@@ -289,12 +317,15 @@ class ServerHealthDialog(RequestOwner, QDialog):
     def stop(self) -> None:
         self.watch.stop()
         self.timer.stop()
-        self.update_drawer.poll.stop()
+        self.blink.stop()
+        self.update_drawer.suspend()
 
     def _loaded(self, result: tuple[ServerHealth | None, list[UserSessionSummary] | None]) -> None:
         health, sessions = result
         self.refresh.setEnabled(True)
-        if sessions is not None:
+        if self._sessions_stale:
+            sessions = None
+        if sessions is not None and self.isVisible():
             self._show_devices(sessions)
             self.update_drawer.refresh(sessions)
         self.health = health
@@ -306,7 +337,7 @@ class ServerHealthDialog(RequestOwner, QDialog):
             self._show_health(health)
             self.statusChanged.emit(health.overall)
         if self.isVisible() and sessions is None:
-            self.check(automatic=True)  # Opened during a quiet sidebar check.
+            self.check()  # Opened during a quiet check or reopened before the previous check finished.
         elif self.isVisible():
             self.timer.start()
 
@@ -334,9 +365,9 @@ class ServerHealthDialog(RequestOwner, QDialog):
             box = self.tiles.get(tile.key)
             if box is None:
                 box = self.tiles[tile.key] = HealthTileBox(tile.title)
+            self.grid.addWidget(box, index // TILE_COLUMNS, index % TILE_COLUMNS)
             box.show_tile(tile)
             box.show()
-            self.grid.addWidget(box, index // TILE_COLUMNS, index % TILE_COLUMNS)
             shown.add(tile.key)
         for key, box in self.tiles.items():
             box.setVisible(key in shown)
@@ -431,10 +462,10 @@ class ServerHealthDialog(RequestOwner, QDialog):
         client = self.client
 
         def signed_out(_result: None) -> None:
-            self.check(automatic=True)
+            self.check()
 
         def failed(error: Exception) -> None:
-            self.refresh.setEnabled(True)
+            self.check()
             QMessageBox.warning(self, TITLE, f"Could not sign {session.username} out. {message(error)}")
 
         self.timer.stop()

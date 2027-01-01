@@ -1,4 +1,4 @@
-"""Database > Server Accounts: who can sign in to a server workspace, with which roles, and who is signed in now.
+"""Private-server Users & Permissions and Server Access pages.
 
 For setup administrators. An owner-level administrator (a setup administrator whose roles include Users &
 Permissions) can also give roles, change what each role includes, link employees and reset the passwords of
@@ -11,11 +11,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+from typing import TypeVar
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit, QMessageBox, QPushButton,
-    QTabWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QComboBox, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox,
+    QPushButton, QTabWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from employee_registry.persistence import Employee
@@ -23,14 +25,17 @@ from erp_api.access import Role
 from erp_api.client import AccountSummary, ApiClient, ApiError, AuthAuditEntry, ServerRole, UserSessionSummary
 from erp_api.connection_code import ConnectionCheckFailed, ConnectionCode, connection_code_for
 
-from .connection_code_dialog import ShareConnectionCodeDialog
-from .editing import ValidatedDialog, add_buttons
+from .connection_code_dialog import ShareConnectionCodePanel
+from .editing import ValidatedDialog, add_buttons, confirm_discard
+from .flow_layout import flow_row
 from .requests import RequestOwner
 from .roles_editor import RoleChecklist, RolesEditor
 from .toggle_switch import ToggleSwitch
-from .widgets import hint, set_notice, tree
+from .widgets import ElidedLabel, hint, set_notice, tree
 
-TITLE = "Server Accounts"
+T = TypeVar("T")
+ACCESS_TITLE = "Server Access"
+USERS_TITLE = "Users & Permissions"
 MIN_PASSWORD = 12
 NO_ROLE = "No role"
 ROLE_HELP = (
@@ -44,8 +49,8 @@ INTRO = (
     "change server settings and manage accounts; roles decide which business screens someone can use."
 )
 EDIT_ROLES_INTRO = (
-    "What each role on this server includes. Start a new role from a template or from nothing. Everyone "
-    "holding a role you change is signed out, so they get the change when they sign in again."
+    "Start a new role from a template or from nothing. Saving permission changes signs out other "
+    "sessions that use the changed roles."
 )
 ACTIONS = {
     "account.create": "Created account", "account.create_first_admin": "Created the first administrator",
@@ -247,32 +252,6 @@ class RolesDialog(ValidatedDialog):
         return role_ids, password, own_password(self.confirm)
 
 
-class ServerRolesDialog(ValidatedDialog):
-    """Edit what each server role includes; saving needs the owner's own password."""
-
-    def __init__(self, parent: QWidget, roles: list[ServerRole], accounts: list[AccountSummary]) -> None:
-        super().__init__(parent, "Edit Roles")
-        self.resize(940, 600)
-        self.setMinimumSize(820, 480)
-        self.roles = [Role(role.name, set(role.permissions), role.role_id) for role in roles]
-        layout = QVBoxLayout(self)
-        layout.addWidget(hint(EDIT_ROLES_INTRO))
-        self.editor = RolesEditor(
-            self.roles, lambda role_id: [account.username for account in accounts if role_id in account.role_ids],
-        )
-        layout.addWidget(self.editor, 1)
-        form = QFormLayout()
-        self.confirm = password_field("Your password")
-        form.addRow("Your password", self.confirm)
-        form.addRow(self.error)
-        add_buttons(self, form)
-        layout.addLayout(form)
-
-    def value(self) -> tuple[list[ServerRole], str]:
-        confirm = own_password(self.confirm)
-        return [ServerRole(role.role_id, role.name, frozenset(role.permissions)) for role in self.roles], confirm
-
-
 class EmployeeDialog(ValidatedDialog):
     def __init__(self, parent: QWidget, account: AccountSummary, employees: list[Employee]) -> None:
         super().__init__(parent, "Link Employee", min_width=440)
@@ -292,80 +271,99 @@ class EmployeeDialog(ValidatedDialog):
         return self.employee.currentData(), own_password(self.confirm)
 
 
-class ServerAccountsDialog(RequestOwner, QDialog):
-    """Accounts, signed-in sessions and the account audit history of the connected server.
+class ServerAccountsPage(RequestOwner, QWidget):
+    """Owners manage accounts in Administration; IT-only admins keep sign-in controls in Server Access."""
 
-    ``account_id`` is the signed-in account; ``owner`` says it may give and edit roles and link employees.
-    """
-
-    def __init__(self, parent: QWidget | None, client: ApiClient, *, account_id: str, owner: bool) -> None:
-        super().__init__(parent)
+    def __init__(self, client: ApiClient, *, account_id: str, owner: bool, technical: bool) -> None:
+        super().__init__()
+        if not technical and not owner:
+            raise ValueError(OWNER_ONLY)
         self.client = client
         self.account_id = account_id
         self.owner = owner
+        self.technical = technical
+        self.has_accounts = not technical or not owner
         self.accounts: list[AccountSummary] = []
         self.roles: list[ServerRole] = []
         self.sessions: list[UserSessionSummary] = []
         self.employees: list[Employee] = []
-        self.setWindowTitle(TITLE)
-        self.resize(900, 540)
-        self.setMinimumSize(760, 440)
+        self.title = ACCESS_TITLE if technical else USERS_TITLE
         layout = QVBoxLayout(self)
-        layout.addWidget(hint(INTRO))
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(10)
+        layout.addWidget(QLabel(self.title, objectName="pageTitle"))
+        toolbar = QHBoxLayout()
+        if not technical:
+            self.save = QPushButton("Save Changes", objectName="primaryAction", clicked=self.save_roles)
+            QShortcut(QKeySequence.StandardKey.Save, self, self.save.click,
+                      context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            toolbar.addWidget(self.save)
+        self.reload = QPushButton("Reload", clicked=self.refresh)
+        toolbar.addWidget(self.reload)
+        self.status = ElidedLabel()
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        toolbar.addWidget(self.status, 1)
+        layout.addLayout(toolbar)
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_accounts(), "Accounts")
-        self.tabs.addTab(self._build_sessions(), "Signed In Now")
-        self.tabs.addTab(self._build_history(), "History")
+        self.tabs.setEnabled(False)
+        if self.has_accounts:
+            self.tabs.addTab(self._build_accounts(), "Accounts")
+        if technical:
+            self.tabs.addTab(self._build_sessions(), "Signed In Now")
+            self.tabs.addTab(self._build_history(), "History")
+            self.code_panel = ShareConnectionCodePanel()
+            self.code_panel.check_button.clicked.connect(self.show_connection_code)
+            self.tabs.addTab(self.code_panel, "Connection Code")
+        else:
+            page = QWidget()
+            roles = QVBoxLayout(page)
+            roles.addWidget(hint(EDIT_ROLES_INTRO))
+            self.roles_editor = RolesEditor(
+                [], lambda key: [account.username for account in self.accounts if key in account.role_ids],
+            )
+            self.roles_editor.changed.connect(self._roles_changed)
+            roles.addWidget(self.roles_editor, 1)
+            self.tabs.addTab(page, "Roles")
         layout.addWidget(self.tabs, 1)
-        self.status = hint()
-        layout.addWidget(self.status)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
         self.refresh()
 
     # ----- layout -----
 
-    def _button(self, row: QHBoxLayout, text: str, slot: Callable[[], None], tip: str) -> QPushButton:
+    @staticmethod
+    def _button(text: str, slot: Callable[[], None], tip: str) -> QPushButton:
         button = QPushButton(text)
         button.setAutoDefault(False)
         button.setToolTip(tip)
         button.setProperty("defaultTip", tip)
         button.clicked.connect(lambda _checked=False: slot())
-        row.addWidget(button)
         return button
 
     def _build_accounts(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
+        layout.addWidget(hint(INTRO))
         self.account_list = tree((
             ("username", "Username", 150), ("setup", "Setup admin", 90), ("roles", "Roles", 160),
-            ("employee", "Employee", 190), ("status", "Status", 70),
+            ("employee", "Employee", 190), ("status", "Status", 65),
         ))
+        for column in (0, 2, 3):
+            self.account_list.header().setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
         self.account_list.setAccessibleName("Server accounts")
         self.account_list.itemSelectionChanged.connect(self._update_buttons)
         layout.addWidget(self.account_list, 1)
         if not self.owner:
             layout.addWidget(hint(OWNER_ONLY.replace("do this", "give roles, link employees or reset a role holder's password")))
-        row = QHBoxLayout()
-        self.new_button = self._button(row, "New Account...", self.new_account, "Create a sign-in for someone.")
-        self.reset_button = self._button(row, "Reset Password...", self.reset_password,
+        self.new_button = self._button("New Account...", self.new_account, "Create a sign-in for someone.")
+        self.reset_button = self._button("Reset Password...", self.reset_password,
                                          "Set a new password; they are signed out everywhere.")
-        self.active_button = self._button(row, "Turn Off", self.toggle_active,
+        self.active_button = self._button("Turn Off", self.toggle_active,
                                           "Turn an account off (it can't sign in) or back on.")
-        self.role_button = self._button(row, "Give Roles...", self.change_roles, "Give, change or remove roles.")
-        self.employee_button = self._button(row, "Link Employee...", self.link_employee,
+        self.role_button = self._button("Give Roles...", self.change_roles, "Give, change or remove roles.")
+        self.employee_button = self._button("Link Employee...", self.link_employee,
                                             "Choose which employee this account is.")
-        row.addStretch(1)
-        self._button(row, "Refresh", self.refresh, "Load the accounts again.")
-        layout.addLayout(row)
-        shop = QHBoxLayout()
-        self.edit_roles_button = self._button(shop, "Edit Roles...", self.edit_roles,
-                                              "Change what each role includes, or add your own roles.")
-        self.code_button = self._button(shop, "Connection Code...", self.show_connection_code,
-                                        "The code a new PC uses to find this server and recognize its certificate.")
-        shop.addStretch(1)
-        layout.addLayout(shop)
+        layout.addWidget(flow_row(
+            self.new_button, self.reset_button, self.active_button, self.role_button, self.employee_button,
+        ))
         return page
 
     def _build_sessions(self) -> QWidget:
@@ -374,17 +372,15 @@ class ServerAccountsDialog(RequestOwner, QDialog):
         layout.addWidget(hint("Everyone signed in to this server right now. Signing someone out ends that sign-in only."))
         self.session_list = tree((
             ("username", "Username", 150), ("started", "Signed in", 140), ("expires", "Ends", 140),
-            ("current", "", 120),
+            ("current", "Session", 120),
         ))
+        self.session_list.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.session_list.setAccessibleName("Signed-in sessions")
         self.session_list.itemSelectionChanged.connect(self._update_buttons)
         layout.addWidget(self.session_list, 1)
-        row = QHBoxLayout()
-        self.revoke_button = self._button(row, "Sign Out Selected...", self.revoke_session,
+        self.revoke_button = self._button("Sign Out Selected...", self.revoke_session,
                                           "End that sign-in now; they can sign in again.")
-        row.addStretch(1)
-        self._button(row, "Refresh", self.refresh, "Load the list again.")
-        layout.addLayout(row)
+        layout.addWidget(self.revoke_button, alignment=Qt.AlignmentFlag.AlignLeft)
         return page
 
     def _build_history(self) -> QWidget:
@@ -394,6 +390,8 @@ class ServerAccountsDialog(RequestOwner, QDialog):
         self.history_list = tree((
             ("when", "When", 130), ("who", "Who", 120), ("what", "What", 220), ("target", "Account or record", 250),
         ))
+        for column in (2, 3):
+            self.history_list.header().setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
         self.history_list.setAccessibleName("Account history")
         self.history_list.setSortingEnabled(False)
         layout.addWidget(self.history_list, 1)
@@ -401,32 +399,51 @@ class ServerAccountsDialog(RequestOwner, QDialog):
 
     # ----- loading -----
 
-    def _run(self, action: Callable[[], object], done: Callable[[object], None], working: str) -> None:
-        if self.launch(action, done, self._failed):
+    def _run(self, action: Callable[[], T], done: Callable[[T], None], working: str) -> None:
+        if self.launch(action, done, self._failed, freeze=True):
             set_notice(self.status, working)
-            self._update_buttons()
 
     def _failed(self, error: Exception) -> None:
         set_notice(self.status, message(error), warning=True)
         self._update_buttons()
 
     def refresh(self) -> None:
-        client, owner = self.client, self.owner
+        if self.confirm_close():
+            self._load()
+
+    def _load(self, notice: str = "", *, warning: bool = False) -> None:
+        client, technical = self.client, self.technical
+        if technical:
+            self.code_panel.show_code(None)
 
         def load() -> tuple:
-            employees = client.employees() if owner else []
-            return (client.user_accounts(), client.user_sessions(), client.auth_audit_history(), employees,
-                    client.server_roles())
+            return (client.user_accounts(), client.server_roles(), client.user_sessions() if technical else [],
+                    client.auth_audit_history() if technical else [], [] if technical else client.employees())
 
-        self._run(load, self._loaded, "Loading accounts...")
+        def loaded(result: tuple) -> None:
+            self.accounts, self.roles, self.sessions, history, self.employees = result
+            if self.has_accounts:
+                self._fill_accounts()
+            if technical:
+                self._fill_sessions()
+                self._fill_history(history)
+                summary = f"{len(self.sessions)} signed in now."
+            else:
+                selected = self.roles_editor.selected_role()
+                self.roles_editor.roles = [Role(role.name, set(role.permissions), role.role_id) for role in self.roles]
+                self.roles_editor.load_roles(selected.role_id if selected else None)
+                summary = f"{len(self.accounts)} accounts, {len(self.roles)} roles."
+            self.tabs.setEnabled(True)
+            self._update_buttons()
+            set_notice(self.status, notice or summary, warning=warning)
 
-    def _loaded(self, loaded: tuple) -> None:
-        self.accounts, self.sessions, history, self.employees, self.roles = loaded
-        self._fill_accounts()
-        self._fill_sessions()
-        self._fill_history(history)
-        set_notice(self.status, f"{len(self.accounts)} accounts, {len(self.sessions)} signed in now.")
-        self._update_buttons()
+        def failed(error: Exception) -> None:
+            detail = f"{notice} {message(error)}" if notice else message(error)
+            set_notice(self.status, f"Reload failed: {detail}", warning=True)
+            self._update_buttons()
+
+        if self.launch(load, loaded, failed, freeze=True):
+            set_notice(self.status, "Loading server access..." if technical else "Loading users and permissions...")
 
     def _fill_accounts(self) -> None:
         selected = self.selected_account()
@@ -441,6 +458,8 @@ class ServerAccountsDialog(RequestOwner, QDialog):
                 "On" if account.active else "Off",
             ])
             item.setData(0, Qt.ItemDataRole.UserRole, account.account_id)
+            for column in (0, 2, 3):
+                item.setToolTip(column, item.text(column))
             self.account_list.addTopLevelItem(item)
             if selected is not None and account.account_id == selected.account_id:
                 self.account_list.setCurrentItem(item)
@@ -462,15 +481,18 @@ class ServerAccountsDialog(RequestOwner, QDialog):
         self.history_list.clear()
         for entry in history:
             who = "Server PC" if entry.actor_id is None else entry.actor_name
-            self.history_list.addTopLevelItem(QTreeWidgetItem([
+            item = QTreeWidgetItem([
                 when(entry.occurred_at), who, action_label(entry.action, role_names),
                 names.get(entry.target_id, entry.target_id),
-            ]))
+            ])
+            for column in (1, 2, 3):
+                item.setToolTip(column, item.text(column))
+            self.history_list.addTopLevelItem(item)
 
     # ----- selection -----
 
     def selected_account(self) -> AccountSummary | None:
-        item = self.account_list.currentItem() if hasattr(self, "account_list") else None
+        item = self.account_list.currentItem() if self.has_accounts else None
         if item is None or not item.isSelected():
             return None
         key = item.data(0, Qt.ItemDataRole.UserRole)
@@ -485,19 +507,27 @@ class ServerAccountsDialog(RequestOwner, QDialog):
 
     def _update_buttons(self) -> None:
         idle = not self.busy
+        if self.technical:
+            session = self.selected_session()
+            self.revoke_button.setEnabled(idle and session is not None and not session.is_current)
+            self.revoke_button.setToolTip("Use Sign Out in the main window for this sign-in."
+                                         if session is not None and session.is_current
+                                         else self.revoke_button.property("defaultTip"))
+        else:
+            self.save.setEnabled(idle and self.dirty)
+            # An account change reloads the roles. Never overwrite work in the Roles tab.
+            idle = idle and not self.dirty
+        if not self.has_accounts:
+            return
         account = self.selected_account()
         own = account is not None and account.account_id == self.account_id
         other = account is not None and not own
         self.new_button.setEnabled(idle)
-        self.code_button.setEnabled(idle)
         self.active_button.setText("Turn On" if account is not None and not account.active else "Turn Off")
         self.active_button.setEnabled(idle and other)
         self.reset_button.setEnabled(idle and other and (not account.roles or self.owner))
         self.role_button.setEnabled(idle and other and self.owner)
-        self.edit_roles_button.setEnabled(idle and self.owner)
         self.employee_button.setEnabled(idle and account is not None and self.owner)
-        session = self.selected_session()
-        self.revoke_button.setEnabled(idle and session is not None and not session.is_current)
         # Say why a button is greyed out for this selection, or else what it does.
         own_tip = "Change your own account on the server PC (python -m erp_api.auth_admin)."
         role_holder = account is not None and bool(account.roles) and not self.owner
@@ -505,10 +535,7 @@ class ServerAccountsDialog(RequestOwner, QDialog):
             self.reset_button: own_tip if own else OWNER_ONLY if role_holder else "",
             self.active_button: own_tip if own else "",
             self.role_button: OWNER_ONLY if not self.owner else own_tip if own else "",
-            self.edit_roles_button: OWNER_ONLY if not self.owner else "",
             self.employee_button: OWNER_ONLY if not self.owner else "",
-            self.revoke_button: "Use Sign Out in the main window for this sign-in."
-            if session is not None and session.is_current else "",
         }
         for button, reason in reasons.items():
             button.setToolTip(reason or button.property("defaultTip"))
@@ -517,33 +544,22 @@ class ServerAccountsDialog(RequestOwner, QDialog):
 
     def show_connection_code(self) -> None:
         client = self.client
+        self.code_panel.show_code(None)
 
         def show(code: ConnectionCode) -> None:
+            self.code_panel.show_code(code)
             set_notice(self.status, "Connection code checked. It works for every new PC.")
-            self._update_buttons()
-            dialog = ShareConnectionCodeDialog(self, code)
-            dialog.exec()
-            dialog.deleteLater()
 
         # Checked the way a new PC will check it, so a code that fails here is never sent out.
         self._run(lambda: connection_code_for(client), show, "Making and checking the connection code...")
 
     def _change(self, action: Callable[[], str | None], done_text: str, working: str) -> None:
         """Run ``action``, then reload everything. A text it returns is shown as a warning instead of ``done_text``."""
-        client, owner = self.client, self.owner
+        def done(warning: str | None) -> None:
+            self.tabs.setEnabled(False)
+            self._load(warning or done_text, warning=bool(warning))
 
-        def change_and_reload() -> tuple:
-            warning = action()
-            employees = client.employees() if owner else []
-            return warning, (client.user_accounts(), client.user_sessions(), client.auth_audit_history(), employees,
-                             client.server_roles())
-
-        def done(result: tuple) -> None:
-            warning, loaded = result
-            self._loaded(loaded)
-            set_notice(self.status, warning or done_text, warning=bool(warning))
-
-        self._run(change_and_reload, done, working)
+        self._run(action, done, working)
 
     def new_account(self) -> None:
         dialog = NewAccountDialog(self, owner=self.owner, employees=self.employees, roles=self.roles)
@@ -593,7 +609,7 @@ class ServerAccountsDialog(RequestOwner, QDialog):
         detail = (" They are signed out everywhere and can't sign in until it is turned back on."
                   if account.active else " They can sign in again.")
         if QMessageBox.question(
-            self, TITLE, f"{verb} {account.username}?{detail}",
+            self, self.title, f"{verb} {account.username}?{detail}",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
             return
@@ -616,15 +632,41 @@ class ServerAccountsDialog(RequestOwner, QDialog):
             "Saving the roles...",
         )
 
-    def edit_roles(self) -> None:
-        dialog = ServerRolesDialog(self, self.roles, self.accounts)
-        if not dialog.exec():
+    def _edited_roles(self) -> list[ServerRole]:
+        return [ServerRole(role.role_id, role.name, frozenset(role.permissions)) for role in self.roles_editor.roles]
+
+    @property
+    def dirty(self) -> bool:
+        return not self.technical and set(self._edited_roles()) != set(self.roles)
+
+    def _roles_changed(self) -> None:
+        self._update_buttons()
+        set_notice(self.status, "Save or reload your role changes before modifying accounts." if self.dirty else "")
+
+    def save_roles(self) -> None:
+        if self.busy or not self.dirty:
             return
-        roles, confirm = dialog.result
-        self._change(
-            lambda: self.client.save_server_roles(roles, confirm_password=confirm),
-            "Saved the roles. Anyone holding a changed role was signed out.", "Saving the roles...",
+        confirm, accepted = QInputDialog.getText(
+            self, "Save Roles", "Confirm with your own password:", QLineEdit.EchoMode.Password,
         )
+        if not accepted:
+            return
+        if not confirm:
+            set_notice(self.status, "Enter your own password to confirm this change.", warning=True)
+            return
+        client, original, roles = self.client, self.roles, self._edited_roles()
+
+        def save() -> None:
+            if set(client.server_roles()) != set(original):
+                raise ValueError("The server roles changed. Reload and review them before saving.")
+            client.save_server_roles(roles, confirm_password=confirm)
+
+        def saved(_result: None) -> None:
+            self.roles = roles
+            self.tabs.setEnabled(False)
+            self._load("Saved the roles. Other sessions using changed permissions were signed out.")
+
+        self._run(save, saved, "Saving the roles...")
 
     def link_employee(self) -> None:
         account = self.selected_account()
@@ -649,13 +691,12 @@ class ServerAccountsDialog(RequestOwner, QDialog):
         if session is None or session.is_current:
             return
         if QMessageBox.question(
-            self, TITLE, f"Sign out {session.username} now? Unsaved work on their PC may be lost.",
+            self, self.title, f"Sign out {session.username} now? Unsaved work on their PC may be lost.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
             return
         self._change(lambda: self.client.revoke_user_session(session.session_id),
                      f"Signed out {session.username}.", "Signing out...")
 
-    def reject(self) -> None:
-        if not self.busy:
-            super().reject()
+    def confirm_close(self) -> bool:
+        return not self.busy and (not self.dirty or confirm_discard(self, self.title))

@@ -30,7 +30,7 @@ of shipped features. Mark items complete after their acceptance checks pass.
   code carries the server address and the shop certificate authority's fingerprint; Open ERP
   downloads the authority, refuses it unless it matches, and keeps its own copy per server, with
   no administrator rights or Windows trusted list. Built 2026-12-28: **Connection Code...** on
-  the Qt chooser's Private Server tab and in Server Accounts, and an API route open before
+  the Qt chooser's Private Server tab and in Server Accounts (now **Server Access**), and an API route open before
   sign-in. The same day a PC outside the shop added the shop's server with a code over Tailscale
   and signed in, which covers remote employees too (the server's shop address works through
   Tailscale since 2026-12-27, and access rules limit remote people to Open ERP). Release 0.4.8
@@ -62,10 +62,10 @@ of shipped features. Mark items complete after their acceptance checks pass.
   an active administrator or accidentally open access.
 - [x] Integrate desktop server sign-in and first-run administrator setup for company,
   host-managed shared documents and backups, and user onboarding.
-- [x] Bring account onboarding to the Qt client: **Database > Server Accounts...** for setup
-  administrators on the same account routes, with sessions and audit history. Owner-level
-  administrators (setup administrator plus a role with Users & Permissions) also grant roles, link employees and
-  reset role holders' passwords, confirming each with their own password (decided 2026-12-23).
+- [x] Bring account onboarding to the Qt client. In Windows 0.6.0 owners (setup administrators
+  with Users & Permissions) manage accounts and roles under **Administration > Users & Permissions**.
+  **IT & Systems > Server Access** has sessions, history and connection codes; setup administrators
+  without owner rights retain restricted account controls there.
 - [x] Serve only business routes that have been checked for server use (`SERVER_ROUTES` in
   `erp_api/server_routes.py`); the rest answer 404. Preserve local and example workspaces.
 
@@ -114,8 +114,7 @@ of shipped features. Mark items complete after their acceptance checks pass.
   the server copies. Shop Floor cannot open these screens.
 - [x] Batch D, setup and files: Session Timeout, To Do Settings, Margin Colors, the CPI update and
   Folder Cleanup (with its reminder) need a role with Users & Permissions; recovery snapshots and Backup Settings
-  need a setup administrator. Restoring snapshots stays on the server PC; Server Accounts replaces
-  Users & Permissions there.
+  need a setup administrator. Restoring snapshots stays on the server PC.
   Document Folder only finds the folder the server PC set up. Drafts stay on each PC, per
   workspace and account. The idle lock uses the server's timeout, read at sign-in.
 - [ ] Serve the document folder through the API (`/v1/files`,
@@ -289,6 +288,48 @@ must be able to recover with the provider's own tools even when Open ERP cannot 
   (CUI), verify the actual modules, storage, cloud offering and contract terms. Do not assume
   Restic uses a validated module or that Open ERP confers compliance or certification.
   Allow a shop to substitute its approved backup system without changing clients.
+
+## 8. Independent releases and optional server components
+
+**Plan (2027-01-01):** Keep one development repository. A shop should not have to stop its
+server for a Windows screen change. Target **Open ERP 1.0.0** once the AI agent works reliably
+in everyday shop workflows, without requiring shops to install it. The Android client is the
+proposed next project, not a prerequisite for 1.0.
+
+### Releases and downloads
+
+- [ ] Give Windows, the Linux API server, the AI agent and later Android
+  independent `MAJOR.MINOR.PATCH` versions, release tags and update checks. Plan the transition
+  for installed clients and servers: the [Linux updater](../packaging/linux/update-server.py)
+  currently checks the shared Latest release, requires a Windows installer and reads the
+  desktop version. Preserve source verification, exclusive access and verified backup checks.
+  **Partial (2027-01-01):** Windows 0.6.0 selects stable Setup releases from the list;
+  reserve **Latest** for Linux 0.5.3. Next: give Linux its own version source and release
+  selection, with a migration path for existing helpers before the next server release.
+- [ ] Check compatibility by supported API contracts and required features, not matching
+  product numbers. **Partial:** Windows 0.6.0 sign-in and role editing passed against the
+  unchanged 0.5.3 API on disposable PostgreSQL. Verify Server Updates stays current, a
+  server-only fix needs no Windows installer and incompatible clients get clear instructions.
+- [ ] Make [Downloads](https://github.com/tjd10684-bit/Open-ERP-Downloads) the starting point
+  for each product. Show its latest version, compatibility, release notes and separate links
+  for first installation and upgrades. Label testing releases clearly.
+- [ ] Provide a versioned Linux setup script alongside the [installation guide](./linux-server-install.md).
+  Test a fresh install with a disposable workspace, separately from upgrading an existing server.
+
+### Server components
+
+- [ ] Keep the Open ERP API and PostgreSQL as the Linux core. Offer advanced backups (Restic
+  and optional off-site copies with rclone), [monitoring](./adr/0031-replaceable-monitoring-provider.md)
+  (Prometheus and Node Exporter) and the AI agent with its provider at setup or later.
+  Preserve the standard database backup and the single-user SQLite option.
+- [ ] Add **IT & Systems > Server Components** as a workspace page for setup administrators.
+  Show installed versions, available updates, status, configuration and dependencies.
+  An unselected component is **Not set up**, not a fault. Warn when an enabled component
+  fails without interrupting unrelated ERP work.
+- [ ] Install the agent once per server for Windows and future Android users. Enforce each
+  signed-in user's permissions through the [application API](./adr/0025-application-api-for-every-client.md),
+  never direct database access. Verify a Shop Floor user cannot retrieve hidden prices through
+  the agent and that normal shop work continues with the agent absent, offline or updating.
 
 **Current stage:** Phase 2 is complete for the private setup pilot. Phase 3 serves every desktop
 screen and the Database menu's settings, document and backup commands (batches A to D) with the

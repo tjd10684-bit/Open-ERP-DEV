@@ -1,6 +1,7 @@
 # Open ERP Qt desktop client
 
-PySide6/Qt Widgets desktop client for Open ERP 0.5.3. Keep the database and document folder
+PySide6/Qt Widgets desktop client for Open ERP Windows 0.6.0. Linux 0.5.3 remains compatible
+on API contract 2; no server update is needed. Keep the database and document folder
 backed up before installing updates, and upgrade all PCs that share inspection workbooks
 together. The remaining Qt cutover and recovery work is tracked in the checklist below;
 Tk is frozen for new features ([ADR 0027](../../docs/adr/0027-qt-only-desktop-client.md)).
@@ -45,17 +46,16 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   it); double-click again to release it. On the rail, clicking a group icon unfolds the sidebar
   to that group. The folded state and always-open groups are saved separately from Tk. Icons
   come from QtAwesome's Material Design Icons.
-- **Administration** and **IT & Systems** at the bottom of the sidebar open the same commands
-  as Database and Help. Document Management, Company Settings, local Users & Permissions and
-  Database & Backups are pages with Back/Forward history.
+- **Administration** and **IT & Systems** at the bottom of the sidebar open workspace pages
+  with Back/Forward history. The Database and Help menus also open these pages.
   - **Administration** (a role with Users & Permissions, such as Admin): Document Management
-    and Company Settings. Local administrators also get Users & Permissions.
-  - **IT & Systems** (server setup administrator): Database & Backups, Server Accounts (including
-    sessions, connection codes and history), Server Health, update checks, troubleshooting
-    and the error log folder. A setup administrator
-    without Administration also finds Company Settings here. One with no roles signs in here
-    without business modules. An older server may refuse to
-    report the idle timeout to this account; Qt warns and locks after five idle minutes.
+    and Company Settings. **Users & Permissions** opens Employees and Roles locally, or
+    Accounts and Roles on a private server. On a server the command also requires setup access.
+  - **IT & Systems** (server setup administrator): Database & Backups, Server Access
+    (sessions, history and connection codes), Server Health and Updates & Troubleshooting.
+    A setup administrator without Administration also finds Company Settings here. One with
+    no roles signs in without business modules. An older server may refuse to report the
+    idle timeout to this account; Qt warns and locks after five idle minutes.
   - An account with both grants sees both groups. Local administrators see both, with local
     snapshot restore instead of server-only tools. Regular users keep their existing menus.
 - **Database > Database & Backups** shows the current SQLite path or server sign-in and address
@@ -91,6 +91,9 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   and By PO), Blankets and Shop Board show Qt. Other pages and the checklist are labeled Legacy Tk.
   **Check for Updates...** is also on the chooser. The shared release check starts there
   without requiring a workspace, at most once per 24 hours; manual checks bypass that limit.
+  All desktop checks now use the stable Windows installers in the release list, not the
+  **Latest** badge used by the 0.5.3 Linux helper. On a 0.5.3 PC check from the chooser or
+  a server workspace, not the old local Help check.
   If sign-in finishes first the shell takes over without repeating an offer. Prompts wait
   for workspace requests, other dialogs and popups. Measurement modules have their own
   daily check after connection. `--layout` schedules neither check. Setup updates the
@@ -98,8 +101,12 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   Interrupted installer downloads retry after 3, 10 and 20 seconds. On approval, Qt checks for
   unsaved work once, starts the verified Setup process and closes. The next installed launch
   compares its version with the requested update. Setup starting is not proof of installation.
-- **Troubleshoot...** is available on the chooser and under Help. Check File and Check Update
-  run on demand without changing the workspace or installing an update. The report includes
+- **Updates & Troubleshooting** combines Windows update checks and diagnostics. **Help >
+  Check for Updates...** opens the page and starts a check; **Help > Troubleshoot...** opens
+  it without checking. Results appear on the page; **Review Update...** opens the existing
+  update prompt for a compatible release. The chooser keeps its own troubleshooting dialog.
+  **Check File** (local only) and **Check Installer** run without changing the workspace
+  or installing an update. The report includes
   opening timings, available save evidence, local update history, cache verification and free
   download space. Copy Report excludes paths, user names, credentials and raw log messages.
   Cloud sync is never certified by a file check.
@@ -606,8 +613,17 @@ The server reads To Do options through Master Schedule and margins through Quote
 Business settings respect the server's Make changes and price permissions. On a private server,
 **Database & Backups** shows only the connection to users without setup access. Setup administrators
 can create database-only snapshots and see **Backup Settings** (SQLite) or **Backup Status**
-(PostgreSQL). Browse and restore snapshots on the server PC. Server Accounts replaces local
-Users & Permissions. Document Folder only finds the folder the server PC set up. The record file
+(PostgreSQL). Browse and restore snapshots on the server PC.
+
+**Administration > Users & Permissions** is for owner-level administrators on a private
+server: setup access **and** a business role with Users & Permissions. **Accounts** manages
+sign-ins, employee links and assigned roles. **Roles** edits shared permissions. Save Changes
+(Ctrl+S) asks for the administrator's own password. Navigation keeps unsaved role edits;
+save or reload them before changing accounts. **IT & Systems > Server Access** shows
+Signed In Now, History and Connection Code. Setup administrators without owner access get
+limited account controls here instead, not the Roles editor.
+
+Document Folder only finds the folder the server PC set up. The record file
 lists, PO supporting files, Shop Board PDFs, Finance attachments, Document Inbox, Folder Cleanup
 and Crystal Ball pricing reports use the server's own folder ([Document files](../erp-api/README.md#document-files)).
 Drafts are kept on this PC per server workspace and account, and the idle lock uses the
@@ -623,7 +639,7 @@ the server briefly disconnects users; off-site **Retry** copies missing verified
 without interrupting the API. A queued request is not a verified result. Older servers
 without the feature do not trigger sign-in warnings.
 
-**IT & Systems > Server Health...** ([monitoring.py](./src/master_qt/monitoring.py),
+**IT & Systems > Server Health** ([monitoring.py](./src/master_qt/monitoring.py),
 [ADR 0031](../../docs/adr/0031-replaceable-monitoring-provider.md)) is for server setup
 administrators. Seven tiles (service, database, backups, load, network, disk space,
 certificates) sit in a four-column grid, each with a word and symbol as well as a colour;
@@ -632,10 +648,11 @@ devices** are `DrawerBox` drawers (closed by default, remembered under
 `drawers/server_health/...`) with five-row scrolling lists, and the page scrolls on short
 screens. A firing alert blinks the closed Alerts drawer's symbol. **Connected devices** lists
 signed-in PCs with their last contact; **Sign Out Selected...** ends another PC's session after a confirmation. The
-window checks quietly every 5 minutes and never opens by itself: the sidebar item and the
-IT & Systems header show a dot (`NavigationSidebar.set_badge`) when something needs a look.
+page refreshes every 30 seconds while visible. A quiet check every 5 minutes never changes
+pages: the sidebar item and IT & Systems header show a dot (`NavigationSidebar.set_badge`)
+when something needs a look.
 Load, network and alerts need a [monitoring provider](../../docs/linux-server-install.md#server-health-and-prometheus)
-on the server; older servers leave the window asking for a server update.
+on the server; older servers leave the page asking for a server update.
 
 The **Server Updates** drawer reads the last result. Only **Check for Updates** requests
 a new release check on the server. With the [Linux helper installed](../../docs/linux-server-install.md#optional-server-updates),
@@ -648,11 +665,11 @@ The chooser filters Windows releases using the selected private server's compati
 numbers without sending a password. The automatic check contacts only a saved server;
 a manual check can use a typed URL. If no server is selected or reachable, only releases
 with the same contract as this desktop are offered.
-Before sending the password, the chooser asks the server which versions it accepts. A copy
-too old for the server is offered the update; a copy newer than the server is offered the
+Before sending the password, the chooser asks which API contracts the server accepts. A copy
+with too old a contract is offered the update; one with too new a contract is offered the
 newest release that matches it, from the release list (Yes downloads and verifies it, starts
 Setup and closes). While signed in to a server, **Check for Updates...** only offers releases
-that server accepts and explains when a newer one is held back. A newer copy still sends the
+that server accepts and explains when a newer one is held back. A copy with too new a contract still sends the
 password once so the server can note it. Setup administrators of any server then see
 **Newer Open ERP Desktops** after the backup check, only when there is something to show:
 **Plan Update** closes it until the next sign-in, **Skip This Version** hides that version and
@@ -735,8 +752,9 @@ The Tk equivalent is named where the label differs.
    Builder, Invoice Builder, Schedule (By Job and By PO), Blankets and Shop Board show Qt
    screenshots; other pages and the tester checklist remain marked Legacy Tk.
    - [ ] Refresh remaining pages and the tester checklist from the Qt client.
-3. [x] **Check for Updates...** - automatic and manual desktop checks on the workspace chooser
-   before sign-in, plus the manual Help command and measurement module checks after sign-in.
+3. [x] **Updates & Troubleshooting** - automatic and manual desktop checks on the workspace
+   chooser before sign-in. After sign-in the Help commands open a shared page with inline
+   results, Review Update, diagnostics, installer checks and log access. Module checks continue.
 
 **Database menu**
 
@@ -783,11 +801,10 @@ account's roles and setup privileges.
     Database from JSON Exports...** and **Open Backup Folder** instead.
 12. [x] **Database & Backups > Backup Settings** (SQLite administrators) or **Backup Status**
     (PostgreSQL setup administrators, with sign-in warning and Retry).
-13. [x] **Users & Permissions** (administrators, *local*) - workspace page using `/v1/access`.
-    **Save Changes** (Ctrl+S) applies at the next sign-in. Navigation keeps edits; **Reload**
-    asks before discarding them. Assign one or more roles per employee. The **Roles** tab is the shared
-    `roles_editor.RolesEditor` (Add..., From Template..., Rename..., Delete, permission ticks). On a
-    private server **Server Accounts...** takes its place (setup item 24).
+13. [x] **Users & Permissions** - local administrators assign employee roles and overrides
+    through `/v1/access`; server owners manage accounts through `/v1/auth` (setup item 24).
+    Both use `roles_editor.RolesEditor` on **Roles**. **Save Changes** (Ctrl+S) saves edits.
+    Navigation keeps them; **Reload** asks before discarding them.
 14. [x] **Company Settings > Business Defaults > Margin Colors** (administrators) - open Quote Builder and Pricing screens
     recolor on save.
 15. [ ] **Agent API...**, **Start Assistant** and **Assistant Program...** (Master Schedule users) -
@@ -827,19 +844,17 @@ The Master Schedule menu opens Machine Capacity and Shop-floor Display through t
     - [ ] PostgreSQL workspaces in the local chooser.
     - [x] Separate Administration and IT & Systems shortcuts and allow a setup administrator
       to sign in without a business role.
-    - [x] **Server Health > Server Updates** - review a compatible release, require exclusive
-      access, confirm the interruption and close the desktop on accepted hand-off.
+    - [x] **Server Health** page with a background badge and **Server Updates** drawer:
+      review a compatible release, require exclusive access, confirm the interruption and
+      close the desktop on accepted hand-off.
       - [ ] Rehearse the optional helper with real Linux services and a disposable workspace.
-    - [x] Private-server account administration: **Database > Server Accounts...**
-      (`server_accounts.py`, setup administrators) lists accounts with roles, employee and
-      status; creates accounts, turns them on or off and resets passwords; lists signed-in
-      sessions (Sign Out Selected) and the audit history; and shows the connection code for
-      new PCs (**Connection Code...**, checked against the server first). An owner-level
-      administrator (setup administrator with a role that has Users & Permissions) also gives
-      several roles (**Give Roles...**), changes what each role includes (**Edit Roles...**,
-      the same editor as local Users & Permissions), links employees and resets role holders'
-      passwords, confirming each with their own password. Your own account stays on the server
-      PC.
+    - [x] **Server Access** (`server_accounts.py`): setup administrators see sessions
+      (Sign Out Selected), audit history and **Connection Code** (check before copying).
+      Without owner access they also manage sign-ins here, but cannot grant business access.
+    - [x] **Users & Permissions** on private servers: owners create and manage accounts,
+      give several roles (**Give Roles...**), edit shared **Roles**, link employees and
+      reset role holders' passwords. Owner actions require password confirmation.
+      Change your own roles or password on the server PC.
     - [x] Measurement modules and automatic CPI refresh (item 16) at start-up.
     - [x] An error dialog and log entry for unexpected errors.
 

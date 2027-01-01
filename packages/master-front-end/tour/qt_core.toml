@@ -20,12 +20,12 @@ what = "The sidebar switches between Qt modules. Job Pipeline screens follow the
 kind = "nav"
 target = "Administration"
 label = "Administration"
-what = "Open Company Settings or Document Management as a workspace page. Local administrators can also edit Users & Permissions here. On a server, this group needs a business role with Users & Permissions, such as Admin."
+what = "Open Company Settings, Document Management or Users & Permissions. Local administrators manage employees and roles. On a private server, owners manage accounts and roles here. Save role changes with Ctrl+S."
 [[page.hotspots]]
 kind = "nav"
 target = "IT & Systems"
 label = "IT & Systems"
-what = "Database & Backups shows the current connection, snapshots and available backup controls. Server setup administrators can manage Server Accounts and open Server Health. Its Server Updates drawer needs a one-time Linux setup before it can install compatible releases."
+what = "Review Database & Backups or open Updates & Troubleshooting for Windows. Server setup administrators use Server Access for sessions, history and connection codes, and Server Health for alerts, connected devices and Linux updates."
 [[page.hotspots]]
 kind = "button"
 target = "Database"
@@ -35,7 +35,7 @@ what = "Open Document Management to check the folder and file scans in Document 
 kind = "button"
 target = "Help"
 label = "Help"
-what = "Open the user guide, this tour, Check for Updates, About or the log folder. If sign-in fails, the workspace chooser also offers Troubleshoot and Check for Updates. Windows Setup updates the installed desktop, not a Linux server or Git checkout."
+what = "Check for Updates opens Updates & Troubleshooting and checks for a compatible Windows installer. Choose Review Update to see the options. You can also check before sign-in. Windows Setup never updates Linux or a Git checkout."
 
 [[page]]
 replace = "Keyboard Shortcuts and Foot Pedals"

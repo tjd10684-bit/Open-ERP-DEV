@@ -1,4 +1,8 @@
-# Open ERP v0.5.3
+# Open ERP
+
+**[Windows 0.6.0](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.0)**
+works with **[Linux server 0.5.3](./docs/linux-server-install.md)** (API contract 2).
+This is a Windows-only update. Leave an existing 0.5.3 server running.
 
 Umbrella workspace for TD Manufacturing's in-house QMS/ERP applications. Each module is an independently
 installable Python package under [packages/](./packages), so modules can be developed, tested, and
@@ -31,21 +35,25 @@ particular purpose. See [LICENSE](./LICENSE) for the full text.
 
 ## Layout
 
-The [Qt desktop client](./packages/master-qt/README.md) is the 0.5.3 release client.
+The [Qt desktop client](./packages/master-qt/README.md) is the Windows release client.
 Its folding sidebar opens API-backed editors, the shop board, inspection, planning, finance
 and registry screens. **Saves change the connected workspace.** Back up the database and
-document folder before updating, and update all PCs sharing workbooks together. For the
-[private server pilot](./docs/linux-server-install.md), update the server first: the desktop
-now asks it for part drawings, PO customer documents, job documents and employee files. Tk is frozen
+document folder before updating, and update all PCs sharing workbooks together. Tk is frozen
 for new features and remains available for rollback until the cutover is complete
 ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)).
+
+**Windows 0.6.0** puts private-server accounts and roles under **Administration > Users &
+Permissions** for owners. **Server Access**, **Server Health** and **Updates & Troubleshooting**
+open in the workspace. On a 0.5.3 PC use **Check for Updates...** on the workspace chooser.
+GitHub's **Latest** badge stays on 0.5.3 for the installed Linux updater; use the Windows
+link above if an older desktop does not find the installer.
 
 **Open ERP 0.5.3** groups administration into **Company Settings** (with a live quote
 preview), **Document Management**, local **Users & Permissions** and **Database & Backups**.
 **Folder Cleanup > Rebuild Part...** links an eligible orphan folder and its drawings to
 a blank part revision. The desktop can check for Windows updates before sign-in. API
-contract 2 is unchanged. [Update Linux manually](./docs/linux-server-install.md#manual-server-update)
-first; the optional [Server Updates](./docs/linux-server-install.md#optional-server-updates)
+contract 2 is unchanged. [Upgrading older Linux installations to 0.5.3](./docs/linux-server-install.md#manual-server-update)
+is manual; the optional [Server Updates](./docs/linux-server-install.md#optional-server-updates)
 helper lets a setup administrator approve future compatible releases from Server Health.
 
 **Open ERP 0.5.2** fixes Server Health on servers whose Prometheus refused 0.5.1's network
@@ -271,20 +279,25 @@ Existing cert files can be registered in place. Internal IDs distinguish repeate
 numbers. Database snapshots include registry metadata; back up the Document Folder separately
 for the PDFs themselves.
 
-For private-server workspaces, update the server and desktops together. Older v1 servers
+For private-server workspaces, check the required API contract and features. Older v1 servers
 still support invoice quantity checks, but batch traveler previews, conflict-checked
 Finance scenario saves, Qt inspection jobs and plans, Shop Board documents, Document
 Inbox, Part Builder's Save As drawing copies, Folder Cleanup, Crystal Ball pricing
 reports and stock labels, and confirmed folder moves after renames require an updated server.
 The Qt workspace chooser checks for published Windows updates before sign-in. Use **Check for
-Updates...** there even if no workspace opens. Setup does not update a development checkout.
+Updates...** there even if no workspace opens. After sign-in, **Help > Check for Updates...**
+opens the **Updates & Troubleshooting** page. Setup does not update a development checkout.
+
+On a private server, owners (setup administrators with Users & Permissions) manage
+accounts and roles in **Administration > Users & Permissions**. Setup administrators
+use **IT & Systems > Server Access** for sessions, history and connection codes.
 
 On PostgreSQL, manual recovery snapshots contain only the database. The optional
 [paired Linux backup](./docs/linux-server-install.md#optional-local-restic-backup) captures
 the documents too. With [monitoring enabled](./docs/linux-server-install.md#optional-backup-status-and-retry),
 setup administrators can click a status-bar warning at sign-in or open
 **IT & Systems > Database & Backups > Backup Status** to check the last verified backup and off-site copy.
-**IT & Systems > Server Health...** shows the server's service, database, backups, disk,
+**IT & Systems > Server Health** shows the server's service, database, backups, disk,
 certificates and connected PCs, plus load, CPU temperature, network and alerts from optional self-hosted
 [Prometheus](./docs/linux-server-install.md#server-health-and-prometheus).
 With the [optional Linux updater](./docs/linux-server-install.md#optional-server-updates),

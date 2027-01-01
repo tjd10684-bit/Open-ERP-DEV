@@ -85,8 +85,8 @@ piece in general terms, with Windows examples.
 4. In the desktop's workspace chooser, open the **Private Server** tab and sign in; a new PC
    first adds the server with **Connection Code...**. In the Qt desktop, the Database menu has
    Company Settings, Document Management (with business modules) and Database & Backups.
-   **Server Accounts...** creates
-   more accounts and shows the connection code for other PCs (see
+   Owners create accounts in **Users & Permissions**. Setup administrators check and copy
+   the connection code for other PCs in **Server Access** (see
    [Server account setup and recovery](#server-account-setup-and-recovery)). Accounts
    given business roles can open the screens described in
    [What the server workspace opens](#what-the-server-workspace-opens).
@@ -127,16 +127,15 @@ Follow the [owner export procedure](../../docs/postgresql-server.md#owner-export
   entering credentials. Bootstrap succeeds only while no accounts exist.
 - Through the API, a signed-in setup administrator can list and create accounts, disable or
   re-enable them, and reset passwords for accounts without a business role. Use the `is_admin`
-  flag at creation to provision a second administrator. In the Qt desktop this is
-  **IT & Systems > Server Accounts** or **Database > Server Accounts...** (setup administrators
-  only, including those without a business role), which also lists who is signed
-  in (with Sign Out Selected), the audit history and, under **Connection Code...**, the code
-  new PCs use to add the server. `auth_admin` creates only the first
-  administrator.
+  flag at creation to provision a second administrator. In Qt, **IT & Systems > Server Access**
+  lists who is signed in (with Sign Out Selected), the audit history and the connection code
+  for new PCs. Setup administrators without owner access manage sign-ins on the **Accounts**
+  tab here. `auth_admin` creates only the first administrator.
 - An **owner-level** administrator (a setup administrator who also has a role with Users &
-  Permissions, such as Admin) can also give, change or remove other accounts' roles, change what
-  each role includes (**Edit Roles...**), link any account to an active employee and reset role
-  holders' passwords from the desktop. Each such request carries the administrator's own
+  Permissions, such as Admin) manages **Accounts** and **Roles** in **Administration >
+  Users & Permissions**. They can also give, change or remove other accounts' roles, edit
+  shared roles, link any account to an active employee and reset role holders' passwords.
+  Each such request carries the administrator's own
   password (`confirm_password`): a wrong one counts against the account's sign-in limit (a right
   one does not), and the change is recorded in the audit history under that person. Giving roles
   sets a fresh password for that account, as on the host, so whoever created it cannot keep
@@ -180,10 +179,10 @@ holder's password, set a fresh password on the host using the corresponding comm
 invalidates previous sessions. Desktop password resets of role holders need an owner-level
 administrator who confirms with their own password, so a setup-only administrator cannot take
 over a role holder's account. An owner-level administrator can also grant roles from
-**Database > Server Accounts...** (see above). Selecting `none` removes business access,
+**Users & Permissions > Accounts > Give Roles...** (see above). Selecting `none` removes business access,
 not setup access. Turn off the account to block sign-in. The API reads the account's current
-roles on each request, so a role edited on another PC applies at once; Edit Roles also signs out
-the holders of each changed role so their desktop shows the change. Reopen or sign back into the desktop pilot to
+roles on each request, so a role edited on another PC applies at once. Saving role permissions
+also signs out other sessions using the changed roles. Reopen or sign back into the desktop pilot to
 refresh the link and preview.
 
 ### Link an account to an employee
@@ -278,8 +277,8 @@ and backup commands follow the roles too (see below).
   snapshots (`POST /v1/backups/snapshots`) and use Backup Settings on SQLite (`/v1/backups/policy`)
   or Backup Status on PostgreSQL (`/v1/backups/status`, `/v1/backups/retry`). Browse and restore
   snapshots on the server PC; listing and `/v1/backups/restore` are not served to remote desktops.
-  Users & Permissions (`/v1/access`, the desktop's
-  employee-number sign-in) is replaced on a server by **Server Accounts...** (see
+  **Users & Permissions** uses `/v1/auth` accounts and roles on a server, not the local
+  employee-number sign-in routes under `/v1/access` (see
   [Server account setup and recovery](#server-account-setup-and-recovery)).
 - **Unsaved drafts stay on each PC,** in a separate folder for each server workspace and
   account (`Server drafts` in the Open ERP settings folder, `%APPDATA%\Open ERP`).
@@ -356,7 +355,8 @@ are opt-in. The API never runs Git or takes a command, URL or path from the desk
   `installed`, `available`, `commit` and `updated_at` (timestamp with offset). The last
   four can be null. States are `unconfigured`, `idle`, `checking`, `current`, `ready`,
   `manual`, `installing`, `installed` and `failed`. A ready offer expires after 30 minutes.
-- `POST /v1/server-updates/check` requests a check of the latest stable published release.
+- `POST /v1/server-updates/check` asks the installed helper to check for a server update.
+  The 0.5.3 helper follows the Downloads **Latest** flag, not the Windows release list.
   `202 {"state":"checking"}` means poll GET for the result, not that a release is available.
 - `POST /v1/server-updates/install` takes the reviewed `version` and `commit` (40 lowercase
   hex characters) from `ready`, plus `"confirm_pause":true`. Stale or changed offers, missing
@@ -655,7 +655,8 @@ other side can't handle; screen-only changes, math done in the client and server
 keep it. Prefer additions that clients look for in `/health` `features`: those keep the
 number. `OLDEST_CLIENT_CONTRACT` is the oldest client contract the server still serves.
 Contract 2 (several roles per account, editable roles) is also the oldest served: older desktops
-are told to update.
+are told to update. Product versions need not match: Windows 0.6.0 and Linux 0.5.3 both
+use contract 2.
 
 - `GET /v1/compatibility` is open before sign-in and returns `api_version`, `contract` and
   `oldest_client_contract`. Servers without it (0.4.8 and older) count as contract 1.
@@ -665,7 +666,7 @@ are told to update.
   a mismatch with `426` and `detail` `{"error": "client-too-old" or "server-too-old",
   "message", "contract", "oldest_client_contract"}`, naming the side to update; a header that
   isn't a number gets `400`. Clients should call `/v1/compatibility` before sending a password.
-- A client **newer** than the server may still sign in with `X-Open-ERP-Release: <app version>`
+- A client whose **contract** is too new may still attempt sign-in with `X-Open-ERP-Release: <app version>`
   (one to four dotted numbers). The server checks the password first (a wrong one gets `401`
   and counts toward the sign-in limit), notes the release and account for setup
   administrators, then answers `426` without a session. Without a valid release header the
@@ -685,7 +686,7 @@ refused by default. Money is sent as decimal strings, for example `"168.00"`.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/v1/compatibility` | Open before sign-in and exempt from the contract check. Returns `api_version`, `contract` and `oldest_client_contract`. |
-| POST | `/v1/auth/login` | In server mode, exchanges a username/password for an eight-hour bearer session. An optional `device` (the PC name, up to 64 characters) is shown in Connected Devices. A newer client gets `426` after the password check; see [Version compatibility](#version-compatibility). |
+| POST | `/v1/auth/login` | In server mode, exchanges a username/password for an eight-hour bearer session. An optional `device` (the PC name, up to 64 characters) is shown in Connected Devices. A client with too new a contract gets `426` after the password check; see [Version compatibility](#version-compatibility). |
 | GET | `/v1/connection/certificate-authority` | Server mode, open before sign-in. Returns `certificate_authority`: the shop's public certificate authority (PEM, the certificate only), read on each request from `OPEN_ERP_CA_CERTIFICATE` (default `/etc/open-erp/tls/shop-ca.crt`); `503` if it can't be read. A connection code carries its SHA-256 fingerprint. |
 | GET | `/v1/auth/me` | Returns the account and session identity, including `roles` (`role_id` and `name`, in name order; empty without a business role), their combined `permissions`, the linked `employee_id` and `employee_name` (or `null`), and the screens served for the roles in `modules`. |
 | GET | `/v1/pilot/schedule` | Returns `show_prices` and `rows`; only registered in server mode. A host-granted role is required. Shop Floor responses omit `quoted_price` and `po_unit_price` entirely. |

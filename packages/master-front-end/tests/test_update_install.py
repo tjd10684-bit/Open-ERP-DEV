@@ -36,14 +36,14 @@ def serve(monkeypatch, files):
         url = request.full_url
         requested.append(url)
         value = files[url]
-        return BytesIO(json.dumps(value).encode() if isinstance(value, dict) else value)
+        return BytesIO(json.dumps(value).encode() if isinstance(value, list) else value)
 
     monkeypatch.setattr(updates, "urlopen", open_url)
     return requested
 
 
 def test_release_exposes_verified_installer_and_checksums(monkeypatch):
-    serve(monkeypatch, {updates.LATEST_API_URL: payload()})
+    serve(monkeypatch, {updates.RELEASES_API_URL: [payload()]})
     release = updates.fetch_latest_release()
     assert release.can_install
     assert release.installer_url == BASE + "OpenERP-Setup-0.1.9.exe"
@@ -57,7 +57,7 @@ def test_release_exposes_verified_installer_and_checksums(monkeypatch):
     {"size": updates.MAX_INSTALLER_BYTES + 1},
 ])
 def test_unapproved_installer_url_falls_back_to_download_page(monkeypatch, changes):
-    serve(monkeypatch, {updates.LATEST_API_URL: payload(**changes)})
+    serve(monkeypatch, {updates.RELEASES_API_URL: [payload(**changes)]})
     release = updates.fetch_latest_release()
     assert release.version == "0.1.9" and not release.can_install
 
@@ -65,7 +65,7 @@ def test_unapproved_installer_url_falls_back_to_download_page(monkeypatch, chang
 def test_missing_checksums_disables_automatic_install(monkeypatch):
     data = payload()
     data["assets"].pop()
-    serve(monkeypatch, {updates.LATEST_API_URL: data})
+    serve(monkeypatch, {updates.RELEASES_API_URL: [data]})
     assert not updates.fetch_latest_release().can_install
 
 

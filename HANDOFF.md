@@ -1,6 +1,6 @@
 # Open ERP handoff
 
-Last updated: 2026-12-31
+Last updated: 2027-01-01
 
 Running notes for whoever picks up the work next, person or AI. **This repository is public:** keep
 customer and supplier names, people, part numbers, machine paths, credentials and private business
@@ -12,8 +12,8 @@ notes out of this file, like everything else here.
   started on 2026-12-01 from a cleaned snapshot of Open ERP 0.2.16; earlier history is not public.
   Work here day to day on every machine (fresh clone; see the root README).
 - **[Open-ERP-Downloads](https://github.com/tjd10684-bit/Open-ERP-Downloads):** installers,
-  `SHA256SUMS.txt`, source zips and release notes. The app's update check reads its latest release
-  (`master_front_end/updates.py`), so don't rename, move or restructure it.
+  `SHA256SUMS.txt`, source zips and release notes. Windows reads the release list
+  (`master_front_end/updates.py`). Keep **Latest** on 0.5.3 for the installed Linux helper.
 - **[Open-ERP-Module-SDK](https://github.com/tjd10684-bit/Open-ERP-Module-SDK)** (MIT, v1.2.0) and
   **[U-wave-module](https://github.com/tjd10684-bit/U-wave-module)** (AGPL, latest release v0.2.1):
   measurement modules. Module updates must be normal releases, not pre-releases.
@@ -26,6 +26,23 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Windows 0.6.0 / Linux 0.5.3 (contract 2).** Windows-only tester release. Publish
+  `v0.6.0` as stable with **`--latest=false`**, not a prerelease. Keep the Windows line
+  on the generated contract label. On 0.5.3 check before sign-in or in a server workspace;
+  the old local Help check still uses **Latest**. No Linux checkout or restart. Before a
+  server-only release, migrate the Linux helper off the desktop version and combined assets
+  ([roadmap section 8](./docs/workspace-and-access-roadmap.md#8-independent-releases-and-optional-server-components)).
+- **Qt administration:** server owners manage accounts and roles in **Administration >
+  Users & Permissions**. Setup administrators have **IT & Systems > Server Access** for
+  sessions, history and connection codes, with restricted account controls for non-owners.
+  Server Health and Updates & Troubleshooting are pages. The workspace chooser still
+  checks for updates before sign-in. All six account tests passed on disposable PostgreSQL
+  with the unchanged 0.5.3 API, including the Windows release header and role editing.
+  Refreshed 21 Qt tour screens; 28 legacy pages and the checklist are unchanged.
+- **0.6.0 regression:** 4,461 passed, none failed, two optional backup checks skipped.
+  Four New Year failures also reproduced on v0.5.3. Only the test dates changed: the
+  Finance report now runs after both purchases, and the quote notes, history and Crystal
+  Ball examples run in their fixture year. No reporting rules or CPI data changed.
 - **Administration and updates (0.5.3 tester build).** Qt Company Settings (live sample
   quote), Document Management, local Users & Permissions and Database & Backups are workspace
   pages. Folder Cleanup can rebuild one eligible orphan as a blank revision with its drawings;
@@ -33,9 +50,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
   still run on idle timeout, **not** hourly or on normal exit. The chooser checks for Windows
   releases before sign-in (current desktop contract if the server is unreachable); module
   checks stay after sign-in. Windows Setup does not change Git or Linux.
-- **Private server pilot:** training is on 0.5.2 (contract 2); the Prometheus readings and
-  eight alert rules were checked after the update. [Upgrade manually](./docs/linux-server-install.md#manual-server-update)
-  to 0.5.3 before the clients. Contract 2 stays in place; `folder-cleanup-rebuild` and
+- **Private server pilot:** training was upgraded manually to 0.5.3 (contract 2). The paired
+  backup, HTTPS, watcher, eight alert rules and the first installed PC's sign-in and
+  server update check passed. [Older servers need a manual upgrade](./docs/linux-server-install.md#manual-server-update)
+  for the 0.5.3 features. Contract 2 stays in place; `folder-cleanup-rebuild` and
   `server-updates` are additive capabilities. [Optional Server Updates](./docs/linux-server-install.md#optional-server-updates)
   needs a one-time helper installation. The contract label pins the development tag's commit.
   A queued request is not an installation result. Worker tests use real disposable Git tags

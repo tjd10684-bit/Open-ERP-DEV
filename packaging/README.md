@@ -4,7 +4,7 @@ This folder turns the source tree into a Windows installer that coworkers can ru
 Python or VS Code. The result is a per-user install (no administrator rights needed) of
 `OpenERP.exe` with a Start menu shortcut, an optional desktop icon and an uninstaller.
 
-The shop server is installed differently, from this source tree with the kit in
+The shop server is installed separately, from its own release tag with the kit in
 [linux/](./linux). Follow the [Linux server install guide](../docs/linux-server-install.md).
 
 | File | Purpose |
@@ -82,6 +82,21 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 `collect_submodules("reportlab.graphics.barcode")`) and rebuild.
 
 ## Giving it to a coworker
+
+### Windows 0.6.0
+
+**Keep Linux on 0.5.3.** This desktop-only release uses API contract 2 and needs no
+server restart. Back up the database and documents, save work and close the Windows app.
+Update PCs sharing inspection workbooks together.
+
+- On 0.5.3, choose **Check for Updates...** before sign-in or in a private-server workspace.
+  For an older local workspace check that still reports 0.5.3, use the
+  [Windows release](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.0).
+- Owners manage accounts and roles in **Administration > Users & Permissions**.
+  **IT & Systems > Server Access** has sessions, history, connection codes and restricted
+  account controls for setup administrators without owner rights.
+- **Server Health** and **Updates & Troubleshooting** are workspace pages. Use **Help >
+  Check for Updates...** for Windows, not the Linux **Server Updates** drawer.
 
 ### Version 0.5.3
 
@@ -1216,8 +1231,11 @@ installer** (see "Publishing the source" below). Apart from that source zip, onl
 installers, checksums, contract labels and release notes belong in Open-ERP-Downloads; never upload business
 databases, customer documents, settings or private notes. The first
 public installer, **0.1.9**, was published on 2026-10-15.
-Testers can bookmark [the latest release](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/latest).
-Each new release contains Setup, SHA256SUMS.txt, a contract label, the source zip and release notes. Anonymous
+Testers can bookmark [Windows releases](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases).
+**Do not mark Windows-only releases Latest.** The installed Linux 0.5.3 helper reads
+`/releases/latest`. Keep that flag on 0.5.3 until the server updater has its own release
+selection. Publish Windows as stable (neither draft nor prerelease), with `--latest=false`.
+Each Windows release contains Setup, SHA256SUMS.txt, a contract label, the source zip and release notes. Anonymous
 download and checksum were verified for 0.1.9.
 
 ### Publishing the source (AGPL-3.0)
@@ -1233,17 +1251,18 @@ receives an installer is entitled to the matching source, so each release publis
    ```
 
 2. Build from a clean checkout of that commit. `packaging\build.ps1` uses the same Git
-   commit for the source zip and the two lines in `OpenERP-contract-<n>.txt`:
+   commit for the source zip and the Windows label `OpenERP-contract-<n>.txt`:
 
    ```text
    Open ERP <version> uses server contract <n>.
    Source commit: <40 lowercase hexadecimal characters>
+   Component: Windows
    ```
 
-   Attach the generated file unchanged. The [Linux updater](../docs/linux-server-install.md#optional-server-updates)
-   checks this pin against the development repository's `v<version>` tag, not a commit
-   in the Downloads repository. Older labels without a pin still work for desktops,
-   but cannot authorize automatic server installation. To build a source zip by itself,
+   Attach the generated file unchanged. Desktops read the contract from its name. The
+   [0.5.3 Linux updater](../docs/linux-server-install.md#optional-server-updates) accepts only
+   two-line pins for the development repository's `v<version>` tag. The third line prevents an
+   accidental Windows **Latest** selection from authorizing a server install. To build a source zip by itself,
    run `packaging\make_source_zip.ps1 -Version <version> [-Commit v<version>]`.
 3. Attach `OpenERP-<version>-source.zip` to the release together with Setup,
    `SHA256SUMS.txt` and the contract label `OpenERP-contract-<n>.txt`. The checksums file may
@@ -1254,13 +1273,16 @@ receives an installer is entitled to the matching source, so each release publis
 
    ```powershell
    gh release create v<version> "installer\OpenERP-Setup-<version>.exe" "installer\OpenERP-<version>-source.zip" "installer\OpenERP-contract-<n>.txt" SHA256SUMS.txt `
-     -R tjd10684-bit/Open-ERP-Downloads --title "Open ERP <version>" --notes-file <notes.md> --latest
+     -R tjd10684-bit/Open-ERP-Downloads --title "Open ERP <version> for Windows" --notes-file <notes.md> --latest=false
    ```
 
 4. Scan the zip for real customer names and other private details before uploading it,
    including the contents and file properties (author, saved folder) of spreadsheets and Word
    files. Open-ERP-DEV started from a cleaned snapshot and its history is public, so keep real
    business data out of every commit.
+5. Verify the public release list offers the new installer to compatible Windows clients
+   and the downloaded installer, label and source match the build. Independently check
+   that `/releases/latest` still returns `v0.5.3` and the Linux helper reports no upgrade.
 
 The zip is made by `git archive`, not copied from a working folder, so it can't pick up local files
 (your `.venv`, databases, `.vscode`). Releases 0.2.0 to 0.2.15 got their source zips afterwards (made
@@ -1301,8 +1323,9 @@ first update offered to a build that contains this feature.
 
 Publish stable releases with a numeric `v<major>.<minor>.<patch>` tag (for example `v0.1.9`)
 and attach the completed `OpenERP-Setup-<major>.<minor>.<patch>.exe` before publishing.
-The connected local check uses the public repository's `/releases/latest` API, excludes prereleases,
-compares numeric versions, and requires the matching uploaded Setup asset. Checksums and
+From Windows 0.6.0, local checks and installer diagnostics use the same list of up to 100
+releases as the chooser. They exclude drafts and prereleases, compare numeric versions,
+and require the matching uploaded Setup asset. Checksums and
 release notes should accompany it. Existing 0.1.8 installers do not contain the checker;
 users must install a new verified build once before subsequent update notifications work.
 

@@ -115,20 +115,21 @@ def test_session_timeout_changes_the_shared_idle_limit(app, workspace, tmp_path)
     assert client.timeout_minutes() == 15
 
 
-def test_local_permissions_shortcut_and_menu_share_a_page_but_troubleshoot_stays_a_popup(
-    app, workspace, tmp_path, monkeypatch,
-):
+def test_local_permissions_and_updates_share_pages_with_ribbon_commands(app, workspace, tmp_path, monkeypatch):
     server, client = workspace
-    opened = []
-    monkeypatch.setattr(MasterQtShell, "_troubleshoot", lambda self: opened.append("troubleshoot"))
+    monkeypatch.setattr("master_qt.updates.fetch_latest_release", lambda: None)
+    monkeypatch.setattr("master_qt.updates.QtModuleUpdates.scan", lambda _self: None)
     window = shell(tmp_path, client, server)
     try:
+        window.resize(1000, 600)
+        window.show()
         page = window.stack.currentWidget()
         groups = window.navigation.groups
         admin = groups["Administration"].buttons
         systems = groups["IT & Systems"].buttons
         assert admin["users_permissions"].label == "Users & Permissions"
-        assert systems["database_backups"].label == "Database & Backups" and "server_accounts" not in systems
+        assert set(systems) == {"database_backups", "updates"}
+        assert systems["updates"].label == "Updates & Troubleshooting"
         assert not {"current_database", "backup_status", "backup_settings", "create_snapshot", "restore_snapshots"} & systems.keys()
         admin["users_permissions"].click()
         permissions = window.stack.currentWidget()
@@ -138,9 +139,29 @@ def test_local_permissions_shortcut_and_menu_share_a_page_but_troubleshoot_stays
         window.go_back()
         assert window.stack.currentWidget() is page
         action(window, "Users & Permissions").trigger()
-        systems["troubleshoot"].click()
-        assert opened == ["troubleshoot"]
-        assert window.stack.currentWidget() is permissions and window.back_history == ["part_builder"]
+        systems["updates"].click()
+        updates = window.stack.currentWidget()
+        app.processEvents()
+        assert not updates.isWindow() and systems["updates"].active and updates.panel.file_button.isEnabled()
+        assert updates.minimumSizeHint().width() <= updates.width() and updates.minimumSizeHint().height() <= updates.height()
+        window.go_back()
+        assert window.stack.currentWidget() is permissions
+        help_items = {item.text(): item for item in window.help_menu.actions()}
+        help_items["Troubleshoot..."].trigger()
+        assert window.stack.currentWidget() is updates and not window.update_checker.running
+        help_items["Check for Updates..."].trigger()
+        wait_for(app, lambda: not window.update_checker.running)
+        assert updates.result.text() == "No installer release has been published yet."
+        assert window.back_history == ["part_builder", "users_permissions"]
+
+        def offline():
+            raise OSError("private-" + "unreachable" * 20 + "\nConnection timed out." * 16)
+
+        monkeypatch.setattr("master_qt.updates.fetch_latest_release", offline)
+        updates.check_button.click()
+        wait_for(app, lambda: not window.update_checker.running)
+        assert "Connection timed out" in updates.result.text() and "private-" not in updates.panel.report.toPlainText()
+        assert updates.minimumSizeHint().width() <= updates.width() and updates.minimumSizeHint().height() <= updates.height()
     finally:
         close_when_idle(app, window)
 
@@ -383,7 +404,7 @@ SERVER_COMMANDS = (
     "Database & Backups", "Current Database...", "Create Recovery Snapshot Now", "Browse and Restore Host Snapshots...",
     "Document Management", "Document Folder...",
     "Open Document Folder", "Document Inbox...", "Folder Cleanup...", "Company Settings", "Company Profile...", "Session Timeout...",
-    "Unsaved Drafts...", "Users & Permissions", "Server Accounts...", "Backup Settings...", "To Do Settings...",
+    "Unsaved Drafts...", "Users & Permissions", "Server Access", "Server Health", "Backup Settings...", "To Do Settings...",
     "Margin Colors...", "Backup Status...",
 )
 
@@ -404,8 +425,9 @@ def test_server_database_menu_follows_the_role_and_the_setup_administrator(app, 
     expected = {
         (SHOP_FLOOR_ROLE, False): everyone,
         # The setup administrator runs backups and manages accounts; shop-wide settings still need the Admin role.
-        (OFFICE_ROLE, True): everyone | {"Server Accounts...": ""},
-        (ADMIN_ROLE, False): everyone | {"Server Accounts...": SETUP_ADMIN_ONLY},
+        (OFFICE_ROLE, True): everyone | {"Server Access": "", "Server Health": ""},
+        (ADMIN_ROLE, False): everyone | {"Users & Permissions": SETUP_ADMIN_ONLY},
+        (ADMIN_ROLE, True): everyone | {"Users & Permissions": "", "Server Access": "", "Server Health": ""},
     }
     for (role, is_admin), commands in expected.items():
         window = server_shell(tmp_path, client, role, is_admin=is_admin)
@@ -418,14 +440,14 @@ def test_server_database_menu_follows_the_role_and_the_setup_administrator(app, 
             assert ("IT & Systems" in groups) == is_admin
             if is_admin:
                 tools = groups["IT & Systems"].buttons
-                assert {"server_accounts", "database_backups"} <= tools.keys()
+                assert {"server_access", "server_health", "database_backups", "updates"} <= tools.keys()
                 assert not {"backup_status", "backup_settings", "create_snapshot", "restore_snapshots"} & tools.keys()
             if role == ADMIN_ROLE:
                 tools = groups["Administration"].buttons
                 assert {"document_management", "company_settings"} <= tools.keys()
                 assert not {"document_folder", "document_inbox", "folder_cleanup"} & tools.keys()
                 assert not {"company_profile", "session_timeout", "margin_colors", "todo_settings"} & tools.keys()
-                assert "users_permissions" not in tools
+                assert tools["users_permissions"].isEnabled() == is_admin
             action(window, "Database & Backups").trigger()
             backups = window.stack.currentWidget()
             assert backups.location.isReadOnly() and backups.location.text() == "Server"
@@ -616,7 +638,7 @@ def test_healthy_login_is_quiet_and_offsite_retry_does_not_request_a_local_backu
         close_when_idle(app, window)
 
 
-def test_server_health_dot_at_sign_in_then_window_signs_out_another_pc(app, workspace, tmp_path, monkeypatch):
+def test_server_health_badge_then_page_signs_out_another_pc(app, workspace, tmp_path, monkeypatch):
     _, client = workspace
     now = datetime.now(timezone.utc)
     health = ServerHealth(checked_at=now, source="Prometheus on this server", alerts=[
@@ -652,20 +674,24 @@ def test_server_health_dot_at_sign_in_then_window_signs_out_another_pc(app, work
     monkeypatch.setattr(QMessageBox, "question", lambda *_arguments: QMessageBox.StandardButton.Yes)
     window = server_shell(tmp_path, client, ADMIN_ROLE)
     try:
-        assert window.health_window is None and "Server Health..." not in [
+        assert window.health_page is None and "Server Health" not in [
             item.text() for item in window.database_menu.actions()]
+        assert not window.open_module("server_health")
     finally:
         close_when_idle(app, window)
 
     window = server_shell(tmp_path, client, OFFICE_ROLE, is_admin=True)
     try:
-        dialog, item = window.health_window, window.navigation.buttons["server_health"]
+        window.resize(1000, 600)
+        window.show()
+        dialog, item = window.health_page, window.navigation.buttons["server_health"]
         header = window.navigation.groups["IT & Systems"].header
         wait_for(app, lambda: item.badge == "warning")
-        assert header.badge == "warning" and not dialog.isVisible()
+        assert header.badge == "warning" and not dialog.isVisible() and not dialog.sessions
         assert item.accessibleDescription() == "Server Health: a problem needs fixing."
 
-        action(window, "Server Health...").trigger()
+        action(window, "Server Health").trigger()
+        assert window.stack.currentWidget() is dialog and item.active and not dialog.isWindow()
         wait_for(app, lambda: dialog.devices.topLevelItemCount() == 2 and not dialog.busy)
         wait_for(app, lambda: not dialog.update_drawer.busy)
         assert "manually" in dialog.update_drawer.summary.text()  # No updater on a local or older API.
@@ -679,6 +705,13 @@ def test_server_health_dot_at_sign_in_then_window_signs_out_another_pc(app, work
         assert dialog.alert_drawer.expanded and not dialog.blink.isActive()
         dialog.alert_drawer.toggle.click()
         assert dialog.blink.isActive()
+        assert dialog.timer.isActive() and dialog.minimumSizeHint().width() <= dialog.width()
+        window.go_back()
+        assert not dialog.isVisible() and not dialog.timer.isActive() and not dialog.blink.isActive()
+        assert dialog.watch.isActive()
+        window.go_forward()
+        wait_for(app, lambda: not dialog.busy and not dialog.update_drawer.busy)
+        assert dialog.blink.isActive() and dialog.timer.isActive()
         rows = {row.text(1): row for row in map(dialog.devices.topLevelItem, range(2))}
         current, silent = rows["owner"], rows["operator"]
         assert current.text(0) == "OFFICE-PC (this window)" and silent.text(3).endswith(" - not responding")
@@ -698,11 +731,49 @@ def test_server_health_dot_at_sign_in_then_window_signs_out_another_pc(app, work
         dialog.refresh.click()
         wait_for(app, lambda: item.badge is None and not dialog.busy)
         assert dialog.summary.text() == "Update the Open ERP server to see Server Health."
-        health = ApiError("Cannot reach the server.")
+        health = ApiError("Cannot reach the server. " + "example" * 100)
         dialog.refresh.click()
         wait_for(app, lambda: item.badge == "purchase_stock" and not dialog.busy)
         assert dialog.summary.text().startswith("Could not check the server.") and header.badge == "purchase_stock"
+        assert dialog.minimumSizeHint().width() <= dialog.width() and str(health) in dialog.summary.toolTip()
+        assert str(health) in dialog.update_drawer.summary.toolTip() and dialog.timer.isActive()
     finally:
+        close_when_idle(app, window)
+
+
+def test_server_health_rechecks_sessions_when_reopened_during_a_refresh(app, workspace, tmp_path, monkeypatch):
+    _, client = workspace
+    now = datetime.now(timezone.utc)
+    health = ServerHealth(checked_at=now, source="Server", tiles=[], alerts=[])
+    ready = ServerUpdate(state="ready", message="Compatible.", installed="1.0.0", available="1.0.1",
+                         commit="b" * 40, updated_at=now)
+    sessions = [UserSessionSummary("s1", "owner", "owner", now.isoformat(), now.isoformat(), True)]
+    reading, resume = Event(), Event()
+
+    def devices():
+        snapshot = list(sessions)
+        reading.set()
+        assert resume.wait(10)
+        return snapshot
+
+    monkeypatch.setattr(client, "server_health", lambda: health)
+    monkeypatch.setattr(client, "user_sessions", devices)
+    monkeypatch.setattr(client, "server_update", lambda: ready)
+    window = server_shell(tmp_path, client, OFFICE_ROLE, is_admin=True)
+    page = window.health_page
+    drawer = page.update_drawer
+    try:
+        window.show()
+        window.open_module("server_health")  # Also opens during the initial quiet badge check.
+        wait_for(app, reading.is_set)
+        window.go_back()
+        sessions.append(UserSessionSummary("s2", "other", "other", now.isoformat(), now.isoformat(), False))
+        window.go_forward()
+        resume.set()
+        wait_for(app, lambda: drawer.offer is ready and not page.busy and not drawer.busy)
+        assert page.devices.topLevelItemCount() == 2 and not drawer.install_button.isEnabled()
+    finally:
+        resume.set()
         close_when_idle(app, window)
 
 
@@ -736,13 +807,13 @@ def test_server_updates_only_check_on_request_then_guard_work_and_close_after_ac
     monkeypatch.setattr(client, "install_server_update", install)
     monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, text: warnings.append(text))
     window = server_shell(tmp_path, client, OFFICE_ROLE, is_admin=True)
-    dialog, drawer = window.health_window, window.health_window.update_drawer
+    dialog, drawer = window.health_page, window.health_page.update_drawer
     drawer.poll.setInterval(100)
     try:
         window.show()
         wait_for(app, lambda: dialog.health is health)
         assert not checks and drawer.offer is None
-        dialog.check()
+        window.navigation.buttons["server_health"].click()
         drawer.set_expanded(True, animate=False)
         wait_for(app, lambda: drawer.check_button.isEnabled())
         assert not checks and not drawer.install_button.isEnabled()
@@ -759,6 +830,12 @@ def test_server_updates_only_check_on_request_then_guard_work_and_close_after_ac
         wait_for(app, lambda: drawer.install_button.isEnabled() and not any(
             request.running for request in window.findChildren(Request)))
         assert checks == [True] and "1.0.0" in drawer.versions.text() and "1.0.1" in drawer.install_button.text()
+        drawer.read_status()
+        window.go_back()
+        wait_for(app, lambda: not drawer.busy)
+        assert not drawer.install_button.isEnabled() and not drawer.poll.isActive()
+        window.go_forward()
+        wait_for(app, lambda: drawer.install_button.isEnabled() and not dialog.busy)
         answers = iter([QMessageBox.StandardButton.No] + [QMessageBox.StandardButton.Yes] * 3)
 
         def answer(_parent, _title, text, _buttons, default):

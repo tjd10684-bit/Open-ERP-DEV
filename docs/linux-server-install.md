@@ -13,6 +13,11 @@
 This guide sets up the shop server: Ubuntu Server 24.04 LTS, PostgreSQL 17 and the Open ERP API
 that the desktop app connects to. It assumes no Linux experience; every command is given in full.
 
+**Server release: [v0.5.3](https://github.com/tjd10684-bit/Open-ERP-DEV/tree/v0.5.3).**
+[Windows 0.6.0](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.0)
+is a desktop-only release. It uses the same API contract (2) and needs no Linux update,
+checkout or restart. Use the server tag in step 4, not the newest desktop tag.
+
 Background: the [PostgreSQL server setup](./postgresql-server.md) (network plans and how the
 move works), [ADR 0023](./adr/0023-postgresql-multi-user-backend.md) (why PostgreSQL) and
 [ADR 0028](./adr/0028-linux-server-peer-authentication.md) (why there is no database password).
@@ -55,13 +60,9 @@ PostgreSQL 17: the open_erp database
 - The server is assembled and passed the
   [first power-on checks](./shop-server-hardware.md#first-power-on-checks).
 - A USB stick of 4 GB or more for the Ubuntu installer, and a Windows PC on the shop network.
-- **The same Open ERP version as the desktops.** Install the same version on the server and
-  the PCs, and update them together, server first. 0.4.9 and newer check each
-  other's contract number: a PC the server can't serve is refused at sign-in with a message
-  naming the side to update ([Updating Open ERP](#updating-open-erp)). 0.4.8 and older don't
-  check, so a mismatch there can fail in confusing ways. Version 0.4.4 and older don't include
-  the server files. A PC that runs Open ERP from the source code needs the server on the same
-  commit instead (step 4).
+- **A compatible desktop.** Windows 0.5.3 and 0.6.0 both work with Linux 0.5.3. Versions
+  from 0.4.9 check the API contract and explain which side to update at sign-in
+  ([Updating Open ERP](#updating-open-erp)). Earlier versions don't check.
 - About two hours.
 
 **Reading the commands.** Type or paste each command on its own line. Replace:
@@ -199,8 +200,8 @@ cd /opt/open-erp/code
 sudo git tag --sort=-version:refname | head -5
 ```
 
-The repository is public, so no GitHub login is needed. The last command lists the newest
-versions, newest first. Switch to the desktops' version, for example:
+The repository is public, so no GitHub login is needed. The last command lists tags for
+both products. Switch to the published **server** version:
 
 ```bash
 sudo git checkout v0.5.3
@@ -213,11 +214,8 @@ directory" means that version is too old for this guide. Use `sudo` for every `g
 here: the code belongs to the administrator, and git refuses to work on it otherwise
 ("dubious ownership").
 
-If a PC runs Open ERP from the source code rather than the installer, use its commit instead of
-a version name: `git log -1 --format=%h` in that PC's code folder shows it, for example
-`61e366f`, and `sudo git checkout 61e366f` switches the server to it. Version 0.4.6 is the
-first with the document service, 0.4.8 the first with connection codes (step 9) and 0.4.9 the
-first with the version check.
+Even when a PC runs from source, keep the server on a published server tag. Use a
+disposable server for development that needs unpublished API changes.
 
 Now create the server's own Python and install the server parts, still in `/opt/open-erp/code`:
 
@@ -356,7 +354,12 @@ sudo -u openerp -H /opt/open-erp/venv/bin/python -m erp_api.auth_admin --role ad
 Being a setup administrator *and* having a role with Users & Permissions (Admin has it) is what lets this account add everyone
 else from a PC in step 13.
 
-**IT-only accounts (Qt 0.4.10 and newer):** in **Database > Server Accounts... > New Account...**,
+The current Qt desktop puts account and role changes under **Administration > Users & Permissions**
+and sessions, history and connection codes under **IT & Systems > Server Access**.
+On the 0.5.3 desktop these tools are still together in **Database > Server Accounts...**.
+The new layout does not require updating a 0.5.3 server.
+
+**IT-only accounts (Qt 0.4.10 and newer):** in **Users & Permissions > Accounts > New Account...**,
 enable **Setup administrator** and leave every role unticked. The technician
 can sign in to **IT & Systems** without opening business modules. Conversely, the business
 **Admin** role alone gives **Administration**, not server setup rights. The 0.4.9 desktop
@@ -375,7 +378,7 @@ Linked '...' to employee ....
 The account was signed out everywhere; the change applies when it signs in again.
 ```
 
-You can also link it later from a PC: **Database > Server Accounts...**, select the account,
+You can also link it later from a PC: **Users & Permissions > Accounts**, select the account,
 **Link Employee...**, then sign out of Open ERP and back in. The `--role` option also changes an
 existing account's roles: give a role id or name, and repeat it for several roles
 (`--role shop_floor --role quality`); `--role none` removes them all. `--recover` resets a
@@ -496,8 +499,8 @@ address and the fingerprint of the shop's certificate authority, so Open ERP can
 reached this server and no other. It isn't a password, but it must come from you: a code from
 anyone else could send a PC to the wrong server. Open ERP keeps the authority for that one
 server in its own settings, so the PCs need no administrator window and Windows' trusted list
-stays as it is. Once the server runs, **Database > Server Accounts... > Connection Code...**
-shows the same code again.
+stays as it is. Once the server runs, **IT & Systems > Server Access > Connection Code**
+lets you check and copy the same code again.
 
 The server certificate lasts 825 days. Before it runs out, run the script again and restart the
 API; the PCs need nothing new, because the shop's certificate authority, and with it the code,
@@ -622,16 +625,17 @@ anyone relies on the server.
 A PC that trusts the certificate by hand ([step 9](#trusting-the-certificate-by-hand)) doesn't
 need the code: type `https://192.168.1.50:8443` as the **Server URL (HTTPS)** instead.
 
-Then add everyone else from this PC: **Database > Server Accounts... > New Account...**. Give
+Then add everyone else from this PC: **Administration > Users & Permissions > Accounts > New Account...**. Give
 each person a username, a password of 12 or more characters (tell them yourself), one or more
-roles and, for Time Tracker, their employee. The window asks for your own password whenever you
-give roles. **Edit Roles...** changes what each role includes or adds the shop's own roles; a
-person with several roles gets everything any of them allows. **Signed In Now** and **History** on the same window show who is connected and what
-changed.
+roles and, for Time Tracker, their employee. Confirm with your own password when giving roles.
+For an existing account, select it and choose **Give Roles...**. The **Roles** tab changes what
+each role includes or adds the shop's own roles; a person with several roles gets everything
+any of them allows. **IT & Systems > Server Access** shows who is signed in and the history of changes.
+Setup administrators without owner access have limited sign-in controls on this page instead.
 
 Each person then connects their PC the same way, with the code and their own username and
-password. **Connection Code...** on the Server Accounts window shows the code to send them,
-after checking it the way their PC will. Send it yourself, by email or message, so they know it
+password. In **Server Access > Connection Code**, choose **Check Connection Code**, then **Copy**.
+This checks the code the way their PC will. Send it yourself, by email or message, so they know it
 comes from you.
 
 ## 14. Check the backups
@@ -1016,8 +1020,8 @@ Removing monitoring does not stop an independently scheduled off-site job.
 ## Server Health and Prometheus
 
 **Needs Open ERP 0.5.0 or newer on the server and the desktop.** Setup administrators open
-**IT & Systems > Server Health...** to see nine checks: the Open ERP service, database,
-backups, load, network, alerts, disk space, certificates and connected devices. The window never
+**IT & Systems > Server Health** to see nine checks: the Open ERP service, database,
+backups, load, network, alerts, disk space, certificates and connected devices. The page never
 opens by itself; a coloured dot on the sidebar item says when something needs a look.
 From 0.5.1 the desktop shows alerts and connected devices as drawers below the other tiles.
 **Connected devices** lists each signed-in PC (name, account, last contact, address, app
@@ -1303,10 +1307,11 @@ certificates, the settings and the services stay as they are.
 
 ## Updating Open ERP
 
-Update the server and the desktops together, to the same version, server first: an updated
-PC expects the newer server's features (its file lists say "... are unavailable: Not Found" on an
-older server). The 0.4.5 desktop can sign in to a 0.4.6 server but still looks for job documents
-on the PC; the server's file lists need 0.4.6 or newer on the desktops too.
+Check the release notes for required server features and API contracts. Update the server
+first when a desktop needs a new server capability. Do **not** update Linux just to match
+the Windows number. For Windows 0.6.0, a 0.5.3 server should still report 0.5.3 as current.
+On a 0.5.3 desktop choose **Check for Updates...** before sign-in or in a server workspace.
+The old local workspace Help check follows GitHub's **Latest** badge, not the Windows list.
 
 From 0.4.9, the server and the desktops check compatibility at sign-in by API contract
 number. For example, 0.4.9 and 0.4.10 both use contract 1; 0.5.0 uses contract 2, so a
@@ -1337,7 +1342,7 @@ Use this procedure to move to 0.5.3, the first release containing
 [Server Updates](#optional-server-updates), and whenever that tool requires a manual
 update. **0.5.2 cannot install the updater itself.**
 Arrange downtime and check that the backup succeeded before proceeding.
-Replace `v0.5.3` below with the intended desktop version (or commit) if different:
+Use only the intended server tag below. Do not substitute a Windows-only release:
 
 ```bash
 sudo systemctl start open-erp-backup
@@ -1352,9 +1357,8 @@ sudo systemctl daemon-reload
 sudo systemctl start open-erp-api
 ```
 
-The first line makes a backup before anything changes; use the new version's name in
-`checkout` (or the commit, for PCs that run from the source code; see step 4). Then check
-whether the new version added settings:
+The first line makes a backup before anything changes. Then check whether the new
+server version added settings:
 `sudo diff packaging/linux/api.env.example /etc/open-erp/api.env` shows the differences. Your
 three changed values are expected; add anything else to your `api.env` and restart the API
 (`sudo systemctl restart open-erp-api`).
@@ -1424,11 +1428,12 @@ review and reinstall the helper and units manually, preserving site settings.
 
 **Check and install.**
 
-1. Open **IT & Systems > Server Health... > Server Updates > Check for Updates**.
+1. Open **IT & Systems > Server Health > Server Updates > Check for Updates**.
    Refresh alone reads the last result. Checking can fetch a Git tag but does not switch
    the running code or interrupt anyone.
-2. Review the installed and published versions. The latest stable Downloads release
-   must have Setup, source zip, checksums and one [contract label](../packaging/README.md#publishing-the-source-agpl-30)
+2. Review the installed and published server versions. The 0.5.3 helper reads the release
+   marked **Latest** in Downloads, not the newest Windows installer. It requires Setup,
+   source zip, checksums and one two-line [contract label](../packaging/README.md#publishing-the-source-agpl-30)
    pinning the exact development-repository commit. The tag must match that pin, advance
    from the installed revision and keep both desktop contract limits. Changes under
    `packaging/linux` (including services or alert rules) or to any `pyproject.toml` require
@@ -1478,10 +1483,10 @@ This leaves scheduled backups and the other watchers alone.
 | `address already in use` in the API log | Another program uses port 8443. |
 | A missing file in `/etc/open-erp/tls` in the API log | Run the certificate script (step 9). |
 | On a PC: "The server's HTTPS certificate could not be verified ..." | The PC doesn't recognize the shop's certificate yet: add the server with its connection code (step 13), or trust the certificate by hand (step 9). Or the URL's address isn't the certificate's. |
-| On a PC, checking a connection code: "The server's certificate doesn't match the connection code." | The code was cut short or changed, it is for another server, or the shop's certificate authority was made again. Send the code again from **Server Accounts... > Connection Code...**. If it still fails, don't sign in from that PC: something else may be answering at the server's address. |
+| On a PC, checking a connection code: "The server's certificate doesn't match the connection code." | The code was cut short or changed, it is for another server, or the shop's certificate authority was made again. Send the code again from **Server Access > Connection Code**. If it still fails, don't sign in from that PC: something else may be answering at the server's address. |
 | On a PC, checking a connection code: "Can't reach the server at ..." | Outside the shop, Tailscale isn't running or signed in (see the Tailscale row below). In the shop, check the PC's network, the firewall's range (step 11) and that the API runs (`systemctl status open-erp-api`). |
 | On a PC: "The server at ... can't hand out its certificate yet." or "This server can't make connection codes yet." | The server runs an Open ERP from before connection codes. Update it ([Updating Open ERP](#updating-open-erp)), or trust the certificate by hand meanwhile (step 9). |
-| On a PC: "The server at ... isn't set up to hand out its certificate.", or Server Accounts says "The server can't hand out its certificate authority." | The API can't read `/etc/open-erp/tls/shop-ca.crt`, or the file `OPEN_ERP_CA_CERTIFICATE` names in `api.env`. The API log says why (`Could not hand out the certificate authority in ...`). Run the certificate script again (step 9); it puts the file back. |
+| On a PC: "The server at ... isn't set up to hand out its certificate.", or Server Access says "The server can't hand out its certificate authority." | The API can't read `/etc/open-erp/tls/shop-ca.crt`, or the file `OPEN_ERP_CA_CERTIFICATE` names in `api.env`. The API log says why (`Could not hand out the certificate authority in ...`). Run the certificate script again (step 9); it puts the file back. |
 | On a PC, checking a connection code: "The server's certificate isn't made for the address ..." | The code's address isn't the certificate's, for example after the server's address changed. Run the certificate script for the new address (step 9) and send the new code. |
 | On a PC, checking a connection code: "The server's certificate isn't valid today." | Check the PC's date. If it is right, the server certificate ran out: renew it (step 9). |
 | On a PC: `scp` keeps answering "Please type 'yes', 'no' or the fingerprint:" | Type the whole word `yes` (step 9). |

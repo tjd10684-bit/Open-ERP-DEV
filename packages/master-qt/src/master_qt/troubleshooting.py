@@ -18,7 +18,8 @@ from time import monotonic
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QDialog, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton,
+    QScrollArea, QVBoxLayout, QWidget,
 )
 
 from master_front_end import __version__, updates
@@ -30,9 +31,11 @@ from qms_common.database_picker import check_database
 from .app_settings import app_settings
 from .opening import open_local_or_alert
 from .requests import RequestOwner
-from .updates import InstallState
+from .updates import InstallState, UpdateChecker
+from .widgets import ElidedLabel, hint, set_notice
 
 logger = logging.getLogger("open_erp.connection")
+TITLE = "Updates & Troubleshooting"
 
 
 class OpeningCancelled(Exception):
@@ -173,61 +176,56 @@ def _update_history() -> str:
     return "\n".join(lines) or "No recorded update attempts."
 
 
-class TroubleshootingDialog(RequestOwner, QDialog):
+class TroubleshootingPanel(RequestOwner, QWidget):
+    """The same read-only checks before sign-in and inside a workspace."""
+
     def __init__(
-        self, parent: QWidget, path: Path | None, opening: OpeningProgress | None = None, *, retry: bool = False,
+        self, path: Path | None, opening: OpeningProgress | None, *, retry: Callable[[], None] | None = None,
     ) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Open ERP Troubleshooting")
-        self.resize(630, 490)
+        super().__init__()
         self.path = path
         self.opening = opening
         self.file_result = ""
         self.update_result = ""
         layout = QVBoxLayout(self)
-        heading = QLabel(str(path) if path is not None else "No local workspace selected")
+        layout.setContentsMargins(0, 0, 0, 0)
+        heading = ElidedLabel(str(path) if path is not None else "Check File is available for local databases only.")
         heading.setTextFormat(Qt.TextFormat.PlainText)
-        heading.setWordWrap(True)
         layout.addWidget(heading)
         self.report = QPlainTextEdit()
         self.report.setReadOnly(True)
         self.report.setAccessibleName("Diagnostic report")
         layout.addWidget(self.report)
-        self.status = QLabel("Copy Report excludes the path, user names, credentials and raw logs.")
+        self.status = ElidedLabel("Copy Report excludes the path, user names, credentials and raw logs.")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
-        self.status.setWordWrap(True)
         layout.addWidget(self.status)
         checks = QHBoxLayout()
         self.file_button = QPushButton("Check File")
         self.file_button.clicked.connect(self.check_file)
         self.file_button.setEnabled(path is not None)
-        self.update_button = QPushButton("Check Update")
+        self.update_button = QPushButton("Check Installer")
         self.update_button.clicked.connect(self.check_update)
-        logs = QPushButton("Open Logs")
-        logs.clicked.connect(self.open_logs)
+        logs = QPushButton("Open Error Log Folder")
+        logs.clicked.connect(lambda: open_log_folder(self))
         downloads = QPushButton("Download Page")
         downloads.clicked.connect(self.open_downloads)
         for button in (self.file_button, self.update_button, logs, downloads):
             checks.addWidget(button)
         layout.addLayout(checks)
-        actions = QHBoxLayout()
+        self.actions = QHBoxLayout()
         if path is not None:
             folder = QPushButton("Database Folder")
             folder.clicked.connect(lambda: open_local_or_alert(self, "Database Folder", path.parent))
-            actions.addWidget(folder)
-        actions.addStretch()
+            self.actions.addWidget(folder)
+        self.actions.addStretch()
         copy = QPushButton("Copy Report")
         copy.clicked.connect(self.copy_report)
-        actions.addWidget(copy)
-        self.retry = QPushButton("Retry Connection")
-        self.retry.setVisible(retry and path is not None)
-        self.retry.clicked.connect(self.accept)
-        actions.addWidget(self.retry)
-        close = QPushButton("Close")
-        close.clicked.connect(self.reject)
-        close.setDefault(True)
-        actions.addWidget(close)
-        layout.addLayout(actions)
+        self.actions.addWidget(copy)
+        self.retry = None
+        if retry is not None and path is not None:
+            self.retry = QPushButton("Retry Connection", clicked=retry)
+            self.actions.addWidget(self.retry)
+        layout.addLayout(self.actions)
         self.refresh()
 
     def refresh(self) -> None:
@@ -246,13 +244,14 @@ class TroubleshootingDialog(RequestOwner, QDialog):
             lines.append(self.file_result or "Check File reads the selected database without opening a session.")
             lines.append("Cloud sync not confirmed. Check Drive and allow sync to finish before switching PCs.")
         lines.extend(["", "APPLICATION UPDATES", _update_history(),
-                      self.update_result or "Check Update reads release details without installing anything."])
+                      self.update_result or "Check Installer checks the latest published installer without running it."])
         self.report.setPlainText("\n".join(lines))
 
     def _busy(self, busy: bool) -> None:
         self.file_button.setEnabled(not busy and self.path is not None)
         self.update_button.setEnabled(not busy)
-        self.retry.setEnabled(not busy)
+        if self.retry is not None:
+            self.retry.setEnabled(not busy)
 
     def check_file(self) -> None:
         path = self.path
@@ -288,21 +287,98 @@ class TroubleshootingDialog(RequestOwner, QDialog):
         QApplication.clipboard().setText(self.report.toPlainText())
         self.status.setText("Report copied. Paths and raw logs are excluded.")
 
-    def open_logs(self) -> None:
-        try:
-            folder = log_dir()
-        except OSError as error:
-            QMessageBox.warning(self, "Open Logs", str(error))
-            return
-        open_local_or_alert(self, "Open Logs", folder)
-
     def open_downloads(self) -> None:
         url = f"{updates.REPOSITORY_URL}/releases"
         if not QDesktopServices.openUrl(QUrl(url)):
             QMessageBox.warning(self, "Download Page", f"Could not open your browser. Visit:\n{url}")
 
+
+def open_log_folder(parent: QWidget) -> None:
+    try:
+        folder = log_dir()
+    except OSError as error:
+        QMessageBox.critical(parent, "Unable to Open Error Log Folder", str(error))
+        return
+    open_local_or_alert(parent, "Unable to Open Error Log Folder", folder, "the error log folder")
+
+
+class TroubleshootingDialog(QDialog):
+    """The workspace chooser has no page stack until sign-in succeeds."""
+
+    def __init__(
+        self, parent: QWidget, path: Path | None, opening: OpeningProgress | None = None, *, retry: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Open ERP Troubleshooting")
+        self.resize(630, 490)
+        self.panel = TroubleshootingPanel(path, opening, retry=self.accept if retry else None)
+        QVBoxLayout(self).addWidget(self.panel)
+        close = QPushButton("Close", clicked=self.reject)
+        close.setDefault(True)
+        self.panel.actions.addWidget(close)
+
     def reject(self) -> None:
-        if self.busy:
-            self.status.setText("Wait for the current check to finish before closing.")
+        if self.panel.busy:
+            self.panel.status.setText("Wait for the current check to finish before closing.")
             return
         super().reject()
+
+
+class UpdatesPage(QWidget):
+    def __init__(self, checker: UpdateChecker, path: Path | None, opening: OpeningProgress | None) -> None:
+        super().__init__()
+        self.checker = checker
+        self.release: updates.Release | None = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(10)
+        layout.addWidget(QLabel(TITLE, objectName="pageTitle"))
+        desktop = QGroupBox("Windows updates")
+        controls = QVBoxLayout(desktop)
+        row = QHBoxLayout()
+        row.addWidget(QLabel(f"Open ERP {__version__}"))
+        self.check_button = QPushButton("Check for Updates", objectName="primaryAction", clicked=self.check)
+        row.addWidget(self.check_button)
+        self.review = QPushButton("Review Update...", clicked=self.review_update)
+        self.review.hide()
+        row.addWidget(self.review)
+        row.addStretch()
+        controls.addLayout(row)
+        self.result = hint("Setup updates the installed Windows application, not the server or development files.")
+        self.result.setTextFormat(Qt.TextFormat.PlainText)
+        self.result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.result.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        results = QScrollArea()
+        results.setFrameShape(QScrollArea.Shape.NoFrame)
+        results.setWidgetResizable(True)
+        results.setWidget(self.result)
+        controls.addWidget(results)
+        layout.addWidget(desktop)
+        diagnostics = QGroupBox("Troubleshooting")
+        self.panel = TroubleshootingPanel(path, opening)
+        QVBoxLayout(diagnostics).addWidget(self.panel)
+        layout.addWidget(diagnostics, 1)
+
+    def check(self) -> None:
+        if self.checker.installing:
+            set_notice(self.result, "An update is already in progress.")
+            return
+        self.release = None
+        self.review.hide()
+        self.check_button.setEnabled(False)
+        set_notice(self.result, "Checking for updates...")
+        self.checker.check(page_result=self._checked)
+
+    def _checked(self, text: str, warning: bool, release: updates.Release | None) -> None:
+        self.release = release
+        self.review.setVisible(release is not None)
+        self.check_button.setEnabled(True)
+        set_notice(self.result, text, warning=warning)
+        self.panel.refresh()
+
+    def review_update(self) -> None:
+        if self.release is not None:
+            self.checker.offer_update(self.release)
+
+    def refresh(self) -> None:
+        self.panel.refresh()

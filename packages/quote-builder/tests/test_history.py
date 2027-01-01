@@ -1,6 +1,7 @@
 """Historical quotes and read-only price graphs."""
 
 from datetime import date, datetime, timezone
+from functools import partial
 import tkinter as tk
 from types import SimpleNamespace
 from uuid import uuid4
@@ -93,6 +94,7 @@ def test_price_series_keeps_quantities_customers_revisions_separate_and_cpi_expl
 
 
 def test_history_dialog_filters_chart_and_hover_without_editing(selected_database, monkeypatch):
+    monkeypatch.setattr("quote_builder.history_dialog.price_series", partial(price_series, today=date(2026, 10, 17)))
     import_history([
         history_line(),
         history_line(source_row=12, quantity=8, price_each=10),

@@ -317,6 +317,8 @@ def test_breakdown_groups_monthly_totals_and_opens_api_sources(app, workspace, m
     opened = []
     page = FinancePage(workspace, open_source=lambda source, identity: opened.append((source, identity)))
     try:
+        wait_for_finance_children(app, page)
+        page._today = date(year, 1, 31)
         page.period.setCurrentText("Full Year")
         wait_for_finance_children(app, page)
         assert page.view.currentText() == "Expenses"

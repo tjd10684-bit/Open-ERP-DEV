@@ -245,7 +245,7 @@ def connect_private_server(
         if not session.is_admin:
             session.client.logout()
             raise ValueError(
-                "This account has no business role. Ask a server administrator to assign one in Server Accounts."
+                "This account has no business role. Ask a server administrator to assign one in Users & Permissions."
             )
         # Setup access is separate from every business permission, including the Admin role.
         access = Access(session.username, frozenset())
@@ -707,7 +707,7 @@ class WorkspaceDialog(RequestOwner, QDialog):
             )
             return
         # Nobody is signed in yet, so there is no unsaved work; closing the chooser ends Open ERP for Setup.
-        self.update_checker.offer_for_server(release, refusal.problem)
+        self.update_checker.offer_update(release, problem=refusal.problem)
 
     def _connect_local(self, path: Path, employee: str, *, stale=None, marker=None) -> None:
         self.status.setText(

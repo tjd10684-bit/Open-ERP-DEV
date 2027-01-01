@@ -31,7 +31,7 @@ from master_front_end.diagnostics import is_packaged
 from master_front_end.module_updates import ModuleScan, ModuleUpdate, ModuleUpdates, download_package
 from master_front_end.updates import (
     REPOSITORY_URL, DownloadCancelled, IncompleteDownload, Release, download_installer, fetch_latest_release,
-    fetch_releases, last_attempt, newest_for_server, save_attempt, version_key,
+    fetch_releases, last_attempt, newest_for_server, newest_release, save_attempt, version_key,
 )
 from qms_common.database import get_config_dir
 from qms_common.measurement_modules import current_manager
@@ -43,6 +43,7 @@ _NETWORK_ERRORS = (OSError, URLError, HTTPException, ValueError)
 STARTUP_DELAY_MS = 2500
 POLL_MS = 150
 DOWNLOAD_RETRIES = (3, 10, 20)
+PageResult = Callable[[str, bool, Release | None], None]
 
 
 class InstallState(Enum):
@@ -345,6 +346,7 @@ class UpdateChecker(QObject):
         self._results: Queue[Release | Exception | None] = Queue()
         self.running = False
         self._manual = False
+        self._page_result: PageResult | None = None
         self._stopped = False
         self.installing = False
         self.timer = QTimer(self)
@@ -365,10 +367,15 @@ class UpdateChecker(QObject):
 
     def check(
         self, *, manual: bool = False, before_sign_in: Callable[[], ServerContract | None] | None = None,
+        page_result: PageResult | None = None,
     ) -> None:
         """Before sign-in, ask the selected server on the worker; None means keep this desktop's contract."""
         if self._stopped or self.installing:
             return
+        if page_result is not None:
+            # A manual check can join a startup check (even a module-only one) already in flight.
+            self._page_result = page_result
+            manual = True
         if self.running:
             self._manual = self._manual or manual
             return
@@ -377,9 +384,12 @@ class UpdateChecker(QObject):
             folder = get_config_dir()
         except OSError as error:
             logger.warning("Could not access update-check settings: %s", error)
-            if manual:
-                QMessageBox.warning(self.window, "Check for Updates",
-                                    f"Could not access update-check settings:\n{error}")
+            text = f"Could not access update-check settings:\n{error}"
+            report, self._page_result = self._page_result, None
+            if report:
+                report(text, True, None)
+            elif manual:
+                QMessageBox.warning(self.window, "Check for Updates", text)
             return
         # Measurement helpers only exist after sign-in. Checking the app on the chooser must
         # not consume their daily check, even if the user cancels and signs in later that day.
@@ -439,7 +449,7 @@ class UpdateChecker(QObject):
             server = server or ServerContract(CONTRACT, CONTRACT)
         else:
             server = self._server() if self._server else None
-        newest = max(published, key=lambda release: version_key(release.version), default=None)
+        newest = newest_release(published)
         if server is None:
             return newest
         if newest is not None and mismatch(newest.contract, server) is not None:
@@ -472,19 +482,28 @@ class UpdateChecker(QObject):
     def _report(self, result: Release | Exception | None, scan: ModuleScan | None) -> None:
         catalogue, self._catalogue = self._catalogue, None
         held, self._held = self._held, None
+        report, self._page_result = self._page_result, None
         explain = self._manual and not (scan and scan.updates)
         modules_note = scan.note if scan is not None else ""
+        if scan and scan.updates and not scan.problems:
+            modules_note = f"\n\nMeasurement module updates found: {len(scan.updates)}."
         if isinstance(result, Exception):
             logger.warning("Update check failed: %s", result)
-            if self._manual:
-                QMessageBox.warning(
-                    self.window, "Check for Updates", f"Could not check for updates:\n{result}\n\n"
-                    "Check your internet connection and try again later. You can also visit:\n"
-                    f"{REPOSITORY_URL}/releases",
-                )
+            reason = (f"Could not check for updates:\n{result}\n\n"
+                      "Check your internet connection and try again later. You can also visit:\n"
+                      f"{REPOSITORY_URL}/releases")
+            if report:
+                report(reason + modules_note, True, None)
+            elif self._manual:
+                QMessageBox.warning(self.window, "Check for Updates", reason)
+            return
         elif result is not None and version_key(result.version) > version_key(__version__):
             logger.info("New release %s available; verified download supported: %s", result.version, result.can_install)
-            self._offer_update(result)
+            if report:
+                report(f"Open ERP {result.version} is available." + modules_note, False, result)
+            else:
+                self.offer_update(result)
+            return
         elif held is not None and version_key(held.version) > version_key(__version__):
             # A different server or a local workspace may accept a release held at sign-in.
             self._catalogue = catalogue
@@ -497,27 +516,19 @@ class UpdateChecker(QObject):
                           f"Installed: {__version__}\n\nAsk your administrator to update the server first. "
                           "Open ERP will offer the update after that.")
             logger.info("Update held back: %s", reason)
-            if explain:
-                QMessageBox.information(self.window, "Check for Updates", reason + modules_note)
         elif result is None:
             reason = ("No compatible update is available." if held is not None
                       else "No installer release has been published yet.")
             logger.info(reason)
-            if explain:
-                QMessageBox.information(self.window, "Check for Updates", reason + modules_note)
         else:
             logger.info("Open ERP up to date; published version %s", result.version)
-            if explain:
-                QMessageBox.information(
-                    self.window, "Check for Updates",
-                    f"You are up to date.\nInstalled: {__version__}\nLatest published: {result.version}" + modules_note,
-                )
+            reason = f"You are up to date.\nInstalled: {__version__}\nLatest published: {result.version}"
+        if report:
+            report(reason + modules_note, False, None)
+        elif explain:
+            QMessageBox.information(self.window, "Check for Updates", reason + modules_note)
 
-    def offer_for_server(self, release: Release, problem: str) -> None:
-        """At sign-in, offer `release`, which works with the server that refused this copy for `problem`."""
-        self._offer_update(release, problem=problem)
-
-    def _offer_update(self, release: Release, *, problem: str | None = None) -> None:
+    def offer_update(self, release: Release, *, problem: str | None = None) -> None:
         """Offer `release`: a newer version, or (with `problem`) the one that matches the server that refused this one."""
         if self.installing:
             return
@@ -625,5 +636,6 @@ class UpdateChecker(QObject):
 
     def stop(self) -> None:
         self._stopped = True
+        self._page_result = None
         self.timer.stop()
         self.startup_timer.stop()

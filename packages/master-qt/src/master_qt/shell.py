@@ -18,7 +18,7 @@ from erp_api.access import ADMIN_PERMISSION, CHANGES_PERMISSION, Access, FULL_AC
 from erp_api.client import ApiError
 from erp_api.maintenance_client import RemoteBackups
 from erp_api.module_catalog import MODULES
-from master_front_end.diagnostics import about_text, log_dir
+from master_front_end.diagnostics import about_text
 from master_front_end.todo_summary import skipped_today
 from master_front_end.workspace_connection import identity_roles
 from qms_common.database import get_database_path
@@ -37,14 +37,14 @@ from .cpi import CPIStartup
 from . import opened_files
 from .drafts import DraftsDialog, RestoreResult
 from .local_timeout import LocalTimeout
-from .monitoring import STATUS_COLORS, ServerHealthDialog
+from .monitoring import STATUS_COLORS, TITLE as HEALTH_TITLE, ServerHealthPage
 from .opening import open_local_or_alert
 from .requests import Request, RequestOwner, api_context
 from .ribbon import MenuRibbon, unavailable_action
-from .server_accounts import ServerAccountsDialog, message as server_message
+from .server_accounts import ACCESS_TITLE, USERS_TITLE, ServerAccountsPage, message as server_message
 from .sidebar import ADMINISTRATION, IT_SYSTEMS, NavigationItems, NavigationSidebar
 from .todo import TodoWindow
-from .troubleshooting import TroubleshootingDialog
+from .troubleshooting import TITLE as UPDATES_TITLE, UpdatesPage, open_log_folder
 from .updates import QtModuleUpdates, UpdateChecker
 from .user_guide import open_guided_tour, show_user_guide
 from .widgets import hint
@@ -189,6 +189,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
         local = session is None or session.local_server is not None
         remote = session.server_session if session is not None and not local else None
         self.setup_admin = remote is not None and remote.is_admin
+        self.can_manage_users = access.allows(ADMIN_PERMISSION) and (local or (remote is not None and remote.owner))
         self.last_activity = monotonic()
         # A server workspace's idle timeout, read from the server once it is open.
         self.server_timeout_minutes = DEFAULT_TIMEOUT_MINUTES
@@ -213,12 +214,12 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.forward_history: list[str] = []
         self.backup_status: BackupStatusPanel | None = None
         self.backup_notice: QPushButton | None = None
-        self.health_window: ServerHealthDialog | None = None
+        self.health_page: ServerHealthPage | None = None
         self.newer_desktops: NewerDesktopsNotice | None = None
         if remote is not None and remote.is_admin:
             self.newer_desktops = NewerDesktopsNotice(self, session.client)
-            self.health_window = ServerHealthDialog(self, session.client)
-            self.health_window.update_drawer.installRequested.connect(self._install_server_update)
+            self.health_page = ServerHealthPage(self, session.client)
+            self.health_page.update_drawer.installRequested.connect(self._install_server_update)
             if remote.backend == "postgresql":
                 self.backup_status = BackupStatusPanel(self, RemoteBackups(session.client))
         self.setWindowTitle(
@@ -257,8 +258,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.navigation.saveFailed.connect(
             lambda: self.statusBar().showMessage("Sidebar preference changed, but the preference could not be saved.")
         )
-        if self.health_window is not None:
-            self.health_window.statusChanged.connect(self._show_server_health)
+        if self.health_page is not None:
+            self.health_page.statusChanged.connect(self._show_server_health)
         self.apply_theme(self.theme_mode)
 
         # Same order as the Tk ribbon: history, Database, View, active module menu, Help; To Do on the right.
@@ -327,15 +328,15 @@ class MasterQtShell(RequestOwner, QMainWindow):
                 self.backup_notice.hide()
                 self.backup_status.attention_changed.connect(self.backup_notice.setVisible)
                 self.backup_status.check()
-            if self.health_window is not None:
-                self.health_window.check(automatic=True)
+            if self.health_page is not None:
+                self.health_page.check()
             if self.newer_desktops is not None:
                 self.newer_desktops.check()
         elif session is not None and session.local_server is not None:
             self.local_timeout = LocalTimeout(self)
 
     def _show_server_health(self, status: str) -> None:
-        """The sidebar dot beside Server Health; the window itself never opens by itself."""
+        """Update the Server Health badge without navigating away from the current page."""
         descriptions = {
             "ok": "Server Health: all checks OK.", "attention": "Server Health: needs attention.",
             "problem": "Server Health: a problem needs fixing.", "unavailable": "Server Health: could not check.",
@@ -352,7 +353,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
         layout.addWidget(title)
         layout.addWidget(QLabel("Server setup administrator"))
         layout.addWidget(hint(
-            "Choose a tool on the left. Open Server Accounts to manage sign-ins, share a connection "
+            "Choose a tool on the left. Open Server Access to manage sign-ins, share a connection "
             "code or review account history. This account has no business role."
         ))
         layout.addStretch()
@@ -446,26 +447,24 @@ class MasterQtShell(RequestOwner, QMainWindow):
                 return False
         # A page holding unsaved work (Quality Builder's recorded measurements) may keep the window open.
         return all(getattr(page, "confirm_close", lambda: True)() for name, page in self.pages.items()
-                   if not (self.locked and name in ("company_settings", "database_backups")))
+                   if not (self.locked and name in ("company_settings", "database_backups", "users_permissions")))
 
     def _install_server_update(self, version: str, commit: str) -> None:
-        dialog = self.health_window
-        if dialog is None or not self.confirm_close():
+        page = self.health_page
+        if page is None or not self.confirm_close():
             return
-        client = dialog.client
+        client = page.client
 
         def refused(error: Exception) -> None:
-            dialog.setEnabled(True)
-            dialog.check(automatic=True)
-            QMessageBox.warning(dialog, "Server Updates", server_message(error))
+            page.check()
+            QMessageBox.warning(page, "Server Updates", server_message(error))
 
         # Keep the workspace frozen and check_session idle until the server accepts or refuses the hand-off.
         if self.launch(lambda: client.install_server_update(version, commit, confirm_pause=True),
                        lambda _: self._close_for_update(), refused, freeze=True):
-            dialog.stop()
-            dialog.setEnabled(False)
+            page.stop()
         else:
-            QMessageBox.warning(dialog, "Server Updates", "Wait for the workspace request to finish and try again.")
+            QMessageBox.warning(page, "Server Updates", "Wait for the workspace request to finish and try again.")
 
     def _close_for_update(self) -> bool:
         # Already guarded by confirm_close; don't ask about the same edits twice.
@@ -493,9 +492,8 @@ class MasterQtShell(RequestOwner, QMainWindow):
         self.cleanup_timer.stop()
         if self.todo_window is not None:
             self.todo_window.close()
-        if self.health_window is not None:
-            self.health_window.stop()
-            self.health_window.close()
+        if self.health_page is not None:
+            self.health_page.stop()
         if self.newer_desktops is not None:
             self.newer_desktops.close()
         app = QApplication.instance()
@@ -543,7 +541,6 @@ class MasterQtShell(RequestOwner, QMainWindow):
         systems["database_backups"] = self._workspace_action(
             menu, BACKUPS_TITLE, lambda: self.open_module("database_backups"),
         )
-        server = self.session is not None and self.session.local_server is None
         # The server's setup administrator (backups) and its Admin role (shop-wide settings) are separate.
         admin_role = self.access.allows(ADMIN_PERMISSION)
 
@@ -564,21 +561,20 @@ class MasterQtShell(RequestOwner, QMainWindow):
         )
         if self.modules:
             self._workspace_action(menu, "Unsaved Drafts...", self.show_drafts)
-        if admin_role or self.setup_admin:
+        if admin_role:
             menu.addSeparator()
-            if server:
-                systems["server_accounts"] = self._workspace_action(
-                    menu, "Server Accounts...", self.show_server_accounts,
-                    unavailable=None if self.setup_admin else SETUP_ADMIN_ONLY,
-                )
-                if self.health_window is not None:
-                    systems["server_health"] = self._workspace_action(
-                        menu, "Server Health...", self.health_window.check,
-                    )
-            elif admin_role:
-                administration["users_permissions"] = self._workspace_action(
-                    menu, "Users & Permissions", lambda: self.open_module("users_permissions"),
-                )
+            administration["users_permissions"] = self._workspace_action(
+                menu, USERS_TITLE, lambda: self.open_module("users_permissions"),
+                unavailable=None if self.can_manage_users else SETUP_ADMIN_ONLY,
+            )
+        if self.setup_admin:
+            menu.addSeparator()
+            systems["server_access"] = self._workspace_action(
+                menu, ACCESS_TITLE, lambda: self.open_module("server_access"),
+            )
+            systems["server_health"] = self._workspace_action(
+                menu, HEALTH_TITLE, lambda: self.open_module("server_health"),
+            )
         return menu
 
     def _workspace_action(self, menu: QMenu, text: str, slot, *, unavailable: str | None = None) -> QAction:
@@ -608,14 +604,6 @@ class MasterQtShell(RequestOwner, QMainWindow):
             self.backup_status.check()
         elif self.open_module("database_backups"):
             self.pages["database_backups"].tabs.setCurrentWidget(self.backup_status)
-
-    def show_server_accounts(self) -> None:
-        account = self.session.server_session
-        # Owner-level: a setup administrator whose roles include Users & Permissions may also give roles,
-        # change them and link employees.
-        dialog = ServerAccountsDialog(self, self.session.client, account_id=account.account_id, owner=account.owner)
-        dialog.exec()
-        dialog.deleteLater()
 
     def show_quote_settings(self) -> None:
         if self.open_module("company_settings"):
@@ -808,19 +796,16 @@ class MasterQtShell(RequestOwner, QMainWindow):
         menu = QMenu("Help", self)
         menu.addAction("User Guide...").triggered.connect(lambda: show_user_guide(self))
         menu.addAction("Guided Tour...").triggered.connect(lambda: open_guided_tour(self))
-        systems["check_updates"] = menu.addAction(
-            "Check for Updates...", lambda: self.update_checker.check(manual=True),
-        )
-        systems["troubleshoot"] = menu.addAction("Troubleshoot...", self._troubleshoot)
+        systems["updates"] = UPDATES_TITLE
+        menu.addAction("Check for Updates...", self._check_updates)
+        menu.addAction("Troubleshoot...", lambda: self.open_module("updates"))
         menu.addAction("About Open ERP...").triggered.connect(self._show_about)
-        systems["error_logs"] = menu.addAction("Open Error Log Folder", self._open_log_folder)
+        menu.addAction("Open Error Log Folder", lambda: open_log_folder(self))
         return menu
 
-    def _troubleshoot(self) -> None:
-        local = self.session if self.session and self.session.local_server is not None else None
-        dialog = TroubleshootingDialog(self, get_database_path() if local else None, local.opening if local else None)
-        dialog.exec()
-        dialog.deleteLater()
+    def _check_updates(self) -> None:
+        if self.open_module("updates"):
+            self.pages["updates"].check()
 
     def _workspace_location(self) -> str | None:
         if self.session is None:
@@ -831,14 +816,6 @@ class MasterQtShell(RequestOwner, QMainWindow):
 
     def _show_about(self) -> None:
         QMessageBox.information(self, "About Open ERP", about_text(self._workspace_location()))
-
-    def _open_log_folder(self) -> None:
-        try:
-            folder = log_dir()
-        except OSError as error:
-            QMessageBox.critical(self, "Unable to Open Error Log Folder", str(error))
-            return
-        open_local_or_alert(self, "Unable to Open Error Log Folder", folder, "the error log folder")
 
     def _toggle_dark_mode(self, checked: bool) -> None:
         mode = DARK if checked else LIGHT
@@ -861,7 +838,7 @@ class MasterQtShell(RequestOwner, QMainWindow):
             self.stack.addWidget(page)
         elif module_id == "material_planner":
             self.pages[module_id].refresh_lines()
-        elif module_id in ("document_management", "database_backups"):
+        elif module_id in ("document_management", "database_backups", "server_access", "updates"):
             self.pages[module_id].refresh()
         elif module_id in ("company_settings", "users_permissions") and not self.pages[module_id].dirty:
             self.pages[module_id].refresh()
@@ -878,6 +855,17 @@ class MasterQtShell(RequestOwner, QMainWindow):
             return self._it_home()
         if module_id == "database_backups":
             return DatabaseBackupsPage(self.session, self._workspace_location(), self.backup_status)
+        if module_id == "updates":
+            local = self.session if self.session and self.session.local_server is not None else None
+            return UpdatesPage(self.update_checker, get_database_path() if local else None, local.opening if local else None)
+        if module_id == "server_health" and self.health_page is not None:
+            return self.health_page
+        if module_id in ("users_permissions", "server_access") and self.session.server_session is not None:
+            account = self.session.server_session
+            return ServerAccountsPage(
+                self.session.client, account_id=account.account_id, owner=account.owner,
+                technical=module_id == "server_access",
+            )
         if module_id == "users_permissions":
             from .users_permissions import UsersPermissionsPage
 
@@ -1122,11 +1110,12 @@ class MasterQtShell(RequestOwner, QMainWindow):
                 board.open_display()
 
     def open_module(self, module_id: str) -> bool:
-        workspace_page = self.session is not None and (
+        # The Help menu offers desktop updates and diagnostics independently of workspace privileges.
+        workspace_page = module_id == "updates" or self.session is not None and (
             module_id in ("company_settings", "database_backups")
             or (module_id == "document_management" and bool(self.modules))
-            or (module_id == "users_permissions" and self.session.local_server is not None
-                and self.access.allows(ADMIN_PERMISSION))
+            or (module_id == "users_permissions" and self.can_manage_users)
+            or (module_id in ("server_access", "server_health") and self.setup_admin)
         )
         if module_id not in self.modules and not workspace_page:
             self.statusBar().showMessage(f"Module unavailable or not permitted: {module_id}")

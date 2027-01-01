@@ -83,7 +83,7 @@ or orders. Without Make changes you can look but not save.
 Shop Floor, for example, gets Job Builder, Quality Builder and the Master
 Schedule's Calendar and Board, with prices, costs, contact details, invoice
 details and comments left blank. Time Tracker
-needs your account linked to your employee record (Server Accounts or the server PC); you then
+needs your account linked to your employee record (Users & Permissions or the server PC); you then
 see only your own time unless one of your roles has Everyone's time. Closing or
 reopening a Finance month records the person signed in, and only a role with
 Users & Permissions can reopen one. Bank statement files are copied to the server when you import them. The
@@ -92,7 +92,7 @@ Session Timeout, To Do options and Margin Colors in Company Settings need a role
 with Users & Permissions (Admin has it). So do Folder Cleanup and the CPI update.
 Anyone can check the current connection in Database > Database & Backups.
 Only setup administrators get the server backup controls, Server Health and
-Server Accounts. Browse and restore snapshots on the server PC.
+Server Access. Browse and restore snapshots on the server PC.
 Document Folder only finds the folder the server PC
 set up; it cannot set one up, rename it or change it. The file lists (Part
 Builder drawings, PO customer documents, Job Documents and Employee Files) show
@@ -116,16 +116,14 @@ users; an expired, revoked or role-changed session closes the open screens.
 Administration and IT & Systems
 -------------------------------
 In Qt, the shortcuts at the bottom of the sidebar open the same tools as the
-Database and Help menus. Use Back and Forward to move between Document Management,
-Company Settings, local Users & Permissions, Database & Backups and the other
-pages. Close a pop-up tool to return to the page you were using.
+Database and Help menus. Use Back and Forward to move between pages.
 Local administrators see both groups. On a private server:
 
   * Administration is for business roles with Users & Permissions, such as
-    Admin. Use it for Document Management and Company Settings. Changing Company Profile
-    still requires setup administrator access.
+    Admin. Use it for Document Management and Company Settings. Changing Company
+    Profile or managing accounts in Users & Permissions also needs setup access.
   * IT & Systems is for setup administrators. Use it for Database & Backups,
-    Server Accounts, Server Health, updates and troubleshooting. Setup administrators without the
+    Server Access, Server Health and Updates & Troubleshooting. Setup administrators without the
     Administration group also find Company Settings here. An account with setup access but no roles
     can sign in here without opening any business screens. If an older server
     cannot report the idle timeout, the desktop warns you and locks this
@@ -152,32 +150,41 @@ If only some changes save, the message lists what remains. Fix the problem and
 save again. Switching pages keeps your edits; Reload asks before discarding them.
 In the older Tk client, use the separate Database menu commands and Quote Builder settings.
 
-Server Accounts (Database menu, server setup administrators) lists everyone who
-can sign in, with their roles, linked employee and whether the account is on.
-New Account... creates a sign-in; give the person the password yourself. Turn
-Off stops an account signing in (it keeps its history). Reset Password... sets
-a new one and signs the person out everywhere. Signed In Now shows who is
-signed in, and Sign Out Selected... ends one sign-in (not your own). History
+On a private server, an owner-level administrator has both setup access and a
+role with Users & Permissions. Open Administration > Users & Permissions:
+
+  * Accounts lists each person's roles, linked employee and sign-in status.
+    Select another account and choose Give Roles... to assign, change or
+    remove roles. Giving roles also sets a new password for that person.
+    Use Link Employee... to connect an account to an employee record.
+  * Roles changes what each role includes or adds the shop's own roles.
+    Save Changes (Ctrl+S) applies your edits. Changing permissions signs out
+    other sessions using those roles. You cannot delete an assigned role or
+    remove Users & Permissions from all your own roles. Switching pages keeps
+    your edits. Save or reload them before changing accounts.
+
+Giving or editing roles, linking employees and resetting a role holder's
+password ask for your own password. A wrong one counts like a failed sign-in.
+Change your own roles or password on the server PC.
+
+Setup administrators without owner access find a limited Accounts tab under
+IT & Systems > Server Access instead. They can manage sign-ins but cannot
+grant roles or link employees. In either Accounts tab, New Account... creates
+a sign-in; give the person the password yourself. Turn Off blocks sign-in but
+keeps the history. Reset Password... signs the person out everywhere.
+
+IT & Systems > Server Access is for all setup administrators. Signed In Now
+shows who is connected. Sign Out Selected... ends one sign-in (not your own). History
 shows recent account, session, company-profile, backup-policy, server-requested
 snapshot, Master Schedule, Shop Board and other saved business changes with
 server timestamps; changes made on the server PC show "Server PC". Record,
 profile and comment contents are not stored in the history.
-Connection Code... shows the code a new PC pastes to add the server, checked
-first the way that PC will check it. Send it yourself, by email or message. It
+On the Connection Code tab, choose Check Connection Code, then Copy. The code
+is checked the way a new PC will check it. Send it yourself by email or message. It
 isn't a password; it changes only if the server's address or the shop's
 certificate authority changes.
-A setup administrator who also has a role with Users & Permissions (such as
-Admin) can also give, change or remove roles (Give Roles...), change what each
-role includes or add the shop's own roles (Edit Roles..., the same editor as
-the Roles tab in Users & Permissions), link an account to its employee (Link
-Employee...) and reset the password of someone with a role; each asks for your
-own password, and a wrong one counts like a failed sign-in. Giving roles also
-sets a new password for that person, so only they can use the account. Editing
-roles signs out everyone holding a changed role. A role someone holds can't be
-deleted, and you must keep Users & Permissions in one of your own roles. Change
-your own roles or password on the server PC. If the server cannot
-audit a settings change or a new snapshot, it does not save the change or keep
-the new snapshot.
+If the server cannot audit a settings change or a new snapshot, it does not
+save the change or keep the new snapshot.
 
 Keyboard shortcuts and foot pedals
 ---------------------------------
@@ -382,7 +389,7 @@ Checking the folder location or filing documents does not dismiss the reminder.
 
 SIGNING IN AND PERMISSIONS
 --------------------------
-Each database can ask for an Employee # when it is opened. Type your number in the
+Each local database can ask for an Employee # when it is opened. Type your number in the
 Employee # box on the database chooser, then open the database (Enter opens the
 selected one). Leave the box blank for databases that don't use sign-in. A wrong,
 unknown or inactive number keeps the chooser open with a message. The example
@@ -402,7 +409,7 @@ this page from Administration:
     are Admin, Office, Shop Floor, Estimating & Sales, Production Supervisor,
     Quality, Accounting, Engineering / Programming, Shipping & Receiving, Human
     Resources and Auditor (view only); change them to fit the shop. A private
-    server uses the same role list (Server Accounts > Edit Roles...).
+    server uses the same editor (Administration > Users & Permissions > Roles).
 "Master Schedule - Calendar and Board tabs" alone hides the Schedule, Blankets and
 Quotes tabs, prices, the Billing filter and billing actions; add "Schedule and Blankets
 tabs" for the full Master Schedule. Employee numbers come from Employee Registry.
@@ -436,13 +443,14 @@ after 3, 10 and 20 seconds. Cancel stops retry waits and read-only checks as soo
 the current file operation allows. Once database preparation starts, wait for it to finish.
 An out-of-date copy or other computer warning still requires a decision.
 
-Troubleshoot... on the chooser or Help menu works even if the database will not open.
+Troubleshoot... on the chooser works even if the database will not open.
+After sign-in, Help > Troubleshoot... opens the Updates & Troubleshooting page.
 Check File reads the selected file and looks for newer saves and other computers.
 It cannot confirm cloud sync. Close the other copy and let Drive finish syncing before
 switching PCs. Retry Connection repeats the normal opening checks after a failed attempt.
-Check Update looks up the published release and checks any matching downloaded installer
+Check Installer looks up the published release and checks any matching downloaded installer
 without running it. Copy Report leaves out paths, employee details, credentials and raw
-logs. Review it before sharing. Open Logs opens the application's log folder.
+logs. Review it before sharing. Open Error Log Folder opens the application's log folder.
 
 Recover Database... is available on the chooser without opening a database:
 choose Yes for an intact SQLite backup (preferred), or No for JSON snapshot exports.
@@ -471,11 +479,11 @@ disconnecting users. Queued does not mean verified. Check the result again.
 Recovery Snapshots > Create Recovery Snapshot Now saves only the database on
 the server, not the documents. It does not replace scheduled backups.
 
-On a server, IT & Systems > Server Health... shows setup administrators nine
+On a server, IT & Systems > Server Health shows setup administrators nine
 checks: the Open ERP service, database, backups, server load, network, alerts,
 disk space, certificates and connected devices. Each says OK, Attention,
-Problem, Not set up or Unavailable in words as well as colour. The window never
-opens by itself; a dot beside Server Health in the sidebar shows when something
+Problem, Not set up or Unavailable in words as well as colour. The page refreshes
+every 30 seconds while open. A dot beside Server Health in the sidebar shows when something
 needs a look. Server load (CPU, memory, CPU temperature and uptime), network
 (traffic and errors) and alerts need monitoring installed on the server.
 
@@ -725,16 +733,26 @@ its software/driver controls conversion to black/red. Use Monochrome when desire
 and test a physical label before producing a batch.
 
 Updates
+Windows and Linux releases have separate version numbers. Windows 0.6.0 works
+with Linux 0.5.3. Leave that server running when you update the PCs. The
+Latest badge on GitHub is used by the 0.5.3 Linux updater, so check for
+Windows updates in Open ERP or choose the Windows installer in Releases.
+
 Qt checks for a published Windows update on the workspace chooser, at most once
 every 24 hours. No working login is required. Use Check for Updates... beside
-Troubleshoot... to check now, or Help > Check for Updates after opening a workspace.
+Troubleshoot... to check now.
 For a shop server, select it on the Private Server tab first. Open ERP checks
 which releases it accepts without using your password. If no server is selected
 or it cannot be reached, only updates with this desktop's compatibility version
 are offered before sign-in. You still need internet access to check for releases.
 
-When a newer release is available, choose
-Yes to update: Open ERP downloads the installer and checks its size and release checksum.
+After sign-in, Help > Check for Updates opens Updates & Troubleshooting and
+starts a check. Local administrators and server setup administrators can also
+open the page from IT & Systems. If an update is available, choose Review
+Update... to see the installation options. Check Installer is a diagnostic
+check only and never runs the installer.
+
+Choose Yes to update: Open ERP downloads the installer and checks its size and release checksum.
 Interrupted downloads retry up to three times. Cancel the download or keep Open ERP open
 to postpone. After checking for unsaved work, Open ERP starts Setup and closes. Follow
 the Setup wizard to finish. If the download or launch fails, you can open the download

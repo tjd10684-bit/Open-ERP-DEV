@@ -31,7 +31,6 @@ from .diagnostics import logger
 
 
 REPOSITORY_URL = "https://github.com/tjd10684-bit/Open-ERP-Downloads"
-LATEST_API_URL = "https://api.github.com/repos/tjd10684-bit/Open-ERP-Downloads/releases/latest"
 RELEASES_API_URL = "https://api.github.com/repos/tjd10684-bit/Open-ERP-Downloads/releases?per_page=100"
 MAX_RESPONSE_BYTES = 256 * 1024
 MAX_RELEASE_LIST_BYTES = 4 * 1024 * 1024
@@ -112,12 +111,8 @@ def fetch_release_payload(api_url: str) -> dict | None:
 
 
 def fetch_latest_release() -> Release | None:
-    payload = fetch_release_payload(LATEST_API_URL)
-    if payload is None:
-        return None
-    if payload.get("draft") is not False or payload.get("prerelease") is not False:
-        raise ValueError("The latest release is not a published stable release.")
-    return _release(payload)
+    """Newest stable Windows installer. GitHub's Latest flag also serves older Linux updaters."""
+    return newest_release(fetch_releases())
 
 
 def fetch_releases() -> list[Release]:
@@ -139,10 +134,13 @@ def fetch_releases() -> list[Release]:
     return found
 
 
+def newest_release(releases: Iterable[Release]) -> Release | None:
+    return max(releases, key=lambda release: version_key(release.version), default=None)
+
+
 def newest_for_server(releases: Iterable[Release], server: ServerContract) -> Release | None:
     """The newest release whose contract the server accepts."""
-    accepted = [release for release in releases if mismatch(release.contract, server) is None]
-    return max(accepted, key=lambda release: version_key(release.version), default=None)
+    return newest_release(release for release in releases if mismatch(release.contract, server) is None)
 
 
 def release_for_server(

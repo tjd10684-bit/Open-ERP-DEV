@@ -1,7 +1,7 @@
 """Business roles: the role list and what each role includes, and a checklist for giving roles to someone.
 
-Users & Permissions (this PC's database) and Server Accounts > Edit Roles (a shop server) both use it, so
-both offer the same starting templates (``erp_api.access.ROLE_TEMPLATES``) and the same editing.
+Local and private-server Users & Permissions pages share the same starting templates
+(``erp_api.access.ROLE_TEMPLATES``) and editing.
 """
 
 from __future__ import annotations
