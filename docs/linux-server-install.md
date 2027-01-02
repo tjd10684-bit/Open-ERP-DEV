@@ -16,8 +16,8 @@ that the desktop app connects to. It assumes no Linux experience; every command 
 
 **Server release: [v0.6.1](https://github.com/tjd10684-bit/Open-ERP-DEV/tree/v0.6.1)** for new
 installs: it adds the [setup screens](#quick-way-the-setup-screens). Existing **0.5.3** servers
-can keep running: [Open ERP 0.6.1](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.1)
-and Windows 0.6.0 use the same API contract (2), and the server code is otherwise the same.
+can keep running: [Open ERP 0.6.2](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.2)
+and Windows 0.6.0 and 0.6.1 use the same API contract (2), and the server code is otherwise the same.
 Use the server tag in step 4, not whichever tag is newest.
 
 Background: the [PostgreSQL server setup](./postgresql-server.md) (network plans and how the
@@ -62,8 +62,8 @@ PostgreSQL 17: the open_erp database
 - The server is assembled and passed the
   [first power-on checks](./shop-server-hardware.md#first-power-on-checks).
 - A USB stick of 4 GB or more for the Ubuntu installer, and a Windows PC on the shop network.
-- **A compatible desktop.** Windows 0.5.3, 0.6.0 and 0.6.1 all work with Linux 0.5.3 and
-  0.6.1. The phone's connection QR code needs Windows 0.6.1. Versions
+- **A compatible desktop.** Windows 0.5.3 to 0.6.2 all work with Linux 0.5.3 and
+  0.6.1. The phone's connection QR code needs Windows 0.6.1 or later. Versions
   from 0.4.9 check the API contract and explain which side to update at sign-in
   ([Updating Open ERP](#updating-open-erp)). Earlier versions don't check.
 - About two hours.

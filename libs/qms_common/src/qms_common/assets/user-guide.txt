@@ -72,6 +72,16 @@ and password issued for your account, not your employee number. Only the
 server URL, workspace ID and the certificate from a connection code are
 remembered on this PC. Administrators can set up the company profile, check
 shared documents, test backups and manage accounts.
+
+If Open ERP reports a different workspace, ask your administrator to confirm
+the server address and the change first. Only after confirmation, choose
+Reset Workspace and sign in again. This clears the old workspace ID on this
+PC but keeps the server certificate. You do not need a new connection code.
+
+Use Forget Server beside the address only to remove the entire saved profile,
+including the certificate Open ERP saved for that server. You may need a
+connection code to add it again. Neither action deletes drafts or server data.
+
 If an administrator gives your account roles (the same role list as local
 sign-in; see Signing in and permissions), Open ERP opens the screens the server
 offers for them. With several roles you get everything any of them allows.
@@ -734,7 +744,7 @@ its software/driver controls conversion to black/red. Use Monochrome when desire
 and test a physical label before producing a batch.
 
 Updates
-Windows and Linux releases have separate version numbers. Windows 0.6.1 works
+Windows and Linux releases have separate version numbers. Windows 0.6.2 works
 with Linux 0.5.3 and 0.6.1. Leave that server running when you update the PCs.
 The Latest badge on GitHub is used by the 0.5.3 Linux updater, so check for
 Windows updates in Open ERP or choose the Windows installer in Releases.

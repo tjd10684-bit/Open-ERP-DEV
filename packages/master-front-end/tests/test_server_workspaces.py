@@ -11,7 +11,7 @@ from erp_api.access import role_template
 from erp_api_testkit import make_certificates
 from master_front_end import __version__
 from master_front_end.server_workspace_dialog import ServerAccountsDialog, ServerSessionsDialog, ServerWorkspaceDialog
-from master_front_end.workspace_connection import ServerProfiles, connect_server
+from master_front_end.workspace_connection import ServerProfiles, WorkspaceMismatch, connect_server
 from master_schedule.schedule_model import ScheduleRow
 from qms_common.database import DatabaseError
 
@@ -104,10 +104,17 @@ def test_unready_or_replaced_server_revokes_session_without_updating_profile(tmp
     client.health.return_value["api_version"] = "1"
     profiles.remember(URL, WORKSPACE_ID)
     client.workspace.return_value["workspace_id"] = "207237cc-f7c4-4328-b2c5-e30f744e400a"
-    with pytest.raises(DatabaseError, match="different workspace"):
+    with pytest.raises(WorkspaceMismatch, match="different workspace") as mismatch:
         connect_server(profiles, URL, "operator", "an in-memory password")
     assert client.logout.call_count == 2
     assert profiles.load() == {URL: WORKSPACE_ID}
+    # An older prompt must not clear a workspace already confirmed in another window.
+    profiles.forget(URL)
+    replacement = client.workspace.return_value["workspace_id"]
+    profiles.remember(URL, replacement)
+    with pytest.raises(DatabaseError, match="changed since"):
+        profiles.reset_workspace(URL, mismatch.value.saved_workspace_id)
+    assert profiles.load() == {URL: replacement}
 
 
 def test_server_session_offers_only_the_screens_the_server_serves(tmp_path, client):

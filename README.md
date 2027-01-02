@@ -1,6 +1,6 @@
 # Open ERP
 
-**[Open ERP 0.6.1](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.1)**
+**[Open ERP 0.6.2](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.2)**
 for Windows works with **[Linux server 0.5.3 or 0.6.1](./docs/linux-server-install.md)** (API
 contract 2). Leave an existing 0.5.3 server running. New servers install 0.6.1 with the
 [setup screens](./packages/server-setup/README.md). The release also has the first
@@ -43,6 +43,10 @@ and registry screens. **Saves change the connected workspace.** Back up the data
 document folder before updating, and update all PCs sharing workbooks together. Tk is frozen
 for new features and remains available for rollback until the cutover is complete
 ([ADR 0027](./docs/adr/0027-qt-only-desktop-client.md)).
+
+**Open ERP 0.6.2** (Windows only) adds **Reset Workspace** to the server chooser. It appears
+after a server reports a different workspace and clears only that saved workspace, keeping the
+server's certificate. **Forget Server** removes a saved server completely.
 
 **Open ERP 0.6.1** adds the [Android app](./clients/mobile/README.md) (shop board, material
 at the saw, contacts and notes) and a QR code on **Server Access > Connection Code** for the

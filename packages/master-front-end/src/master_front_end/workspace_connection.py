@@ -24,6 +24,16 @@ logger = logging.getLogger(__name__)
 API_VERSION = "1"
 
 
+class WorkspaceMismatch(DatabaseError):
+    def __init__(self, url: str, saved_workspace_id: str) -> None:
+        super().__init__(
+            "This server now reports a different workspace. Ask your administrator to confirm "
+            "the server address and the workspace change."
+        )
+        self.url = url
+        self.saved_workspace_id = saved_workspace_id
+
+
 class ServerProfiles:
     """Remember each server's HTTPS origin and last confirmed workspace UUID, and the certificate
     authority (public, never a credential) of each server added with a connection code."""
@@ -55,23 +65,29 @@ class ServerProfiles:
         profiles = self.load()
         existing = profiles.get(url)
         if existing is not None and existing != workspace_id:
-            raise DatabaseError(
-                "This server now reports a different workspace. Check the URL with your administrator. "
-                "To connect after a confirmed change, remove the saved server profile first."
-            )
+            raise WorkspaceMismatch(url, existing)
         if existing is None:
             profiles[url] = workspace_id
             self._save(profiles)
 
+    def reset_workspace(self, url: str, saved_workspace_id: str) -> None:
+        """Clear only the workspace ID that caused the mismatch, never the server's certificate."""
+        profiles = self.load()
+        if profiles.get(url) != saved_workspace_id:
+            raise DatabaseError("The saved workspace has changed since you tried to sign in. Sign in again.")
+        del profiles[url]
+        self._save(profiles)
+
     def forget(self, url: str) -> None:
         profiles = self.load()
-        if url in profiles:
-            del profiles[url]
-            self._save(profiles)
+        # Keep the workspace mismatch check in place if removing the certificate fails.
         authorities = self.authorities()
         if url in authorities:
             del authorities[url]
             _write_json(self.authorities_path, authorities, "Could not save the server certificates.")
+        if url in profiles:
+            del profiles[url]
+            self._save(profiles)
 
     def authorities(self) -> dict[str, str]:
         try:

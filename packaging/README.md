@@ -83,6 +83,14 @@ see. Add it to `hiddenimports` in `OpenERP.spec` (for example
 
 ## Giving it to a coworker
 
+### Windows 0.6.2
+
+**Windows only; no server change.** API contract 2 is unchanged, so servers on 0.5.3 or 0.6.1
+keep running. Update PCs the same way as 0.6.0 below. After a server switches to a different
+workspace, the chooser now offers **Reset Workspace**: it clears only that server's saved
+workspace ID and keeps its certificate. **Forget Server** beside the address removes the whole
+saved server. Publish with `--latest=false`, like 0.6.0 and 0.6.1.
+
 ### Open ERP 0.6.1
 
 **Existing Linux servers stay on 0.5.3.** API contract 2 is unchanged, so no server restart.

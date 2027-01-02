@@ -23,7 +23,7 @@ from erp_api.connection_code import (
     MISMATCH, NOT_A_CODE, ConnectionCheckFailed, ConnectionCode, authority_fingerprint, single_certificate,
 )
 from master_front_end.updates import Release
-from master_front_end.workspace_connection import ServerProfiles
+from master_front_end.workspace_connection import ServerProfiles, WorkspaceMismatch
 from master_qt.app_settings import app_settings
 from master_qt.connection import (
     StaleCopyDialog, WorkspaceDialog, WorkspaceSession, connect_local, connect_private_server,
@@ -426,6 +426,7 @@ def test_chooser_failed_sign_in_clears_password_and_keeps_dialog_open(app, monke
             time.sleep(0.01)
         app.processEvents()
         assert "Sign-in refused" in dialog.status.text()
+        assert dialog.reset_workspace_button.isHidden()
         assert dialog.open_button.isEnabled()
         assert dialog.session is None
     finally:
@@ -576,6 +577,142 @@ def shop_authority(tmp_path_factory):
     return make_certificates(tmp_path_factory.mktemp("tls")).authority.read_text(encoding="ascii")
 
 
+def test_workspace_mismatch_can_be_reset_without_losing_the_server_certificate(
+    app, monkeypatch, chooser_settings, tmp_path, shop_authority,
+):
+    chooser_settings[0].remember(tmp_path / "existing.sqlite3")
+    profiles = ServerProfiles(tmp_path / "servers.json")
+    shop = "https://shop.example:8443"
+    old_id, new_id = "207237cc-f7c4-4328-b2c5-e30f744e400a", "87d24060-9330-4eb1-8263-2aec4d5948eb"
+    profiles.remember(shop, old_id)
+    profiles.trust(shop, shop_authority)
+    saved_certificates = profiles.authorities_path.read_bytes()
+    client = Mock(base_url=shop)
+    client.health.return_value = {"status": "ok", "api_version": "1"}
+    client.workspace.return_value = {"workspace_id": new_id, "backend": "postgresql", "api_version": "1"}
+    client.current_user.return_value = {
+        "id": "user1", "username": "operator", "is_admin": True, "roles": [], "permissions": [],
+    }
+    server = Mock(return_value=client)
+    monkeypatch.setattr("erp_api.client.ApiClient.for_server", server)
+    question = Mock(return_value=QMessageBox.StandardButton.No)
+    monkeypatch.setattr(QMessageBox, "question", question)
+    dialog = WorkspaceDialog(None)
+    try:
+        dialog.tabs.setCurrentIndex(1)
+        assert dialog.reset_workspace_button.isHidden()
+        dialog.username.setText("operator")
+        dialog.password.setText("test-password")
+        dialog.open_button.click()
+        wait_for_request(app, dialog)
+        assert dialog.session is None and "Reset Workspace" in dialog.status.text()
+        client.logout.assert_called_once()
+        assert not dialog.reset_workspace_button.isHidden()
+        dialog.reset_workspace_button.click()
+        assert shop in question.call_args.args[2] and question.call_args.args[-1] == QMessageBox.StandardButton.No
+        assert profiles.load() == {shop: old_id}
+
+        question.return_value = QMessageBox.StandardButton.Yes
+        dialog.reset_workspace_button.click()
+        assert profiles.load() == {} and profiles.authorities_path.read_bytes() == saved_certificates
+        assert dialog.reset_workspace_button.isHidden() and dialog.url.currentText() == shop
+        assert dialog.username.text() == "operator" and not dialog.password.text()
+        assert client.login.call_count == 1
+        dialog.password.setText("test-password")
+        dialog.open_button.click()
+        wait_for_request(app, dialog)
+        assert dialog.session is not None, dialog.status.text()
+        assert profiles.load() == {shop: new_id}
+        assert server.call_args.kwargs["authority"] == single_certificate(shop_authority)
+    finally:
+        if dialog.session is not None:
+            dialog.session.close()
+        dialog.close()
+
+
+def test_reset_is_limited_to_the_mismatched_profile_and_keeps_a_manually_trusted_url_for_sign_in(
+    app, monkeypatch, chooser_settings, tmp_path,
+):
+    chooser_settings[0].remember(tmp_path / "existing.sqlite3")
+    profiles = ServerProfiles(tmp_path / "servers.json")
+    shop, other = "https://shop.example", "https://other.example"
+    saved_id = "207237cc-f7c4-4328-b2c5-e30f744e400a"
+    profiles.remember(shop, saved_id)
+    profiles.remember(other, "c5525fbf-6977-43a8-8465-22dba79477da")
+    dialog = WorkspaceDialog(None)
+    try:
+        dialog.tabs.setCurrentIndex(1)
+        dialog._server_failed(WorkspaceMismatch(shop, saved_id))
+        dialog.url.setCurrentText(other)
+        assert dialog.reset_workspace_button.isHidden()
+        dialog.url.setCurrentText(shop)
+        assert dialog.reset_workspace_button.isHidden()
+        dialog._server_failed(WorkspaceMismatch(shop, saved_id))
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+        dialog.reset_workspace_button.click()
+        assert profiles.servers() == [other]
+        assert dialog.url.currentText() == shop and not dialog.forget_button.isEnabled()
+    finally:
+        dialog.close()
+
+
+def test_forget_server_requires_confirmation_and_only_removes_that_server(
+    app, monkeypatch, chooser_settings, tmp_path, shop_authority,
+):
+    chooser_settings[0].remember(tmp_path / "existing.sqlite3")
+    profiles = ServerProfiles(tmp_path / "servers.json")
+    shop, other = "https://shop.example:8443", "https://other.example"
+    profiles.remember(other, "c5525fbf-6977-43a8-8465-22dba79477da")
+    profiles.remember(shop, "207237cc-f7c4-4328-b2c5-e30f744e400a")
+    profiles.trust(shop, shop_authority)
+    profiles.trust(other, shop_authority)
+    question = Mock(return_value=QMessageBox.StandardButton.No)
+    monkeypatch.setattr(QMessageBox, "question", question)
+    dialog = WorkspaceDialog(None)
+    try:
+        dialog.tabs.setCurrentIndex(1)
+        dialog.url.setCurrentText(shop)
+        dialog.username.setText("operator")
+        dialog.password.setText("test-password")
+        dialog.forget_button.click()
+        assert shop in question.call_args.args[2] and question.call_args.args[-1] == QMessageBox.StandardButton.No
+        assert shop in profiles.load() and profiles.authority(shop)
+        assert dialog.url.currentText() == shop and dialog.password.text()
+
+        question.return_value = QMessageBox.StandardButton.Yes
+        dialog.forget_button.click()
+        assert list(profiles.load()) == [other] and list(profiles.authorities()) == [other]
+        assert dialog.url.count() == 1 and dialog.url.itemText(0) == other
+        assert not dialog.url.currentText() and not dialog.username.text() and not dialog.password.text()
+        assert not dialog.forget_button.isEnabled() and "Connection Code" in dialog.status.text()
+    finally:
+        dialog.close()
+
+
+def test_forget_server_ignores_unsaved_addresses_and_keeps_workspace_on_certificate_error(
+    app, monkeypatch, chooser_settings, tmp_path,
+):
+    chooser_settings[0].remember(tmp_path / "existing.sqlite3")
+    shop = "https://shop.example"
+    profiles = ServerProfiles(tmp_path / "servers.json")
+    profiles.remember(shop, "c5525fbf-6977-43a8-8465-22dba79477da")
+    dialog = WorkspaceDialog(None)
+    try:
+        dialog.tabs.setCurrentIndex(1)
+        dialog.url.setEditText("https://another.example")
+        assert not dialog.forget_button.isEnabled()
+        dialog.url.setEditText(shop + "/")
+        assert dialog.forget_button.isEnabled()
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+        profiles.authorities_path.write_text("invalid JSON", encoding="utf-8")
+        dialog.forget_button.click()
+        assert "Could not read the saved server certificates" in dialog.status.text()
+        assert dialog.url.currentText() == shop + "/" and dialog.forget_button.isEnabled()
+        assert shop in profiles.load()
+    finally:
+        dialog.close()
+
+
 def test_connection_code_adds_the_server_once_its_certificate_checks_out(
     app, monkeypatch, chooser_settings, tmp_path, shop_authority,
 ):
@@ -621,6 +758,7 @@ def test_connection_code_adds_the_server_once_its_certificate_checks_out(
         assert ServerProfiles(tmp_path / "servers.json").authority(code.server) == single_certificate(shop_authority)
         assert dialog.url.currentText() == code.server and not dialog.username.text()
         assert "Sign in with the username and password" in dialog.status.text()
+        assert dialog.forget_button.isEnabled()
         reopened = WorkspaceDialog(None)
         assert [reopened.url.itemText(row) for row in range(reopened.url.count())] == [code.server]
         reopened.close()

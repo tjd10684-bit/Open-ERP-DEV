@@ -26,6 +26,10 @@ widgets) and [ENTITY_KEYS.md](./libs/qms_common/ENTITY_KEYS.md) (identifiers).
 
 ## Current state
 
+- **Windows 0.6.2 (contract 2), Windows only.** Adds **Reset Workspace** to the Qt chooser after
+  a workspace mismatch (keeps the server certificate) and **Forget Server** beside the address.
+  Published with **`--latest=false`**; Linux stays on 0.5.3/0.6.1 with no restart, and the
+  Android APK stays on the 0.6.1 release. Regression: 4,515 passed, none failed, two skipped.
 - **Open ERP 0.6.1 (contract 2): Windows, Linux setup screens and the Android app.** Published
   on Open-ERP-Downloads with **`--latest=false`**, so **Latest** stays on 0.5.3 and installed
   servers' updater offers nothing; 0.6.0 PCs find 0.6.1 in the release list. New servers check

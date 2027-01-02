@@ -1,6 +1,6 @@
 # Open ERP Qt desktop client
 
-PySide6/Qt Widgets desktop client for Open ERP Windows 0.6.1. Linux 0.5.3 and 0.6.1 are compatible
+PySide6/Qt Widgets desktop client for Open ERP Windows 0.6.2. Linux 0.5.3 and 0.6.1 are compatible
 on API contract 2; no server update is needed. **Server Access > Connection Code** shows a QR code
 beside the code for the [Android app](../../clients/mobile/README.md) to scan. Keep the database and document folder
 backed up before installing updates, and upgrade all PCs that share inspection workbooks
@@ -180,8 +180,12 @@ An installed package also provides `open-erp-qt` and `python -m master_qt`.
   **Example Workspace...**. The **Private Server** tab signs in to a private HTTPS server. On a
   new PC, **Connection Code...** (`connection_code_dialog.py`) adds the server first: it
   downloads the server's certificate authority, checks it against the pasted code in four
-  ticked steps and saves it for that server only, then fills in the server for sign-in. The
-  chooser has no parent window, so Windows gives it a taskbar button
+  ticked steps and saves it for that server only, then fills in the server for sign-in.
+  **Reset Workspace** appears only when the server reports a different workspace. Confirm
+  the change with the administrator first. Reset clears the old workspace ID, keeps the
+  certificate and requires a fresh sign-in. **Forget Server** beside the URL removes the
+  entire selected profile, including the saved certificate, after confirmation.
+  The chooser has no parent window, so Windows gives it a taskbar button
   (`__main__.workspace_chooser` copies the shell's theme onto it). A first-run example is
   created or reused; replacing it requires confirmation. Reuses Tk's local preparation,
   workspace list and server profiles.
@@ -841,6 +845,7 @@ The Master Schedule menu opens Machine Capacity and Shop-floor Display through t
 24. [ ] Workspace setup and start-up:
     - [x] Creating a new workspace, and the first-run example workspace (create or replace).
     - [x] **Recover Database...** from the chooser, and returning there when preparation fails.
+    - [x] **Reset Workspace** after a confirmed mismatch, separate from **Forget Server**.
     - [x] Out-of-date and open-elsewhere copy warnings, with explicit confirmation and rechecks.
     - [ ] PostgreSQL workspaces in the local chooser.
     - [x] Separate Administration and IT & Systems shortcuts and allow a setup administrator

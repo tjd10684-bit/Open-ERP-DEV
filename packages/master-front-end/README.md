@@ -150,7 +150,7 @@ after sign-in.
 From 0.6.0, Windows finds the highest stable Windows version with a matching Setup in the release
 list, not GitHub's **Latest** badge. That stays on 0.5.3 for the Linux updater. On 0.5.3,
 check from the chooser or a private-server workspace; the local workspace's old Help check
-still reads **Latest**. [Download Open ERP 0.6.1](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.1)
+still reads **Latest**. [Download Open ERP 0.6.2](https://github.com/tjd10684-bit/Open-ERP-Downloads/releases/tag/v0.6.2)
 if needed. No Linux update is required.
 
 On normal startup, Open ERP checks the public

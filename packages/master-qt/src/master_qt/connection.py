@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from erp_api.access import Access, AccessDenied, FULL_ACCESS, sign_in
-from erp_api.client import ApiClient, IncompatibleServerError
+from erp_api.client import ApiClient, IncompatibleServerError, server_origin
 from erp_api.compatibility import ServerContract
 from erp_api.local import LocalApiServer
 from erp_api.recovery import (
@@ -24,7 +24,7 @@ from master_front_end import __version__
 from master_front_end.example_setup import create_example_database, example_database_path
 from master_front_end.sync_guard_dialog import in_use_message, stale_message
 from master_front_end.updates import Release, fetch_releases, release_for_server
-from master_front_end.workspace_connection import ServerProfiles, ServerSession, connect_server
+from master_front_end.workspace_connection import ServerProfiles, ServerSession, WorkspaceMismatch, connect_server
 from master_front_end.workspace_startup import LocalApiStartupError, start_local_api
 from qms_common import sync_guard
 from qms_common.database import (
@@ -272,6 +272,7 @@ class WorkspaceDialog(RequestOwner, QDialog):
         self.progress_timer.timeout.connect(self._show_progress)
         self.registry = DatabaseRegistry()
         self.profiles = ServerProfiles()
+        self._workspace_to_reset: tuple[str, str] | None = None
         self._update_server = ""
         self.update_checker = self._make_update_checker()
         self.finished.connect(lambda: self.update_checker.stop())
@@ -322,13 +323,23 @@ class WorkspaceDialog(RequestOwner, QDialog):
         server_form = QFormLayout(remote)
         self.url = QComboBox()
         self.url.setEditable(True)
+        self.url.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.url.setAccessibleName("Private server URL")
+        self.forget_button = QPushButton("Forget Server")
+        self.forget_button.setAutoDefault(False)
+        self.forget_button.setEnabled(False)
+        self.forget_button.setToolTip("Remove the selected server and its saved certificate from Open ERP on this PC.")
+        self.forget_button.clicked.connect(self.forget_server)
+        self.url.currentTextChanged.connect(self._server_changed)
+        server_row = QHBoxLayout()
+        server_row.addWidget(self.url, 1)
+        server_row.addWidget(self.forget_button)
         self.username = QLineEdit()
         self.username.setAccessibleName("Username")
         self.password = QLineEdit()
         self.password.setAccessibleName("Password")
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
-        server_form.addRow("Server URL (HTTPS)", self.url)
+        server_form.addRow("Server URL (HTTPS)", server_row)
         server_form.addRow("Username", self.username)
         server_form.addRow("Password", self.password)
         server_hint = QLabel("New PC? Choose Connection Code... below and paste the code your administrator sent.")
@@ -344,7 +355,14 @@ class WorkspaceDialog(RequestOwner, QDialog):
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
+        self.reset_workspace_button = QPushButton("Reset Workspace")
+        self.reset_workspace_button.setAutoDefault(False)
+        self.reset_workspace_button.clicked.connect(self.reset_workspace)
+        self.reset_workspace_button.hide()
+        notice = QHBoxLayout()
+        notice.addWidget(self.status, 1)
+        notice.addWidget(self.reset_workspace_button)
+        layout.addLayout(notice)
         buttons = QHBoxLayout()
         self.open_button = QPushButton("Open Workspace")
         self.open_button.setDefault(True)
@@ -465,9 +483,88 @@ class WorkspaceDialog(RequestOwner, QDialog):
             self.status.setText("Opening steps and times copied. The workspace path is excluded.")
 
     def _tab_changed(self, index: int) -> None:
+        self._clear_workspace_mismatch()
         self.recover_button.setVisible(index == 0)
         self.open_existing.setVisible(index == 0)
         self.code_button.setVisible(index == 1)
+
+    def _saved_server_index(self) -> int:
+        # Typing in an editable combo can leave its index pointing at the previous server.
+        try:
+            origin = server_origin(self.url.currentText())
+        except ValueError:
+            return -1
+        return self.url.findText(origin)
+
+    def _server_changed(self) -> None:
+        self._clear_workspace_mismatch()
+        self.forget_button.setEnabled(self._saved_server_index() >= 0)
+
+    def _clear_workspace_mismatch(self) -> None:
+        if self._workspace_to_reset is not None:
+            self._workspace_to_reset = None
+            self.reset_workspace_button.hide()
+            self.status.clear()
+
+    def reset_workspace(self) -> None:
+        if self.busy or self._workspace_to_reset is None:
+            return
+        server, saved_id = self._workspace_to_reset
+        answer = QMessageBox.question(
+            self, "Reset Workspace",
+            f"Has your administrator confirmed the workspace change at {server}?\n\n"
+            "Yes clears only the old workspace ID on this PC. Open ERP keeps the server certificate. "
+            "Your drafts and the data on the server will not change.\n\n"
+            "Sign in again to open the new workspace.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            has_certificate = self.profiles.authority(server) is not None
+            self.profiles.reset_workspace(server, saved_id)
+        except (DatabaseError, OSError, ValueError) as error:
+            self.status.setText(f"Could not reset the saved workspace: {error}")
+            return
+        self._clear_workspace_mismatch()
+        if not has_certificate:
+            # The address is no longer saved, but keep it filled in for the next sign-in.
+            self.url.setCurrentIndex(-1)
+            self.url.removeItem(self.url.findText(server))
+            self.url.setEditText(server)
+        self.password.clear()
+        self.password.setFocus()
+        self.status.setText(f"Cleared the old workspace ID for {server}. Sign in again.")
+
+    def forget_server(self) -> None:
+        if self.busy:
+            return
+        index = self._saved_server_index()
+        if index < 0:
+            self.status.setText("Select a saved server to forget.")
+            return
+        server = self.url.itemText(index)
+        answer = QMessageBox.question(
+            self, "Forget Server",
+            f"Forget {server} on this PC?\n\n"
+            "Open ERP will remove the saved workspace ID and any certificate it saved for this server. "
+            "Your drafts and the data on the server will not change.\n\n"
+            "You may need a connection code to add the server again.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.profiles.forget(server)
+        except (DatabaseError, OSError, ValueError) as error:
+            self.status.setText(f"Could not forget {server}: {error}")
+            return
+        self.username.clear()
+        self.password.clear()
+        self.url.setCurrentIndex(-1)
+        self.url.removeItem(index)
+        self.url.setFocus()
+        self.status.setText(f"Forgot {server} on this PC. Choose Connection Code... to add it again.")
 
     def add_server_with_code(self) -> None:
         if self.busy:
@@ -481,6 +578,7 @@ class WorkspaceDialog(RequestOwner, QDialog):
         if self.url.findText(server) < 0:
             self.url.addItem(server)
         self.url.setCurrentIndex(self.url.findText(server))
+        self._server_changed()
         self.username.clear()
         self.password.clear()
         self.status.setText(f"This PC now recognizes {server}. Sign in with the username and password from your "
@@ -664,6 +762,7 @@ class WorkspaceDialog(RequestOwner, QDialog):
     def connect(self) -> None:
         if self.busy:
             return
+        self._clear_workspace_mismatch()
         if self.tabs.currentIndex() == 0:
             path = self.selected_path()
             if path is None:
@@ -681,7 +780,11 @@ class WorkspaceDialog(RequestOwner, QDialog):
 
     def _server_failed(self, error: Exception) -> None:
         self.failed(error)
-        if isinstance(error, IncompatibleServerError):
+        if isinstance(error, WorkspaceMismatch):
+            self._workspace_to_reset = (error.url, error.saved_workspace_id)
+            self.status.setText(f"{error} If confirmed, choose Reset Workspace and sign in again.")
+            self.reset_workspace_button.show()
+        elif isinstance(error, IncompatibleServerError):
             self._find_release_for_server(error)
 
     def _find_release_for_server(self, refusal: IncompatibleServerError) -> None:
